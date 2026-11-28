@@ -11,6 +11,8 @@ import { connect, type RunDiff } from "./api";
  */
 
 export interface SubscriptionHandlers<T> {
+  /** The server accepted the token and the subscription is about to start. */
+  ready?: () => void;
   next: (data: T) => void;
   /**
    * `retryable` is true when the connection failed (it dropped, or the server
@@ -90,6 +92,7 @@ export function subscribeAt<T>(
       case "connection_ack":
         stopTimer();
         send({ id, type: "subscribe", payload: { query, variables } });
+        handlers.ready?.();
         break;
       case "ping":
         send({ type: "pong" });

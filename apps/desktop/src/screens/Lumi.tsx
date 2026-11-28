@@ -9,6 +9,7 @@ import {
   type Workspace,
 } from "../api";
 import Icon from "../Icon";
+import { touches, useReloadOnChange } from "../changes";
 
 /**
  * Lumi, the workspace's assistant: a pill in the corner, a panel over the page.
@@ -51,15 +52,15 @@ export default function Lumi({
     try {
       setMessages(await loadLumiMessages(workspace.id));
     } catch {
-      // The next poll tries again; a blink of staleness beats an error storm.
+      // The next change or poll tries again; a blink of staleness beats an error storm.
     }
   }, [workspace.id]);
 
   useEffect(() => {
     void refresh();
-    const timer = setInterval(() => void refresh(), 2500);
-    return () => clearInterval(timer);
   }, [refresh]);
+  // A question is stored as a message and answered by a job; either one changing is news here.
+  useReloadOnChange(refresh, (change) => touches(change, ["lumi_messages", "runner_jobs"]));
 
   /** The server stores the question at once; a trailing user row means Lumi owes an answer. */
   const thinking = messages.length > 0 && messages[messages.length - 1].role === "user";

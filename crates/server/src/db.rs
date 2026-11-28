@@ -154,6 +154,9 @@ async fn migrate(options: &SqliteConnectOptions) -> anyhow::Result<()> {
 pub struct Db {
     pub pool: SqlitePool,
     pub data_dir: PathBuf,
+    /// What the pool's connections report having written, for whoever watches
+    /// a workspace.
+    pub changes: crate::changes::Changes,
 }
 
 impl Db {
@@ -175,15 +178,29 @@ impl Db {
 
         migrate(&options).await?;
 
+        // Every connection the pool opens reports what it writes. The
+        // migration connection above is not one of them: a schema change is
+        // not something a screen reloads for.
+        let (changes, inbox) = crate::changes::Changes::new();
+        let hooks = changes.clone();
         let pool = SqlitePoolOptions::new()
             .max_connections(4)
+            .after_connect(move |connection, _| {
+                let hooks = hooks.clone();
+                Box::pin(async move {
+                    hooks.watch(&mut connection.lock_handle().await?);
+                    Ok(())
+                })
+            })
             .connect_with(options.foreign_keys(true))
             .await
             .context("opening the SQLite database")?;
+        changes.publish_from(pool.clone(), inbox);
 
         Ok(Self {
             pool,
             data_dir: data_dir.to_path_buf(),
+            changes,
         })
     }
 
@@ -368,6 +385,7 @@ mod backup_tests {
         let db = Db {
             pool,
             data_dir: dir.clone(),
+            changes: crate::changes::Changes::detached(),
         };
         let workspace = db.seed_local().await.expect("seed");
         let (project, repo, agent, issue, run, comment) = (
@@ -459,6 +477,7 @@ mod backup_tests {
         let db = Db {
             pool,
             data_dir: dir.clone(),
+            changes: crate::changes::Changes::detached(),
         };
         let workspace = db.seed_local().await.expect("seed");
         let id = uuid::Uuid::now_v7();

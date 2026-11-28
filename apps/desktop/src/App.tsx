@@ -45,6 +45,23 @@ import { Connectors } from "./screens/Connectors";
 import { Activity, Inbox, Projects } from "./screens/Misc";
 import PullRequests from "./screens/PullRequests";
 import Cost from "./screens/Cost";
+import { touches, useReloadOnChange, watchWorkspace } from "./changes";
+
+/** The tables behind what the rail and the board draw: tasks, runs, shelves and counts. */
+const SHELL_TABLES = [
+  "issues",
+  "issue_events",
+  "comments",
+  "runs",
+  "reviews",
+  "approvals",
+  "artifacts",
+  "artifact_files",
+  "milestones",
+  "workflows",
+  "skills",
+  "pull_requests",
+];
 
 type View =
   | { name: "inbox" }
@@ -154,12 +171,10 @@ export default function App() {
   // Only the newest refresh may land, so a slow one started before the Active/All
   // toggle or the project filter changed cannot paint the old list back.
   const refreshTicket = useRef(0);
-  const refreshing = useRef(false);
 
   const refresh = useCallback(async () => {
     if (!workspace) return;
     const ticket = ++refreshTicket.current;
-    refreshing.current = true;
     try {
       const [nextIssues, nextDone, nextMilestones, nextArtifacts, nextWorkflow, nextSkills, nextRuns, nextPrs] =
         await Promise.all([
@@ -185,8 +200,6 @@ export default function App() {
       setError(null);
     } catch (cause) {
       if (ticket === refreshTicket.current) setError(String(cause instanceof Error ? cause.message : cause));
-    } finally {
-      if (ticket === refreshTicket.current) refreshing.current = false;
     }
   }, [workspace, includeDone, projectFilter]);
   // Stable, so the pull request screen does not reload its list every time the app re-renders.
@@ -238,13 +251,16 @@ export default function App() {
     };
   }, [load]);
 
+  // One subscription for the workspace on screen; every screen listens to it.
+  const workspaceId = workspace?.id ?? null;
+  useEffect(() => watchWorkspace(workspaceId), [workspaceId]);
+
+  // The rail and the board load once, then again when the server says something
+  // they show has changed. A change that lands during a reload runs one more.
   useEffect(() => {
     void refresh();
-    const timer = setInterval(() => {
-      if (!refreshing.current) void refresh();
-    }, 2500);
-    return () => clearInterval(timer);
   }, [refresh]);
+  useReloadOnChange(refresh, (change) => touches(change, SHELL_TABLES));
 
   /** ⌘, opens settings, ⌥⌘S folds the rail — the two the prototype promises. */
   useEffect(() => {

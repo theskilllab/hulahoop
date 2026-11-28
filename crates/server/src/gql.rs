@@ -662,6 +662,30 @@ impl SubscriptionRoot {
         let engine = ctx.data_unchecked::<std::sync::Arc<Engine>>();
         Ok(engine.watch_diff(run_id).await?)
     }
+
+    /// What changed in a workspace, as it changes: the tables, and the tasks
+    /// and runs the changed rows belong to. It carries ids only, so a client
+    /// reloads what it shows through its usual queries. Only a member may
+    /// listen, and the stream ends when they stop being one.
+    async fn workspace_changes(
+        &self,
+        ctx: &Context<'_>,
+        workspace_id: Uuid,
+    ) -> async_graphql::Result<impl futures::Stream<Item = crate::changes::WorkspaceChange>> {
+        let user = signed_in(ctx)?;
+        let db = &engine(ctx).db;
+        if auth::role_in(db, user, workspace_id).await?.is_none() {
+            return Err(async_graphql::Error::new(
+                "you are not a member of this workspace",
+            ));
+        }
+        Ok(crate::changes::watch_workspace(
+            &db.changes,
+            db.pool.clone(),
+            workspace_id,
+            user,
+        ))
+    }
 }
 
 #[derive(SimpleObject, sqlx::FromRow)]

@@ -31,8 +31,21 @@ import {
 } from "../components/TaskBits";
 import RichText from "../RichText";
 import { useRunnerOnline } from "../runnerCapacity";
+import { concerns, touches, useReloadOnChange } from "../changes";
 
-const POLL_MS = 2500;
+/** The tables behind what one open task draws. */
+const TASK_TABLES = [
+  "issues",
+  "issue_events",
+  "comments",
+  "runs",
+  "reviews",
+  "approvals",
+  "artifacts",
+  "artifact_files",
+  "milestones",
+  "pull_requests",
+];
 
 /**
  * One task with everything the detail view draws, kept fresh while it is open.
@@ -46,13 +59,11 @@ export function useIssueDetail(id: string | null) {
   // Only the newest request may land: a poll that started before a save must
   // not paint the old values back over the reload that follows the save.
   const latest = useRef(0);
-  const inFlight = useRef(false);
 
   const reload = useCallback(async () => {
     const wanted = current.current;
     if (!wanted) return;
     const ticket = ++latest.current;
-    inFlight.current = true;
     try {
       const next = await loadIssueDetail(wanted);
       if (ticket !== latest.current || current.current !== wanted) return;
@@ -64,8 +75,6 @@ export function useIssueDetail(id: string | null) {
       // on it would fail. Other errors (a dropped connection) keep the last copy.
       if (cause instanceof IssueGoneError) setIssue(null);
       setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      if (ticket === latest.current) inFlight.current = false;
     }
   }, []);
 
@@ -74,11 +83,15 @@ export function useIssueDetail(id: string | null) {
     setError(null);
     if (!id) return;
     void reload();
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible" && !inFlight.current) void reload();
-    }, POLL_MS);
-    return () => window.clearInterval(timer);
   }, [id, reload]);
+
+  // After the first load, the task reloads when the server says one of its rows
+  // changed: a change that names tasks must name this one.
+  useReloadOnChange(
+    reload,
+    (change) => Boolean(id) && touches(change, TASK_TABLES) && concerns(change.issueIds, id as string),
+    Boolean(id),
+  );
 
   return { issue, error, reload };
 }

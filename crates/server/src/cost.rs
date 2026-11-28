@@ -617,6 +617,7 @@ mod tests {
         let gql_db = Db {
             pool: db.pool.clone(),
             data_dir: db.data_dir.clone(),
+            changes: db.changes.clone(),
         };
         let schema =
             crate::gql::build_schema(std::sync::Arc::new(crate::engine::Engine::new(gql_db)));
@@ -675,6 +676,7 @@ mod tests {
         let engine = crate::engine::Engine::new(Db {
             pool: db.pool.clone(),
             data_dir: directory.clone(),
+            changes: db.changes.clone(),
         });
         let cancelled = engine.cancel_run(queued).await.unwrap();
         assert_eq!(cancelled.api_equivalent_usd, Some(0.0));

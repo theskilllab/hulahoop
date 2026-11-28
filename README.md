@@ -203,7 +203,7 @@ In v0 the merge is a human action with a Hulahoop-verified pre-merge replay. Hul
 - `urql` + `graphql-codegen`; subscriptions over `graphql-ws`.
 - Spawns sidecar `hulahoop serve` and `hulahoop runner` binaries in local mode.
 - Opens the UI against the local server, or against any server whose address and token you paste into the connect screen (saved per machine).
-- Polls `run_events` while a run is live, and re-reads issues every 2.5 s.
+- Holds one `workspaceChanges` subscription and reloads a screen when the server says something it shows changed; a 60 s poll is the safety net.
 
 **`hulahoop` CLI**
 - Bootstrap and debugging helper.
@@ -1615,9 +1615,17 @@ above when the loop has run for a while.
 1. **`sqlx` with runtime-checked SQL instead of SeaORM.** The transitions are one
    statement each, plus a guard; an ORM's identity map and lazy relations earn
    nothing here, and `sqlx::migrate!` gives the migration story the spec asks for.
-2. **No GraphQL subscriptions.** The desktop polls `issues` every 2.5s and the run log
-   over `run_events(runId, afterSeq)`. A subscription needs a second transport for one
-   screen; polling is one line and is trivially correct after a reconnect.
+2. **The server announces changes; the desktop does not poll for them.** Every pooled
+   SQLite connection carries the update, commit and rollback hooks, so each committed
+   write is noted without any write path having to say so. The server reads which
+   workspace, task and run the rows belong to and publishes one `workspaceChanges`
+   event per workspace for a burst of writes (300 ms). An event names tables and ids,
+   never content: the desktop reloads what it shows through its usual queries. It also
+   reloads everything after a reconnect and every 60 s, so a missed event costs a
+   minute at most. A run's heartbeats and resource samples rewrite only bookkeeping
+   columns and are not announced. A deleted row can no longer be placed in a
+   workspace, so a delete is announced to every watcher by table name alone. A reverse
+   proxy in front of the server has to pass WebSocket upgrades on `/graphql/ws`.
 3. **A `runner_jobs` table** for fetch, preflight, landing, checkout cleanup and
    forgetting a mirror: each is a piece of VCS or file work the runner does in the
    data directory, claimed over the internal API.
