@@ -269,10 +269,16 @@ impl Executor {
             run_id,
             "completion refused as too large, posting a minimal one"
         );
-        self.client
+        match self
+            .client
             .complete_run(run_id, &minimal_completion(&trimmed))
-            .await?;
-        Ok(())
+            .await?
+        {
+            CompletionSent::Sent => Ok(()),
+            CompletionSent::TooLarge => Err(anyhow!(
+                "the server refused even the minimal completion of run {run_id} as too large"
+            )),
+        }
     }
 
     /// A second runner lane answers questions while a long agent run is active.
@@ -4632,7 +4638,12 @@ mod concurrent_runs_tests {
         let script = root.join("fake-agent.sh");
         executable(
             &script,
-            "#!/bin/sh\necho 'first line'\necho 'HULAHOOP_VERDICT: done'\nhead -c 5000000 /dev/zero | tr '\\0' 'x'\necho\n",
+            concat!(
+                "#!/bin/sh\n",
+                "printf '%s' '{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"'\n",
+                "head -c 5000000 /dev/zero | tr '\\0' 'x'\n",
+                "printf '%s\\n' '\\n\\nHULAHOOP_VERDICT: done\"}]}}'\n",
+            ),
         );
         test_env.set("HULAHOOP_FAKE_SCRIPT", &script);
         let run = uuid::Uuid::now_v7().to_string();
@@ -4656,7 +4667,7 @@ mod concurrent_runs_tests {
         assert_eq!(body["verdict"], "done", "the verdict outlives the cut");
         assert!(
             !text.contains("HULAHOOP_VERDICT"),
-            "the copy in the text was cut"
+            "the marker at the end of the text was cut"
         );
         assert!(body.to_string().len() < hulahoop_core::COMPLETION_BODY_LIMIT);
         drop(test_env);
@@ -4707,6 +4718,20 @@ mod concurrent_runs_tests {
             .unwrap()
             .starts_with("[the rest of this completion was dropped"));
         drop(root);
+    }
+
+    /// A minimal completion that is refused too is an error, not a success.
+    #[tokio::test]
+    async fn a_refused_minimal_completion_is_an_error() {
+        let (base, seen) = fake_server_with_status(|_, _| (413, json!({}))).await;
+        let root = temp_root("refused-twice");
+        let client = Client::new(&Connection::remote(&base, "token", root.clone())).unwrap();
+        let executor = Executor::new(client, root.clone());
+        let result = executor
+            .post_completion("run-3", json!({"status": "succeeded", "body": "x"}))
+            .await;
+        assert!(result.is_err());
+        assert_eq!(posted_to(&seen, "/internal/runs/run-3/complete").len(), 2);
     }
 
     /// The retry is for a refusal only, and only once: any other failure is
