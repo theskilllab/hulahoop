@@ -2237,13 +2237,20 @@ impl Engine {
         // what it says, so a closing message is the work.
         let reported = run.repo_id.is_none() && summary.is_some();
         let planned = plan.is_some();
-        if final_status == RunStatus::Succeeded
+        let nothing_to_show = final_status == RunStatus::Succeeded
             && changed_paths.is_empty()
             && !asked
             && !answered
             && !reported
-            && !planned
-        {
+            && !planned;
+        // A turn that changed nothing and gave no verdict, but wrote a closing
+        // message, did say something: a 44-minute review that forgot its last
+        // line is still a review. It is not failed and not thrown away; the
+        // message is posted and a person decides what it meant, instead of
+        // paying for the turn again. A harness that never reached its model
+        // is a different thing and stays a failure.
+        let unmarked = nothing_to_show && summary.is_some() && adapter_failure(&payload).is_none();
+        if nothing_to_show && !unmarked {
             final_status = RunStatus::Failed;
             error = Some(match adapter_failure(&payload) {
                 Some(reason) => format!(
@@ -2367,6 +2374,39 @@ impl Engine {
                 self.publish_head(&issue, &run, payload.commit.as_deref())
                     .await?;
             }
+            self.transition(run.issue_id, IssueEvent::Blocked).await?;
+            return self.run(run_id).await;
+        }
+
+        if unmarked {
+            // The closing message is already on the task, just above this note.
+            let agent = self
+                .author_name("agent", Some(&run.agent_id.to_string()))
+                .await?;
+            // An agent that has judged work before most likely just did again.
+            let reviews: i64 = sqlx::query_scalar(
+                "select count(*) from reviews v join runs r on r.id = v.reviewer_run_id
+                  where r.agent_id = ?",
+            )
+            .bind(run.agent_id)
+            .fetch_one(&self.db.pool)
+            .await?;
+            let what = if reviews > 0 {
+                format!("{agent} finished without a verdict: approve or request changes.")
+            } else {
+                format!("{agent} finished without saying whether it is done.")
+            };
+            let note = format!(
+                "{what} Its closing message is above. Answer here to give it another turn with your answer, or move the task yourself."
+            );
+            self.comment(
+                run.issue_id,
+                hulahoop_core::AuthorType::Server,
+                None,
+                &note,
+                true,
+            )
+            .await?;
             self.transition(run.issue_id, IssueEvent::Blocked).await?;
             return self.run(run_id).await;
         }
@@ -3579,6 +3619,192 @@ mod rework_tests {
             task.pinned_comment_id.is_some(),
             "the blocked task shows why it stopped"
         );
+
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// A task in progress with a Developer and a Reviewer, the Developer's work
+    /// published and reviewed once, and one more run of `turn` running.
+    async fn reviewed_once(tag: &str, turn: &str) -> (std::path::PathBuf, Engine, Uuid, Uuid) {
+        let directory = std::env::temp_dir().join(format!("hulahoop-{tag}-{}", Uuid::now_v7()));
+        let db = Db::open(&directory).await.unwrap();
+        let workspace = db.seed_local().await.unwrap();
+        let (project, repo, developer, reviewer, issue) = (
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+        );
+        let (head, review_run, running) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+        let now = Utc::now() - Duration::seconds(3);
+        sqlx::query(
+            "insert into projects (id, workspace_id, name, created_at) values (?,?, 'Marker',?)",
+        )
+        .bind(project)
+        .bind(workspace)
+        .bind(now)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query("insert into repos (id, project_id, name, remote_url, contract_version, created_at) values (?,?, 'repo','/tmp/repo','1',?)")
+            .bind(repo).bind(project).bind(now).execute(&db.pool).await.unwrap();
+        for (id, name) in [(developer, "Developer"), (reviewer, "Reviewer")] {
+            sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?,?,'pi','model-x',?,?)")
+                .bind(id).bind(workspace).bind(name).bind(now).bind(now).execute(&db.pool).await.unwrap();
+        }
+        sqlx::query("insert into issues (id, workspace_id, project_id, repo_id, issue_key, number, title, status, turn_queue, turn_served, turns_used, created_at, updated_at) values (?,?,?,?, 'MRK-1',1,'Task','in_progress','[\"Developer\",\"Reviewer\"]','[]',2,?,?)")
+            .bind(issue).bind(workspace).bind(project).bind(repo)
+            .bind(now).bind(now).execute(&db.pool).await.unwrap();
+        let turn_agent = if turn == "Reviewer" {
+            reviewer
+        } else {
+            developer
+        };
+        for (id, agent, status, bookmark) in [
+            (head, developer, "succeeded", Some("issue/x/head/1")),
+            (review_run, reviewer, "succeeded", None),
+            (running, turn_agent, "running", None),
+        ] {
+            sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, head_bookmark, created_at) values (?,?,?,?,1,'main','prompt',?,?,'model-x',?,?)")
+                .bind(id).bind(issue).bind(repo).bind(agent)
+                .bind(directory.join("runs").join(id.to_string()).to_str().unwrap())
+                .bind(status).bind(bookmark).bind(now)
+                .execute(&db.pool).await.unwrap();
+        }
+        sqlx::query("insert into reviews (id, issue_id, reviewed_run_id, reviewer_run_id, verdict, body, created_at) values (?,?,?,?,'changes_requested','Fix the date field.',?)")
+            .bind(Uuid::now_v7()).bind(issue).bind(head).bind(review_run).bind(now)
+            .execute(&db.pool).await.unwrap();
+        sqlx::query("update issues set current_run_id = ? where id = ?")
+            .bind(head)
+            .bind(issue)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let engine = Engine::new(db);
+        engine.set_workflow(workspace, DOC).await.unwrap();
+        (directory, engine, issue, running)
+    }
+
+    async fn comments(engine: &Engine, issue: Uuid) -> Vec<(String, String, bool)> {
+        sqlx::query_as(
+            "select author_type, body, pinned from comments where issue_id = ? order by rowid",
+        )
+        .bind(issue)
+        .fetch_all(&engine.db.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn waiting(engine: &Engine, issue: Uuid) -> i64 {
+        sqlx::query_scalar(
+            "select count(*) from runs where issue_id = ? and status in ('queued', 'running')",
+        )
+        .bind(issue)
+        .fetch_one(&engine.db.pool)
+        .await
+        .unwrap()
+    }
+
+    /// HUL-13 Reviewer attempt 4: a full review with no verdict line was failed
+    /// as "said nothing" and never posted. It is posted, and a person decides.
+    #[tokio::test]
+    async fn a_review_without_a_verdict_is_posted_and_left_to_a_person() {
+        let (directory, engine, issue, review) = reviewed_once("unmarked-review", "Reviewer").await;
+        let unmarked: super::RunCompletion = serde_json::from_value(serde_json::json!({
+            "status": "succeeded",
+            "body": "## Blocking Issues\n\nThe date field still accepts the 31st of February.",
+        }))
+        .unwrap();
+
+        let run = engine.complete_run(review, unmarked).await.unwrap();
+
+        assert_eq!(run.status, "succeeded", "error: {:?}", run.error);
+        assert_eq!(run.error, None);
+        let task = engine.issue(issue).await.unwrap();
+        assert_eq!(task.status, "blocked");
+        assert!(task.pinned_comment_id.is_some());
+        let said = comments(&engine, issue).await;
+        let (author, body, pinned) = &said[said.len() - 2];
+        assert_eq!(author, "agent");
+        assert!(
+            body.contains("31st of February"),
+            "the review is posted: {body}"
+        );
+        assert!(!pinned);
+        let (author, note, pinned) = &said[said.len() - 1];
+        assert_eq!(author, "server");
+        assert!(pinned, "the note is what the blocked task shows");
+        assert!(
+            note.starts_with("Reviewer finished without a verdict: approve or request changes."),
+            "got {note}"
+        );
+        assert!(!note.contains("said nothing"));
+        assert_eq!(waiting(&engine, issue).await, 0, "nothing else was started");
+
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// An agent that has never judged work is asked whether it is done.
+    #[tokio::test]
+    async fn work_that_ends_without_a_verdict_is_posted_and_left_to_a_person() {
+        let (directory, engine, issue, turn) = reviewed_once("unmarked-work", "Developer").await;
+        let unmarked: super::RunCompletion = serde_json::from_value(serde_json::json!({
+            "status": "succeeded",
+            "body": "I looked into the date field and I think the fix belongs in the parser.",
+        }))
+        .unwrap();
+
+        let run = engine.complete_run(turn, unmarked).await.unwrap();
+
+        assert_eq!(run.status, "succeeded", "error: {:?}", run.error);
+        assert_eq!(engine.issue(issue).await.unwrap().status, "blocked");
+        let said = comments(&engine, issue).await;
+        let (_, note, pinned) = &said[said.len() - 1];
+        assert!(pinned);
+        assert!(
+            note.starts_with("Developer finished without saying whether it is done."),
+            "got {note}"
+        );
+        assert_eq!(waiting(&engine, issue).await, 0);
+
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// A turn with no closing message at all still said nothing, and failed.
+    #[tokio::test]
+    async fn a_turn_with_no_closing_message_still_fails() {
+        let (directory, engine, issue, turn) = reviewed_once("silent", "Reviewer").await;
+        let silent: super::RunCompletion =
+            serde_json::from_value(serde_json::json!({ "status": "succeeded", "body": "  " }))
+                .unwrap();
+
+        let run = engine.complete_run(turn, silent).await.unwrap();
+
+        assert_eq!(run.status, "failed");
+        assert!(run.error.unwrap().contains("said nothing"));
+        assert_ne!(engine.issue(issue).await.unwrap().status, "blocked");
+
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// A harness that never reached its model wrote something too, but it is a
+    /// failure with a reason, not a turn waiting for a verdict.
+    #[tokio::test]
+    async fn a_harness_failure_is_not_mistaken_for_a_missing_verdict() {
+        let (directory, engine, issue, turn) = reviewed_once("provider", "Developer").await;
+        let refused: super::RunCompletion = serde_json::from_value(serde_json::json!({
+            "status": "succeeded",
+            "body": "Error: model not found",
+            "transcript": "{\"type\":\"agent_end\",\"finalError\":\"404 model not found\"}",
+        }))
+        .unwrap();
+
+        let run = engine.complete_run(turn, refused).await.unwrap();
+
+        assert_eq!(run.status, "failed");
+        assert!(run.error.unwrap().contains("404 model not found"));
+        assert_ne!(engine.issue(issue).await.unwrap().status, "blocked");
 
         let _ = std::fs::remove_dir_all(directory);
     }
