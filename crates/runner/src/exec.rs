@@ -46,6 +46,9 @@ pub struct RunWatch {
     meter: Arc<Meter>,
     group: AtomicI64,
     stopped: AtomicBool,
+    /// The runner chose this run to stop because the disk is nearly full.
+    /// Unlike `stopped`, the server does not know yet: the run reports it.
+    disk_full: AtomicBool,
 }
 
 impl RunWatch {
@@ -54,7 +57,18 @@ impl RunWatch {
             meter,
             group: AtomicI64::new(0),
             stopped: AtomicBool::new(false),
+            disk_full: AtomicBool::new(false),
         })
+    }
+
+    /// Asks the run to end because the disk is nearly full. The agent's loop
+    /// sees this on its next heartbeat, kills the agent and reports why.
+    fn stop_for_disk(&self) {
+        self.disk_full.store(true, Ordering::SeqCst);
+    }
+
+    fn is_out_of_disk(&self) -> bool {
+        self.disk_full.load(Ordering::SeqCst)
     }
 
     /// `pgid` now works for the run. A run already stopped stops it too.
@@ -171,8 +185,9 @@ impl Executor {
         // built before the server has to keep a run waiting, and before a
         // live build runs the disk out.
         if let Some(room) = capacity.as_ref().and_then(|c| c["diskBytes"].as_u64()) {
-            self.reclaim_when_short(room);
+            self.reclaim_when_short(room, None);
         }
+        self.guard_disk(live);
         if live.len() >= max_runs {
             if let Some(capacity) = capacity {
                 if let Err(error) = self.client.report_capacity(capacity).await {
@@ -263,16 +278,25 @@ impl Executor {
     /// fresh run needs. At most one runs at a time, and not more often than
     /// [`RECLAIM_EVERY`]: when nothing is left to take, asking again every
     /// tick would walk every checkout for nothing.
-    fn reclaim_when_short(&self, room: u64) {
-        static RECLAIMING: AtomicBool = AtomicBool::new(false);
+    ///
+    /// `urgent` is how much to free when the disk is inside the host's
+    /// reserve: then it may run more often, and a checkout only has to have
+    /// been idle for a minute, so one whose run was just stopped gives its
+    /// build outputs back.
+    fn reclaim_when_short(&self, room: u64, urgent: Option<u64>) {
         static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
-        if room >= RECLAIM_BELOW || RECLAIMING.swap(true, Ordering::SeqCst) {
+        if (urgent.is_none() && room >= RECLAIM_BELOW) || RECLAIMING.swap(true, Ordering::SeqCst) {
             return;
         }
+        let every = if urgent.is_some() {
+            RECLAIM_EVERY_WHEN_LOW
+        } else {
+            RECLAIM_EVERY
+        };
         let due = LAST
             .lock()
             .map(|mut last| {
-                let due = last.is_none_or(|at| at.elapsed() >= RECLAIM_EVERY);
+                let due = last.is_none_or(|at| at.elapsed() >= every);
                 if due {
                     *last = Some(std::time::Instant::now());
                 }
@@ -284,8 +308,15 @@ impl Executor {
             return;
         }
         let data_dir = self.data_dir.clone();
+        let (want, idle_for) = match urgent {
+            Some(want) => (want, RECLAIM_IDLE_FOR_WHEN_LOW),
+            None => (RECLAIM_BELOW - room, RECLAIM_IDLE_FOR),
+        };
         tokio::task::spawn_blocking(move || {
-            let reclaimed = reclaim_idle(&data_dir, RECLAIM_BELOW - room, RECLAIM_IDLE_FOR);
+            let reclaimed = reclaim_idle(&data_dir, want, idle_for);
+            if let Ok(mut finished) = RECLAIM_FINISHED.lock() {
+                *finished = Some(std::time::Instant::now());
+            }
             let freed: u64 = reclaimed.iter().map(|one| one.freed).sum();
             if reclaimed.is_empty() {
                 tracing::warn!(
@@ -301,6 +332,70 @@ impl Executor {
             }
             RECLAIMING.store(false, Ordering::SeqCst);
         });
+    }
+
+    /// Watches the disk while runs are live. Inside the host's reserve it
+    /// reclaims from idle checkouts first; when that has been tried and the
+    /// disk is still critically low, it stops the run whose checkout grew
+    /// most, with a reason, instead of letting whichever build writes next
+    /// fail with "No space left on device".
+    fn guard_disk(&self, live: &[LiveRun]) {
+        static LAST_STOP: std::sync::Mutex<Option<std::time::Instant>> =
+            std::sync::Mutex::new(None);
+        if live.is_empty() {
+            return;
+        }
+        let Some(host) = crate::resources::probe_host(&self.data_dir) else {
+            return;
+        };
+        let reserve = crate::resources::disk_reserve(&host);
+        let grown: Vec<u64> = live
+            .iter()
+            .map(|run| {
+                if run.watch.is_out_of_disk() {
+                    0 // already asked to stop
+                } else {
+                    run.watch.meter.live_use().grown
+                }
+            })
+            .collect();
+        let tried = RECLAIM_FINISHED
+            .lock()
+            .ok()
+            .and_then(|finished| *finished)
+            .is_some_and(|at| at.elapsed() < RECLAIM_TRIED_WITHIN);
+        let reclaiming = RECLAIMING.load(Ordering::SeqCst);
+        match disk_guard(host.disk_available, reserve, &grown, reclaiming, tried) {
+            DiskGuard::Fine | DiskGuard::Wait => {}
+            DiskGuard::Reclaim => {
+                let want = reserve.saturating_sub(host.disk_available) + RECLAIM_BELOW;
+                self.reclaim_when_short(0, Some(want));
+            }
+            DiskGuard::Stop(index) => {
+                // One at a time: the space a stopped run frees takes a moment
+                // to show, and stopping a second run for it would be waste.
+                let due = LAST_STOP
+                    .lock()
+                    .map(|mut last| {
+                        let due = last.is_none_or(|at| at.elapsed() >= STOP_EVERY);
+                        if due {
+                            *last = Some(std::time::Instant::now());
+                        }
+                        due
+                    })
+                    .unwrap_or(false);
+                if due {
+                    let run = &live[index];
+                    tracing::warn!(
+                        run_id = %run.run_id,
+                        free_mb = host.disk_available >> 20,
+                        grown_mb = grown[index] >> 20,
+                        "the disk is nearly full; stopping the run whose checkout grew most"
+                    );
+                    run.watch.stop_for_disk();
+                }
+            }
+        }
     }
 
     async fn run_job_apart(&self, job: Value) -> Result<()> {
@@ -1539,6 +1634,11 @@ impl Executor {
                 kill_group(pid);
                 break;
             }
+            if watch.is_out_of_disk() {
+                kill_group(pid);
+                outcome.error = Some(DISK_NEARLY_FULL.to_string());
+                break;
+            }
             if log_bytes as u64 > hulahoop_core::ARTIFACT_LIMIT_BYTES {
                 artifact_limit_hit = true;
                 kill_group(pid);
@@ -2300,6 +2400,68 @@ fn mirror_lock(path: &Path) -> Arc<tokio::sync::Mutex<()>> {
 const RECLAIM_BELOW: u64 = 4 << 30;
 /// How often a reclaim may run.
 const RECLAIM_EVERY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+/// The same two limits once the disk is inside the host's reserve: act
+/// sooner, and take from a checkout as soon as it has been quiet for a minute.
+const RECLAIM_EVERY_WHEN_LOW: std::time::Duration = std::time::Duration::from_secs(30);
+const RECLAIM_IDLE_FOR_WHEN_LOW: std::time::Duration = std::time::Duration::from_secs(60);
+/// A reclaim that finished this recently counts as tried: if the disk is
+/// still critically low after it, there was not enough to take.
+const RECLAIM_TRIED_WITHIN: std::time::Duration = std::time::Duration::from_secs(2 * 60);
+/// At most one run is stopped for disk in this long.
+const STOP_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+/// Why a run the disk guard stopped ended, as its task shows it.
+const DISK_NEARLY_FULL: &str = "the disk is nearly full, so this run was stopped: its checkout had grown the most. Build outputs of idle tasks were removed first and it was not enough; free some space on the host, then retry.";
+
+/// True while a reclaim is walking and removing in the background.
+static RECLAIMING: AtomicBool = AtomicBool::new(false);
+/// When the last reclaim finished.
+static RECLAIM_FINISHED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// What the disk guard should do now.
+#[derive(Debug, PartialEq)]
+enum DiskGuard {
+    /// There is more free than the host's reserve.
+    Fine,
+    /// A reclaim is under way; see what it frees.
+    Wait,
+    /// Inside the reserve: take build outputs from idle checkouts.
+    Reclaim,
+    /// Critically low after a reclaim: stop the live run at this index.
+    Stop(usize),
+}
+
+/// Decides from one disk reading. `available` and `reserve` are bytes,
+/// `grown` is how much each live run's checkout has grown, `reclaiming` says a
+/// reclaim is running and `tried` that one finished a moment ago.
+///
+/// A run is stopped only as the last resort: the disk is below half the
+/// reserve, reclaiming has just been tried, and a run is there to stop. The
+/// one whose checkout grew most is the one filling the disk.
+fn disk_guard(
+    available: u64,
+    reserve: u64,
+    grown: &[u64],
+    reclaiming: bool,
+    tried: bool,
+) -> DiskGuard {
+    if available >= reserve {
+        return DiskGuard::Fine;
+    }
+    if reclaiming {
+        return DiskGuard::Wait;
+    }
+    let critical = available < reserve / 2;
+    let biggest = grown
+        .iter()
+        .enumerate()
+        .filter(|(_, grown)| **grown > 0)
+        .max_by_key(|(_, grown)| **grown)
+        .map(|(index, _)| index);
+    match biggest {
+        Some(index) if critical && tried => DiskGuard::Stop(index),
+        _ => DiskGuard::Reclaim,
+    }
+}
 /// A checkout worked in more recently than this is left alone: a job without
 /// the checkout's lock (a landing replay, opening a pull request) may still be
 /// building in it.
@@ -4501,6 +4663,39 @@ mod concurrent_runs_tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// A run the disk guard picked is killed and, unlike one the server
+    /// stopped, reports itself: failed, with the reason a person can act on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_run_stopped_for_disk_reports_why() {
+        let mut test_env = TestEnv::new().await;
+        let root = temp_root("disk-full");
+        let script = root.join("fake-agent.sh");
+        executable(&script, "#!/bin/sh\nsleep 60\necho 'never stopped'\n");
+        test_env.set("HULAHOOP_FAKE_SCRIPT", &script);
+        let run = uuid::Uuid::now_v7().to_string();
+        let (base, seen) = serve(vec![envelope(&root, &run)], json!({})).await;
+        let client = Client::new(&Connection::remote(&base, "token", root.clone())).unwrap();
+        let executor = Executor::new(client, root.clone());
+
+        let started = std::time::Instant::now();
+        let mut live: Vec<LiveRun> = Vec::new();
+        assert!(executor.tick("runner", &mut live, 4).await.unwrap());
+        live[0].watch.stop_for_disk();
+        until_finished(&live, 30).await;
+        assert!(live.iter().all(LiveRun::is_finished));
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "the agent was stopped, not waited for"
+        );
+        let completions = posted_to(&seen, &format!("/internal/runs/{run}/complete"));
+        assert_eq!(completions.len(), 1, "the run reports how it ended");
+        assert_eq!(completions[0]["status"], "failed", "{}", completions[0]);
+        let error = completions[0]["error"].as_str().unwrap_or_default();
+        assert!(error.starts_with("the disk is nearly full"), "got {error}");
+        drop(test_env);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// A run the server has cancelled (or declared dead) stops on the runner
     /// too: the heartbeat's reply says so, the agent's group is killed, and
     /// the run is not reported again.
@@ -5327,6 +5522,68 @@ mod reclaim_tests {
         assert!(!older.join("target").exists());
         assert!(old.join("target").exists(), "the second was not needed");
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    const GIB: u64 = 1 << 30;
+
+    #[test]
+    fn the_disk_guard_does_nothing_while_the_reserve_is_intact() {
+        assert_eq!(
+            disk_guard(12 * GIB, 10 * GIB, &[GIB, 2 * GIB], false, false),
+            DiskGuard::Fine
+        );
+        assert_eq!(
+            disk_guard(10 * GIB, 10 * GIB, &[], false, true),
+            DiskGuard::Fine
+        );
+    }
+
+    #[test]
+    fn inside_the_reserve_it_reclaims_before_it_stops_anything() {
+        // Low, not yet critical.
+        assert_eq!(
+            disk_guard(7 * GIB, 10 * GIB, &[GIB, 6 * GIB], false, true),
+            DiskGuard::Reclaim
+        );
+        // Critical, but reclaiming has not been tried yet.
+        assert_eq!(
+            disk_guard(2 * GIB, 10 * GIB, &[GIB, 6 * GIB], false, false),
+            DiskGuard::Reclaim
+        );
+        // A reclaim is running: wait for what it frees.
+        assert_eq!(
+            disk_guard(GIB, 10 * GIB, &[GIB, 6 * GIB], true, true),
+            DiskGuard::Wait
+        );
+    }
+
+    #[test]
+    fn critically_low_after_a_reclaim_it_stops_the_run_that_grew_most() {
+        assert_eq!(
+            disk_guard(2 * GIB, 10 * GIB, &[GIB, 6 * GIB, 3 * GIB], false, true),
+            DiskGuard::Stop(1)
+        );
+        // A run already asked to stop reads as zero and is not picked again;
+        // with nothing left to stop, reclaiming is all there is.
+        assert_eq!(
+            disk_guard(2 * GIB, 10 * GIB, &[0, 0], false, true),
+            DiskGuard::Reclaim
+        );
+    }
+
+    #[test]
+    fn a_run_asked_to_stop_for_disk_is_not_one_the_server_stopped() {
+        let watch = RunWatch::new(Meter::new(Need {
+            memory_bytes: GIB,
+            disk_bytes: GIB,
+            cpu_cores: 1.0,
+        }));
+        assert!(!watch.is_out_of_disk());
+        watch.stop_for_disk();
+        assert!(watch.is_out_of_disk());
+        // It still has to report: only a run the server stopped stays silent.
+        assert!(!watch.is_stopped());
+        assert!(DISK_NEARLY_FULL.starts_with("the disk is nearly full"));
     }
 
     #[tokio::test]
