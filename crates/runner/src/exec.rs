@@ -1524,9 +1524,11 @@ impl Executor {
                 tail.into_iter().rev().collect::<Vec<_>>().join("\n")
             ));
         }
-        // The body is the handover. A question asked anywhere after the last
-        // tool call still wins over the report: the person has to answer it.
-        // Otherwise the verdict is the one the handover carries.
+        // The body is the handover. A message after the last tool call that
+        // closes on a question still wins over the report: the person has to
+        // answer it. Otherwise the verdict is the one the handover carries.
+        // Only a line that opens with a marker counts; a plan that mentions
+        // one in a sentence is not asking.
         let closing = transcript.final_text();
         outcome.question = transcript.question();
         if outcome.question.is_none() {
@@ -2632,14 +2634,21 @@ impl Transcript {
     /// messages, the last one in the whole transcript.
     fn verdict(&self) -> Option<String> {
         let handover = self.final_text();
-        let source = if has_marker(&handover) {
+        let rest = if has_marker(&handover) {
+            // The handover's own verdict line, so a marker it only quotes in a
+            // sentence cannot stand in for it.
             handover
+                .lines()
+                .rev()
+                .find_map(|line| marker_value(line, VERDICT_MARKER))?
+                .to_lowercase()
         } else {
-            self.haystack()
+            // No message closes with a marker line. An agent that put its
+            // verdict somewhere less tidy is still read, as it always was.
+            let haystack = self.haystack().to_lowercase();
+            let index = haystack.rfind(VERDICT_MARKER)?;
+            haystack[index + VERDICT_MARKER.len()..].to_string()
         };
-        let haystack = source.to_lowercase();
-        let index = haystack.rfind("hulahoop_verdict:")?;
-        let rest = &haystack[index + "hulahoop_verdict:".len()..];
         let token: String = rest
             .chars()
             .skip_while(|c| c.is_whitespace())
@@ -2661,29 +2670,77 @@ impl Transcript {
     }
 
     /// The last question the agent asked after its last tool call.
+    ///
+    /// A message asks when its last marker line is the question marker. A plan
+    /// or a review that mentions the marker in a sentence, or shows it in an
+    /// example and then closes with a verdict, is not asking anything.
     fn question(&self) -> Option<String> {
-        let plain = &self.plain[self.plain_before_last_tool.min(self.plain.len())..];
-        let haystack = self
-            .closing()
+        let plain = self.plain[self.plain_before_last_tool.min(self.plain.len())..].join("\n");
+        self.closing()
             .iter()
-            .chain(plain)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("\n");
-        let index = haystack.to_lowercase().rfind("hulahoop_question:")?;
-        let rest = &haystack[index + "hulahoop_question:".len()..];
-        let question = rest.lines().next().unwrap_or_default().trim();
-        Some(question.to_string())
+            .map(String::as_str)
+            .chain(std::iter::once(plain.as_str()))
+            .filter_map(|message| match last_marker(message) {
+                Some((Marker::Question, value)) => Some(value.to_string()),
+                _ => None,
+            })
+            .next_back()
     }
+}
+
+const VERDICT_MARKER: &str = "hulahoop_verdict:";
+const QUESTION_MARKER: &str = "hulahoop_question:";
+
+#[derive(Debug, PartialEq)]
+enum Marker {
+    Verdict,
+    Question,
+}
+
+/// What follows `marker` when `line` opens with it, in any case.
+///
+/// Leading whitespace and the decoration agents put around a closing line
+/// (`**bold**`, a `>` quote, a `#` heading) are skipped, and a line that is one
+/// code span from end to end counts too. A marker further into a line is
+/// prose: a sentence about the marker, not the marker.
+fn marker_value<'a>(line: &'a str, marker: &str) -> Option<&'a str> {
+    let decoration = |c: char| c.is_whitespace() || matches!(c, '*' | '_' | '>' | '#');
+    let line = line.trim_start_matches(decoration).trim_end();
+    let line = match line.strip_prefix('`') {
+        // "`MARKER: value`" alone on its line is the marker; "`MARKER:` is how
+        // you ask" is a sentence that starts with a quotation.
+        Some(code) => code
+            .trim_end_matches(['*', '_'])
+            .strip_suffix('`')
+            .filter(|inner| !inner.contains('`'))?,
+        None => line,
+    };
+    // `get` refuses an index inside a character, so text in any script is safe.
+    let head = line.get(..marker.len())?;
+    if !head.eq_ignore_ascii_case(marker) {
+        return None;
+    }
+    Some(
+        line[marker.len()..]
+            .trim()
+            .trim_end_matches(['*', '`'])
+            .trim_end(),
+    )
+}
+
+/// The last line of the text that opens with a marker, and what follows it.
+fn last_marker(text: &str) -> Option<(Marker, &str)> {
+    text.lines().rev().find_map(|line| {
+        marker_value(line, QUESTION_MARKER)
+            .map(|value| (Marker::Question, value))
+            .or_else(|| marker_value(line, VERDICT_MARKER).map(|value| (Marker::Verdict, value)))
+    })
 }
 
 /// Whether a line of the text opens with a verdict or question marker. A
 /// message that quotes a marker mid-sentence is not a handover.
 fn has_marker(text: &str) -> bool {
-    text.lines().any(|line| {
-        let line = line.trim_start().to_lowercase();
-        line.starts_with("hulahoop_verdict:") || line.starts_with("hulahoop_question:")
-    })
+    last_marker(text).is_some()
 }
 
 fn collect_tool_use(message: &Value) -> bool {
@@ -5273,6 +5330,125 @@ mod handover_tests {
         tool(&mut t, "t1");
         say(&mut t, "Done.\n\nHULAHOOP_VERDICT: done");
         assert_eq!(t.question(), None);
+    }
+
+    /// HUL-50 attempt 1: a plan whose text describes the contract, so it names
+    /// the question marker inside a sentence, and closes with a verdict. It was
+    /// read as a question and the task was blocked on the rest of that line.
+    #[test]
+    fn a_marker_named_in_a_sentence_does_not_ask() {
+        let mut t = Transcript::default();
+        tool(&mut t, "t1");
+        let plan = "## Contract\n\
+            - A run that asks a question (`HULAHOOP_QUESTION`) still stores its plan.\n\
+            - Departing from the plan means ending with `HULAHOOP_QUESTION:`, not a note.\n\
+            - A reviewer raises it as `HULAHOOP_QUESTION:` to a person and does not repeat it.\n\
+            \n\
+            HULAHOOP_VERDICT: done";
+        say(&mut t, plan);
+        result(&mut t, plan);
+        assert_eq!(t.question(), None);
+        assert_eq!(t.verdict().as_deref(), Some("done"));
+        assert_eq!(t.final_text(), plan);
+    }
+
+    /// HUL-62 attempt 1: a test case written out in prose, with the marker
+    /// inside a code span in the middle of the line.
+    #[test]
+    fn a_marker_inside_a_code_span_mid_line_does_not_ask() {
+        let mut t = Transcript::default();
+        tool(&mut t, "t1");
+        say(
+            &mut t,
+            "  - (f) A quoted marker is prose, while `> HULAHOOP_QUESTION: x` is a question.\n\n\
+             HULAHOOP_VERDICT: done",
+        );
+        assert_eq!(t.question(), None);
+        assert_eq!(t.verdict().as_deref(), Some("done"));
+    }
+
+    /// A sentence or a list item that opens with a quoted marker is still a
+    /// sentence about the marker.
+    #[test]
+    fn a_line_that_opens_with_a_quoted_marker_does_not_ask() {
+        let mut t = Transcript::default();
+        tool(&mut t, "t1");
+        say(
+            &mut t,
+            "`HULAHOOP_QUESTION:` is how a turn asks a person.\n\
+             - `HULAHOOP_QUESTION:` blocks the task until `resumeIssue`\n\
+             - HULAHOOP_QUESTION: is listed here without a code span\n\n\
+             HULAHOOP_VERDICT: approved",
+        );
+        assert_eq!(t.question(), None);
+        assert_eq!(t.verdict().as_deref(), Some("approved"));
+    }
+
+    /// A message that shows the question marker in an example and then closes
+    /// with its verdict has given a verdict: its last marker line decides.
+    #[test]
+    fn an_example_before_the_closing_verdict_does_not_ask() {
+        let mut t = Transcript::default();
+        tool(&mut t, "t1");
+        say(
+            &mut t,
+            "The contract will say:\n\n```\nHULAHOOP_QUESTION: <one sentence a person can answer>\n```\n\n\
+             HULAHOOP_VERDICT: done",
+        );
+        assert_eq!(t.question(), None);
+        assert_eq!(t.verdict().as_deref(), Some("done"));
+    }
+
+    /// Agents decorate the closing line. Bold, a quote, a heading and a
+    /// whole-line code span are all still the marker.
+    #[test]
+    fn a_decorated_marker_line_is_still_the_marker() {
+        for line in [
+            "**HULAHOOP_VERDICT: done**",
+            "> HULAHOOP_VERDICT: done",
+            "### HULAHOOP_VERDICT: done",
+            "`HULAHOOP_VERDICT: done`",
+            "  hulahoop_verdict: done",
+        ] {
+            let mut t = Transcript::default();
+            tool(&mut t, "t1");
+            let report = format!("Report.\n\n{line}");
+            say(&mut t, &report);
+            say(&mut t, "Stale monitor.\n\nHULAHOOP_VERDICT: approved");
+            assert_eq!(t.final_text(), report, "{line}");
+            assert_eq!(t.verdict().as_deref(), Some("done"), "{line}");
+        }
+        for line in [
+            "**HULAHOOP_QUESTION: Which database?**",
+            "> HULAHOOP_QUESTION: Which database?",
+            "`HULAHOOP_QUESTION: Which database?`",
+        ] {
+            let mut t = Transcript::default();
+            tool(&mut t, "t1");
+            say(&mut t, &format!("Blocked.\n\n{line}"));
+            assert_eq!(t.question().as_deref(), Some("Which database?"), "{line}");
+        }
+    }
+
+    /// Lowercasing can change how many bytes a character takes; finding the
+    /// marker in a lowercased copy and cutting the original used to panic.
+    #[test]
+    fn text_in_any_script_is_read_without_panicking() {
+        let mut t = Transcript::default();
+        tool(&mut t, "t1");
+        say(
+            &mut t,
+            "İİİİİİİİİİİİİİİİİİİİ İstanbul’da hangisi?\n\nHULAHOOP_QUESTION: Hangi veritabanı — İ?",
+        );
+        assert_eq!(t.question().as_deref(), Some("Hangi veritabanı — İ?"));
+        let mut t = Transcript::default();
+        tool(&mut t, "t1");
+        say(
+            &mut t,
+            "İİİİİİİİİİİİİİİİİİİİ bitti.\n\nHULAHOOP_VERDICT: done",
+        );
+        assert_eq!(t.question(), None);
+        assert_eq!(t.verdict().as_deref(), Some("done"));
     }
 
     /// Claude Code writes one record per block and repeats snapshots; a

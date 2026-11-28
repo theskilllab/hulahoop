@@ -114,3 +114,9 @@ HULAHOOP_QUESTION: <one sentence a person can answer>
 
 when a decision only a person can make is blocking you. `done` with a failing
 suite is a lie that costs a whole review cycle.
+
+These lines are read by a program, so write one only when you mean it, on a line
+of its own that starts with it. When a plan, a review or a summary has to talk
+about them, call them "the verdict line" and "the question line" rather than
+writing them out; a message whose last such line asks a question blocks the task
+until a person answers.
