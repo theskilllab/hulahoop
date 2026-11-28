@@ -24,6 +24,11 @@ use uuid::Uuid;
 /// dozen rows in a few milliseconds; a watcher should reload once.
 pub const COALESCE: Duration = Duration::from_millis(300);
 
+/// How long after a commit's notice its rows are read. The commit hook runs
+/// just before the commit lands, so a row read at once from another connection
+/// may not be there yet.
+const LANDING: Duration = Duration::from_millis(50);
+
 /// Tables nobody watches: bookkeeping, and rows that belong to one person
 /// (their sessions and tokens), which no other member should hear about.
 const SILENT: &[&str] = &[
@@ -149,15 +154,24 @@ impl Changes {
                 // writes usually follow at once: wait, then read them together.
                 let settle = tokio::time::sleep(COALESCE);
                 tokio::pin!(settle);
+                let mut newest = tokio::time::Instant::now();
                 loop {
                     tokio::select! {
                         more = inbox.recv() => match more {
-                            Some(more) => batch.extend(more),
+                            Some(more) => {
+                                batch.extend(more);
+                                newest = tokio::time::Instant::now();
+                            }
                             None => break,
                         },
                         _ = &mut settle => break,
                     }
                 }
+                // A notice that arrived as the window closed is for a commit
+                // that may still be landing. Reading its rows now would find
+                // nothing, and the change would go out to every workspace
+                // with no ids, as if the rows had been deleted.
+                tokio::time::sleep_until(newest + LANDING).await;
                 if pool.is_closed() {
                     break;
                 }
@@ -321,10 +335,21 @@ impl Resolver {
         let Some(plan) = self.plans.get(&touched.table).and_then(Option::as_ref) else {
             return Ok(Placed::Gone);
         };
-        let row: Option<SqliteRow> = sqlx::query(&plan.sql)
-            .bind(touched.rowid)
-            .fetch_optional(pool)
-            .await?;
+        let read = || {
+            sqlx::query(&plan.sql)
+                .bind(touched.rowid)
+                .fetch_optional(pool)
+        };
+        let row: Option<SqliteRow> = match read().await? {
+            Some(row) => Some(row),
+            // The row was written, not deleted, and is not there: its commit
+            // is slow to land (a busy disk). Look once more before treating
+            // it as gone.
+            None => {
+                tokio::time::sleep(LANDING * 2).await;
+                read().await?
+            }
+        };
         let Some(row) = row else {
             return Ok(Placed::Gone);
         };
@@ -558,6 +583,53 @@ mod tests {
         assert_eq!(seen[0].workspace_id, Some(f.workspace));
         assert_eq!(seen[0].tables, vec!["comments", "issues"]);
         assert_eq!(seen[0].issue_ids, vec![task]);
+    }
+
+    /// The commit hook speaks just before its commit lands. A row that is not
+    /// there yet when it is first read is read once more, so the change is
+    /// still addressed to its workspace and names its task. Without that it
+    /// went to every workspace with no ids, as a deleted row does.
+    #[tokio::test]
+    async fn a_row_whose_commit_is_still_landing_is_placed_once_it_lands() {
+        let f = fixture().await;
+        let task = issue(&f.db, f.workspace, "LOC-1").await;
+        let rowid: i64 = sqlx::query_scalar("select coalesce(max(rowid), 0) + 1 from comments")
+            .fetch_one(&f.db.pool)
+            .await
+            .unwrap();
+        // The notice arrives now; the row lands a little later.
+        let pool = f.db.pool.clone();
+        let lands = tokio::spawn(async move {
+            tokio::time::sleep(LANDING).await;
+            sqlx::query(
+                "insert into comments (rowid, id, issue_id, author_type, body, created_at) values (?, ?, ?, 'human', 'late', ?)",
+            )
+            .bind(rowid)
+            .bind(Uuid::now_v7())
+            .bind(task)
+            .bind(crate::db::now_rfc3339())
+            .execute(&pool)
+            .await
+            .unwrap();
+        });
+
+        let noticed = vec![Touched {
+            table: "comments".to_string(),
+            rowid,
+            deleted: false,
+        }];
+        let changes = Resolver::default().resolve(&f.db.pool, noticed).await;
+        lands.await.unwrap();
+
+        assert_eq!(
+            changes,
+            vec![Change {
+                workspace_id: Some(f.workspace),
+                tables: vec!["comments".to_string()],
+                issue_ids: vec![task],
+                run_ids: Vec::new(),
+            }]
+        );
     }
 
     #[tokio::test]
