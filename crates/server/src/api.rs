@@ -11,7 +11,7 @@ use axum::routing::post;
 use axum::{Json, Router};
 use hulahoop_core::memory::MEMORY_INDEX_BUDGET_TOKENS;
 use hulahoop_core::runspec::{
-    CheckoutInput, CommentInput, FileInput, IssueInput, Limits, ParentInput, RunSpec,
+    CheckoutInput, CommentInput, FileInput, IssueInput, Limits, ParentInput, PlanInput, RunSpec,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -729,6 +729,7 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
         memories: memory.notes.clone(),
         files: run_files(engine, issue.id).await?,
         comments: run_comments(engine, issue.id, run.id).await?,
+        plan: run_plan(engine, issue.id).await?,
     }
     .truncate_text();
 
@@ -869,6 +870,22 @@ async fn run_files(engine: &Engine, issue_id: Uuid) -> anyhow::Result<Vec<FileIn
             path: engine.artifact_path(artifact),
         })
         .collect())
+}
+
+/// The task's plan artifact, read at claim time so a person's edit is what the
+/// next turn gets.
+async fn run_plan(engine: &Engine, issue_id: Uuid) -> anyhow::Result<Option<PlanInput>> {
+    let plan = engine.issue_plan(issue_id).await?;
+    // A plan a person cleared is no plan: it would be binding and say nothing.
+    Ok(plan
+        .filter(|plan| !plan.content.trim().is_empty())
+        .map(|plan| PlanInput {
+            id: plan.id,
+            title: plan.title,
+            author: plan.author,
+            updated_at: plan.updated_at.to_rfc3339(),
+            content: plan.content,
+        }))
 }
 
 /// What people and Lumi said since the previous turn on this task started.
@@ -1482,6 +1499,169 @@ mod claim_spec_tests {
         .unwrap();
         assert_eq!(input["parent"]["verdict"], "changes_requested");
         assert_eq!(input["parent"]["body"], "Fix the target date field.");
+
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// A repo-less task with a planner, a test author and a developer, and the
+    /// developer's run ready to claim. Returns what a test needs.
+    async fn plan_fixture(
+        tag: &str,
+    ) -> (
+        std::path::PathBuf,
+        Engine,
+        Uuid,
+        Uuid,
+        Uuid,
+        std::path::PathBuf,
+    ) {
+        let directory =
+            std::env::temp_dir().join(format!("hulahoop-plan-{tag}-{}", Uuid::now_v7()));
+        let db = Db::open(&directory).await.unwrap();
+        let workspace = db.seed_local().await.unwrap();
+        let (agent, issue, planner, author, developer) = (
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+        );
+        let now = Utc::now() - Duration::minutes(10);
+        sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?, 'builder','pi','model-x',?,?)")
+            .bind(agent).bind(workspace).bind(now).bind(now).execute(&db.pool).await.unwrap();
+        sqlx::query("insert into issues (id, workspace_id, project_id, repo_id, issue_key, number, title, status, created_at, updated_at) values (?,?,null,null, 'PLN-1',1,'Task','in_progress',?,?)")
+            .bind(issue).bind(workspace).bind(now).bind(now).execute(&db.pool).await.unwrap();
+        let artifacts = directory.join("plan-artifacts");
+        std::fs::create_dir_all(&artifacts).unwrap();
+        for (minute, id, status) in [
+            (1, planner, "succeeded"),
+            (3, author, "succeeded"),
+            (5, developer, "running"),
+        ] {
+            let started = now + Duration::minutes(minute);
+            sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, created_at, started_at) values (?,?,null,?,1,'','prompt',?,?,'model-x',?,?)")
+                .bind(id).bind(issue).bind(agent)
+                .bind(artifacts.to_string_lossy().to_string()).bind(status).bind(now).bind(started)
+                .execute(&db.pool).await.unwrap();
+        }
+        (
+            directory,
+            Engine::new(db),
+            workspace,
+            issue,
+            developer,
+            artifacts,
+        )
+    }
+
+    /// Claim the run and read the `input.json` it was handed.
+    async fn input_of(
+        engine: &Engine,
+        run_id: Uuid,
+        artifacts: &std::path::Path,
+    ) -> serde_json::Value {
+        let run: Run = sqlx::query_as("select * from runs where id = ?")
+            .bind(run_id)
+            .fetch_one(&engine.db.pool)
+            .await
+            .unwrap();
+        build_run_spec(engine, &run).await.unwrap();
+        serde_json::from_str(&std::fs::read_to_string(artifacts.join("input.json")).unwrap())
+            .unwrap()
+    }
+
+    /// The plan reaches a turn two turns after the planner, whole, with its
+    /// title, author and update time; a person's edit is what the next turn gets.
+    #[tokio::test]
+    async fn run_input_carries_the_whole_plan_and_its_edits() {
+        let (directory, engine, workspace, issue, developer, artifacts) =
+            plan_fixture("input").await;
+        let plan = format!(
+            "# Plan\n\n{}",
+            "Use Argon2id via password-auth. ".repeat(4_000)
+        );
+        assert!(plan.len() > 100_000);
+        let artifact = engine
+            .create_artifact_document(
+                workspace,
+                "Plan".into(),
+                "plan".into(),
+                plan.clone(),
+                Some(issue),
+                None,
+                "Architect".into(),
+                true,
+            )
+            .await
+            .unwrap();
+
+        let input = input_of(&engine, developer, &artifacts).await;
+        assert_eq!(input["plan"]["content"].as_str().unwrap(), plan, "uncut");
+        assert_eq!(input["plan"]["title"], "Plan");
+        assert_eq!(input["plan"]["author"], "Architect");
+        assert_eq!(input["plan"]["id"], artifact.id.to_string());
+        assert!(input["plan"]["updated_at"]
+            .as_str()
+            .is_some_and(|t| !t.is_empty()));
+
+        engine
+            .update_artifact(artifact.id, None, None, Some("# Plan\n\nUse ring.".into()))
+            .await
+            .unwrap();
+        let input = input_of(&engine, developer, &artifacts).await;
+        assert_eq!(input["plan"]["content"], "# Plan\n\nUse ring.");
+
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// A plan a person cleared is not delivered as a binding, empty plan.
+    #[tokio::test]
+    async fn run_input_has_no_plan_when_it_was_cleared() {
+        let (directory, engine, workspace, issue, developer, artifacts) =
+            plan_fixture("blank").await;
+        let plan = engine
+            .create_artifact_document(
+                workspace,
+                "Plan".into(),
+                "plan".into(),
+                "A plan.".into(),
+                Some(issue),
+                None,
+                "Architect".into(),
+                true,
+            )
+            .await
+            .unwrap();
+        engine
+            .update_artifact(plan.id, None, None, Some("  ".into()))
+            .await
+            .unwrap();
+        let input = input_of(&engine, developer, &artifacts).await;
+        assert!(input["plan"].is_null());
+
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// A task with no plan has no `plan` section, and other document types are not mistaken for one.
+    #[tokio::test]
+    async fn run_input_has_no_plan_when_the_task_has_none() {
+        let (directory, engine, workspace, issue, developer, artifacts) =
+            plan_fixture("none").await;
+        engine
+            .create_artifact_document(
+                workspace,
+                "Notes".into(),
+                "notes".into(),
+                "not a plan".into(),
+                Some(issue),
+                None,
+                "someone".into(),
+                false,
+            )
+            .await
+            .unwrap();
+        let input = input_of(&engine, developer, &artifacts).await;
+        assert!(input["plan"].is_null());
 
         let _ = std::fs::remove_dir_all(directory);
     }

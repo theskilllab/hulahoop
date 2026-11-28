@@ -17,6 +17,12 @@ second message, no waiting for an answer.
   you can read. They are part of the brief: open the ones that matter.
 - `comments` holds what people (and Lumi) wrote on the task since the previous
   turn started, oldest first. A comment can change the brief; read them all.
+- The `plan` section, when present, is the task's plan, whole and uncut. It is **binding**:
+  build and review against it, not against the task description alone. A person
+  may have edited it since it was written, so `plan` is the latest stored
+  version. A person may also correct it in a comment instead: a comment is newer
+  than the plan it disagrees with, and a turn that acts on it writes the
+  corrected decision back into `plan.md`.
 - Your checkout is a workspace of the repository, parked on the current base.
   Work there. `jj` records it; you do not commit or push by hand.
 - The task keeps that checkout for all of its turns. Ignored build output
@@ -54,6 +60,18 @@ the result: put the answer, findings or deliverable in it. A file a person needs
 goes into `$HULAHOOP_ARTIFACT_DIR` (kept with the run) or is attached to the task
 if your tools allow it; name it in the summary. End with the same last line as
 any turn.
+
+## The plan
+
+A turn that plans writes the plan to `plan.md` in `$HULAHOOP_ARTIFACT_DIR`. On
+completion the server stores it as the task's one `plan` artifact, with you as
+its author; a later plan replaces it. Your closing message then stays short: a
+summary of what was decided, not the plan itself.
+
+The plan is binding. If you must deviate from a decision in it, do not leave a
+note in the code and carry on: stop and ask with `HULAHOOP_QUESTION`. A reviewer
+who finds an unapproved deviation asks a person with `HULAHOOP_QUESTION` too,
+rather than repeating it as a finding.
 
 ## Memory
 

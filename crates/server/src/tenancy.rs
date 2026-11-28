@@ -568,6 +568,54 @@ impl Engine {
         .await?)
     }
 
+    /// The task's one current plan, if it has one. Should a person have made a
+    /// second `plan` document, the most recently written one is the plan.
+    pub async fn issue_plan(&self, issue_id: Uuid) -> Result<Option<Artifact>> {
+        Ok(sqlx::query_as::<_, Artifact>(
+            "select * from artifacts where issue_id = ? and artifact_type = 'plan'
+              order by updated_at desc, id limit 1",
+        )
+        .bind(issue_id)
+        .fetch_optional(&self.db.pool)
+        .await?)
+    }
+
+    /// Make `content` the task's plan: it replaces the one plan the task has,
+    /// or creates it. The author is whoever wrote this version.
+    pub async fn store_plan(
+        &self,
+        issue: &Issue,
+        content: String,
+        author: String,
+        author_is_agent: bool,
+    ) -> Result<Artifact> {
+        let Some(plan) = self.issue_plan(issue.id).await? else {
+            return self
+                .create_artifact_document(
+                    issue.workspace_id,
+                    "Plan".into(),
+                    "plan".into(),
+                    content,
+                    Some(issue.id),
+                    None,
+                    author,
+                    author_is_agent,
+                )
+                .await;
+        };
+        sqlx::query(
+            "update artifacts set content = ?, author = ?, author_is_agent = ?, updated_at = ? where id = ?",
+        )
+        .bind(&content)
+        .bind(&author)
+        .bind(author_is_agent)
+        .bind(crate::db::now_rfc3339())
+        .bind(plan.id)
+        .execute(&self.db.pool)
+        .await?;
+        self.artifact(plan.id).await
+    }
+
     /// Store bytes on disk and a row in the database. The row is the index; the
     /// file is the thing, kept under `artifacts/<id>/<filename>` so a delete is one
     /// directory and two artifacts can share a filename without ever colliding.

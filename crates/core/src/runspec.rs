@@ -49,6 +49,20 @@ pub struct RunSpec {
     /// oldest first, so a nudge or a clarification reaches the next turn.
     #[serde(default)]
     pub comments: Vec<CommentInput>,
+    /// The task's current plan, whole. It is the contract the turn builds
+    /// against, so `truncate_text` never cuts it.
+    #[serde(default)]
+    pub plan: Option<PlanInput>,
+}
+
+/// The task's plan artifact as it stands now, including a person's edits.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PlanInput {
+    pub id: Uuid,
+    pub title: String,
+    pub author: String,
+    pub updated_at: String,
+    pub content: String,
 }
 
 /// One file attached to the task. `path` points into the server's artifact
@@ -220,6 +234,17 @@ mod tests {
                 body: "Please keep the API stable.".into(),
                 created_at: "2026-01-01T00:00:00Z".into(),
             }],
+            plan: None,
+        }
+    }
+
+    fn plan(content: String) -> PlanInput {
+        PlanInput {
+            id: Uuid::nil(),
+            title: "Plan".into(),
+            author: "Architect".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            content,
         }
     }
 
@@ -264,5 +289,48 @@ mod tests {
         let trimmed = long.truncate_text();
         assert!(trimmed.comments[0].body.len() <= MAX_COMMENT_BYTES + 64);
         assert!(trimmed.comments[0].body.contains("truncated at"));
+    }
+
+    #[test]
+    fn a_plan_round_trips_through_a_file() {
+        let dir = std::env::temp_dir().join(format!("hulahoop-spec-{}", Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("input.json");
+        let mut original = spec("body");
+        original.plan = Some(plan("# Plan\n\nUse Argon2id.".into()));
+        original.write(&path).unwrap();
+        let read = RunSpec::read(&path).unwrap();
+        assert_eq!(read, original);
+        assert_eq!(read.plan.unwrap().author, "Architect");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn an_input_without_a_plan_still_reads() {
+        let dir = std::env::temp_dir().join(format!("hulahoop-spec-{}", Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("input.json");
+        spec("body").write(&path).unwrap();
+        let mut raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        raw.as_object_mut().unwrap().remove("plan");
+        std::fs::write(&path, raw.to_string()).unwrap();
+        assert_eq!(RunSpec::read(&path).unwrap().plan, None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The plan is the contract for later turns: it is never cut, however long.
+    #[test]
+    fn a_long_plan_is_left_uncut() {
+        let mut long = spec("body");
+        let content = "p".repeat(20_000);
+        long.plan = Some(plan(content.clone()));
+        let trimmed = long.truncate_text();
+        assert_eq!(trimmed.plan.unwrap().content, content);
+
+        let mut huge = spec("body");
+        let content = "q".repeat(MAX_TEXT_BYTES * 3);
+        huge.plan = Some(plan(content.clone()));
+        assert_eq!(huge.truncate_text().plan.unwrap().content, content);
     }
 }
