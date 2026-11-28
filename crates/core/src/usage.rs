@@ -7,8 +7,15 @@
 //! finishes.
 //!
 //! claude can write repeated `assistant` snapshots for one message ID. Keep the
-//! latest per ID during interrupted streams; a final `result.usage` supplies
+//! latest per ID during interrupted streams; a `result` record supplies
 //! authoritative totals. Its usage has provider snake_case counter names.
+//!
+//! One claude session can write several `result` records (a turn woken again
+//! after it reported). Each record's `usage` covers only its own segment, while
+//! its `total_cost_usd` and `modelUsage` run on from the start of the session.
+//! Keeping the last record's `usage` beside the last record's cost stored the
+//! right dollars next to the tokens of the final segment alone, so the totals
+//! come from `modelUsage`, or from adding the segments up when it is absent.
 
 use std::collections::{HashMap, HashSet};
 
@@ -52,12 +59,23 @@ impl Metrics {
 /// repeated assistant events when present. Interrupted streams retain partial
 /// distinct-message usage, with no invented provider-reported cost.
 pub fn metrics(stream: &str) -> Metrics {
+    metrics_priced(stream, &|_, _| 1.0)
+}
+
+/// [`metrics`], with each of Pi's per-message costs multiplied by what
+/// `factor(model, unix_millis)` answers for the message. Pi prices a message
+/// from a flat table; a provider that charges more at some hours is corrected
+/// here, from when the message was written. Claude's cost is the provider's
+/// own total and is left alone.
+pub fn metrics_priced(stream: &str, factor: &dyn Fn(&str, i64) -> f64) -> Metrics {
     let mut result = Metrics::default();
     let mut open: Option<Usage> = None;
     let mut seen_messages = HashSet::new();
     let mut claude_snapshots: HashMap<String, Usage> = HashMap::new();
     let mut seen_tools = HashSet::new();
-    let mut claude_result: Option<Usage> = None;
+    // Every `result` segment added up, and the session totals the last one carries.
+    let mut claude_segments: Option<Usage> = None;
+    let mut claude_session: Option<Usage> = None;
     let mut claude_cost: Option<f64> = None;
 
     for line in stream.lines() {
@@ -80,7 +98,17 @@ pub fn metrics(stream: &str) -> Metrics {
                         model_of(&mut result, message);
                     }
                 }
-                if let Some(usage) = message.and_then(usage_of).or(open) {
+                if let Some(mut usage) = message.and_then(usage_of).or(open) {
+                    if let (Some(cost), Some(message)) = (usage.cost_usd, message) {
+                        let model = message.get("model").and_then(Value::as_str);
+                        let at = message.get("timestamp").and_then(Value::as_i64);
+                        if let (Some(model), Some(at)) = (model, at) {
+                            let by = factor(model, at);
+                            if by.is_finite() && by > 0.0 {
+                                usage.cost_usd = Some(cost * by);
+                            }
+                        }
+                    }
                     add_usage(&mut result, usage);
                 }
                 open = None;
@@ -103,7 +131,21 @@ pub fn metrics(stream: &str) -> Metrics {
                 }
             }
             Some("result") => {
-                claude_result = usage_of(&event);
+                if let Some(segment) = usage_of(&event) {
+                    claude_segments = Some(match claude_segments {
+                        Some(sum) => Usage {
+                            input: sum.input.saturating_add(segment.input),
+                            output: sum.output.saturating_add(segment.output),
+                            cache_read: sum.cache_read.saturating_add(segment.cache_read),
+                            cache_write: sum.cache_write.saturating_add(segment.cache_write),
+                            cost_usd: None,
+                        },
+                        None => segment,
+                    });
+                }
+                if let Some(session) = session_usage(&event) {
+                    claude_session = Some(session);
+                }
                 claude_cost = event.get("total_cost_usd").and_then(Value::as_f64);
             }
             _ => {}
@@ -115,7 +157,7 @@ pub fn metrics(stream: &str) -> Metrics {
     for usage in claude_snapshots.into_values() {
         add_usage(&mut result, usage);
     }
-    if let Some(usage) = claude_result {
+    if let Some(usage) = claude_session.or(claude_segments) {
         result.input = usage.input;
         result.output = usage.output;
         result.cache_read = Some(usage.cache_read);
@@ -155,6 +197,28 @@ fn add_usage(result: &mut Metrics, usage: Usage) {
     {
         result.reported_cost_usd = Some(result.reported_cost_usd.unwrap_or(0.0) + cost);
     }
+}
+
+/// The session's totals so far, from a `result` record's `modelUsage`: one
+/// entry per model the session called, each counted from its start.
+fn session_usage(event: &Value) -> Option<Usage> {
+    let models = event.get("modelUsage")?.as_object()?;
+    if models.is_empty() {
+        return None;
+    }
+    let sum = |name: &str| {
+        models
+            .values()
+            .map(|usage| usage.get(name).and_then(Value::as_i64).unwrap_or(0))
+            .fold(0_i64, i64::saturating_add)
+    };
+    Some(Usage {
+        input: sum("inputTokens"),
+        output: sum("outputTokens"),
+        cache_read: sum("cacheReadInputTokens"),
+        cache_write: sum("cacheCreationInputTokens"),
+        cost_usd: None,
+    })
 }
 
 fn model_of(result: &mut Metrics, message: &Value) {
@@ -227,6 +291,76 @@ fn counter(usage: &Value, camel: &str, snake: &str) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::{metrics, totals};
+
+    /// HUL-8 attempt 14: a session woken four more times after it reported.
+    /// Each `result` counts its own segment in `usage` and the whole session
+    /// in `modelUsage` and `total_cost_usd`.
+    #[test]
+    fn claude_tokens_are_the_sessions_not_the_last_segments() {
+        let got = metrics(concat!(
+            r#"{"type":"result","usage":{"input_tokens":38,"output_tokens":7977,"cache_read_input_tokens":829546,"cache_creation_input_tokens":40949},"total_cost_usd":0.3266,"modelUsage":{"claude-sonnet-5-5":{"inputTokens":38,"outputTokens":7977,"cacheReadInputTokens":829546,"cacheCreationInputTokens":40949,"costUSD":0.3266}}}"#,
+            "\n",
+            r#"{"type":"result","usage":{"input_tokens":18,"output_tokens":1582,"cache_read_input_tokens":462461,"cache_creation_input_tokens":8397},"total_cost_usd":0.4223,"modelUsage":{"claude-sonnet-5-5":{"inputTokens":56,"outputTokens":9559,"cacheReadInputTokens":1292007,"cacheCreationInputTokens":49346,"costUSD":0.4223}}}"#,
+            "\n",
+            r#"{"type":"result","usage":{"input_tokens":4,"output_tokens":128,"cache_read_input_tokens":65904,"cache_creation_input_tokens":595},"total_cost_usd":0.4859,"modelUsage":{"claude-sonnet-5-5":{"inputTokens":60,"outputTokens":9687,"cacheReadInputTokens":1357911,"cacheCreationInputTokens":49941,"costUSD":0.4859}}}"#,
+        ));
+        assert_eq!(got.output, 9687);
+        assert_eq!(got.input, 60);
+        assert_eq!(got.cache_read, Some(1_357_911));
+        assert_eq!(got.cache_write, Some(49_941));
+        assert_eq!(got.reported_cost_usd, Some(0.4859));
+    }
+
+    /// Without `modelUsage`, the segments are added up; the cost is still the
+    /// last record's running total, never a sum of running totals.
+    #[test]
+    fn claude_segments_are_added_when_the_session_totals_are_missing() {
+        let got = metrics(concat!(
+            r#"{"type":"result","usage":{"input_tokens":10,"output_tokens":100,"cache_read_input_tokens":1000,"cache_creation_input_tokens":50},"total_cost_usd":0.10}"#,
+            "\n",
+            r#"{"type":"result","usage":{"input_tokens":2,"output_tokens":20,"cache_read_input_tokens":300,"cache_creation_input_tokens":5},"total_cost_usd":0.13}"#,
+        ));
+        assert_eq!((got.input, got.output), (12, 120));
+        assert_eq!(got.cache_read, Some(1300));
+        assert_eq!(got.cache_write, Some(55));
+        assert_eq!(got.reported_cost_usd, Some(0.13));
+    }
+
+    /// A session that called a second model counts both.
+    #[test]
+    fn claude_session_totals_cover_every_model() {
+        let got = metrics(
+            r#"{"type":"result","usage":{"input_tokens":5,"output_tokens":50},"total_cost_usd":0.2,"modelUsage":{"claude-sonnet-5-5":{"inputTokens":5,"outputTokens":50,"cacheReadInputTokens":100,"cacheCreationInputTokens":10},"claude-haiku-5-5":{"inputTokens":7,"outputTokens":30,"cacheReadInputTokens":0,"cacheCreationInputTokens":0}}}"#,
+        );
+        assert_eq!((got.input, got.output), (12, 80));
+        assert_eq!(got.cache_read, Some(100));
+    }
+
+    /// Pi prices every message from a flat table. A message written while the
+    /// provider charges double costs double; one outside those hours does not.
+    #[test]
+    fn a_pi_message_is_priced_for_when_it_was_written() {
+        let stream = concat!(
+            r#"{"type":"message_end","message":{"role":"assistant","model":"deepseek-v4.1-flash","timestamp":1000,"content":[],"usage":{"input":10,"output":4,"cost":{"total":0.04}}}}"#,
+            "\n",
+            r#"{"type":"message_end","message":{"role":"assistant","model":"deepseek-v4.1-flash","timestamp":2000,"content":[],"usage":{"input":7,"output":2,"cost":{"total":0.02}}}}"#,
+            "\n",
+            r#"{"type":"message_end","message":{"role":"assistant","model":"qwen3.8-flash","timestamp":1000,"content":[],"usage":{"input":7,"output":2,"cost":{"total":0.01}}}}"#,
+        );
+        let flat = metrics(stream);
+        assert!((flat.reported_cost_usd.unwrap() - 0.07).abs() < 1e-9);
+
+        let peak = super::metrics_priced(stream, &|model, at| {
+            if model == "deepseek-v4.1-flash" && at < 1500 {
+                2.0
+            } else {
+                1.0
+            }
+        });
+        assert!((peak.reported_cost_usd.unwrap() - 0.11).abs() < 1e-9);
+        // Tokens are what they were; only the price moved.
+        assert_eq!((peak.input, peak.output), (flat.input, flat.output));
+    }
 
     #[test]
     fn claude_repeated_snapshot_counts_new_tools_once() {
