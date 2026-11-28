@@ -1,10 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { loadTranscript, type TranscriptEntry } from "../api";
+import { concerns, FALLBACK_POLL_MS, onWorkspaceChange, touches } from "../changes";
 import Icon from "../Icon";
 import MarkdownView from "./MarkdownView";
 import { Avatar, RunStatusChip, plural } from "./TaskBits";
 
-const POLL_MS = 1500;
+/** How soon a failed read is tried again. */
+const RETRY_MS = 3000;
 
 /** One line of a tool's input, enough to tell calls apart. */
 function inputSummary(input: string | null): string {
@@ -107,11 +109,31 @@ export default function Transcript({
     let alive = true;
     let timer: number | undefined;
     let failures = 0;
+    // One read at a time; news that arrives during a read runs one more after it.
+    let reading = false;
+    let more = false;
     cursor.current = 0;
     arrived.current = 0;
     setEntries([]);
     setLoaded(false);
     async function tick() {
+      if (reading) {
+        more = true;
+        return;
+      }
+      reading = true;
+      try {
+        await read();
+      } finally {
+        reading = false;
+      }
+      if (more && alive) {
+        more = false;
+        void tick();
+      }
+    }
+    async function read() {
+      window.clearTimeout(timer);
       try {
         // Catch up in pages: the server sends at most a few hundred lines a call.
         for (let page = 0; page < 20; page++) {
@@ -129,22 +151,30 @@ export default function Transcript({
           setError(null);
           if (next.entries.length < 500) {
             setLoaded(true);
-            if (next.live) timer = window.setTimeout(tick, POLL_MS);
+            // New lines are announced; this is only the net under a missed one.
+            if (next.live) timer = window.setTimeout(tick, FALLBACK_POLL_MS);
             return;
           }
         }
-        timer = window.setTimeout(tick, POLL_MS);
+        // Still catching up on a long transcript: keep going.
+        more = true;
       } catch (cause) {
         if (!alive) return;
         setError(cause instanceof Error ? cause.message : String(cause));
         setLoaded(true);
         // Give up after a few misses in a row; reopening the transcript retries.
-        if (++failures < 5) timer = window.setTimeout(tick, POLL_MS * 2);
+        if (++failures < 5) timer = window.setTimeout(tick, RETRY_MS);
       }
     }
     void tick();
+    // New transcript lines, and the run ending, are both announced for this run.
+    const stop = onWorkspaceChange((change) => {
+      const mine = touches(change, ["run_events", "runs"]) && concerns(change.runIds, runId);
+      if (change.reloadAll || mine) void tick();
+    });
     return () => {
       alive = false;
+      stop();
       window.clearTimeout(timer);
     };
   }, [runId]);
