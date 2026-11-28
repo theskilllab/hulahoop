@@ -8,13 +8,21 @@ mod live;
 mod reclaim;
 mod redact;
 mod resources;
+mod shares;
 mod vcs;
 
 use anyhow::Context;
 use std::time::Duration;
 
-/// How many runs share the host at most, unless `HULAHOOP_MAX_RUNS` says.
-const DEFAULT_MAX_RUNS: usize = 4;
+/// The most runs that share the host, unless `HULAHOOP_MAX_RUNS` says: one
+/// for each core. This is a ceiling, not what decides: a run is let in when
+/// the memory, disk and cores it is expected to need are free, which on most
+/// hosts is far fewer runs than this.
+fn default_max_runs() -> usize {
+    std::thread::available_parallelism()
+        .map(|cores| cores.get())
+        .unwrap_or(4)
+}
 
 /// Where the work comes from: `--server`/`--token` (or `HULAHOOP_SERVER`,
 /// `HULAHOOP_TOKEN`) point the runner at a host that already runs the server;
@@ -155,7 +163,7 @@ pub async fn run(args: Vec<String>) -> anyhow::Result<()> {
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .filter(|&runs| runs > 0)
-        .unwrap_or(DEFAULT_MAX_RUNS);
+        .unwrap_or_else(default_max_runs);
 
     tracing::info!(
         runner_id,

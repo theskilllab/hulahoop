@@ -2200,6 +2200,8 @@ impl Engine {
             payload.peak_memory_bytes,
             payload.cpu_cores,
             payload.disk_growth_bytes,
+            payload.resource_scope.as_deref(),
+            (payload.peak_process_bytes, payload.cores_allowed),
         )
         .await?;
         // A person cancelled it: the runner's report of the killed agent (exit 143
@@ -3559,7 +3561,7 @@ async fn persist_run_metrics(
         let reason = error.lines().next().unwrap_or_default();
         if reason.contains("timed out") {
             "timeout"
-        } else if reason.contains("heartbeating") {
+        } else if reason.contains("heartbeating") || reason.contains("host ran out of memory") {
             "runner"
         } else if reason.contains("frozen test") {
             "frozen_tests"
@@ -3625,6 +3627,17 @@ pub struct RunCompletion {
     pub cpu_cores: Option<f64>,
     #[serde(default, rename = "diskGrowthBytes")]
     pub disk_growth_bytes: Option<i64>,
+    /// What the memory and cores were measured over: `tree` for everything
+    /// the run started. Absent from a runner that measures the agent's own
+    /// process group only, whose numbers are kept and not predicted from.
+    #[serde(default, rename = "resourceScope")]
+    pub resource_scope: Option<String>,
+    /// The most memory one process of the run held, and the cores the run
+    /// was allowed when its memory peaked.
+    #[serde(default, rename = "peakProcessBytes")]
+    pub peak_process_bytes: Option<i64>,
+    #[serde(default, rename = "coresAllowed")]
+    pub cores_allowed: Option<f64>,
 }
 
 /// Twelve characters of a revision, which is what a human reads in a comment.
@@ -3872,6 +3885,9 @@ mod adapter_failure_tests {
             commit_name: None,
             commit_email: None,
             peak_memory_bytes: None,
+            resource_scope: None,
+            peak_process_bytes: None,
+            cores_allowed: None,
             cpu_cores: None,
             disk_growth_bytes: None,
         }

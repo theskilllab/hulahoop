@@ -9,6 +9,7 @@ const room = vi.hoisted(() => ({
   freeDiskBytes: 0,
   freeCpuCores: 0,
   maxRuns: 4,
+  paused: 0,
   reportedAt: "2026-01-01T00:00:00Z",
 }));
 vi.mock("../api", () => ({ addComment: vi.fn(), gql: vi.fn(), loadRunnerCapacity: vi.fn(async () => room) }));

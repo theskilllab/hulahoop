@@ -27,11 +27,13 @@ import IssueDetail, { useIssueDetail, type DraftUpdate, type TaskDraft } from ".
 
 type Layout = "board" | "list";
 const LAYOUT_KEY = "hulahoop.tasks.layout";
-/** `3 running · 1 waiting · 4.2 GB room`: the host at a glance. The room is
+/** `3 running · 1 waiting · 4.2 GB room`: the host at a glance, with
+ *  `· 1 paused for memory` when the host is short and a run gave way. The room is
  *  what one more run could have on the runner that reported last, after its
  *  reserve and its live runs' needs; the counts cover every runner. */
 export function capacityLine(capacity: RunnerCapacity): string {
-  return `${capacity.running} running · ${capacity.waiting} waiting · ${fmtGb(capacity.freeMemoryBytes)} room`;
+  const line = `${capacity.running} running · ${capacity.waiting} waiting · ${fmtGb(capacity.freeMemoryBytes)} room`;
+  return capacity.paused > 0 ? `${line} · ${capacity.paused} paused for memory` : line;
 }
 
 /** The header filter is "all", "none" (tasks without a project) or a project id. */

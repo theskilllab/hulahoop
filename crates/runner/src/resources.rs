@@ -1,7 +1,10 @@
 //! What a run takes from the host, and how much room the host has left.
 //!
-//! The runner samples each run's process group on every heartbeat: the memory
-//! all of its processes hold together, and the CPU time they spent. When the
+//! The runner samples each run on every heartbeat: the memory all of its
+//! processes hold together, and the CPU time they spent. A run is everything
+//! its agent started, not the agent's process group alone: both harnesses put
+//! the commands they run in groups of their own, and a build's compilers are
+//! where the memory goes. When the
 //! run is over it reports the peak memory, the average cores it kept busy and
 //! how much its checkout grew, and the server predicts the next run's need
 //! from those. Before each claim the runner works out the room it has for one
@@ -12,10 +15,10 @@
 //! parsers are plain functions over text, so they are tested on fixtures.
 
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
@@ -210,11 +213,56 @@ fn ticks_per_sec() -> f64 {
     })
 }
 
-/// Every process in the group `pgid`, now.
-pub fn sample_group(pgid: i64) -> Vec<ProcessUse> {
+/// The marker a completion carries for measures taken over the whole tree.
+pub const SCOPE_TREE: &str = "tree";
+
+/// How much likelier the kernel is to take one of a run's processes than the
+/// runner or the server when the host runs out of memory. Children inherit it.
+const RUN_OOM_SCORE: &str = "500";
+
+/// Marks `pid`, and everything it starts from now on, as what the kernel should
+/// kill first when memory runs out. A process may always raise its own score,
+/// and a parent its child's; nothing here needs a privilege. Linux only: where
+/// there is no such file this does nothing.
+pub fn prefer_as_oom_victim(pid: u32) {
+    let _ = std::fs::write(format!("/proc/{pid}/oom_score_adj"), RUN_OOM_SCORE);
+}
+
+/// Every process of the run whose agent leads the group `pgid`: the group
+/// itself, every process in `known` that is still alive, and everything
+/// descended from any of those. `known` is what earlier samples saw of the
+/// run, as (pid, start time), so a process whose parent has since exited is
+/// still counted although nothing above it links it to the agent any more.
+pub fn tree_of(all: &[ProcessUse], pgid: i64, known: &HashSet<(i64, u64)>) -> Vec<ProcessUse> {
     if pgid <= 0 {
         return Vec::new();
     }
+    let mut inside: HashSet<i64> = all
+        .iter()
+        .filter(|process| process.pgrp == pgid || known.contains(&(process.pid, process.start)))
+        .map(|process| process.pid)
+        .collect();
+    // A child is listed after its parent only by chance, so pass over the
+    // table until a pass adds nothing.
+    loop {
+        let before = inside.len();
+        for process in all {
+            if process.ppid > 1 && inside.contains(&process.ppid) {
+                inside.insert(process.pid);
+            }
+        }
+        if inside.len() == before {
+            break;
+        }
+    }
+    all.iter()
+        .filter(|process| inside.contains(&process.pid))
+        .copied()
+        .collect()
+}
+
+/// Every process on the host, now.
+pub fn all_processes() -> Vec<ProcessUse> {
     if let Ok(entries) = std::fs::read_dir("/proc") {
         let (page, ticks) = (page_size(), ticks_per_sec());
         let found: Vec<ProcessUse> = entries
@@ -227,7 +275,6 @@ pub fn sample_group(pgid: i64) -> Vec<ProcessUse> {
             })
             .filter_map(|entry| std::fs::read_to_string(entry.path().join("stat")).ok())
             .filter_map(|line| parse_proc_stat(&line, page, ticks))
-            .filter(|process| process.pgrp == pgid)
             .collect();
         if !found.is_empty() || Path::new("/proc/self/stat").exists() {
             return found;
@@ -240,9 +287,6 @@ pub fn sample_group(pgid: i64) -> Vec<ProcessUse> {
         return Vec::new();
     };
     parse_ps(&String::from_utf8_lossy(&output.stdout))
-        .into_iter()
-        .filter(|process| process.pgrp == pgid)
-        .collect()
 }
 
 /// CPU seconds a process group spent, as far as samples can tell.
@@ -331,6 +375,21 @@ struct Usage {
     disk_after: Option<u64>,
     /// The checkout the run grows, while it runs.
     disk_path: Option<PathBuf>,
+    /// The run's processes as the last sample saw them, as (pid, start time).
+    known: HashSet<(i64, u64)>,
+    /// The process groups those processes are in.
+    groups: Vec<i64>,
+    /// The most memory one process of the run held: the least the run can
+    /// work with however few jobs it runs at once.
+    peak_process: u64,
+    /// How many cores the run was allowed when its memory peaked.
+    cores_at_peak: usize,
+    /// The cores the run is confined to; empty before it was given a share.
+    cores: Vec<usize>,
+    /// The run's control group, on a host that gave the service its own.
+    group: Option<crate::shares::RunGroup>,
+    /// Since when the run's builds are paused for memory.
+    paused: Option<Instant>,
 }
 
 /// One live run's need and what it has used so far, shared between the run
@@ -342,6 +401,22 @@ pub struct Meter {
     /// How much the run's checkout has grown so far, as last walked.
     grown: AtomicU64,
     usage: Mutex<Usage>,
+    /// The group last sampled for the run: its agent, or the command that
+    /// works for it now.
+    lead: AtomicI64,
+    /// The agent's own group, which is never paused: an agent that stops
+    /// answering its model loses the turn.
+    agent: AtomicI64,
+    paused: AtomicBool,
+}
+
+/// Sends `signal` to each process group; one that is gone is passed over.
+fn signal_groups(groups: &[i64], signal: nix::sys::signal::Signal) {
+    for group in groups {
+        if *group > 1 {
+            let _ = nix::sys::signal::killpg(nix::unistd::Pid::from_raw(*group as i32), signal);
+        }
+    }
 }
 
 /// What one live run holds of the host now, and what it is expected to.
@@ -359,6 +434,9 @@ impl Meter {
             rss: AtomicU64::new(0),
             grown: AtomicU64::new(0),
             usage: Mutex::new(Usage::default()),
+            lead: AtomicI64::new(0),
+            agent: AtomicI64::new(0),
+            paused: AtomicBool::new(false),
         })
     }
 
@@ -368,16 +446,155 @@ impl Meter {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Samples the run's process group and folds it into the totals.
+    /// Samples everything the run started and folds it into the totals.
+    ///
+    /// The same pass keeps the run where it was put: the process leading the
+    /// work joins the run's control group, every process is confined to the
+    /// run's share of cores, and while the run is paused whatever it started
+    /// since is paused too.
     pub fn sample(&self, pgid: i64) {
-        let processes = sample_group(pgid);
+        self.lead.store(pgid, Ordering::Relaxed);
+        let all = all_processes();
+        let (mut known, in_group) = {
+            let usage = self.usage();
+            if let Some(group) = usage.group.as_ref().filter(|_| pgid > 0) {
+                group.add(pgid);
+            }
+            let in_group: HashSet<i64> = usage
+                .group
+                .as_ref()
+                .map(|group| group.pids().into_iter().collect())
+                .unwrap_or_default();
+            (usage.known.clone(), in_group)
+        };
+        // What the kernel lists in the run's group is the run's, whoever its
+        // parent is now.
+        known.extend(
+            all.iter()
+                .filter(|process| in_group.contains(&process.pid))
+                .map(|process| (process.pid, process.start)),
+        );
+        let processes = tree_of(&all, pgid, &known);
         self.observe(&processes, Instant::now());
+        self.hold(&processes);
+    }
+
+    /// Samples again with the group last sampled, so a change of share or a
+    /// pause reaches the run's processes now and not on its next heartbeat.
+    pub fn refresh(&self) {
+        let lead = self.lead.load(Ordering::Relaxed);
+        if lead > 0 {
+            self.sample(lead);
+        }
+    }
+
+    /// Applies the run's share of cores and its pause to `processes`.
+    fn hold(&self, processes: &[ProcessUse]) {
+        let cores = self.usage().cores.clone();
+        if !cores.is_empty() {
+            let pids: Vec<i64> = processes.iter().map(|process| process.pid).collect();
+            crate::shares::confine(&pids, &cores);
+        }
+        if self.paused.load(Ordering::Relaxed) {
+            signal_groups(&self.builds(), nix::sys::signal::Signal::SIGSTOP);
+        }
+    }
+
+    /// The groups of what the run started, without the agent's own.
+    fn builds(&self) -> Vec<i64> {
+        let agent = self.agent.load(Ordering::Relaxed);
+        let mut groups = self.groups();
+        groups.retain(|group| *group != agent);
+        groups
+    }
+
+    /// `pgid` is the agent itself, which a pause leaves running.
+    pub fn agent_is(&self, pgid: i64) {
+        self.agent.store(pgid, Ordering::Relaxed);
+    }
+
+    /// Confines the run to `cores` from now on. Returns whether that changed.
+    pub fn set_cores(&self, cores: &[usize]) -> bool {
+        let mut usage = self.usage();
+        if usage.cores == cores {
+            return false;
+        }
+        usage.cores = cores.to_vec();
+        true
+    }
+
+    /// Puts the run in a control group of its own.
+    pub fn join(&self, group: crate::shares::RunGroup) {
+        self.usage().group = Some(group);
+    }
+
+    /// Sets the run's memory limits, where it has a group to set them on.
+    pub fn limit(&self, hard: u64, soft: Option<u64>) {
+        if let Some(group) = &self.usage().group {
+            group.limit(hard, soft);
+        }
+    }
+
+    /// How many of the run's processes the kernel killed at its limit.
+    pub fn oom_kills(&self) -> u64 {
+        self.usage()
+            .group
+            .as_ref()
+            .map_or(0, |group| group.oom_kills())
+    }
+
+    /// The run is over: whatever is left in its group is killed with it.
+    pub fn close_group(&self) {
+        let group = self.usage().group.take();
+        if let Some(group) = group {
+            group.close();
+        }
+    }
+
+    /// Pauses what the run started so that older runs can finish. The agent
+    /// itself goes on waiting for it.
+    pub fn pause(&self) {
+        if !self.paused.swap(true, Ordering::Relaxed) {
+            self.usage().paused = Some(Instant::now());
+            self.refresh();
+            signal_groups(&self.builds(), nix::sys::signal::Signal::SIGSTOP);
+        }
+    }
+
+    /// Lets a paused run go on. Also called before it is stopped: a process
+    /// that is paused does not hear the request to end.
+    pub fn resume(&self) {
+        if self.paused.swap(false, Ordering::Relaxed) {
+            self.usage().paused = None;
+            signal_groups(&self.groups(), nix::sys::signal::Signal::SIGCONT);
+        }
+    }
+
+    /// How long the run has been paused, when it is.
+    pub fn paused_for(&self) -> Option<std::time::Duration> {
+        self.usage().paused.map(|since| since.elapsed())
+    }
+
+    /// The process groups the run's processes were in when last sampled. The
+    /// agent's own group is one of them; the commands it started are the rest.
+    pub fn groups(&self) -> Vec<i64> {
+        self.usage().groups.clone()
     }
 
     pub fn observe(&self, processes: &[ProcessUse], at: Instant) {
         let rss: u64 = processes.iter().map(|p| p.rss_bytes).sum();
         self.rss.store(rss, Ordering::Relaxed);
         let mut usage = self.usage();
+        if rss > usage.peak_rss {
+            usage.cores_at_peak = usage.cores.len();
+        }
+        let largest = processes.iter().map(|p| p.rss_bytes).max().unwrap_or(0);
+        usage.peak_process = usage.peak_process.max(largest);
+        usage.known = processes.iter().map(|p| (p.pid, p.start)).collect();
+        let mut groups: Vec<i64> = processes.iter().map(|p| p.pgrp).collect();
+        groups.sort_unstable();
+        groups.dedup();
+        usage.groups = groups;
         usage.peak_rss = usage.peak_rss.max(rss);
         usage.cpu.observe(processes);
         usage.first.get_or_insert(at);
@@ -435,6 +652,13 @@ impl Meter {
         let mut report = serde_json::Map::new();
         if usage.first.is_some() {
             report.insert("peakMemoryBytes".into(), json!(usage.peak_rss));
+            // The measures cover everything the run started, which is what
+            // makes them fit to predict the next run from.
+            report.insert("resourceScope".into(), json!(SCOPE_TREE));
+            report.insert("peakProcessBytes".into(), json!(usage.peak_process));
+            if usage.cores_at_peak > 0 {
+                report.insert("coresAllowed".into(), json!(usage.cores_at_peak));
+            }
         }
         if let (Some(first), Some(last)) = (usage.first, usage.last) {
             let wall = last.duration_since(first).as_secs_f64();
@@ -452,12 +676,33 @@ impl Meter {
     }
 
     /// A completion body with this run's measures added.
+    ///
+    /// A failed run whose processes the kernel killed at the run's memory
+    /// limit says so first: that is why it failed, whatever the agent made
+    /// of a build that died under it.
     pub fn attach(&self, mut body: Value) -> Value {
+        let killed = self.oom_kills();
         if let (Some(body), Value::Object(report)) = (body.as_object_mut(), self.report()) {
             body.extend(report);
+            if killed > 0 && body.get("status").and_then(Value::as_str) == Some("failed") {
+                let was = body
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                body.insert(
+                    "error".into(),
+                    json!(format!("{}\n{was}", out_of_memory(killed)).trim_end()),
+                );
+            }
         }
         body
     }
+}
+
+/// Why a run failed when the kernel killed its processes at its own limit.
+pub fn out_of_memory(killed: u64) -> String {
+    format!("out of memory: the kernel stopped {killed} of this run's processes at the run's memory limit")
 }
 
 /// What the host has, as probed now.
@@ -592,6 +837,257 @@ pub fn dir_size(path: &Path) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn member(pid: i64, ppid: i64, pgrp: i64, rss: u64) -> ProcessUse {
+        ProcessUse {
+            pid,
+            start: pid as u64 * 10,
+            ppid,
+            pgrp,
+            rss_bytes: rss,
+            own_cpu_secs: 0.0,
+            children_cpu_secs: 0.0,
+        }
+    }
+
+    /// A harness starts each command in a group of its own. The compilers
+    /// below it are the run's all the same, and a stranger's are not.
+    #[test]
+    fn a_run_is_everything_its_agent_started_whatever_group_it_is_in() {
+        let all = [
+            member(100, 50, 100, 1),   // the agent, leading its group
+            member(101, 100, 100, 2),  // a helper in the agent's group
+            member(200, 100, 200, 4),  // a shell the agent started in a new group
+            member(201, 200, 200, 8),  // cargo below it
+            member(202, 201, 200, 16), // rustc below that
+            member(300, 50, 300, 32),  // another run's agent
+            member(301, 300, 301, 64), // and its build
+        ];
+        let tree = tree_of(&all, 100, &HashSet::new());
+        let pids: Vec<i64> = tree.iter().map(|p| p.pid).collect();
+        assert_eq!(pids, vec![100, 101, 200, 201, 202]);
+        assert_eq!(tree.iter().map(|p| p.rss_bytes).sum::<u64>(), 31);
+        // The agent's group alone, which is what was measured before.
+        let group: u64 = all
+            .iter()
+            .filter(|p| p.pgrp == 100)
+            .map(|p| p.rss_bytes)
+            .sum();
+        assert_eq!(group, 3);
+    }
+
+    /// A child is found whatever order the process table lists it in.
+    #[test]
+    fn a_child_listed_before_its_parent_is_still_found() {
+        let all = [
+            member(202, 201, 200, 16),
+            member(201, 200, 200, 8),
+            member(200, 100, 200, 4),
+            member(100, 50, 100, 1),
+        ];
+        assert_eq!(tree_of(&all, 100, &HashSet::new()).len(), 4);
+    }
+
+    /// The shell that started a build exits and the build is handed to init:
+    /// nothing links it to the agent any more, but an earlier sample saw it.
+    #[test]
+    fn a_process_seen_before_stays_the_runs_after_its_parent_exits() {
+        let orphan = member(202, 1, 200, 16);
+        let child = member(203, 202, 200, 32);
+        let all = [member(100, 50, 100, 1), orphan, child];
+        assert_eq!(tree_of(&all, 100, &HashSet::new()).len(), 1);
+        let known = HashSet::from([(202, orphan.start)]);
+        let tree = tree_of(&all, 100, &known);
+        assert_eq!(tree.iter().map(|p| p.rss_bytes).sum::<u64>(), 49);
+        // The pid handed out again to something else is not the run's.
+        let reused = HashSet::from([(202, 1)]);
+        assert_eq!(tree_of(&all, 100, &reused).len(), 1);
+    }
+
+    /// Init adopts strangers; being its child makes nothing part of a run.
+    #[test]
+    fn a_run_led_by_nothing_holds_nothing() {
+        let all = [member(1, 0, 1, 1), member(7, 1, 7, 2)];
+        assert!(tree_of(&all, 0, &HashSet::new()).is_empty());
+        let known = HashSet::from([(1, 10)]);
+        assert_eq!(tree_of(&all, 100, &known).len(), 1);
+    }
+
+    /// The meter remembers the run's processes and their groups between
+    /// samples, and says its measures cover the whole tree.
+    #[test]
+    fn the_meter_keeps_the_groups_it_saw_and_reports_the_scope() {
+        let meter = Meter::new(Need::DEFAULT);
+        meter.observe(
+            &[member(100, 50, 100, 5), member(200, 100, 200, 7)],
+            Instant::now(),
+        );
+        assert_eq!(meter.groups(), vec![100, 200]);
+        assert_eq!(meter.rss(), 12);
+        let report = meter.report();
+        assert_eq!(report["peakMemoryBytes"], 12);
+        assert_eq!(report["resourceScope"], SCOPE_TREE);
+    }
+
+    /// A pause stops what the agent started and leaves the agent itself
+    /// running; a resume lets it go on. Read from the kernel's process table.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pause_stops_the_builds_and_not_the_agent() {
+        use std::os::unix::process::CommandExt;
+        let state = |pid: i64| -> Option<String> {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+            Some(stat[stat.rfind(')')? + 2..].split(' ').next()?.to_string())
+        };
+        let mut agent = Command::new("sh")
+            .args(["-c", "setsid sleep 30 & wait"])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pgid = agent.id() as i64;
+        let meter = Meter::new(Need::DEFAULT);
+        meter.agent_is(pgid);
+        let mut build = None;
+        for _ in 0..100 {
+            meter.sample(pgid);
+            build = meter.groups().into_iter().find(|group| *group != pgid);
+            if build.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let build = build.expect("the build's group was never seen");
+        let wait_for = |pid: i64, want: &str| {
+            for _ in 0..100 {
+                if state(pid).as_deref() == Some(want) {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            false
+        };
+        meter.pause();
+        let stopped = wait_for(build, "T");
+        let agent_state = state(pgid);
+        let paused_for = meter.paused_for();
+        meter.resume();
+        let going = wait_for(build, "S");
+        for group in [pgid, build] {
+            let _ = Command::new("kill")
+                .args(["-9", &format!("-{group}")])
+                .status();
+        }
+        let _ = agent.wait();
+        assert!(stopped, "the build was not paused");
+        assert_ne!(
+            agent_state.as_deref(),
+            Some("T"),
+            "the agent was paused too"
+        );
+        assert!(paused_for.is_some());
+        assert!(going, "the build did not go on");
+        assert!(meter.paused_for().is_none());
+    }
+
+    /// Against the kernel's own control groups, which a test run does not
+    /// have: `systemd-run --user --scope -p Delegate=yes` gives it some.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs a delegated control group"]
+    fn a_run_in_a_real_group_is_limited_and_killed_alone() {
+        use std::os::unix::process::CommandExt;
+        let own = std::fs::read_to_string("/proc/self/cgroup").unwrap();
+        let path = own
+            .lines()
+            .find_map(|line| line.strip_prefix("0::"))
+            .unwrap();
+        let base = Path::new("/sys/fs/cgroup").join(path.trim_start_matches('/'));
+        let groups = crate::shares::Groups::adopt(&base).unwrap();
+        // This test moved to the leaf with everything else in the scope.
+        let now = std::fs::read_to_string("/proc/self/cgroup").unwrap();
+        assert!(now.trim_end().ends_with("/main"), "{now}");
+
+        let meter = Meter::new(Need::DEFAULT);
+        meter.join(groups.for_run("test-run").unwrap());
+        // A child that fills memory in a group of its own, as a build would.
+        let mut agent = Command::new("sh")
+            .args([
+                "-c",
+                "sleep 0.5; setsid sh -c 'tail /dev/zero' ; echo done; sleep 30",
+            ])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pgid = agent.id() as i64;
+        meter.sample(pgid);
+        meter.limit(64 << 20, None);
+        let run_dir = base.join("run-test-run");
+        // With swap the kernel squeezes a run at its limit instead of killing
+        // in it; no swap for this group, so the limit is the end.
+        let _ = std::fs::write(run_dir.join("memory.swap.max"), "0");
+        let read = |name: &str| std::fs::read_to_string(run_dir.join(name)).unwrap();
+        assert_eq!(read("memory.max").trim(), (64u64 << 20).to_string());
+        assert!(read("cgroup.procs")
+            .lines()
+            .any(|pid| pid == pgid.to_string()));
+        let mut killed = 0;
+        for _ in 0..200 {
+            killed = meter.oom_kills();
+            if killed > 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        // The kernel took the run's process; the agent and this test go on.
+        assert!(killed > 0, "nothing was killed at the limit");
+        assert!(
+            agent.try_wait().unwrap().is_none(),
+            "the agent died with its build"
+        );
+        let body = meter.attach(serde_json::json!({"status": "failed", "error": "exit 1"}));
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .starts_with("out of memory:"),
+            "{body}"
+        );
+        meter.close_group();
+        let _ = agent.wait();
+        assert!(!run_dir.exists(), "the run's group was left behind");
+    }
+
+    /// The real thing: a child that puts its own child in a new process
+    /// group, as both harnesses do with the commands they run.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_real_grandchild_in_its_own_group_is_measured_with_the_run() {
+        use std::os::unix::process::CommandExt;
+        let mut child = Command::new("sh")
+            .args(["-c", "setsid sleep 30 & wait"])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pgid = child.id() as i64;
+        let meter = Meter::new(Need::DEFAULT);
+        let mut groups = Vec::new();
+        for _ in 0..100 {
+            meter.sample(pgid);
+            groups = meter.groups();
+            if groups.len() >= 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        for group in &groups {
+            let _ = Command::new("kill")
+                .args(["-9", &format!("-{group}")])
+                .status();
+        }
+        let _ = child.wait();
+        assert!(groups.contains(&pgid), "{groups:?}");
+        assert!(groups.len() >= 2, "only {groups:?} was seen");
+    }
 
     #[test]
     fn a_proc_stat_line_names_its_group_cpu_and_memory() {

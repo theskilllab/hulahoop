@@ -1,0 +1,592 @@
+//! How live runs share the host, and what gives way when it is short.
+//!
+//! Cores are split evenly: one run alone may use every core, two get half
+//! each, three a third, and the split is redone as runs come and go. A run is
+//! confined to its share by CPU affinity, which every process it starts
+//! inherits. Tools that size themselves from the cores they can see (cargo,
+//! `make -j$(nproc)`, test runners) then start fewer jobs at once, and the
+//! memory a build takes follows the jobs it runs, without this code knowing
+//! any of those tools.
+//!
+//! Memory cannot be taken back from a build that holds it unless the host has
+//! swap, so it is guarded instead: when the host gets short the newest run's
+//! builds are paused so the older ones can finish, and when it is nearly out
+//! the newest run is stopped and queued again. Where the service was given
+//! control groups of its own, each run also gets a hard limit that only its
+//! own processes pay for, and a soft one when there is swap to squeeze into.
+//!
+//! The deciding is in plain functions over numbers; the files and system
+//! calls they drive are thin and do nothing where the host has none.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// The cores each of `runs` live runs may use, oldest run first, out of the
+/// cores the runner itself may use. Shares differ by one core at most, the
+/// older runs getting the larger ones. With more runs than cores every run
+/// still gets one, shared with others.
+pub fn core_shares(cores: &[usize], runs: usize) -> Vec<Vec<usize>> {
+    if runs == 0 || cores.is_empty() {
+        return vec![Vec::new(); runs];
+    }
+    if runs >= cores.len() {
+        return (0..runs)
+            .map(|run| vec![cores[run % cores.len()]])
+            .collect();
+    }
+    let (each, extra) = (cores.len() / runs, cores.len() % runs);
+    let mut next = 0;
+    (0..runs)
+        .map(|run| {
+            let take = each + usize::from(run < extra);
+            let share = cores[next..next + take].to_vec();
+            next += take;
+            share
+        })
+        .collect()
+}
+
+/// The cores this process may run on, which is what there is to share.
+pub fn own_cores() -> Vec<usize> {
+    #[cfg(target_os = "linux")]
+    {
+        use nix::sched::{sched_getaffinity, CpuSet};
+        use nix::unistd::Pid;
+        if let Ok(set) = sched_getaffinity(Pid::from_raw(0)) {
+            let cores: Vec<usize> = (0..CpuSet::count())
+                .filter(|&core| set.is_set(core).unwrap_or(false))
+                .collect();
+            if !cores.is_empty() {
+                return cores;
+            }
+        }
+    }
+    let count = std::thread::available_parallelism()
+        .map(|cores| cores.get())
+        .unwrap_or(1);
+    (0..count).collect()
+}
+
+/// Confines every thread of `pids` to `cores`. What those processes start
+/// afterwards inherits it. A process that is gone, or a host that has no
+/// affinity, is passed over.
+pub fn confine(pids: &[i64], cores: &[usize]) {
+    #[cfg(target_os = "linux")]
+    {
+        use nix::sched::{sched_setaffinity, CpuSet};
+        use nix::unistd::Pid;
+        if cores.is_empty() {
+            return;
+        }
+        let mut set = CpuSet::new();
+        for &core in cores {
+            let _ = set.set(core);
+        }
+        for &pid in pids {
+            // Affinity is a thread's: every task of the process is set.
+            let tasks: Vec<i32> = std::fs::read_dir(format!("/proc/{pid}/task"))
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+                        .collect()
+                })
+                .unwrap_or_default();
+            for task in tasks {
+                let _ = sched_setaffinity(Pid::from_raw(task), &set);
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (pids, cores);
+    }
+}
+
+/// The share of the last ten seconds in which every task on the host was
+/// stalled waiting for memory, from `/proc/pressure/memory`.
+pub fn parse_pressure(text: &str) -> Option<f64> {
+    text.lines()
+        .find(|line| line.starts_with("full "))?
+        .split_whitespace()
+        .find_map(|field| field.strip_prefix("avg10="))?
+        .parse()
+        .ok()
+}
+
+/// `SwapTotal` from `/proc/meminfo`, in bytes.
+pub fn parse_swap_total(text: &str) -> Option<u64> {
+    text.lines()
+        .find(|line| line.starts_with("SwapTotal:"))?
+        .split_whitespace()
+        .nth(1)?
+        .parse::<u64>()
+        .ok()
+        .map(|kib| kib * 1024)
+}
+
+/// How stalled the host is for memory, when it can say.
+pub fn memory_pressure() -> Option<f64> {
+    parse_pressure(&std::fs::read_to_string("/proc/pressure/memory").ok()?)
+}
+
+/// Whether the host has swap to push a squeezed run's memory into.
+pub fn has_swap() -> bool {
+    std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|text| parse_swap_total(&text))
+        .is_some_and(|bytes| bytes > 0)
+}
+
+/// Stalled this much of the time, the host is short of memory whatever it
+/// says is available; stalled this much, it is nearly out.
+const STALLED_SHORT: f64 = 20.0;
+const STALLED_OUT: f64 = 50.0;
+/// A paused run that the host still has no room for after this long is
+/// stopped and queued again: its agent cannot wait on a build for ever.
+pub const PAUSED_AT_MOST: Duration = Duration::from_secs(10 * 60);
+
+/// One live run as the memory guard sees it, oldest first.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Guarded {
+    /// Its builds are paused, and for how long they have been.
+    pub paused: Option<Duration>,
+    /// It was already asked to stop.
+    pub stopping: bool,
+}
+
+/// What the memory guard does about the host now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryGuard {
+    Fine,
+    /// Pause the builds of the run at this index.
+    Pause(usize),
+    /// Let the run at this index go on.
+    Resume(usize),
+    /// Stop the run at this index; it is queued again.
+    Stop(usize),
+}
+
+/// Decides what gives way. `available` and `reserve` are bytes of memory;
+/// `stalled` is [`memory_pressure`].
+///
+/// Nearly out (half the reserve left, or stalled most of the time): the
+/// newest run is stopped, a paused one first, since a paused build still
+/// holds what it took. Short (inside the reserve, or stalled a fifth of the
+/// time): the newest run that is still going is paused, as long as an older
+/// one is left to finish. Room again (half as much again as the reserve):
+/// the oldest paused run goes on. A run paused longer than
+/// [`PAUSED_AT_MOST`] is stopped. One step at a time; the caller waits
+/// between steps for the host to show what the last one did.
+pub fn memory_guard(
+    available: u64,
+    reserve: u64,
+    stalled: Option<f64>,
+    runs: &[Guarded],
+) -> MemoryGuard {
+    let stalled = stalled.unwrap_or(0.0);
+    let out = available < reserve / 2 || stalled >= STALLED_OUT;
+    let short = out || available < reserve || stalled >= STALLED_SHORT;
+    let live = |run: &Guarded| !run.stopping;
+    if out {
+        let newest = |paused: bool| {
+            runs.iter()
+                .rposition(|run| live(run) && run.paused.is_some() == paused)
+        };
+        return match newest(true).or_else(|| newest(false)) {
+            Some(index) => MemoryGuard::Stop(index),
+            None => MemoryGuard::Fine,
+        };
+    }
+    if let Some(index) = runs
+        .iter()
+        .position(|run| live(run) && run.paused.is_some_and(|for_| for_ >= PAUSED_AT_MOST))
+    {
+        return MemoryGuard::Stop(index);
+    }
+    if short {
+        let going: Vec<usize> = (0..runs.len())
+            .filter(|&index| live(&runs[index]) && runs[index].paused.is_none())
+            .collect();
+        return match going.as_slice() {
+            [_, .., newest] => MemoryGuard::Pause(*newest),
+            _ => MemoryGuard::Fine,
+        };
+    }
+    if available >= reserve + reserve / 2 {
+        if let Some(index) = runs
+            .iter()
+            .position(|run| live(run) && run.paused.is_some())
+        {
+            return MemoryGuard::Resume(index);
+        }
+    }
+    MemoryGuard::Fine
+}
+
+/// The most memory a run may hold before the kernel takes one of its own
+/// processes: what the host has for runs, less what the other runs hold now.
+/// Never less than what it holds already plus a little, so that setting the
+/// limit does not itself kill anything.
+pub fn hard_limit(memory_total: u64, reserve: u64, own: u64, others: u64) -> u64 {
+    let budget = memory_total.saturating_sub(reserve);
+    budget
+        .saturating_sub(others)
+        .max(own.saturating_add(256 << 20))
+}
+
+/// The level above which a run is squeezed into swap: an even share of what
+/// the host has for runs.
+pub fn soft_limit(memory_total: u64, reserve: u64, runs: usize) -> u64 {
+    memory_total.saturating_sub(reserve) / runs.max(1) as u64
+}
+
+/// Control groups the service was given to manage: one per run under the
+/// runner's own, so a limit and its kills are one run's alone.
+///
+/// Only used when `HULAHOOP_CGROUPS=1` says the service's group was delegated
+/// to it (`Delegate=yes` in its unit). Without that word systemd owns the
+/// tree and may undo whatever is made here, so nothing is.
+#[derive(Debug, Clone)]
+pub struct Groups {
+    base: PathBuf,
+}
+
+impl Groups {
+    /// The runner's own group on a cgroup v2 host that delegated it.
+    pub fn detect() -> Option<Groups> {
+        if std::env::var("HULAHOOP_CGROUPS").ok().as_deref() != Some("1") {
+            return None;
+        }
+        let own = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+        let path = own.lines().find_map(|line| line.strip_prefix("0::"))?;
+        let base = Path::new("/sys/fs/cgroup").join(path.trim_start_matches('/'));
+        match Groups::adopt(&base) {
+            Ok(groups) => {
+                tracing::info!(group = %base.display(), "each run gets a control group of its own");
+                Some(groups)
+            }
+            Err(error) => {
+                tracing::warn!(%error, group = %base.display(), "control groups were asked for but cannot be used; runs share the service's");
+                None
+            }
+        }
+    }
+
+    /// Makes `base` fit to hold a group per run: a group with processes of
+    /// its own cannot hand controllers to children, so everything in it
+    /// moves to a leaf first. Groups a killed runner left are removed.
+    pub fn adopt(base: &Path) -> std::io::Result<Groups> {
+        let leaf = base.join("main");
+        std::fs::create_dir_all(&leaf)?;
+        let procs = std::fs::read_to_string(base.join("cgroup.procs"))?;
+        for pid in procs.lines().filter(|pid| !pid.trim().is_empty()) {
+            // One that exited between the read and the write is no loss.
+            let _ = std::fs::write(leaf.join("cgroup.procs"), pid.trim());
+        }
+        std::fs::write(base.join("cgroup.subtree_control"), "+memory +cpu")?;
+        let groups = Groups {
+            base: base.to_path_buf(),
+        };
+        if let Ok(entries) = std::fs::read_dir(base) {
+            for entry in entries.flatten() {
+                if entry.file_name().to_string_lossy().starts_with("run-") {
+                    let _ = std::fs::write(entry.path().join("cgroup.kill"), "1");
+                    let _ = std::fs::remove_dir(entry.path());
+                }
+            }
+        }
+        Ok(groups)
+    }
+
+    /// A group for the run `id`; none when it cannot be made.
+    pub fn for_run(&self, id: &str) -> Option<RunGroup> {
+        let name: String = id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .collect();
+        if name.is_empty() {
+            return None;
+        }
+        let dir = self.base.join(format!("run-{name}"));
+        std::fs::create_dir_all(&dir).ok()?;
+        Some(RunGroup { dir })
+    }
+}
+
+/// One run's control group.
+#[derive(Debug)]
+pub struct RunGroup {
+    dir: PathBuf,
+}
+
+impl RunGroup {
+    /// Puts `pid` in the group; what it starts afterwards is born there.
+    pub fn add(&self, pid: i64) {
+        let _ = std::fs::write(self.dir.join("cgroup.procs"), pid.to_string());
+    }
+
+    /// Every process in the group now.
+    pub fn pids(&self) -> Vec<i64> {
+        std::fs::read_to_string(self.dir.join("cgroup.procs"))
+            .map(|text| {
+                text.lines()
+                    .filter_map(|pid| pid.trim().parse().ok())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Sets the hard limit, and the soft one when there is one to set.
+    pub fn limit(&self, hard: u64, soft: Option<u64>) {
+        let _ = std::fs::write(self.dir.join("memory.max"), hard.to_string());
+        let soft = soft.map_or("max".to_string(), |bytes| bytes.to_string());
+        let _ = std::fs::write(self.dir.join("memory.high"), soft);
+    }
+
+    /// How many of the run's processes the kernel killed at its limit.
+    pub fn oom_kills(&self) -> u64 {
+        std::fs::read_to_string(self.dir.join("memory.events"))
+            .ok()
+            .and_then(|text| {
+                text.lines()
+                    .find_map(|line| line.strip_prefix("oom_kill "))?
+                    .trim()
+                    .parse()
+                    .ok()
+            })
+            .unwrap_or(0)
+    }
+
+    /// Kills whatever is left in the group and removes it.
+    pub fn close(&self) {
+        if !self.pids().is_empty() {
+            let _ = std::fs::write(self.dir.join("cgroup.kill"), "1");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let _ = std::fs::remove_dir(&self.dir);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_run_has_every_core_and_more_runs_split_them_evenly() {
+        let cores: Vec<usize> = (0..8).collect();
+        assert_eq!(core_shares(&cores, 1), vec![cores.clone()]);
+        assert_eq!(
+            core_shares(&cores, 2),
+            vec![vec![0, 1, 2, 3], vec![4, 5, 6, 7]]
+        );
+        assert_eq!(
+            core_shares(&cores, 3),
+            vec![vec![0, 1, 2], vec![3, 4, 5], vec![6, 7]]
+        );
+        assert!(core_shares(&cores, 0).is_empty());
+    }
+
+    /// The runner may itself be confined: its cores are what is shared.
+    #[test]
+    fn the_shares_come_out_of_the_cores_the_runner_has() {
+        assert_eq!(core_shares(&[2, 3, 6, 7], 2), vec![vec![2, 3], vec![6, 7]]);
+    }
+
+    #[test]
+    fn more_runs_than_cores_still_get_a_core_each() {
+        assert_eq!(core_shares(&[0, 1], 3), vec![vec![0], vec![1], vec![0]]);
+        assert_eq!(core_shares(&[], 2), vec![Vec::<usize>::new(); 2]);
+    }
+
+    /// A child confined to one core sees one core, and so does what it starts.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_confined_process_and_its_children_see_only_their_share() {
+        use std::process::{Command, Stdio};
+        let cores = own_cores();
+        let mut child = Command::new("sh")
+            .args(["-c", "read go; nproc"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        confine(&[child.id() as i64], &cores[..1]);
+        drop(child.stdin.take());
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "1");
+    }
+
+    #[test]
+    fn pressure_and_swap_are_read_from_what_the_kernel_prints() {
+        let text = "some avg10=31.20 avg60=4.00 avg300=1.00 total=1\nfull avg10=22.50 avg60=3.00 avg300=0.50 total=1\n";
+        assert_eq!(parse_pressure(text), Some(22.5));
+        assert_eq!(parse_pressure("nothing"), None);
+        assert_eq!(
+            parse_swap_total("MemTotal: 10 kB\nSwapTotal:       2048 kB\n"),
+            Some(2048 * 1024)
+        );
+        assert_eq!(parse_swap_total("SwapTotal: 0 kB"), Some(0));
+    }
+
+    const GIB: u64 = 1 << 30;
+    const GOING: Guarded = Guarded {
+        paused: None,
+        stopping: false,
+    };
+    fn paused(secs: u64) -> Guarded {
+        Guarded {
+            paused: Some(Duration::from_secs(secs)),
+            stopping: false,
+        }
+    }
+
+    #[test]
+    fn a_host_with_room_is_left_alone() {
+        assert_eq!(
+            memory_guard(8 * GIB, 2 * GIB, Some(0.0), &[GOING, GOING]),
+            MemoryGuard::Fine
+        );
+        assert_eq!(memory_guard(0, 2 * GIB, None, &[]), MemoryGuard::Fine);
+    }
+
+    /// Short: the newest run still going is paused, then the next newest,
+    /// never the last one going.
+    #[test]
+    fn a_short_host_pauses_the_newest_run_and_keeps_one_going() {
+        let reserve = 2 * GIB;
+        assert_eq!(
+            memory_guard(reserve - 1, reserve, None, &[GOING, GOING, GOING]),
+            MemoryGuard::Pause(2)
+        );
+        assert_eq!(
+            memory_guard(reserve - 1, reserve, None, &[GOING, GOING, paused(5)]),
+            MemoryGuard::Pause(1)
+        );
+        assert_eq!(
+            memory_guard(reserve - 1, reserve, None, &[GOING, paused(9), paused(5)]),
+            MemoryGuard::Fine
+        );
+        assert_eq!(
+            memory_guard(reserve - 1, reserve, None, &[GOING]),
+            MemoryGuard::Fine
+        );
+        // Stalled for memory counts as short whatever is said to be available.
+        assert_eq!(
+            memory_guard(8 * GIB, reserve, Some(25.0), &[GOING, GOING]),
+            MemoryGuard::Pause(1)
+        );
+    }
+
+    /// Nearly out: pausing has not been enough, so the newest run is stopped,
+    /// a paused one before one still going.
+    #[test]
+    fn a_host_nearly_out_stops_the_newest_run_paused_ones_first() {
+        let reserve = 2 * GIB;
+        let out = reserve / 2 - 1;
+        assert_eq!(
+            memory_guard(out, reserve, None, &[GOING, paused(5), GOING]),
+            MemoryGuard::Stop(1)
+        );
+        assert_eq!(
+            memory_guard(out, reserve, None, &[GOING, GOING]),
+            MemoryGuard::Stop(1)
+        );
+        assert_eq!(
+            memory_guard(out, reserve, None, &[GOING]),
+            MemoryGuard::Stop(0)
+        );
+        assert_eq!(
+            memory_guard(8 * GIB, reserve, Some(60.0), &[GOING, GOING]),
+            MemoryGuard::Stop(1)
+        );
+        // One already asked to stop is not asked again; the next one is.
+        let stopping = Guarded {
+            paused: None,
+            stopping: true,
+        };
+        assert_eq!(
+            memory_guard(out, reserve, None, &[GOING, stopping]),
+            MemoryGuard::Stop(0)
+        );
+    }
+
+    #[test]
+    fn a_paused_run_goes_on_when_there_is_room_and_is_stopped_when_there_never_is() {
+        let reserve = 2 * GIB;
+        // Just out of the reserve is not room yet: it would be paused again.
+        assert_eq!(
+            memory_guard(reserve + 1, reserve, None, &[GOING, paused(30)]),
+            MemoryGuard::Fine
+        );
+        assert_eq!(
+            memory_guard(3 * GIB, reserve, None, &[GOING, paused(30), paused(10)]),
+            MemoryGuard::Resume(1)
+        );
+        assert_eq!(
+            memory_guard(reserve + 1, reserve, None, &[GOING, paused(601)]),
+            MemoryGuard::Stop(1)
+        );
+    }
+
+    #[test]
+    fn a_runs_limits_are_what_the_others_leave_and_an_even_share() {
+        // 16 GiB, 2 kept for the host: alone a run may take the other 14.
+        assert_eq!(hard_limit(16 * GIB, 2 * GIB, GIB, 0), 14 * GIB);
+        assert_eq!(hard_limit(16 * GIB, 2 * GIB, GIB, 5 * GIB), 9 * GIB);
+        // Never under what it holds already.
+        assert_eq!(
+            hard_limit(16 * GIB, 2 * GIB, 6 * GIB, 12 * GIB),
+            6 * GIB + (256 << 20)
+        );
+        assert_eq!(soft_limit(16 * GIB, 2 * GIB, 1), 14 * GIB);
+        assert_eq!(soft_limit(16 * GIB, 2 * GIB, 2), 7 * GIB);
+        assert_eq!(soft_limit(6 * GIB, 2 * GIB, 3), 4 * GIB / 3);
+    }
+
+    /// The group files are plain files, so a directory stands in for the
+    /// kernel's: what is written is what the kernel would have been told.
+    #[test]
+    fn a_runs_group_is_made_limited_read_and_removed() {
+        let base = std::env::temp_dir().join(format!("hulahoop-groups-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("run-stale")).unwrap();
+        std::fs::write(base.join("cgroup.procs"), "11\n12\n").unwrap();
+        let groups = Groups::adopt(&base).unwrap();
+        // The service's own processes moved to a leaf, the last one written.
+        assert_eq!(
+            std::fs::read_to_string(base.join("main/cgroup.procs")).unwrap(),
+            "12"
+        );
+        assert_eq!(
+            std::fs::read_to_string(base.join("cgroup.subtree_control")).unwrap(),
+            "+memory +cpu"
+        );
+        // What a killed runner left is killed. The kernel's group would then
+        // be removed; a plain directory keeps the file that was written.
+        assert_eq!(
+            std::fs::read_to_string(base.join("run-stale/cgroup.kill")).unwrap(),
+            "1"
+        );
+
+        assert!(groups.for_run("../..").is_none());
+        let group = groups.for_run("0193-ab/../cd").unwrap();
+        assert!(base.join("run-0193-abcd").is_dir());
+        group.add(77);
+        assert_eq!(group.pids(), vec![77]);
+        group.limit(9 * GIB, Some(4 * GIB));
+        let read = |name: &str| std::fs::read_to_string(base.join("run-0193-abcd").join(name));
+        assert_eq!(read("memory.max").unwrap(), (9 * GIB).to_string());
+        assert_eq!(read("memory.high").unwrap(), (4 * GIB).to_string());
+        group.limit(9 * GIB, None);
+        assert_eq!(read("memory.high").unwrap(), "max");
+        assert_eq!(group.oom_kills(), 0);
+        std::fs::write(
+            base.join("run-0193-abcd/memory.events"),
+            "low 0\nhigh 4\nmax 9\noom 2\noom_kill 2\n",
+        )
+        .unwrap();
+        assert_eq!(group.oom_kills(), 2);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}

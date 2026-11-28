@@ -42,6 +42,35 @@ pub struct Need {
     /// Which history the numbers came from, for logs and tests.
     #[serde(skip)]
     pub basis: &'static str,
+    /// The least memory the run works with however few cores it has: the
+    /// largest single process runs like it had.
+    #[serde(skip)]
+    pub floor_bytes: u64,
+    /// How many cores the runs behind `memory_bytes` were allowed; none when
+    /// they did not say.
+    #[serde(skip)]
+    pub measured_cores: Option<f64>,
+}
+
+impl Need {
+    /// The need of a run that may use `share` cores. Runs split the cores,
+    /// and a build's memory follows the jobs it runs at once, so the memory
+    /// measured at one share is scaled to the other: what lies above the
+    /// floor grows and shrinks with the cores, the floor does not. A runner
+    /// that does not split cores, or a history that did not say what it was
+    /// measured with, leaves the need as it is.
+    pub fn for_share(mut self, share: Option<f64>) -> Need {
+        let (Some(share), Some(measured)) = (share, self.measured_cores) else {
+            return self;
+        };
+        if measured < 1.0 || !share.is_finite() {
+            return self;
+        }
+        let floor = self.floor_bytes.min(self.memory_bytes);
+        let above = (self.memory_bytes - floor) as f64 * share.max(1.0) / measured;
+        self.memory_bytes = floor.saturating_add(above as u64).max(1);
+        self
+    }
 }
 
 /// The room a runner has for one more run, after its own reserve and what
@@ -69,6 +98,14 @@ pub struct Capacity {
     pub idle_memory_bytes: Option<u64>,
     #[serde(default)]
     pub idle_disk_bytes: Option<u64>,
+    /// The cores one more run would get: the runner splits its cores evenly
+    /// among its runs. None from a runner that does not split them.
+    #[serde(default)]
+    pub share_cores: Option<f64>,
+    /// How many of the runner's runs are paused because the host is short
+    /// of memory.
+    #[serde(default)]
+    pub paused: Option<u32>,
 }
 
 impl Capacity {
@@ -107,6 +144,8 @@ pub struct RunnerCapacity {
     pub free_disk_bytes: i64,
     pub free_cpu_cores: f64,
     pub max_runs: Option<i64>,
+    /// Runs whose builds are paused until the host has memory again.
+    pub paused: i64,
     pub reported_at: DateTime<Utc>,
 }
 
@@ -158,6 +197,15 @@ pub fn admit(need: &Need, capacity: &Capacity, live_on_runner: u32) -> Result<()
             gb(capacity.disk_bytes)
         ));
     }
+    // A runner that splits its cores has a share for every run it takes; one
+    // more run only has to leave each a whole core.
+    if let Some(share) = capacity.share_cores {
+        return if share < 1.0 {
+            Err("Waiting for CPU: every core already has a run".to_string())
+        } else {
+            Ok(())
+        };
+    }
     if need.cpu_cores > capacity.cpu_cores {
         return Err(format!(
             "Waiting for CPU: needs ~{:.1} cores, {:.1} free",
@@ -190,11 +238,14 @@ fn default_need(repo_less: bool, later_turn: bool) -> Need {
         },
         cpu_cores: DEFAULT_CPU,
         basis: "defaults",
+        floor_bytes: 0,
+        measured_cores: None,
     }
 }
 
-/// One measured run: peak memory, average cores, checkout growth.
-type Measure = (i64, f64, i64);
+/// One measured run: peak memory, average cores, checkout growth, its
+/// largest process and the cores it was allowed.
+type Measure = (i64, f64, i64, Option<i64>, Option<f64>);
 
 impl Engine {
     /// Measured runs, newest first: on `repo` (none means repo-less runs),
@@ -207,9 +258,11 @@ impl Engine {
         later_turns_only: bool,
     ) -> Result<Vec<Measure>> {
         let mut sql = String::from(
-            "select r.peak_memory_bytes, r.cpu_cores, r.disk_growth_bytes from runs r
+            "select r.peak_memory_bytes, r.cpu_cores, r.disk_growth_bytes,
+                    r.peak_process_bytes, r.cores_allowed from runs r
               where r.peak_memory_bytes is not null and r.cpu_cores is not null
-                and r.disk_growth_bytes is not null and r.finished_at is not null",
+                and r.disk_growth_bytes is not null and r.finished_at is not null
+                and r.resource_scope = 'tree'",
         );
         sql.push_str(if repo.is_some() {
             " and r.repo_id = ?"
@@ -313,6 +366,16 @@ impl Engine {
         let memory: Vec<u64> = history.iter().map(|m| m.0.max(0) as u64).collect();
         let cpu: Vec<f64> = history.iter().map(|m| m.1.max(0.0)).collect();
         let disk: Vec<u64> = history.iter().map(|m| m.2.max(0) as u64).collect();
+        let floor: Vec<u64> = history
+            .iter()
+            .filter_map(|m| m.3)
+            .map(|bytes| bytes.max(0) as u64)
+            .collect();
+        let allowed: Vec<f64> = history
+            .iter()
+            .filter_map(|m| m.4)
+            .filter(|cores| *cores >= 1.0)
+            .collect();
 
         let disk_bytes = if repo.is_none() {
             percentile(&disk, 90.0).unwrap_or(REPO_LESS_DISK)
@@ -336,6 +399,8 @@ impl Engine {
             disk_bytes,
             cpu_cores: percentile(&cpu, 90.0).unwrap_or(DEFAULT_CPU),
             basis,
+            floor_bytes: percentile(&floor, 90.0).unwrap_or(0),
+            measured_cores: percentile(&allowed, 50.0),
         })
     }
 
@@ -480,6 +545,8 @@ impl Engine {
                     need
                 }
             };
+            // What it needs with the share of cores it would get here.
+            let need = need.for_share(capacity.share_cores);
             match admit(&need, &capacity, live_on_runner) {
                 Ok(()) => {
                     if let Some(claimed) = self.take(run.id, runner_id).await? {
@@ -549,6 +616,7 @@ impl Engine {
             free_disk_bytes: bytes(report.capacity.disk_bytes),
             free_cpu_cores: report.capacity.cpu_cores.max(0.0),
             max_runs: report.capacity.max_runs.map(i64::from),
+            paused: report.capacity.paused.map_or(0, i64::from),
             reported_at: report.at,
         }))
     }
@@ -561,6 +629,8 @@ impl Engine {
         peak_memory_bytes: Option<i64>,
         cpu_cores: Option<f64>,
         disk_growth_bytes: Option<i64>,
+        resource_scope: Option<&str>,
+        (peak_process_bytes, cores_allowed): (Option<i64>, Option<f64>),
     ) -> Result<()> {
         if peak_memory_bytes.is_none() && cpu_cores.is_none() && disk_growth_bytes.is_none() {
             return Ok(());
@@ -568,7 +638,9 @@ impl Engine {
         sqlx::query(
             "update runs set peak_memory_bytes = coalesce(?, peak_memory_bytes),
                 cpu_cores = coalesce(?, cpu_cores),
-                disk_growth_bytes = coalesce(?, disk_growth_bytes) where id = ?",
+                disk_growth_bytes = coalesce(?, disk_growth_bytes),
+                resource_scope = ?, peak_process_bytes = ?, cores_allowed = ?
+              where id = ?",
         )
         .bind(peak_memory_bytes.map(|bytes| bytes.max(0)))
         .bind(
@@ -577,6 +649,11 @@ impl Engine {
                 .map(|cores| cores.max(0.0)),
         )
         .bind(disk_growth_bytes.map(|bytes| bytes.max(0)))
+        // Only the scope this reader knows is kept: an unknown word must not
+        // pass for a measure that is fit to predict from.
+        .bind(resource_scope.filter(|scope| *scope == "tree"))
+        .bind(peak_process_bytes.map(|bytes| bytes.max(0)))
+        .bind(cores_allowed.filter(|cores| cores.is_finite() && *cores >= 1.0))
         .bind(run_id)
         .execute(&self.db.pool)
         .await?;
@@ -607,6 +684,8 @@ mod tests {
             disk_bytes: disk,
             cpu_cores: cpu,
             basis: "test",
+            floor_bytes: 0,
+            measured_cores: None,
         }
     }
 
@@ -620,7 +699,67 @@ mod tests {
             pressure: false,
             idle_memory_bytes: None,
             idle_disk_bytes: None,
+            share_cores: None,
+            paused: None,
         }
+    }
+
+    /// Runs split the cores, so what a run needs depends on its share: what
+    /// lies above its largest process follows the cores, the rest does not.
+    #[test]
+    fn a_need_is_scaled_to_the_share_of_cores_the_run_would_get() {
+        let gb = 1_000_000_000;
+        let measured = Need {
+            floor_bytes: gb,
+            measured_cores: Some(8.0),
+            ..need(5 * gb, gb, 1.0)
+        };
+        assert_eq!(measured.for_share(Some(8.0)).memory_bytes, 5 * gb);
+        assert_eq!(measured.for_share(Some(4.0)).memory_bytes, 3 * gb);
+        assert_eq!(measured.for_share(Some(2.0)).memory_bytes, 2 * gb);
+        // Less than a core is still a core's worth, and never under the floor.
+        assert_eq!(measured.for_share(Some(0.5)).memory_bytes, gb + 4 * gb / 8);
+        // Measured with few cores, it needs more with many.
+        let small = Need {
+            measured_cores: Some(2.0),
+            ..measured
+        };
+        assert_eq!(small.for_share(Some(4.0)).memory_bytes, 9 * gb);
+        // Nothing to scale by: a runner that does not split, a history that
+        // did not say, a floor above the peak.
+        assert_eq!(measured.for_share(None).memory_bytes, 5 * gb);
+        assert_eq!(
+            need(5 * gb, gb, 1.0).for_share(Some(2.0)).memory_bytes,
+            5 * gb
+        );
+        let odd = Need {
+            floor_bytes: 9 * gb,
+            ..measured
+        };
+        assert_eq!(odd.for_share(Some(2.0)).memory_bytes, 5 * gb);
+    }
+
+    /// A runner that splits its cores never keeps a run waiting for CPU while
+    /// one more run still leaves each a whole core.
+    #[test]
+    fn a_runner_that_splits_its_cores_admits_by_memory_and_disk() {
+        let gb = 1_000_000_000;
+        let splitting = Capacity {
+            share_cores: Some(2.0),
+            ..beside_one(3 * gb, 2 * gb, 0.0)
+        };
+        assert_eq!(admit(&need(2 * gb, gb, 3.0), &splitting, 1), Ok(()));
+        assert!(admit(&need(4 * gb, gb, 3.0), &splitting, 1)
+            .unwrap_err()
+            .starts_with("Waiting for memory"));
+        let crowded = Capacity {
+            share_cores: Some(0.8),
+            ..splitting
+        };
+        assert_eq!(
+            admit(&need(gb, gb, 1.0), &crowded, 4),
+            Err("Waiting for CPU: every core already has a run".to_string())
+        );
     }
 
     /// [`room`] on a runner that already has one run live.
@@ -774,10 +913,10 @@ mod tests {
         issue: Uuid,
         repo: Option<Uuid>,
         agent: Uuid,
-        (memory, cpu, disk): Measure,
+        (memory, cpu, disk): (i64, f64, i64),
     ) {
         let at = Utc::now() - Duration::minutes(30);
-        sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, created_at, finished_at, peak_memory_bytes, cpu_cores, disk_growth_bytes) values (?,?,?,?,1,'main','prompt','/tmp','succeeded','model-x',?,?,?,?,?)")
+        sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, created_at, finished_at, peak_memory_bytes, cpu_cores, disk_growth_bytes, resource_scope) values (?,?,?,?,1,'main','prompt','/tmp','succeeded','model-x',?,?,?,?,?,'tree')")
             .bind(Uuid::now_v7()).bind(issue).bind(repo).bind(agent)
             .bind(crate::db::now_rfc3339()).bind(at).bind(memory).bind(cpu).bind(disk)
             .execute(&world.engine.db.pool).await.unwrap();
@@ -1295,6 +1434,76 @@ mod tests {
                 .unwrap(),
             None
         );
+    }
+
+    /// Runs measured over the agent's own process group missed the builds
+    /// the agent started, so they say nothing of what the next run needs.
+    #[tokio::test]
+    async fn runs_measured_over_the_agents_group_alone_predict_nothing() {
+        let world = world("scope").await;
+        let issue = task(&world, 1, true).await;
+        for _ in 0..4 {
+            measured(
+                &world,
+                issue,
+                Some(world.repo),
+                world.developer,
+                (130_000_000, 1.0, 0),
+            )
+            .await;
+        }
+        sqlx::query("update runs set resource_scope = null")
+            .execute(&world.engine.db.pool)
+            .await
+            .unwrap();
+        let run = queued(&world, issue, world.developer).await;
+        let need = world.engine.predict_need(&run).await.unwrap();
+        assert_eq!(need.basis, "defaults");
+        assert_eq!(need.memory_bytes, DEFAULT_MEMORY);
+
+        sqlx::query("update runs set resource_scope = 'tree' where finished_at is not null")
+            .execute(&world.engine.db.pool)
+            .await
+            .unwrap();
+        let need = world.engine.predict_need(&run).await.unwrap();
+        assert_eq!(need.basis, "repository and agent");
+        assert_eq!(need.memory_bytes, 130_000_000);
+    }
+
+    /// The scope a runner names is kept only when it is the one known here.
+    #[tokio::test]
+    async fn a_completion_says_what_its_measures_cover() {
+        let world = world("scoped").await;
+        let issue = task(&world, 1, true).await;
+        let scope_of = |scope: serde_json::Value| {
+            let world = &world;
+            async move {
+                let run = queued(world, issue, world.developer).await;
+                let mut body = serde_json::json!({
+                    "status": "failed", "error": "boom",
+                    "peakMemoryBytes": 5, "cpuCores": 1.0, "diskGrowthBytes": 1,
+                });
+                if !scope.is_null() {
+                    body["resourceScope"] = scope;
+                }
+                let completion: crate::engine::RunCompletion =
+                    serde_json::from_value(body).unwrap();
+                world.engine.complete_run(run.id, completion).await.unwrap();
+                let (scope,): (Option<String>,) =
+                    sqlx::query_as("select resource_scope from runs where id = ?")
+                        .bind(run.id)
+                        .fetch_one(&world.engine.db.pool)
+                        .await
+                        .unwrap();
+                scope
+            }
+        };
+        assert_eq!(
+            scope_of(serde_json::json!("tree")).await.as_deref(),
+            Some("tree")
+        );
+        assert_eq!(scope_of(serde_json::Value::Null).await, None);
+        assert_eq!(scope_of(serde_json::json!("everything")).await, None);
     }
 
     #[tokio::test]
