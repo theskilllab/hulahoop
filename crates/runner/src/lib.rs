@@ -5,6 +5,7 @@ mod adapter;
 mod client;
 mod exec;
 mod live;
+mod reclaim;
 mod redact;
 mod resources;
 mod vcs;
@@ -105,6 +106,15 @@ pub async fn run(args: Vec<String>) -> anyhow::Result<()> {
 
     let (connection, data_dir) = resolve_connection(&args, data_dir)?;
     let data_dir = absolute(data_dir);
+    // Before anything is claimed, including a Lumi question: whatever is in
+    // these belongs to a runner that is gone.
+    let swept = reclaim::sweep_orphans(&data_dir);
+    if swept > 0 {
+        tracing::info!(
+            swept,
+            "removed Lumi homes and scratch directories a killed runner left behind"
+        );
+    }
     let client = client::Client::new(&connection)?;
     let executor = exec::Executor::new(client, data_dir.clone());
     let lumi_executor = exec::Executor::new(client::Client::new(&connection)?, data_dir.clone());

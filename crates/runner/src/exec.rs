@@ -167,6 +167,12 @@ impl Executor {
         let used: Vec<LiveUse> = live.iter().map(|run| run.watch.meter.live_use()).collect();
         let capacity = crate::resources::probe_host(&self.data_dir)
             .map(|host| crate::resources::capacity(&host, &used, max_runs));
+        // Short of room for one more run: idle checkouts give up what they
+        // built before the server has to keep a run waiting, and before a
+        // live build runs the disk out.
+        if let Some(room) = capacity.as_ref().and_then(|c| c["diskBytes"].as_u64()) {
+            self.reclaim_when_short(room);
+        }
         if live.len() >= max_runs {
             if let Some(capacity) = capacity {
                 if let Err(error) = self.client.report_capacity(capacity).await {
@@ -253,6 +259,50 @@ impl Executor {
     /// A job on a thread of its own: jobs block on jj, git, the dev shell and
     /// the harness, and the runtime's workers have to stay free for the
     /// heartbeats of every live run.
+    /// Starts a reclaim in the background when there is less room than a
+    /// fresh run needs. At most one runs at a time, and not more often than
+    /// [`RECLAIM_EVERY`]: when nothing is left to take, asking again every
+    /// tick would walk every checkout for nothing.
+    fn reclaim_when_short(&self, room: u64) {
+        static RECLAIMING: AtomicBool = AtomicBool::new(false);
+        static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+        if room >= RECLAIM_BELOW || RECLAIMING.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let due = LAST
+            .lock()
+            .map(|mut last| {
+                let due = last.is_none_or(|at| at.elapsed() >= RECLAIM_EVERY);
+                if due {
+                    *last = Some(std::time::Instant::now());
+                }
+                due
+            })
+            .unwrap_or(false);
+        if !due {
+            RECLAIMING.store(false, Ordering::SeqCst);
+            return;
+        }
+        let data_dir = self.data_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            let reclaimed = reclaim_idle(&data_dir, RECLAIM_BELOW - room, RECLAIM_IDLE_FOR);
+            let freed: u64 = reclaimed.iter().map(|one| one.freed).sum();
+            if reclaimed.is_empty() {
+                tracing::warn!(
+                    room_mb = room >> 20,
+                    "the disk is short and no idle checkout has build outputs left to remove"
+                );
+            } else {
+                tracing::info!(
+                    freed_mb = freed >> 20,
+                    checkouts = reclaimed.len(),
+                    "reclaimed build outputs because the disk was short"
+                );
+            }
+            RECLAIMING.store(false, Ordering::SeqCst);
+        });
+    }
+
     async fn run_job_apart(&self, job: Value) -> Result<()> {
         let executor = self.clone();
         tokio::task::spawn_blocking(move || {
@@ -2242,6 +2292,55 @@ async fn host_repository(spec: &Value) -> Result<PathBuf> {
 fn mirror_lock(path: &Path) -> Arc<tokio::sync::Mutex<()>> {
     static LOCKS: PathLocks<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
     path_lock(&LOCKS, path)
+}
+
+/// Below this much room for one more run, idle checkouts are asked to give up
+/// their build outputs. It is what the server assumes a run with no history
+/// needs, so a fresh task can start.
+const RECLAIM_BELOW: u64 = 4 << 30;
+/// How often a reclaim may run.
+const RECLAIM_EVERY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+/// A checkout worked in more recently than this is left alone: a job without
+/// the checkout's lock (a landing replay, opening a pull request) may still be
+/// building in it.
+const RECLAIM_IDLE_FOR: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// Removes build outputs from checkouts nothing is working in, longest idle
+/// first, until `want` bytes are free. A checkout a run or a cleanup holds is
+/// skipped, and so is one worked in within `idle_for`. Code, jj state and
+/// uncommitted work are never touched; the task rebuilds on its next turn.
+pub fn reclaim_idle(
+    data_dir: &Path,
+    want: u64,
+    idle_for: std::time::Duration,
+) -> Vec<crate::reclaim::Reclaimed> {
+    let mut done = Vec::new();
+    let mut freed = 0;
+    for (checkout, active) in crate::reclaim::checkouts(data_dir) {
+        if freed >= want {
+            break;
+        }
+        if active.elapsed().is_ok_and(|idle| idle < idle_for) {
+            continue;
+        }
+        let lock = checkout_lock(&checkout);
+        let Ok(_held) = lock.try_lock() else {
+            continue;
+        };
+        let reclaimed = crate::reclaim::reclaim(&checkout);
+        if reclaimed.paths.is_empty() {
+            continue;
+        }
+        tracing::info!(
+            checkout = %checkout.display(),
+            freed_mb = reclaimed.freed >> 20,
+            removed = ?reclaimed.paths.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>(),
+            "removed build outputs from an idle checkout"
+        );
+        freed += reclaimed.freed;
+        done.push(reclaimed);
+    }
+    done
 }
 
 /// The lock that gives a task's checkout to one run at a time, and keeps a
@@ -5156,6 +5255,95 @@ mod checkout_tests {
         );
         assert_eq!(sh(&origin, "git", &["rev-parse", "main"]), head);
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod reclaim_tests {
+    use super::*;
+
+    fn checkout(data: &Path, task: &str, age_secs: u64) -> PathBuf {
+        let root = data.join("checkouts/project").join(task);
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join("target/debug")).unwrap();
+        std::fs::write(root.join(".gitignore"), "/target/\n").unwrap();
+        std::fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(root.join("target/debug/app"), "x".repeat(8192)).unwrap();
+        let init = Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(init.status.success());
+        idle_for(&root, age_secs);
+        root
+    }
+
+    /// Makes a checkout look last worked in `age_secs` ago.
+    fn idle_for(root: &Path, age_secs: u64) {
+        let at = std::time::SystemTime::now() - std::time::Duration::from_secs(age_secs);
+        for entry in std::fs::read_dir(root).unwrap().flatten() {
+            let _ = std::fs::File::open(entry.path()).and_then(|file| file.set_modified(at));
+        }
+        std::fs::File::open(root).unwrap().set_modified(at).unwrap();
+    }
+
+    fn data_dir(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("hh-idle-{name}-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::canonicalize(&root).unwrap()
+    }
+
+    #[test]
+    fn idle_checkouts_give_up_their_build_outputs_and_keep_their_work() {
+        let data = data_dir("give");
+        let old = checkout(&data, "old", 7200);
+        let older = checkout(&data, "older", 9000);
+        std::fs::write(old.join("src/wip.rs"), "// not committed\n").unwrap();
+        idle_for(&old, 7200);
+
+        let reclaimed = reclaim_idle(&data, u64::MAX, RECLAIM_IDLE_FOR);
+
+        assert_eq!(reclaimed.len(), 2);
+        // Longest idle first.
+        assert_eq!(reclaimed[0].checkout, older);
+        for root in [&old, &older] {
+            assert!(!root.join("target").exists());
+            assert!(root.join("src/main.rs").exists());
+        }
+        assert!(old.join("src/wip.rs").exists());
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn reclaiming_stops_once_enough_is_free() {
+        let data = data_dir("enough");
+        let old = checkout(&data, "old", 7200);
+        let older = checkout(&data, "older", 9000);
+
+        let reclaimed = reclaim_idle(&data, 1, RECLAIM_IDLE_FOR);
+
+        assert_eq!(reclaimed.len(), 1);
+        assert!(!older.join("target").exists());
+        assert!(old.join("target").exists(), "the second was not needed");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[tokio::test]
+    async fn a_checkout_in_use_or_just_worked_in_is_left_alone() {
+        let data = data_dir("busy");
+        let running = checkout(&data, "running", 7200);
+        let recent = checkout(&data, "recent", 30);
+        // A run holds its checkout for as long as it works in it.
+        let lock = checkout_lock(&running);
+        let _held = lock.lock().await;
+
+        let reclaimed = reclaim_idle(&data, u64::MAX, RECLAIM_IDLE_FOR);
+
+        assert_eq!(reclaimed, Vec::new());
+        assert!(running.join("target/debug/app").exists());
+        assert!(recent.join("target/debug/app").exists());
+        let _ = std::fs::remove_dir_all(&data);
     }
 }
 
