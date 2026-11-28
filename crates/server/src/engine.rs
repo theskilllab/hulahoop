@@ -90,6 +90,11 @@ pub struct Engine {
     pub decision_api: String,
     /// How long the decision model has to answer.
     pub decision_timeout: std::time::Duration,
+    /// Where OpenCode Go publishes its models and their prices; empty reads
+    /// nothing. A field so a test can point one engine at its own copy.
+    pub opencode_models_url: String,
+    /// The peak hours read from there, by model id, and when they were read.
+    opencode_peaks: tokio::sync::Mutex<PeakHours>,
     /// The id of every run whose diff changed or that ended, for whoever is
     /// watching a run live; they read the diff itself from disk.
     pub(crate) diffs: tokio::sync::broadcast::Sender<Uuid>,
@@ -138,6 +143,8 @@ impl Engine {
             github_api: hulahoop_core::github_api(),
             decision_api: crate::decision::api_base(),
             decision_timeout: crate::decision::TIMEOUT,
+            opencode_models_url: opencode_models_url(),
+            opencode_peaks: tokio::sync::Mutex::default(),
             diffs,
             pull_sync: crate::pulls::SyncSignal::default(),
             github_cache: crate::pulls::GithubCache::default(),
@@ -696,7 +703,7 @@ impl Engine {
     ) -> Result<()> {
         let message = format!("the server could not finish this run: {error}");
         let run = self.run(run_id).await?;
-        let usage = spent_metrics(std::path::Path::new(&run.artifact_dir), None).await;
+        let usage = self.run_usage(&run, None).await;
         sqlx::query("update runs set status = 'failed', error = ?, finished_at = ? where id = ?")
             .bind(&message)
             .bind(crate::db::now_rfc3339())
@@ -1994,7 +2001,7 @@ impl Engine {
         }
         // The stream the run already wrote is the only record of what it spent. A
         // cancelled run reports it instead of reading as a run that spent nothing.
-        let usage = spent_metrics(std::path::Path::new(&run.artifact_dir), None).await;
+        let usage = self.run_usage(&run, None).await;
         let (tokens_in, tokens_out) = (usage.input_total(), usage.output);
         sqlx::query("update runs set status = 'cancelled', finished_at = ?, error = 'cancelled by a human', tokens_in = ?, tokens_out = ? where id = ?")
             .bind(crate::db::now_rfc3339())
@@ -2238,7 +2245,7 @@ impl Engine {
         let artifact_dir = std::path::Path::new(&run.artifact_dir);
         std::fs::create_dir_all(artifact_dir)?;
         std::fs::write(artifact_dir.join("diff.patch"), &payload.diff)?;
-        let usage = spent_metrics(artifact_dir, payload.transcript.as_deref()).await;
+        let usage = self.run_usage(&run, payload.transcript.as_deref()).await;
         let (tokens_in, tokens_out) = (usage.input_total(), usage.output);
 
         let mut flags = verdict.flags.clone();
@@ -3227,7 +3234,7 @@ impl Engine {
             }
             // A runner that died after streaming its transcript still spent what
             // the stream says, so the row carries those tokens rather than zero.
-            let usage = spent_metrics(std::path::Path::new(&run.artifact_dir), None).await;
+            let usage = self.run_usage(run, None).await;
             let (tokens_in, tokens_out) = (usage.input_total(), usage.output);
             sqlx::query("update runs set status = 'failed', finished_at = ?, error = 'the runner stopped heartbeating, so the run was declared dead', tokens_in = ?, tokens_out = ? where id = ?")
                 .bind(crate::db::now_rfc3339())
@@ -3325,13 +3332,99 @@ mod lumi_claim_tests {
 
 #[cfg(test)]
 async fn spent_tokens(artifact_dir: &std::path::Path, tail: Option<&str>) -> (i64, i64) {
-    let usage = spent_metrics(artifact_dir, tail).await;
+    let usage = spent_metrics(artifact_dir, tail, Vec::new()).await;
     (usage.input_total(), usage.output)
+}
+
+/// The peak hours OpenCode Go publishes, as last read.
+#[derive(Default)]
+struct PeakHours {
+    read_at: Option<std::time::Instant>,
+    by_model: HashMap<String, Vec<hulahoop_core::pricing::Peak>>,
+}
+
+/// How long the published peak hours are believed before they are read again.
+const PEAK_HOURS_FRESH_FOR: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
+
+/// `HULAHOOP_OPENCODE_MODELS` moves it; a test engine reads nothing unless
+/// the test says where.
+fn opencode_models_url() -> String {
+    if cfg!(test) {
+        return String::new();
+    }
+    std::env::var("HULAHOOP_OPENCODE_MODELS")
+        .unwrap_or_else(|_| "https://opencode.ai/inference/go/v1/models".to_string())
+}
+
+impl Engine {
+    /// The hours at which `model` costs more than its list price. Only
+    /// OpenCode Go publishes any; every other model has none. The list is
+    /// public, read at most every few hours, and a read that fails leaves the
+    /// last answer standing: a cost is then counted at list price, as before.
+    pub(crate) async fn peak_hours(&self, model: &str) -> Vec<hulahoop_core::pricing::Peak> {
+        let Some(id) = model.strip_prefix("opencode-go/") else {
+            return Vec::new();
+        };
+        if self.opencode_models_url.is_empty() {
+            return Vec::new();
+        }
+        let mut peaks = self.opencode_peaks.lock().await;
+        let stale = peaks
+            .read_at
+            .is_none_or(|at| at.elapsed() >= PEAK_HOURS_FRESH_FOR);
+        if stale {
+            // Whatever happens, do not ask again on the very next run.
+            peaks.read_at = Some(std::time::Instant::now());
+            match read_peak_hours(&self.opencode_models_url).await {
+                Ok(by_model) => peaks.by_model = by_model,
+                Err(error) => {
+                    tracing::warn!(%error, "could not read OpenCode Go's prices; costs are counted at list price");
+                }
+            }
+        }
+        peaks.by_model.get(id).cloned().unwrap_or_default()
+    }
+
+    /// What a run spent, read from its transcript, with a peak-hours price
+    /// applied where the run's model has one.
+    pub(crate) async fn run_usage(
+        &self,
+        run: &Run,
+        tail: Option<&str>,
+    ) -> hulahoop_core::usage::Metrics {
+        let peaks = self.peak_hours(&run.model).await;
+        spent_metrics(std::path::Path::new(&run.artifact_dir), tail, peaks).await
+    }
+}
+
+async fn read_peak_hours(url: &str) -> Result<HashMap<String, Vec<hulahoop_core::pricing::Peak>>> {
+    let http = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()?;
+    let listing: serde_json::Value = http
+        .get(url)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let mut by_model = HashMap::new();
+    for model in listing["data"].as_array().into_iter().flatten() {
+        let (Some(id), Some(cost)) = (model["id"].as_str(), model.get("cost")) else {
+            continue;
+        };
+        let peaks = hulahoop_core::pricing::peaks(cost);
+        if !peaks.is_empty() {
+            by_model.insert(id.to_string(), peaks);
+        }
+    }
+    Ok(by_model)
 }
 
 async fn spent_metrics(
     artifact_dir: &std::path::Path,
     tail: Option<&str>,
+    peaks: Vec<hulahoop_core::pricing::Peak>,
 ) -> hulahoop_core::usage::Metrics {
     let written = tokio::fs::read_to_string(artifact_dir.join("agent.jsonl"))
         .await
@@ -3341,9 +3434,17 @@ async fn spent_metrics(
     } else {
         written
     };
-    tokio::task::spawn_blocking(move || hulahoop_core::usage::metrics(&stream))
-        .await
-        .unwrap_or_default()
+    tokio::task::spawn_blocking(move || {
+        if peaks.is_empty() {
+            hulahoop_core::usage::metrics(&stream)
+        } else {
+            hulahoop_core::usage::metrics_priced(&stream, &|_, at| {
+                hulahoop_core::pricing::factor_at(&peaks, at)
+            })
+        }
+    })
+    .await
+    .unwrap_or_default()
 }
 
 /// The model a harness reported, under the same name Hulahoop configures it by.
@@ -3361,6 +3462,44 @@ pub(crate) fn qualified_model(configured: &str, adapter: Option<&str>, reported:
     }
 }
 
+/// An estimate that counts cached input, and one that could not.
+const ESTIMATE_FROM_TOKENS: &str = "estimate_from_tokens";
+const ESTIMATE_WITHOUT_CACHE: &str = "catalogue_estimate_excludes_cache";
+
+/// What measured tokens cost at list price, and which kind of estimate it is.
+/// `rates` are dollars per million fresh input and output tokens; `list`
+/// supplies the cached-input rates when the catalogue publishes them. Most of
+/// what an agent reads is cached input, so an estimate that leaves it out is
+/// far too low, and says so in its name.
+fn estimate(
+    usage: &hulahoop_core::usage::Metrics,
+    rates: Option<(f64, f64)>,
+    list: Option<crate::models::ListPrice>,
+) -> Option<(f64, &'static str)> {
+    if !usage.measured {
+        return None;
+    }
+    let (input, output) = rates?;
+    let (read, written) = (
+        usage.cache_read.unwrap_or(0),
+        usage.cache_write.unwrap_or(0),
+    );
+    let fresh = usage.input as f64 * input + usage.output as f64 * output;
+    let read_rate = list.and_then(|price| price.cache_read);
+    let write_rate = list.and_then(|price| price.cache_write);
+    // Every cached token that was counted has a price, or the estimate is
+    // the partial kind.
+    let priced = (read == 0 || read_rate.is_some()) && (written == 0 || write_rate.is_some());
+    let cached =
+        read as f64 * read_rate.unwrap_or(0.0) + written as f64 * write_rate.unwrap_or(0.0);
+    let source = if priced {
+        ESTIMATE_FROM_TOKENS
+    } else {
+        ESTIMATE_WITHOUT_CACHE
+    };
+    Some(((fresh + cached) / 1_000_000.0, source))
+}
+
 async fn persist_run_metrics(
     db: &Db,
     run: &Run,
@@ -3371,19 +3510,23 @@ async fn persist_run_metrics(
         .actual_model
         .as_deref()
         .map(|reported| qualified_model(&run.model, run.adapter_snapshot.as_deref(), reported));
-    let estimated = if usage.measured
-        && actual_model
-            .as_deref()
-            .is_none_or(|actual| actual == run.model)
-    {
-        run.price_in_per_million
-            .zip(run.price_out_per_million)
-            .map(|(input, output)| {
-                (usage.input as f64 * input + usage.output as f64 * output) / 1_000_000.0
-            })
+    // With no cost from the harness (a run cut off before its closing
+    // summary), the tokens are priced at list. The prices are the ones the run
+    // was queued with when it ran the model it was configured for; a run whose
+    // harness names its own model (Claude Code's `sonnet`) is priced from the
+    // catalogue entry of the model it reports.
+    let ran_configured = actual_model
+        .as_deref()
+        .is_none_or(|actual| actual == run.model);
+    let list = crate::models::list_price(actual_model.as_deref().unwrap_or(&run.model));
+    let rates = if ran_configured {
+        run.price_in_per_million.zip(run.price_out_per_million)
     } else {
         None
-    };
+    }
+    .or(list.map(|price| (price.input, price.output)));
+    let estimate = estimate(usage, rates, list);
+    let estimated = estimate.map(|(cost, _)| cost);
     let never_started = run.started_at.is_none() && !usage.measured;
     let cost = if never_started {
         Some(0.0)
@@ -3394,8 +3537,8 @@ async fn persist_run_metrics(
         Some("never_started")
     } else if usage.reported_cost_usd.is_some() {
         Some("reported")
-    } else if estimated.is_some() {
-        Some("catalogue_estimate_excludes_cache")
+    } else if let Some((_, source)) = estimate {
+        Some(source)
     } else {
         None
     };
@@ -3529,6 +3672,182 @@ mod spent_tokens_tests {
         let tail = r#"{"type":"message_end","message":{"usage":{"input":42,"output":7}}}"#;
         assert_eq!(spent_tokens(&dir, Some(tail)).await, (42, 7));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod cost_counting_tests {
+    use super::*;
+    use crate::models::ListPrice;
+    use hulahoop_core::usage::Metrics;
+
+    const OPUS: ListPrice = ListPrice {
+        input: 4.0,
+        output: 20.0,
+        cache_read: Some(0.2),
+        cache_write: Some(5.0),
+    };
+
+    /// HUL-4 attempt 2: an Opus run cut off before its closing summary, with
+    /// almost everything it read coming from cache.
+    fn cut_off() -> Metrics {
+        Metrics {
+            input: 40,
+            output: 272,
+            cache_read: Some(925_380),
+            cache_write: Some(54_858),
+            measured: true,
+            ..Metrics::default()
+        }
+    }
+
+    #[test]
+    fn an_estimate_prices_the_cached_input_it_counted() {
+        let (cost, source) = estimate(&cut_off(), Some((4.0, 20.0)), Some(OPUS)).unwrap();
+        // 40 x $4 + 272 x $20 + 925,380 x $0.20 + 54,858 x $5, per million.
+        assert!((cost - 0.464_966).abs() < 1e-6, "{cost}");
+        assert_eq!(source, ESTIMATE_FROM_TOKENS);
+    }
+
+    #[test]
+    fn an_estimate_that_cannot_price_the_cache_says_so() {
+        // No catalogue entry: only the two rates the run was queued with.
+        let (cost, source) = estimate(&cut_off(), Some((4.0, 20.0)), None).unwrap();
+        assert!((cost - 0.0056).abs() < 1e-6, "{cost}");
+        assert_eq!(source, ESTIMATE_WITHOUT_CACHE);
+
+        // A provider that publishes a read rate and no write rate.
+        let partial = ListPrice {
+            cache_write: None,
+            ..OPUS
+        };
+        let (_, source) = estimate(&cut_off(), Some((4.0, 20.0)), Some(partial)).unwrap();
+        assert_eq!(source, ESTIMATE_WITHOUT_CACHE);
+
+        // With no cached input at all there is nothing left out.
+        let fresh = Metrics {
+            input: 1000,
+            output: 100,
+            cache_read: Some(0),
+            cache_write: None,
+            measured: true,
+            ..Metrics::default()
+        };
+        let (cost, source) = estimate(&fresh, Some((4.0, 20.0)), None).unwrap();
+        assert!((cost - 0.006).abs() < 1e-9);
+        assert_eq!(source, ESTIMATE_FROM_TOKENS);
+    }
+
+    #[test]
+    fn nothing_is_estimated_without_tokens_or_without_a_price() {
+        assert_eq!(
+            estimate(&Metrics::default(), Some((4.0, 20.0)), Some(OPUS)),
+            None
+        );
+        assert_eq!(estimate(&cut_off(), None, None), None);
+    }
+
+    /// A list like OpenCode Go's, served locally.
+    async fn models_listing() -> String {
+        let app = axum::Router::new().route(
+            "/v1/models",
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!({ "object": "list", "data": [
+                    { "id": "deepseek-v4.1-flash", "cost": {
+                        "text": { "input": { "price": 0.15 }, "output": { "price": 0.6 } },
+                        "multipliers": [{ "when": {
+                            "utc_days": { "in": ["mon", "tue", "wed", "thu", "fri"] },
+                            "any": [{ "all": [{ "utc_hours": { "gte": "06:00" } }, { "utc_hours": { "lt": "10:00" } }] }]
+                        }, "factor": 2 }]
+                    } },
+                    { "id": "qwen3.8-flash", "cost": { "text": { "input": { "price": 0.15 }, "output": { "price": 0.47 } } } }
+                ] }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        format!("http://{address}/v1/models")
+    }
+
+    async fn engine(tag: &str) -> (std::path::PathBuf, Engine) {
+        let directory =
+            std::env::temp_dir().join(format!("hulahoop-cost-{tag}-{}", Uuid::now_v7()));
+        let db = Db::open(&directory).await.unwrap();
+        db.seed_local().await.unwrap();
+        (directory, Engine::new(db))
+    }
+
+    #[tokio::test]
+    async fn peak_hours_are_read_for_opencode_go_models_only() {
+        let (directory, mut engine) = engine("peaks").await;
+        // A test engine reads nothing until it is told where.
+        assert!(engine
+            .peak_hours("opencode-go/deepseek-v4.1-flash")
+            .await
+            .is_empty());
+
+        engine.opencode_models_url = models_listing().await;
+        engine.opencode_peaks = tokio::sync::Mutex::default();
+        assert_eq!(
+            engine
+                .peak_hours("opencode-go/deepseek-v4.1-flash")
+                .await
+                .len(),
+            1
+        );
+        assert!(engine
+            .peak_hours("opencode-go/qwen3.8-flash")
+            .await
+            .is_empty());
+        assert!(engine
+            .peak_hours("anthropic/deepseek-v4.1-flash")
+            .await
+            .is_empty());
+        assert!(engine.peak_hours("sonnet").await.is_empty());
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn a_list_that_cannot_be_read_leaves_costs_at_list_price() {
+        let (directory, mut engine) = engine("unreachable").await;
+        engine.opencode_models_url = "http://127.0.0.1:1/v1/models".to_string();
+        assert!(engine
+            .peak_hours("opencode-go/deepseek-v4.1-flash")
+            .await
+            .is_empty());
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// A Pi transcript with one message inside the double-price window and
+    /// one outside it, read through the same path a finished run takes.
+    #[tokio::test]
+    async fn a_run_in_peak_hours_is_counted_at_the_peak_price() {
+        let (directory, mut engine) = engine("priced").await;
+        engine.opencode_models_url = models_listing().await;
+        let run_dir = directory.join("runs/r1");
+        std::fs::create_dir_all(&run_dir).unwrap();
+        // Friday 2026-11-20 at 07:15 UTC and at 15:00 UTC.
+        let (peak, off_peak) = (1_795_158_900_000_i64, 1_795_186_800_000_i64);
+        std::fs::write(
+            run_dir.join("agent.jsonl"),
+            format!(
+                "{}\n{}\n",
+                serde_json::json!({ "type": "message_end", "message": { "role": "assistant", "model": "deepseek-v4.1-flash", "timestamp": peak, "content": [], "usage": { "input": 1000, "output": 100, "cost": { "total": 0.01 } } } }),
+                serde_json::json!({ "type": "message_end", "message": { "role": "assistant", "model": "deepseek-v4.1-flash", "timestamp": off_peak, "content": [], "usage": { "input": 1000, "output": 100, "cost": { "total": 0.01 } } } }),
+            ),
+        )
+        .unwrap();
+
+        let peaks = engine.peak_hours("opencode-go/deepseek-v4.1-flash").await;
+        let priced = spent_metrics(&run_dir, None, peaks).await;
+        assert!((priced.reported_cost_usd.unwrap() - 0.03).abs() < 1e-9);
+        let flat = spent_metrics(&run_dir, None, Vec::new()).await;
+        assert!((flat.reported_cost_usd.unwrap() - 0.02).abs() < 1e-9);
+        assert_eq!(priced.output, flat.output);
+        let _ = std::fs::remove_dir_all(directory);
     }
 }
 

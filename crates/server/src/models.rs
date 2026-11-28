@@ -283,6 +283,43 @@ fn claude_models() -> Vec<ModelOption> {
         .collect()
 }
 
+/// A model's list prices in dollars per million tokens, as Pi's store
+/// publishes them. Cached input has its own rates; a model whose provider
+/// publishes none has `None` there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ListPrice {
+    pub input: f64,
+    pub output: f64,
+    pub cache_read: Option<f64>,
+    pub cache_write: Option<f64>,
+}
+
+/// The list price of `provider/id`, from the store of the Pi home this server
+/// runs with, whichever providers it is signed in to.
+pub fn list_price(model: &str) -> Option<ListPrice> {
+    list_price_in(&pi_home()?, model)
+}
+
+fn list_price_in(home: &Path, model: &str) -> Option<ListPrice> {
+    let (provider, id) = model.split_once('/')?;
+    let store = std::fs::read_to_string(home.join("models-store.json")).ok()?;
+    let store: serde_json::Value = serde_json::from_str(&store).ok()?;
+    let cost = store
+        .get(provider)?
+        .get("models")?
+        .as_array()?
+        .iter()
+        .find(|entry| entry.get("id").and_then(|value| value.as_str()) == Some(id))?
+        .get("cost")?;
+    let price = |name: &str| cost.get(name).and_then(|value| value.as_f64());
+    Some(ListPrice {
+        input: price("input")?,
+        output: price("output")?,
+        cache_read: price("cacheRead"),
+        cache_write: price("cacheWrite"),
+    })
+}
+
 /// Dollars per token for a model, when the catalogue publishes a price.
 pub fn price_per_token(model: &str) -> Option<(f64, f64)> {
     let harness = if model.contains('/') {
@@ -300,6 +337,41 @@ pub fn price_per_token(model: &str) -> Option<(f64, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_price_carries_the_cache_rates_the_store_publishes() {
+        let home = std::env::temp_dir().join(format!("hh-prices-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            home.join("models-store.json"),
+            r#"{
+              "anthropic": { "models": [
+                { "id": "claude-opus-5-5", "cost": { "input": 4, "output": 20, "cacheRead": 0.2, "cacheWrite": 5 } }
+              ] },
+              "opencode-go": { "models": [
+                { "id": "deepseek-v4.1-flash", "cost": { "input": 0.15, "output": 0.6, "cacheRead": 0.003 } },
+                { "id": "no-price" }
+              ] }
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            list_price_in(&home, "anthropic/claude-opus-5-5"),
+            Some(ListPrice {
+                input: 4.0,
+                output: 20.0,
+                cache_read: Some(0.2),
+                cache_write: Some(5.0)
+            })
+        );
+        let deepseek = list_price_in(&home, "opencode-go/deepseek-v4.1-flash").unwrap();
+        assert_eq!(deepseek.cache_read, Some(0.003));
+        assert_eq!(deepseek.cache_write, None);
+        assert_eq!(list_price_in(&home, "opencode-go/no-price"), None);
+        assert_eq!(list_price_in(&home, "opencode-go/unknown"), None);
+        assert_eq!(list_price_in(&home, "sonnet"), None);
+        let _ = std::fs::remove_dir_all(&home);
+    }
 
     #[test]
     fn the_model_list_is_read_for_the_wanted_providers() {
