@@ -114,6 +114,20 @@ impl Drop for AbortOnDrop {
 /// walk is slow on a big checkout, and what it tells changes slowly.
 const DISK_SAMPLE_EVERY: u64 = 12;
 
+/// A plan is a document, not a dump: past this size `plan.md` is ignored.
+const PLAN_FILE_CAP: u64 = 256 * 1024;
+
+/// The turn's plan: `plan.md` in the artifact directory, when it is there, not
+/// blank and not oversized.
+fn read_plan(artifact_dir: &Path) -> Option<String> {
+    let path = artifact_dir.join("plan.md");
+    if std::fs::metadata(&path).ok()?.len() > PLAN_FILE_CAP {
+        return None;
+    }
+    let text = std::fs::read_to_string(path).ok()?;
+    (!text.trim().is_empty()).then_some(text)
+}
+
 #[derive(Default)]
 struct Outcome {
     exit_code: Option<i64>,
@@ -405,6 +419,7 @@ impl Executor {
                     "question": outcome.question,
                     "verdict": outcome.verdict,
                     "body": outcome.final_text,
+                    "plan": read_plan(&artifact_dir),
                     "artifact_limit_hit": artifact_limit_hit,
                     "transcript": transcript_tail(&outcome),
                 })),
@@ -774,6 +789,7 @@ impl Executor {
                     "question": outcome.question,
                     "verdict": outcome.verdict,
                     "body": outcome.final_text,
+                    "plan": read_plan(&artifact_dir),
                     "artifact_limit_hit": artifact_limit_hit,
                     "commit_name": commit_name,
                     "commit_email": commit_email,
@@ -5462,5 +5478,54 @@ mod handover_tests {
         say(&mut t, early);
         say(&mut t, "Report.\n\nHULAHOOP_VERDICT: approved");
         assert_eq!(t.final_text(), "Report.\n\nHULAHOOP_VERDICT: approved");
+    }
+}
+
+#[cfg(test)]
+mod plan_file_tests {
+    //! `plan.md` in the artifact directory is the turn's plan; the runner hands
+    //! its text to the server in the completion.
+
+    use super::read_plan;
+
+    fn dir(tag: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("hulahoop-plan-file-{tag}-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn an_absent_plan_is_none() {
+        let dir = dir("absent");
+        assert_eq!(read_plan(&dir), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_empty_or_blank_plan_is_none() {
+        let dir = dir("blank");
+        std::fs::write(dir.join("plan.md"), "").unwrap();
+        assert_eq!(read_plan(&dir), None);
+        std::fs::write(dir.join("plan.md"), "  \n\t \n").unwrap();
+        assert_eq!(read_plan(&dir), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_oversized_plan_is_none() {
+        let dir = dir("big");
+        std::fs::write(dir.join("plan.md"), "x".repeat(300 * 1024)).unwrap();
+        assert_eq!(read_plan(&dir), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_plan_longer_than_a_summary_is_read_whole() {
+        let dir = dir("whole");
+        let plan = format!("# Plan\n\n{}", "Decision. ".repeat(3_000));
+        std::fs::write(dir.join("plan.md"), &plan).unwrap();
+        assert_eq!(read_plan(&dir), Some(plan));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -479,4 +479,36 @@ mod skill_markdown_tests {
         assert!(check_name("sql/notes").is_err());
         assert!(check_name("  ").is_err());
     }
+
+    /// The run contract is where an agent learns about the plan: where to write
+    /// it, that the input carries it, and that departing from it is a question.
+    #[test]
+    fn the_run_contract_describes_the_plan() {
+        let contract = super::CONTRACT_SKILL;
+        let (_, section) = contract.split_once("## The plan").expect("a plan section");
+        let section = section.split("\n## ").next().unwrap();
+        assert!(section.contains("plan.md"), "names plan.md");
+        assert!(
+            section.contains("$HULAHOOP_ARTIFACT_DIR"),
+            "says where it goes"
+        );
+        assert!(section.contains("binding"), "says the plan is binding");
+        assert!(
+            section.contains("HULAHOOP_QUESTION") && section.contains("deviate"),
+            "a deviation is asked as a question"
+        );
+        let (_, input) = contract
+            .split_once("The `plan` section")
+            .expect("the input bullet");
+        let input = input.split("\n- ").next().unwrap();
+        assert!(input.contains("binding"));
+        assert!(
+            !input.contains("folded"),
+            "nothing folds a comment into the plan"
+        );
+        assert!(
+            input.contains("`plan.md`"),
+            "a correction goes back into plan.md"
+        );
+    }
 }

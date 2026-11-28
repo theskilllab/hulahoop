@@ -2190,6 +2190,12 @@ impl Engine {
             }
         };
 
+        // A plan is the turn's work, so it counts as saying something.
+        let plan = payload
+            .plan
+            .as_deref()
+            .filter(|plan| !plan.trim().is_empty());
+
         // The runner reports the paths it saw; the diff is the fallback because a
         // runner that crashed before naming them still left a patch behind.
         let changed_paths = if payload.changed_paths.is_empty() {
@@ -2230,11 +2236,13 @@ impl Engine {
         // A task with no repository changes no files by design: its output is
         // what it says, so a closing message is the work.
         let reported = run.repo_id.is_none() && summary.is_some();
+        let planned = plan.is_some();
         if final_status == RunStatus::Succeeded
             && changed_paths.is_empty()
             && !asked
             && !answered
             && !reported
+            && !planned
         {
             final_status = RunStatus::Failed;
             error = Some(match adapter_failure(&payload) {
@@ -2305,9 +2313,31 @@ impl Engine {
         // An agent that worked and said nothing leaves the next turn guessing. Its
         // closing message is the handover, so it is shown where a person reads the
         // task and handed to whoever works it next. A judgement is not a handover:
-        // it is stored as the review it was, in the words the reviewer wrote.
+        // it is stored as the review it was, in the words the reviewer wrote. For
+        // the same reason a review never writes the plan: it judges the plan, it
+        // does not replace it.
+        let plan_line = match plan.filter(|_| final_status == RunStatus::Succeeded && !judged) {
+            Some(content) => {
+                let author = self
+                    .author_name("agent", Some(&run.agent_id.to_string()))
+                    .await?;
+                let stored = self
+                    .store_plan(&issue, content.to_string(), author, true)
+                    .await?;
+                Some(format!(
+                    "Plan: {} (open it among the task's artifacts)",
+                    stored.title
+                ))
+            }
+            None => None,
+        };
         if !judged && final_status == RunStatus::Succeeded {
-            if let Some(text) = summary.as_deref() {
+            let comment = match (summary.as_deref(), plan_line) {
+                (Some(text), Some(line)) => Some(format!("{text}\n\n{line}")),
+                (Some(text), None) => Some(text.to_string()),
+                (None, line) => line,
+            };
+            if let Some(text) = comment.as_deref() {
                 self.comment_on_run(
                     run.issue_id,
                     hulahoop_core::AuthorType::Agent,
@@ -3286,6 +3316,9 @@ pub struct RunCompletion {
     pub verdict: Option<String>,
     #[serde(default)]
     pub body: String,
+    /// The text of `plan.md` the turn left in its artifact directory.
+    #[serde(default)]
+    pub plan: Option<String>,
     #[serde(default)]
     pub artifact_limit_hit: bool,
     /// The last lines the agent wrote, so a failure can quote the adapter instead of
@@ -3371,6 +3404,7 @@ mod adapter_failure_tests {
             question: None,
             verdict: None,
             body: String::new(),
+            plan: None,
             artifact_limit_hit: false,
             transcript: Some(transcript.to_string()),
             commit_name: None,
@@ -4012,6 +4046,242 @@ mod repo_less_tests {
         assert_eq!(task.status, "done");
         assert!(task.merged_at.is_some());
         assert_eq!(jobs(&engine).await, 0);
+
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    fn with_plan(body: &str, plan: &str) -> RunCompletion {
+        serde_json::from_value(serde_json::json!({
+            "status": "succeeded",
+            "body": body,
+            "plan": plan,
+        }))
+        .unwrap()
+    }
+
+    /// Every `plan` artifact row on the task: (content, author, is_agent, updated_at).
+    async fn plans(engine: &Engine, issue: Uuid) -> Vec<(String, String, bool, String)> {
+        sqlx::query_as(
+            "select content, author, author_is_agent, updated_at from artifacts
+              where issue_id = ? and artifact_type = 'plan' order by created_at",
+        )
+        .bind(issue)
+        .fetch_all(&engine.db.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn comment_bodies(engine: &Engine, issue: Uuid) -> Vec<String> {
+        sqlx::query_scalar("select body from comments where issue_id = ? order by rowid")
+            .bind(issue)
+            .fetch_all(&engine.db.pool)
+            .await
+            .unwrap()
+    }
+
+    /// A turn that leaves `plan.md` produces one `plan` artifact with the agent
+    /// as author, and its comment is the short summary plus a link line.
+    #[tokio::test]
+    async fn a_planning_turn_stores_one_plan_artifact_and_a_short_comment() {
+        let (directory, engine, workspace, developer) = fixture("plan-store").await;
+        let issue = task(&engine, workspace, 1).await;
+        let run = engine
+            .start_run(issue, Some(developer), None)
+            .await
+            .unwrap();
+        let plan = format!("# Plan\n\n{}", "Use Argon2id. ".repeat(2_000));
+        assert!(plan.len() > 20_000);
+        let done = engine
+            .complete_run(run.id, with_plan("Decided on Argon2id.", &plan))
+            .await
+            .unwrap();
+        assert_eq!(done.status, "succeeded");
+
+        let stored = plans(&engine, issue).await;
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].0, plan, "the plan is stored whole, not cut");
+        assert_eq!(stored[0].1, "Developer");
+        assert!(stored[0].2, "the author is an agent");
+
+        let comments = comment_bodies(&engine, issue).await;
+        let comment = comments
+            .iter()
+            .find(|body| body.contains("Decided on Argon2id."))
+            .expect("the summary is posted");
+        assert!(comment.len() < 1_000, "the comment does not hold the plan");
+        assert!(comment.contains("Plan:"), "the comment links the artifact");
+
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// A second planning turn replaces the content, author and update time of
+    /// the one plan; it does not add a document.
+    #[tokio::test]
+    async fn a_second_plan_replaces_the_first() {
+        let (directory, engine, workspace, developer) = fixture("plan-replace").await;
+        let issue = task(&engine, workspace, 1).await;
+        let first = engine
+            .start_run(issue, Some(developer), None)
+            .await
+            .unwrap();
+        engine
+            .complete_run(first.id, with_plan("First.", "plan one"))
+            .await
+            .unwrap();
+        let before = plans(&engine, issue).await;
+        assert_eq!(before.len(), 1);
+
+        sqlx::query("update issues set status = 'in_progress' where id = ?")
+            .bind(issue)
+            .execute(&engine.db.pool)
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let second = engine
+            .start_run(issue, Some(developer), None)
+            .await
+            .unwrap();
+        engine
+            .complete_run(second.id, with_plan("Second.", "plan two"))
+            .await
+            .unwrap();
+
+        let after = plans(&engine, issue).await;
+        assert_eq!(after.len(), 1, "one current plan per task");
+        assert_eq!(after[0].0, "plan two");
+        assert_ne!(after[0].3, before[0].3, "updated_at moves");
+
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// A run that did not succeed, or left no plan, or left a blank one, stores nothing.
+    #[tokio::test]
+    async fn a_failed_or_planless_run_stores_no_plan() {
+        let (directory, engine, workspace, developer) = fixture("plan-none").await;
+        let issue = task(&engine, workspace, 1).await;
+
+        let failed = engine
+            .start_run(issue, Some(developer), None)
+            .await
+            .unwrap();
+        let failure: RunCompletion = serde_json::from_value(serde_json::json!({
+            "status": "failed", "error": "boom", "plan": "half a plan",
+        }))
+        .unwrap();
+        engine.complete_run(failed.id, failure).await.unwrap();
+        assert!(plans(&engine, issue).await.is_empty());
+
+        let planless = engine
+            .start_run(issue, Some(developer), None)
+            .await
+            .unwrap();
+        engine
+            .complete_run(planless.id, finished("Did it.", None, None))
+            .await
+            .unwrap();
+        assert!(plans(&engine, issue).await.is_empty());
+
+        let blank = engine
+            .start_run(issue, Some(developer), None)
+            .await
+            .unwrap();
+        engine
+            .complete_run(blank.id, with_plan("Did it.", "  \n "))
+            .await
+            .unwrap();
+        assert!(plans(&engine, issue).await.is_empty());
+
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// A failed later turn leaves the earlier plan alone.
+    #[tokio::test]
+    async fn a_failed_run_keeps_the_existing_plan() {
+        let (directory, engine, workspace, developer) = fixture("plan-keep").await;
+        let issue = task(&engine, workspace, 1).await;
+        let first = engine
+            .start_run(issue, Some(developer), None)
+            .await
+            .unwrap();
+        engine
+            .complete_run(first.id, with_plan("Planned.", "the plan"))
+            .await
+            .unwrap();
+        let second = engine
+            .start_run(issue, Some(developer), None)
+            .await
+            .unwrap();
+        let failure: RunCompletion = serde_json::from_value(serde_json::json!({
+            "status": "failed", "error": "boom", "plan": "a worse plan",
+        }))
+        .unwrap();
+        engine.complete_run(second.id, failure).await.unwrap();
+        let stored = plans(&engine, issue).await;
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].0, "the plan");
+
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// A turn whose only output is the plan did work; it is not marked failed.
+    #[tokio::test]
+    async fn a_plan_only_turn_is_not_failed() {
+        let (directory, engine, workspace, developer) = fixture("plan-only").await;
+        let issue = task(&engine, workspace, 1).await;
+        let run = engine
+            .start_run(issue, Some(developer), None)
+            .await
+            .unwrap();
+        let done = engine
+            .complete_run(run.id, with_plan("", "the whole plan"))
+            .await
+            .unwrap();
+        assert_eq!(done.status, "succeeded", "error: {:?}", done.error);
+        assert_eq!(plans(&engine, issue).await.len(), 1);
+
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// A turn that asks a question still succeeded, so its plan is kept.
+    #[tokio::test]
+    async fn a_turn_that_asks_still_stores_its_plan() {
+        let (directory, engine, workspace, developer) = fixture("plan-ask").await;
+        let issue = task(&engine, workspace, 1).await;
+        let run = engine
+            .start_run(issue, Some(developer), None)
+            .await
+            .unwrap();
+        let mut completion = with_plan("Need a decision.", "the plan");
+        completion.question = Some("Argon2id or PBKDF2?".into());
+        engine.complete_run(run.id, completion).await.unwrap();
+        assert_eq!(plans(&engine, issue).await.len(), 1);
+
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// A review judges the plan; a `plan.md` it leaves does not replace it.
+    #[tokio::test]
+    async fn a_review_does_not_replace_the_plan() {
+        let (directory, engine, workspace, developer) = fixture("plan-review").await;
+        let issue = task(&engine, workspace, 1).await;
+        let first = engine
+            .start_run(issue, Some(developer), None)
+            .await
+            .unwrap();
+        engine
+            .complete_run(first.id, with_plan("Planned.", "the plan"))
+            .await
+            .unwrap();
+        let review = engine
+            .start_run(issue, Some(developer), None)
+            .await
+            .unwrap();
+        let mut completion = with_plan("Looks fine.", "a reviewer's rewrite");
+        completion.verdict = Some("approved".into());
+        engine.complete_run(review.id, completion).await.unwrap();
+        let stored = plans(&engine, issue).await;
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].0, "the plan");
 
         let _ = std::fs::remove_dir_all(directory);
     }
