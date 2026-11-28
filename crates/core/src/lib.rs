@@ -89,6 +89,51 @@ pub fn cap_patch(patch: &str, limit: usize) -> String {
     }
 }
 
+/// The longest free text (closing message, error, question, transcript) a
+/// runner puts in a completion. The server keeps far less of the closing message.
+pub const COMPLETION_TEXT_LIMIT: usize = 64 * 1024;
+
+/// The longest plan a completion carries.
+pub const COMPLETION_PLAN_LIMIT: usize = 256 * 1024;
+
+/// The longest final diff a completion carries, cut at a file boundary.
+pub const COMPLETION_DIFF_LIMIT: usize = 8 * 1024 * 1024;
+
+/// The most changed paths a completion lists.
+pub const COMPLETION_PATHS_LIMIT: usize = 5000;
+
+/// The largest request body the completion route takes: twice the trimmed worst
+/// case, for the JSON escaping a patch picks up on the way. Not unbounded, so
+/// a body cannot fill the server's memory.
+pub const COMPLETION_BODY_LIMIT: usize = 32 * 1024 * 1024;
+
+/// `text` cut to `limit` bytes, keeping the start, plus a one-line note saying
+/// how much was dropped. Text within the limit is returned as it is.
+pub fn trim_text(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        return text.to_string();
+    }
+    let keep = floor_char_boundary(text, limit);
+    format!("{}\n\n{}", &text[..keep], dropped_note(text.len() - keep))
+}
+
+/// Like [`trim_text`], but keeping the end: for an error or a transcript,
+/// where what happened last matters most.
+pub fn trim_tail(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        return text.to_string();
+    }
+    let mut start = text.len() - limit;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    format!("{}\n\n{}", dropped_note(start), &text[start..])
+}
+
+fn dropped_note(bytes: usize) -> String {
+    format!("[… {bytes} bytes dropped]")
+}
+
 fn floor_char_boundary(text: &str, mut index: usize) -> usize {
     index = index.min(text.len());
     while !text.is_char_boundary(index) {
@@ -546,5 +591,56 @@ mod identity_tests {
             commit_email(Some("5834164"), Some("hulahoop-dev"), None),
             "5834164+hulahoop-dev[bot]@users.noreply.github.com"
         );
+    }
+}
+
+#[cfg(test)]
+mod completion_limit_tests {
+    use super::*;
+
+    #[test]
+    fn the_body_limit_leaves_room_over_the_trimmed_worst_case() {
+        let paths = COMPLETION_PATHS_LIMIT * 1024;
+        let worst =
+            COMPLETION_DIFF_LIMIT + COMPLETION_PLAN_LIMIT + 4 * COMPLETION_TEXT_LIMIT + paths;
+        assert!(COMPLETION_BODY_LIMIT >= 2 * worst, "JSON escaping fits");
+        const { assert!(COMPLETION_BODY_LIMIT > 2 * 1024 * 1024) };
+    }
+
+    #[test]
+    fn text_within_the_limit_is_untouched() {
+        assert_eq!(trim_text("abc", 3), "abc");
+        assert_eq!(trim_tail("abc", 3), "abc");
+        assert_eq!(trim_text("", 3), "");
+    }
+
+    #[test]
+    fn head_trim_keeps_the_start_and_says_what_was_dropped() {
+        let text = "a".repeat(100) + "END";
+        let out = trim_text(&text, 50);
+        assert!(out.starts_with(&"a".repeat(50)));
+        assert!(!out.contains("END"));
+        assert!(out.contains("dropped"), "{out}");
+        assert_eq!(out.len(), 50 + "\n\n[… 53 bytes dropped]".len());
+    }
+
+    #[test]
+    fn tail_trim_keeps_the_end_and_says_what_was_dropped() {
+        let text = "START".to_string() + &"a".repeat(100);
+        let out = trim_tail(&text, 50);
+        assert!(out.ends_with(&"a".repeat(50)));
+        assert!(!out.contains("START"));
+        assert!(out.contains("dropped"), "{out}");
+    }
+
+    #[test]
+    fn a_cut_never_splits_a_multibyte_character() {
+        let text = "é".repeat(100);
+        for limit in [1, 2, 3, 51] {
+            let _ = trim_text(&text, limit);
+            let _ = trim_tail(&text, limit);
+        }
+        let out = trim_text(&text, 51);
+        assert!(out.starts_with(&"é".repeat(25)));
     }
 }
