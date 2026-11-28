@@ -120,6 +120,9 @@ in
           # NixOS exports this only to login shells; direnv needs it here to read
           # /etc/direnv/direnvrc and so find nix-direnv.
           DIRENV_CONFIG = "/etc/direnv";
+          # The unit's control group is delegated below, so the runner may
+          # give each run a group of its own with its own memory limit.
+          HULAHOOP_CGROUPS = "1";
         }
         // lib.optionalAttrs (cfg.maxRuns != null) { HULAHOOP_MAX_RUNS = toString cfg.maxRuns; }
         // lib.optionalAttrs (cfg.piPackage != null) {
@@ -135,6 +138,11 @@ in
           WorkingDirectory = cfg.dataDir;
           Restart = "always";
           RestartSec = 5;
+          # The runner manages the groups under the unit's own: one per run.
+          Delegate = "yes";
+          # A build the kernel kills for memory is one process lost, not the
+          # service: the default stops the whole unit, every run with it.
+          OOMPolicy = "continue";
         };
       };
     }

@@ -10,6 +10,7 @@ const { room, loadRunnerCapacity } = vi.hoisted(() => {
     freeDiskBytes: 0,
     freeCpuCores: 0,
     maxRuns: 4,
+    paused: 0,
     reportedAt: "2026-01-01T00:00:00Z",
   };
   return { room, loadRunnerCapacity: vi.fn(async (): Promise<typeof room | null> => room) };
@@ -64,5 +65,11 @@ describe("TaskWait", () => {
 describe("capacityLine", () => {
   it("counts runs and the memory left", () => {
     expect(capacityLine(capacity)).toBe("3 running · 1 waiting · 4.2 GB room");
+  });
+
+  it("says when a run is paused because the host is short of memory", () => {
+    expect(capacityLine({ ...capacity, paused: 1 })).toBe(
+      "3 running · 1 waiting · 4.2 GB room · 1 paused for memory",
+    );
   });
 });

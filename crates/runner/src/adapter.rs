@@ -218,9 +218,12 @@ pub fn spawn(
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    command
+    let child = command
         .spawn()
-        .with_context(|| format!("starting {}", invocation.program))
+        .with_context(|| format!("starting {}", invocation.program))?;
+    // An agent and what it builds give way before the runner and the server.
+    crate::resources::prefer_as_oom_victim(child.id());
+    Ok(child)
 }
 
 #[cfg(test)]

@@ -592,13 +592,15 @@ export interface RunnerCapacity {
   freeDiskBytes: number;
   freeCpuCores: number;
   maxRuns: number | null;
+  /** Runs whose builds are paused until the host has memory again. */
+  paused: number;
   reportedAt: string;
 }
 
 /** Null when no runner has reported in the last thirty seconds. */
 export async function loadRunnerCapacity(): Promise<RunnerCapacity | null> {
   const data = await gql<{ runnerCapacity: RunnerCapacity | null }>(
-    `query { runnerCapacity { running waiting freeMemoryBytes freeDiskBytes freeCpuCores maxRuns reportedAt } }`,
+    `query { runnerCapacity { running waiting freeMemoryBytes freeDiskBytes freeCpuCores maxRuns paused reportedAt } }`,
   );
   return data.runnerCapacity;
 }

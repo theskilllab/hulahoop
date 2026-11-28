@@ -24,6 +24,9 @@ const SETTLE_SECS: i64 = 60;
 /// What the reaper writes on a run whose runner went quiet. A run that ended
 /// this way was cut short by the host, not judged by its agent.
 const LOST_RUN: &str = "the runner stopped heartbeating%";
+/// What a run reports when the runner stopped it because the host was nearly
+/// out of memory. The host cut that one short too.
+const OUT_OF_MEMORY: &str = "the host ran out of memory%";
 
 impl Engine {
     /// Start every turn the workflows owe and nothing is serving. Returns the
@@ -33,7 +36,8 @@ impl Engine {
     /// person, as it does everywhere else: starting another attempt by itself
     /// is how a broken task burns its turns. The one exception is a run the
     /// host lost (the runner stopped heartbeating, which is what a restart
-    /// looks like). That run is tried once more, with its turn given back; a
+    /// looks like, or the runner stopped it because the host was nearly out
+    /// of memory). That run is tried once more, with its turn given back; a
     /// second loss in a row waits for a person too.
     pub async fn resume_owed_turns(&self) -> Result<Vec<Uuid>> {
         let settled = (Utc::now() - Duration::seconds(SETTLE_SECS)).to_rfc3339();
@@ -77,10 +81,12 @@ impl Engine {
         }
 
         let newest: Vec<(Uuid, String, bool)> = sqlx::query_as(
-            "select agent_id, status, coalesce(error, '') like ? from runs
+            "select agent_id, status,
+                    coalesce(error, '') like ? or coalesce(error, '') like ? from runs
               where issue_id = ? order by created_at desc limit 2",
         )
         .bind(LOST_RUN)
+        .bind(OUT_OF_MEMORY)
         .bind(issue_id)
         .fetch_all(&self.db.pool)
         .await?;
@@ -295,5 +301,22 @@ mod tests {
             .await;
         assert!(again.engine.resume_owed_turns().await.unwrap().is_empty());
         assert_eq!(again.live_runs().await, 0);
+    }
+
+    /// A run the runner stopped because the host was nearly out of memory
+    /// was cut short by the host too: it starts again with its turn back.
+    #[tokio::test]
+    async fn a_run_stopped_for_memory_is_queued_again() {
+        const SHORT: &str =
+            "the host ran out of memory, so this run was stopped: it was the newest one running.";
+        let task = fixture(Duration::minutes(10)).await;
+        task.finished_run(Utc::now() - Duration::minutes(5), "failed", Some(SHORT))
+            .await;
+        assert_eq!(
+            task.engine.resume_owed_turns().await.unwrap(),
+            vec![task.issue]
+        );
+        assert_eq!(task.live_runs().await, 1);
+        assert_eq!(task.engine.issue(task.issue).await.unwrap().turns_used, 1);
     }
 }

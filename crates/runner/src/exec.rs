@@ -49,6 +49,9 @@ pub struct RunWatch {
     /// The runner chose this run to stop because the disk is nearly full.
     /// Unlike `stopped`, the server does not know yet: the run reports it.
     disk_full: AtomicBool,
+    /// The runner chose this run to stop because the host is nearly out of
+    /// memory. The run reports it, and the server queues it again.
+    memory_short: AtomicBool,
 }
 
 impl RunWatch {
@@ -58,6 +61,7 @@ impl RunWatch {
             group: AtomicI64::new(0),
             stopped: AtomicBool::new(false),
             disk_full: AtomicBool::new(false),
+            memory_short: AtomicBool::new(false),
         })
     }
 
@@ -71,12 +75,30 @@ impl RunWatch {
         self.disk_full.load(Ordering::SeqCst)
     }
 
+    /// Asks the run to end because the host is nearly out of memory. A paused
+    /// run is let go first, or it would never hear it.
+    fn stop_for_memory(&self) {
+        self.memory_short.store(true, Ordering::SeqCst);
+        self.meter.resume();
+    }
+
+    fn is_out_of_memory(&self) -> bool {
+        self.memory_short.load(Ordering::SeqCst)
+    }
+
     /// `pgid` now works for the run. A run already stopped stops it too.
     fn enter(&self, pgid: i64) {
         self.group.store(pgid, Ordering::SeqCst);
         if self.is_stopped() {
-            kill_group_apart(pgid);
+            self.kill_apart(pgid);
         }
+    }
+
+    /// Kills the run's processes on a thread of its own: the agent's group
+    /// and every group the commands it started are in.
+    fn kill_apart(&self, pgid: i64) {
+        let groups = run_groups(pgid, &self.meter.groups());
+        std::thread::spawn(move || kill_groups(&groups));
     }
 
     fn leave(&self) {
@@ -92,7 +114,7 @@ impl RunWatch {
         }
         let group = self.group.load(Ordering::SeqCst);
         if group > 0 {
-            kill_group_apart(group);
+            self.kill_apart(group);
         }
     }
 
@@ -179,8 +201,10 @@ impl Executor {
         }
         self.reap(live).await;
         let used: Vec<LiveUse> = live.iter().map(|run| run.watch.meter.live_use()).collect();
-        let capacity = crate::resources::probe_host(&self.data_dir)
-            .map(|host| crate::resources::capacity(&host, &used, max_runs));
+        let host = crate::resources::probe_host(&self.data_dir);
+        let capacity = host
+            .as_ref()
+            .map(|host| crate::resources::capacity(host, &used, max_runs));
         // Short of room for one more run: idle checkouts give up what they
         // built before the server has to keep a run waiting, and before a
         // live build runs the disk out.
@@ -188,6 +212,17 @@ impl Executor {
             self.reclaim_when_short(room, None);
         }
         self.guard_disk(live);
+        self.share(live, host.as_ref());
+        self.guard_memory(live, host.as_ref());
+        let capacity = capacity.map(|mut capacity| {
+            let cores = host_cores().len() as f64;
+            capacity["shareCores"] = json!(cores / (live.len() + 1) as f64);
+            capacity["paused"] = json!(live
+                .iter()
+                .filter(|run| run.watch.meter.paused_for().is_some())
+                .count());
+            capacity
+        });
         if live.len() >= max_runs {
             if let Some(capacity) = capacity {
                 if let Err(error) = self.client.report_capacity(capacity).await {
@@ -204,6 +239,9 @@ impl Executor {
             .unwrap_or_default()
             .to_string();
         let watch = RunWatch::new(Meter::new(Need::from_envelope(&envelope["need"])));
+        if let Some(group) = run_groups_root().and_then(|groups| groups.for_run(&run_id)) {
+            watch.meter.join(group);
+        }
         let executor = self.clone();
         let task_watch = watch.clone();
         // A run spends long stretches in blocking calls (jj, `just setup`, the
@@ -222,7 +260,101 @@ impl Executor {
             task,
             watch,
         });
+        // The run that just joined takes its share before it starts a build.
+        self.share(live, host.as_ref());
         Ok(true)
+    }
+
+    /// Splits the host among the live runs, oldest first: an even share of
+    /// the cores each, and where runs have control groups, the memory limits
+    /// that go with what the others hold now. Redone on every tick, so a run
+    /// that ends gives its share back within a moment.
+    fn share(&self, live: &[LiveRun], host: Option<&crate::resources::Host>) {
+        let going: Vec<&LiveRun> = live.iter().filter(|run| !run.is_finished()).collect();
+        let shares = crate::shares::core_shares(host_cores(), going.len());
+        for (run, cores) in going.iter().zip(&shares) {
+            if run.watch.meter.set_cores(cores) {
+                tracing::info!(
+                    run_id = %run.run_id,
+                    cores = cores.len(),
+                    runs = going.len(),
+                    "the run's share of the cores changed"
+                );
+                run.watch.meter.refresh();
+            }
+        }
+        let (Some(_), Some(host)) = (run_groups_root(), host) else {
+            return;
+        };
+        let reserve = crate::resources::memory_reserve(host);
+        let held: Vec<u64> = going.iter().map(|run| run.watch.meter.rss()).collect();
+        let total: u64 = held.iter().sum();
+        let soft = crate::shares::has_swap()
+            .then(|| crate::shares::soft_limit(host.memory_total, reserve, going.len()));
+        for (run, own) in going.iter().zip(&held) {
+            let hard = crate::shares::hard_limit(host.memory_total, reserve, *own, total - own);
+            run.watch.meter.limit(hard, soft);
+        }
+    }
+
+    /// Short of memory, the newest run's builds are paused so the older runs
+    /// can finish; nearly out, the newest run is stopped and queued again.
+    /// One step at a time, with a wait between steps: what a step frees
+    /// takes a moment to show.
+    fn guard_memory(&self, live: &[LiveRun], host: Option<&crate::resources::Host>) {
+        static LAST_STEP: std::sync::Mutex<Option<std::time::Instant>> =
+            std::sync::Mutex::new(None);
+        let Some(host) = host.filter(|_| !live.is_empty()) else {
+            return;
+        };
+        let runs: Vec<crate::shares::Guarded> = live
+            .iter()
+            .map(|run| crate::shares::Guarded {
+                paused: run.watch.meter.paused_for(),
+                stopping: run.is_finished()
+                    || run.watch.is_out_of_memory()
+                    || run.watch.is_out_of_disk()
+                    || run.watch.is_stopped(),
+            })
+            .collect();
+        let step = crate::shares::memory_guard(
+            host.memory_available,
+            crate::resources::memory_reserve(host),
+            crate::shares::memory_pressure(),
+            &runs,
+        );
+        if step == crate::shares::MemoryGuard::Fine {
+            return;
+        }
+        let due = LAST_STEP
+            .lock()
+            .map(|mut last| {
+                let due = last.is_none_or(|at| at.elapsed() >= MEMORY_STEP_EVERY);
+                if due {
+                    *last = Some(std::time::Instant::now());
+                }
+                due
+            })
+            .unwrap_or(false);
+        if !due {
+            return;
+        }
+        let free_mb = host.memory_available >> 20;
+        match step {
+            crate::shares::MemoryGuard::Fine => {}
+            crate::shares::MemoryGuard::Pause(index) => {
+                tracing::warn!(run_id = %live[index].run_id, free_mb, "the host is short of memory; pausing the newest run's builds so the others can finish");
+                live[index].watch.meter.pause();
+            }
+            crate::shares::MemoryGuard::Resume(index) => {
+                tracing::info!(run_id = %live[index].run_id, free_mb, "there is memory again; the paused run goes on");
+                live[index].watch.meter.resume();
+            }
+            crate::shares::MemoryGuard::Stop(index) => {
+                tracing::warn!(run_id = %live[index].run_id, free_mb, "the host is nearly out of memory; stopping the newest run, which is queued again");
+                live[index].watch.stop_for_memory();
+            }
+        }
     }
 
     /// Forgets the runs that are over. One whose task panicked never got to
@@ -235,7 +367,8 @@ impl Executor {
                 index += 1;
                 continue;
             }
-            let run = live.swap_remove(index);
+            // In order: the oldest run comes first, and the newest gives way.
+            let run = live.remove(index);
             let Err(error) = run.task.await else {
                 continue;
             };
@@ -417,6 +550,8 @@ impl Executor {
         // run that stays silent for half a minute. The reply says when the
         // server has stopped the run, cancelled or declared dead, and then
         // whatever works for it is killed.
+        // However the run ends, nothing of it is left in its control group.
+        let _group = CloseGroupOnDrop(watch.meter.clone());
         let keepalive = AbortOnDrop(self.keepalive(&run_id, watch.clone()));
         let result = self.execute_run(&run_id, spec, &watch).await;
         drop(keepalive);
@@ -1534,6 +1669,7 @@ impl Executor {
         // it: sampling the group on every heartbeat is what the run used. The
         // group is killed if the server stops the run.
         watch.enter(pid);
+        meter.agent_is(pid);
         meter.sample(pid);
         self.beat(run_id, pid, watch).await;
 
@@ -1631,17 +1767,22 @@ impl Executor {
             }
             if started.elapsed() > wall_clock {
                 outcome.timed_out = true;
-                kill_group(pid);
+                kill_run(pid, meter);
+                break;
+            }
+            if watch.is_out_of_memory() {
+                kill_run(pid, meter);
+                outcome.error = Some(HOST_OUT_OF_MEMORY.to_string());
                 break;
             }
             if watch.is_out_of_disk() {
-                kill_group(pid);
+                kill_run(pid, meter);
                 outcome.error = Some(DISK_NEARLY_FULL.to_string());
                 break;
             }
             if log_bytes as u64 > hulahoop_core::ARTIFACT_LIMIT_BYTES {
                 artifact_limit_hit = true;
-                kill_group(pid);
+                kill_run(pid, meter);
                 outcome.error = Some(format!(
                     "the run wrote more than {} MB of output and was stopped",
                     hulahoop_core::ARTIFACT_LIMIT_BYTES / (1024 * 1024)
@@ -2409,6 +2550,34 @@ const RECLAIM_IDLE_FOR_WHEN_LOW: std::time::Duration = std::time::Duration::from
 const RECLAIM_TRIED_WITHIN: std::time::Duration = std::time::Duration::from_secs(2 * 60);
 /// At most one run is stopped for disk in this long.
 const STOP_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+/// Kills what is left in a run's control group and removes it, when the run
+/// is over however it ended.
+struct CloseGroupOnDrop(Arc<Meter>);
+
+impl Drop for CloseGroupOnDrop {
+    fn drop(&mut self) {
+        self.0.close_group();
+    }
+}
+
+/// The memory guard takes one step in this long.
+const MEMORY_STEP_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+/// Why a run the memory guard stopped ended. The server reads the opening
+/// words to know the host cut the run short, and queues it again.
+const HOST_OUT_OF_MEMORY: &str = "the host ran out of memory, so this run was stopped: it was the newest one running. It starts again by itself when there is room.";
+
+/// The cores there are to share among runs: the ones the runner may use.
+fn host_cores() -> &'static [usize] {
+    static CORES: std::sync::OnceLock<Vec<usize>> = std::sync::OnceLock::new();
+    CORES.get_or_init(crate::shares::own_cores)
+}
+
+/// The control groups the service was given, when it was given any.
+fn run_groups_root() -> Option<&'static crate::shares::Groups> {
+    static GROUPS: std::sync::OnceLock<Option<crate::shares::Groups>> = std::sync::OnceLock::new();
+    GROUPS.get_or_init(crate::shares::Groups::detect).as_ref()
+}
+
 /// Why a run the disk guard stopped ended, as its task shows it.
 const DISK_NEARLY_FULL: &str = "the disk is nearly full, so this run was stopped: its checkout had grown the most. Build outputs of idle tasks were removed first and it was not enough; free some space on the host, then retry.";
 
@@ -3075,6 +3244,7 @@ fn run_command(
     let mut child = command
         .spawn()
         .with_context(|| format!("running {argv:?}"))?;
+    crate::resources::prefer_as_oom_victim(child.id());
     let pid = child.id() as i64;
     if let Some(watch) = watch {
         watch.enter(pid);
@@ -3127,7 +3297,10 @@ fn run_command(
             Ok(None) => {
                 if Instant::now() > deadline {
                     timed_out = true;
-                    kill_group(pid);
+                    match watch {
+                        Some(watch) => kill_run(pid, &watch.meter),
+                        None => kill_group(pid),
+                    }
                 }
                 if let Some(watch) = watch.filter(|_| Instant::now() >= next_sample) {
                     watch.meter.sample(pid);
@@ -3163,24 +3336,67 @@ fn run_command(
     })
 }
 
-/// [`kill_group`] on a thread of its own, for a caller that must not wait the
-/// two seconds it gives the group to stop.
-fn kill_group_apart(pgid: i64) {
-    std::thread::spawn(move || kill_group(pgid));
+fn kill_group(pgid: i64) {
+    kill_groups(&[pgid]);
 }
 
-fn kill_group(pgid: i64) {
+/// Stops a run: the agent's group `pgid` and every other group its processes
+/// were last seen in. A harness starts each command it runs in a group of its
+/// own, so signalling the agent's group alone leaves a build running with
+/// nothing waiting for it.
+fn kill_run(pgid: i64, meter: &Meter) {
+    kill_groups(&run_groups(pgid, &meter.groups()));
+}
+
+/// The groups to signal for a run: the agent's first, then the others, never
+/// the runner's own group or a system one.
+fn run_groups(pgid: i64, seen: &[i64]) -> Vec<i64> {
+    #[cfg(unix)]
+    let own = nix::unistd::getpgrp().as_raw() as i64;
+    #[cfg(not(unix))]
+    let own = 0;
+    let mut groups = vec![pgid];
+    for group in seen {
+        if *group > 1 && *group != own && !groups.contains(group) {
+            groups.push(*group);
+        }
+    }
+    groups.retain(|group| *group > 1 && *group != own);
+    groups
+}
+
+#[cfg(all(test, unix))]
+mod stop_tests {
+    use super::run_groups;
+
+    /// Stopping a run signals the agent's group and the groups of what it
+    /// started, each once, and never the runner's own.
+    #[test]
+    fn a_run_is_stopped_group_by_group_but_never_the_runner() {
+        let own = nix::unistd::getpgrp().as_raw() as i64;
+        assert_eq!(run_groups(100, &[100, 200, 300]), vec![100, 200, 300]);
+        assert_eq!(run_groups(100, &[]), vec![100]);
+        assert_eq!(run_groups(100, &[200, own, 1, 0, -5, 200]), vec![100, 200]);
+        assert!(run_groups(own, &[own]).is_empty());
+    }
+}
+
+fn kill_groups(groups: &[i64]) {
     #[cfg(unix)]
     {
         use nix::sys::signal::{killpg, Signal};
         use nix::unistd::Pid;
-        let _ = killpg(Pid::from_raw(pgid as i32), Signal::SIGTERM);
+        for pgid in groups {
+            let _ = killpg(Pid::from_raw(*pgid as i32), Signal::SIGTERM);
+        }
         std::thread::sleep(Duration::from_secs(2));
-        let _ = killpg(Pid::from_raw(pgid as i32), Signal::SIGKILL);
+        for pgid in groups {
+            let _ = killpg(Pid::from_raw(*pgid as i32), Signal::SIGKILL);
+        }
     }
     #[cfg(not(unix))]
     {
-        let _ = pgid;
+        let _ = groups;
     }
 }
 
