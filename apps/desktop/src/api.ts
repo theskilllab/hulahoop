@@ -27,6 +27,18 @@ export interface Connection {
   label: string;
 }
 
+/** One question a decision model was asked about a run. */
+export interface RunDecision {
+  /** `turn_ending`, `needs_person` or `failure`. */
+  kind: string;
+  answer: string | null;
+  probability: number | null;
+  /** True when Hulahoop acted on the answer. */
+  used: boolean;
+  /** The model's short name: "Jev", "Clef". */
+  reader: string;
+}
+
 export interface Run {
   id: string;
   /** Who ran it. Every run records its agent, so a roster can read its own history. */
@@ -61,6 +73,8 @@ export interface Run {
   apiEquivalentUsd?: number | null;
   cacheReadTokens?: number | null;
   failureCategory?: string | null;
+  /** What a decision model read about the run; empty when none is connected. */
+  decisions?: RunDecision[];
   createdAt?: string;
   /** What the run signed in with: a connector name such as `Claude subscription`,
    *  or `host login`. Null for runs from before it was recorded. */
@@ -563,7 +577,7 @@ export const ISSUE_DETAIL_FIELDS = `
   assignee { type id name }
   stats { runs failedRuns turns toolCalls tokens apiEquivalentUsd activeMinutes }
   files { id projectId milestoneId issueId title kind filename mime size sha256 createdAt }
-  runs { ${RUN_FIELDS} summary model actualModel modelTurns toolCalls apiEquivalentUsd cacheReadTokens failureCategory parentRunId createdAt }
+  runs { ${RUN_FIELDS} summary model actualModel modelTurns toolCalls apiEquivalentUsd cacheReadTokens failureCategory parentRunId createdAt decisions { kind answer probability used reader } }
   reviews { id reviewedRunId reviewerRunId verdict body createdAt }
   comments(newestFirst: true) { id author authorType body pinned createdAt runId mentions { type id name } }
   turnRemaining turnsUsed runsSinceCap runLimit moves

@@ -21,7 +21,9 @@ const HARNESSES: { adapter: string; name: string }[] = [
   { adapter: "claude_code", name: "Claude Code" },
 ];
 
-const GROUPS = ["Source control", "Agent access"] as const;
+const GROUPS = ["Source control", "Agent access", "Decision model"] as const;
+/** The entry whose "plan" is the model it asks. */
+const DECISION = "decision";
 
 /** Entries that sign in on the provider's own page, and the name the toast uses. */
 const SIGN_IN: Record<string, string> = { "claude-sub": "Claude", "codex-sub": "Codex" };
@@ -148,13 +150,13 @@ export function Connectors({ onOpenSettings }: { onOpenSettings?: () => void } =
                       <small>{row.enables}</small>
                       {row.connected && row.plans?.length ? (
                         <label className="cn-plan">
-                          <span className="dim small">Plan</span>
+                          <span className="dim small">{row.id === DECISION ? "Model" : "Plan"}</span>
                           <select
                             className="input small"
                             value={row.plan ?? ""}
                             onChange={(event) => choosePlan(row, event.target.value)}
                           >
-                            <option value="">Choose your plan</option>
+                            <option value="">{row.id === DECISION ? "Jev 1.14 (default)" : "Choose your plan"}</option>
                             {row.plans.map((plan) => (
                               <option key={plan.id} value={plan.id}>
                                 {plan.name}
@@ -397,6 +399,41 @@ function ConnectDialog({
             }
           >
             Save the token
+          </button>
+        </>
+      );
+    }
+
+    if (row.id === DECISION) {
+      return (
+        <>
+          <label className="field">
+            <span className="field-label">OpenRouter API key</span>
+            <input
+              className="input mono"
+              type="password"
+              value={key}
+              placeholder="sk-or-v1-…"
+              onChange={(event) => setKey(event.target.value)}
+            />
+            <span className="dim small">
+              Checked with one small question before it is stored, then kept sealed on the host. After each turn
+              that ends without a verdict or question line, and after each failed run, Hulahoop asks the model
+              what happened and acts only when it is sure. Usage is billed to your OpenRouter account. You can
+              choose Jev or Clef once it is connected.
+            </span>
+          </label>
+          <button
+            className="primary"
+            disabled={busy || !key.trim()}
+            onClick={() =>
+              run(`mutation ($id: String!, $key: String!) { setAgentKey(id: $id, key: $key) { id connected } }`, {
+                id: row.id,
+                key: key.trim(),
+              })
+            }
+          >
+            Check and connect
           </button>
         </>
       );

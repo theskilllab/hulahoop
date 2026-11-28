@@ -2391,6 +2391,16 @@ impl Issue {
 
 #[ComplexObject]
 impl Run {
+    /// What a decision model read about this run, oldest first: how the turn
+    /// ended, whether it needs a person, why it failed. Empty when no decision
+    /// model was connected.
+    async fn decisions(
+        &self,
+        ctx: &Context<'_>,
+    ) -> async_graphql::Result<Vec<crate::decisions::Decision>> {
+        Ok(engine(ctx).run_decisions(self.id).await?)
+    }
+
     async fn flags(&self) -> Vec<String> {
         self.flags_enum()
             .iter()

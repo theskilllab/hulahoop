@@ -93,6 +93,47 @@ describe("Connectors", () => {
     expect(api.gql).toHaveBeenCalledWith(expect.stringContaining("setAgentKey"), { id: "opencode-go", key: "go-key" });
   });
 
+  it("connects a decision model with an OpenRouter key, then offers its models", async () => {
+    const decision = row({
+      id: "decision",
+      provider: "decision",
+      kind: "api_key",
+      group: "Decision model",
+      name: "Decision model",
+      enables: "Turns that end without a verdict line, and sharper failure reasons",
+      harnesses: [],
+    });
+    api.loadConnections.mockResolvedValue([...entries(), decision]);
+    const { unmount } = render(<Connectors />);
+    const entry = (await screen.findByText("Decision model", { selector: "strong" })).closest(".cn-row") as HTMLElement;
+    await userEvent.click(within(entry).getByRole("button", { name: "Connect" }));
+    const dialog = screen.getByRole("dialog", { name: "Connect Decision model" });
+    await userEvent.type(within(dialog).getByLabelText(/^OpenRouter API key/), "sk-or-v1-abc");
+    api.gql.mockResolvedValue({});
+    await userEvent.click(within(dialog).getByRole("button", { name: "Check and connect" }));
+    expect(api.gql).toHaveBeenCalledWith(expect.stringContaining("setAgentKey"), { id: "decision", key: "sk-or-v1-abc" });
+    unmount();
+
+    // Connected: the model is chosen where other entries choose a plan.
+    const connectedRow = {
+      ...decision,
+      connected: true,
+      plans: [
+        { id: "typesafe/jev-1.14", name: "Jev 1.14 (TypeSafe)" },
+        { id: "cloudflare/clef", name: "Clef (Cloudflare)" },
+      ],
+      plan: null,
+    };
+    api.loadConnections.mockResolvedValue([connectedRow]);
+    api.setConnectorPlan.mockResolvedValue({ ...connectedRow, plan: "cloudflare/clef" });
+    render(<Connectors />);
+    const connected = (await screen.findByText("Decision model", { selector: "strong" })).closest(".cn-row") as HTMLElement;
+    const model = within(connected).getByLabelText("Model") as HTMLSelectElement;
+    expect(within(connected).getByRole("option", { name: "Jev 1.14 (default)" })).toBeTruthy();
+    await userEvent.selectOptions(model, "cloudflare/clef");
+    expect(api.setConnectorPlan).toHaveBeenCalledWith("decision", "cloudflare/clef");
+  });
+
   it("offers plan names for a connected entry and saves the choice", async () => {
     const plans = [
       { id: "pro", name: "Pro" },

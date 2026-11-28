@@ -86,6 +86,10 @@ pub struct Engine {
     /// and a field so a test can point one engine at its own fake GitHub without
     /// racing other tests over a process-wide variable.
     pub github_api: String,
+    /// Where the decision model's API lives; a field for the same reason.
+    pub decision_api: String,
+    /// How long the decision model has to answer.
+    pub decision_timeout: std::time::Duration,
     /// The id of every run whose diff changed or that ended, for whoever is
     /// watching a run live; they read the diff itself from disk.
     pub(crate) diffs: tokio::sync::broadcast::Sender<Uuid>,
@@ -132,6 +136,8 @@ impl Engine {
         Self {
             db,
             github_api: hulahoop_core::github_api(),
+            decision_api: crate::decision::api_base(),
+            decision_timeout: crate::decision::TIMEOUT,
             diffs,
             pull_sync: crate::pulls::SyncSignal::default(),
             github_cache: crate::pulls::GithubCache::default(),
@@ -888,7 +894,7 @@ impl Engine {
 
     /// Every provider the screen offers, stored or not. "Available" and
     /// "connected" are two different answers, and only a complete list shows both.
-    pub const ENTRIES: [crate::connectors::Entry; 6] = crate::connectors::ENTRIES;
+    pub const ENTRIES: [crate::connectors::Entry; 7] = crate::connectors::ENTRIES;
 
     pub(crate) fn vault(&self) -> Result<crate::vault::Vault> {
         crate::vault::Vault::open(&self.db.data_dir)
@@ -906,7 +912,11 @@ impl Engine {
 
     /// One field out of the stored payload. Each field is sealed on its own, so
     /// reading the app id never requires opening the private key.
-    fn open_field(vault: &crate::vault::Vault, payload: &str, field: &str) -> Option<String> {
+    pub(crate) fn open_field(
+        vault: &crate::vault::Vault,
+        payload: &str,
+        field: &str,
+    ) -> Option<String> {
         let sealed = Self::payload_field(payload, field)?;
         vault.open_string(&sealed).ok()
     }
@@ -1398,6 +1408,26 @@ impl Engine {
         }
         if entry.kind != crate::connectors::KIND_API_KEY {
             bail!("`{}` takes a login, not an API key", entry.name);
+        }
+        if entry.id == crate::decision::ENTRY {
+            // One small question before anything is stored: a key that does
+            // not work must not look connected. The model already chosen is
+            // kept, so pasting a new key does not reset it.
+            let chosen: Option<String> =
+                sqlx::query_scalar("select plan from connectors where provider = ? and kind = ?")
+                    .bind(entry.provider)
+                    .bind(entry.kind)
+                    .fetch_optional(&self.db.pool)
+                    .await?
+                    .flatten();
+            crate::decision::Model {
+                base: self.decision_api.clone(),
+                key: key.to_string(),
+                model: chosen.unwrap_or_else(|| crate::decision::DEFAULT_MODEL.to_string()),
+                timeout: self.decision_timeout,
+            }
+            .check()
+            .await?;
         }
         let vault = self.vault()?;
         let payload = Self::sealed_payload(&[("secret", vault.seal_string(key)?)]);
@@ -2260,6 +2290,25 @@ impl Engine {
                 None => "the agent changed no files and said nothing. A turn that edits nothing did no work; check its transcript in the run log, then retry.".to_string(),
             });
         }
+        // A closing message with no marker says how the turn ended only to
+        // someone who reads it. With a decision model connected, it does: a
+        // question asked in prose reaches a person, and a plain "this is done"
+        // is taken at its word. Without one, or when it is unsure, slow or
+        // wrong in shape, nothing here changes what happens next.
+        let reading = match summary.as_deref() {
+            Some(text)
+                if final_status == RunStatus::Succeeded
+                    && !asked
+                    && !answered
+                    && adapter_failure(&payload).is_none() =>
+            {
+                self.read_turn(&run, text, changed_paths.len()).await
+            }
+            _ => None,
+        };
+        let model_asks = reading.as_ref().and_then(|reading| reading.asks());
+        let model_finished = reading.as_ref().and_then(|reading| reading.finished());
+
         if final_status == RunStatus::Succeeded && payload.artifact_limit_hit {
             final_status = RunStatus::Failed;
             error = Some(format!(
@@ -2300,6 +2349,27 @@ impl Engine {
             error.as_deref()
         };
         persist_run_metrics(&self.db, &run, &usage, category_reason).await?;
+        // Why it failed, as a decision model reads the error, when one is
+        // connected and sure. The keyword match above stays as the fallback
+        // and is recorded beside the model's answer. A timeout needs no
+        // reading, and a cancelled run never gets here.
+        if final_status == RunStatus::Failed {
+            if let Some(reason) = category_reason {
+                let keyword: Option<String> =
+                    sqlx::query_scalar("select failure_category from runs where id = ?")
+                        .bind(run_id)
+                        .fetch_optional(&self.db.pool)
+                        .await?
+                        .flatten();
+                if let Some(category) = self.read_failure(&run, reason, keyword.as_deref()).await {
+                    sqlx::query("update runs set failure_category = ? where id = ?")
+                        .bind(&category)
+                        .bind(run_id)
+                        .execute(&self.db.pool)
+                        .await?;
+                }
+            }
+        }
         if final_status == RunStatus::Succeeded {
             self.save_run_memories(&run, &issue, &payload.body).await?;
         }
@@ -2378,7 +2448,40 @@ impl Engine {
             return self.run(run_id).await;
         }
 
-        if unmarked {
+        if let (Some((decision, probability)), Some(reading)) = (model_asks, reading.as_ref()) {
+            // The agent wrote its question as prose and left out the question
+            // line. Its message is already on the task; the note says why the
+            // task stopped and who read it that way.
+            self.use_decision(decision).await;
+            let agent = self
+                .author_name("agent", Some(&run.agent_id.to_string()))
+                .await?;
+            let note = format!(
+                "{agent} is waiting for a person: its closing message asks something (read by {}, {probability:.2}). Its message is above. Answer here to give it another turn with your answer, or move the task yourself.",
+                crate::decision::short_name(&reading.model)
+            );
+            self.comment(
+                run.issue_id,
+                hulahoop_core::AuthorType::Server,
+                None,
+                &note,
+                true,
+            )
+            .await?;
+            if !judged && final_status == RunStatus::Succeeded {
+                self.publish_head(&issue, &run, payload.commit.as_deref())
+                    .await?;
+            }
+            self.transition(run.issue_id, IssueEvent::Blocked).await?;
+            return self.run(run_id).await;
+        }
+
+        // A turn with no verdict that the model reads, surely, as finished is
+        // taken at its word and the task moves on as after any finished turn.
+        if let (true, Some((decision, _))) = (unmarked, model_finished) {
+            self.use_decision(decision).await;
+        }
+        if unmarked && model_finished.is_none() {
             // The closing message is already on the task, just above this note.
             let agent = self
                 .author_name("agent", Some(&run.agent_id.to_string()))
