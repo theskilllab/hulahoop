@@ -61,6 +61,18 @@ describe("RunCard", () => {
     expect((document.querySelector(".run-tail pre") as HTMLElement).textContent).toBe('{"type":"delta"}');
   });
 
+  it("says which decision model read the turn, only when Hulahoop acted on it", () => {
+    const decision = { kind: "turn_ending", answer: "asking_a_person", probability: 0.93, reader: "Jev" };
+    const { unmount } = render(
+      <RunCard run={run({ decisions: [{ ...decision, used: true }] })} agentName="Builder" onOpenTranscript={vi.fn()} />,
+    );
+    expect(screen.getByText(/Read by Jev \(0\.93\)/)).toBeTruthy();
+    unmount();
+
+    render(<RunCard run={run({ decisions: [{ ...decision, used: false }] })} agentName="Builder" onOpenTranscript={vi.fn()} />);
+    expect(screen.queryByText(/Read by/)).toBeNull();
+  });
+
   it("names the host login too", () => {
     render(<RunCard run={run({ credentialSource: "host login" })} agentName="Builder" onOpenTranscript={vi.fn()} />);
     expect(screen.getByText(/Credential: host login/)).toBeTruthy();

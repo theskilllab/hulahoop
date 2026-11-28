@@ -45,6 +45,7 @@ const TASK_TABLES = [
   "artifact_files",
   "milestones",
   "pull_requests",
+  "decisions",
 ];
 
 /**

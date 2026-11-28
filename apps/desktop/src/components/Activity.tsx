@@ -180,6 +180,8 @@ export function RunCard({
   // The reason is the first line; what follows is the agent's last output.
   const [reason, ...output] = (run.error ?? "").split("\n");
   const tail = output.join("\n").trim();
+  // Shown only for a reading Hulahoop acted on: who read the turn, and how surely.
+  const read = run.decisions?.find((decision) => decision.used && decision.probability !== null);
   const meta = [
     model || null,
     run.modelTurns ? plural(run.modelTurns, "turn") : null,
@@ -188,6 +190,7 @@ export function RunCard({
     run.tokensIn + run.tokensOut ? `${fmtTokens(run.tokensIn + run.tokensOut)} tokens` : null,
     run.apiEquivalentUsd ? `${fmtUsd(run.apiEquivalentUsd)} at API rates` : null,
     run.credentialSource ? `Credential: ${run.credentialSource}` : null,
+    read ? `Read by ${read.reader} (${(read.probability as number).toFixed(2)})` : null,
   ].filter(Boolean);
   return (
     <li className={`act run-card${live ? " live" : ""}`} id={`run-${run.id}`}>

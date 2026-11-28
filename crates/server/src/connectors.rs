@@ -51,10 +51,11 @@ pub struct Entry {
 
 pub const GROUP_SOURCE: &str = "Source control";
 pub const GROUP_AGENT: &str = "Agent access";
+pub const GROUP_DECISION: &str = "Decision model";
 
 /// Every entry the screen offers, connected or not: "available" and "connected"
 /// are two different answers, and only a complete list can show the first.
-pub const ENTRIES: [Entry; 6] = [
+pub const ENTRIES: [Entry; 7] = [
     Entry {
         id: "github",
         provider: GITHUB,
@@ -121,6 +122,17 @@ pub const ENTRIES: [Entry; 6] = [
         enables: "Enables Pi",
         pi_provider: None,
     },
+    Entry {
+        id: crate::decision::ENTRY,
+        provider: crate::decision::PROVIDER,
+        kind: KIND_API_KEY,
+        group: GROUP_DECISION,
+        name: "Decision model",
+        icon: "spark",
+        desc: "Optional. Paste an OpenRouter key and pick Jev or Clef: a small model that reads how a turn ended and why a run failed.",
+        enables: "Turns that end without a verdict line, and sharper failure reasons",
+        pi_provider: None,
+    },
 ];
 
 /// One plan a subscription entry can be on. The fee only pre-fills Cost
@@ -152,6 +164,14 @@ const CODEX_PLANS: [Plan; 4] = [
     plan("business", "Business", None),
 ];
 
+/// The decision models OpenRouter serves. A model is chosen the way a plan is:
+/// one of a fixed list, stored on the connector's row. None has a monthly fee.
+const DECISION_MODELS: [Plan; 3] = [
+    plan("typesafe/jev-1.14", "Jev 1.14 (TypeSafe)", None),
+    plan("cloudflare/clef", "Clef (Cloudflare)", None),
+    plan("cloudflare/clef-flash", "Clef Flash (Cloudflare)", None),
+];
+
 const OPENCODE_GO_PLANS: [Plan; 3] = [
     plan("go", "Go", Some(10.0)),
     plan("go-plus", "Go Plus", Some(40.0)),
@@ -165,6 +185,7 @@ pub fn plans(entry_id: &str) -> &'static [Plan] {
         "claude-sub" => &CLAUDE_PLANS,
         "codex-sub" => &CODEX_PLANS,
         "opencode-go" => &OPENCODE_GO_PLANS,
+        crate::decision::ENTRY => &DECISION_MODELS,
         _ => &[],
     }
 }
@@ -533,11 +554,28 @@ mod tests {
         for entry in ENTRIES {
             assert!(ids.insert(entry.id), "duplicate id {}", entry.id);
             assert!(
-                entry.group == GROUP_SOURCE || entry.group == GROUP_AGENT,
+                [GROUP_SOURCE, GROUP_AGENT, GROUP_DECISION].contains(&entry.group),
                 "{} has an unknown group",
                 entry.id
             );
         }
+    }
+
+    /// The decision model is a connector, but no agent runs on it: it must
+    /// never be offered as a harness's credential or handed to a run.
+    #[test]
+    fn the_decision_model_powers_no_harness() {
+        assert!(entry(crate::decision::ENTRY).is_some());
+        assert!(harnesses(crate::decision::ENTRY).is_empty());
+        for adapter in [Adapter::ClaudeCode, Adapter::Pi, Adapter::Fake] {
+            assert!(for_adapter(adapter)
+                .iter()
+                .all(|entry| entry.id != crate::decision::ENTRY));
+        }
+        assert_eq!(
+            plans(crate::decision::ENTRY)[0].id,
+            crate::decision::DEFAULT_MODEL
+        );
     }
 
     #[test]

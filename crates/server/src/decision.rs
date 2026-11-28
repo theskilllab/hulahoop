@@ -1,0 +1,364 @@
+//! The optional decision model: a small model that answers typed questions
+//! with a probability instead of writing text. Hulahoop asks it how a turn
+//! ended and why a run failed, and falls back to its own reading (the closing
+//! markers, a keyword match) whenever the model is absent, slow, wrong or
+//! unsure.
+//!
+//! The model is reached through OpenRouter's Decisions API, which serves
+//! TypeSafe's Jev and Cloudflare's Clef behind one request shape: some text
+//! (`state`) and a map of typed `questions` go in, a map of typed `answers`
+//! comes out.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use anyhow::{anyhow, bail, Context, Result};
+use serde_json::{json, Value};
+
+/// The connector's provider name in the `connectors` table.
+pub const PROVIDER: &str = "decision";
+/// The connector's id on the Connectors screen.
+pub const ENTRY: &str = "decision";
+/// The model asked when none was chosen.
+pub const DEFAULT_MODEL: &str = "typesafe/jev-1.14";
+/// An answer is acted on only at or above this probability.
+pub const THRESHOLD: f64 = 0.8;
+/// How long the model has to answer. A turn's completion waits for it, so a
+/// slow answer is no answer.
+pub const TIMEOUT: Duration = Duration::from_secs(10);
+/// How much of a closing message or an error the model is shown. Clef reads
+/// about 64,000 tokens and truncates beyond that; the end of a message is
+/// where it says how it ended.
+const STATE_CHARS: usize = 24_000;
+
+/// Where the Decisions API lives. `HULAHOOP_DECISION_API` points a test, or a
+/// compatible gateway, somewhere else.
+pub fn api_base() -> String {
+    std::env::var("HULAHOOP_DECISION_API")
+        .ok()
+        .map(|base| base.trim().trim_end_matches('/').to_string())
+        .filter(|base| !base.is_empty())
+        .unwrap_or_else(|| "https://openrouter.ai".to_string())
+}
+
+/// The name a person knows a model by: `typesafe/jev-1.14` is "Jev".
+pub fn short_name(model: &str) -> &'static str {
+    let name = model.rsplit('/').next().unwrap_or(model);
+    if name.starts_with("jev") {
+        "Jev"
+    } else if name.starts_with("clef-flash") {
+        "Clef Flash"
+    } else if name.starts_with("clef") {
+        "Clef"
+    } else {
+        "the decision model"
+    }
+}
+
+/// A connected decision model.
+#[derive(Debug, Clone)]
+pub struct Model {
+    pub base: String,
+    pub key: String,
+    pub model: String,
+    /// How long it has to answer; [`TIMEOUT`] outside tests.
+    pub timeout: Duration,
+}
+
+/// One answer: what the model chose and how sure it is of that.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reading {
+    /// The chosen option's key, or `yes` / `no` for a yes-or-no question.
+    pub answer: String,
+    /// The probability of `answer`.
+    pub probability: f64,
+}
+
+impl Reading {
+    /// Whether the answer is `wanted` with enough probability to act on.
+    pub fn is(&self, wanted: &str) -> bool {
+        self.answer == wanted && self.probability >= THRESHOLD
+    }
+}
+
+/// Everything one request returned.
+#[derive(Debug, Clone)]
+pub struct Asked {
+    /// By question key. A question the model refused, or answered in a shape
+    /// that was not asked for, is absent: not answered.
+    pub answers: HashMap<String, Reading>,
+    /// The model that answered, as the API names it.
+    pub model: String,
+    pub latency_ms: i64,
+    pub cost_usd: Option<f64>,
+}
+
+/// The end of `text`, cut to what the model is shown, on a character boundary.
+fn tail(text: &str) -> &str {
+    let count = text.chars().count();
+    if count <= STATE_CHARS {
+        return text;
+    }
+    let skip = count - STATE_CHARS;
+    match text.char_indices().nth(skip) {
+        Some((index, _)) => &text[index..],
+        None => text,
+    }
+}
+
+impl Model {
+    /// Asks every question about `state` in one request.
+    pub async fn ask(&self, state: &str, questions: Value) -> Result<Asked> {
+        let started = Instant::now();
+        let http = reqwest::Client::builder()
+            .timeout(self.timeout)
+            .build()
+            .context("building the decision model's HTTP client")?;
+        let response = http
+            .post(format!("{}/api/alpha/decisions", self.base))
+            .bearer_auth(&self.key)
+            .json(&json!({
+                "model": self.model,
+                "state": tail(state),
+                "questions": questions,
+            }))
+            .send()
+            .await
+            .map_err(|error| {
+                if error.is_timeout() {
+                    anyhow!(
+                        "the decision model did not answer within {:.0} seconds",
+                        self.timeout.as_secs_f64().max(1.0)
+                    )
+                } else {
+                    anyhow!("the decision model could not be reached: {error}")
+                }
+            })?;
+        let status = response.status();
+        let body: Value = response.json().await.unwrap_or(Value::Null);
+        if !status.is_success() {
+            let said = body["error"]["message"]
+                .as_str()
+                .or_else(|| body["error"].as_str())
+                .or_else(|| body["message"].as_str())
+                .unwrap_or_default();
+            if status == reqwest::StatusCode::UNAUTHORIZED
+                || status == reqwest::StatusCode::FORBIDDEN
+            {
+                bail!("OpenRouter refused the key ({status}){}", reason(said));
+            }
+            bail!("the decision model answered {status}{}", reason(said));
+        }
+        let mut answers = HashMap::new();
+        for (key, answer) in body["answers"].as_object().into_iter().flatten() {
+            if let Some(reading) = reading(answer) {
+                answers.insert(key.clone(), reading);
+            }
+        }
+        Ok(Asked {
+            answers,
+            model: body["model"].as_str().unwrap_or(&self.model).to_string(),
+            latency_ms: started.elapsed().as_millis() as i64,
+            cost_usd: body["usage"]["cost"].as_f64(),
+        })
+    }
+
+    /// One small question, to learn whether the key and the model work before
+    /// anything is stored.
+    pub async fn check(&self) -> Result<()> {
+        let asked = self
+            .ask(
+                "Hello, thank you for your help.",
+                json!({ "greeting": { "type": "noul", "instructions": "Is this text a greeting?" } }),
+            )
+            .await?;
+        if !asked.answers.contains_key("greeting") {
+            bail!(
+                "{} answered, but not the question it was asked; choose another model",
+                self.model
+            );
+        }
+        Ok(())
+    }
+}
+
+fn reason(said: &str) -> String {
+    let said = said.trim();
+    if said.is_empty() {
+        String::new()
+    } else {
+        format!(": {}", said.chars().take(200).collect::<String>())
+    }
+}
+
+/// One typed answer as a reading. A refusal, or anything unexpected, is none.
+fn reading(answer: &Value) -> Option<Reading> {
+    match answer["type"].as_str()? {
+        "choice" => {
+            let choice = answer["choice"].as_str()?;
+            let probability = answer["probabilities"][choice]
+                .as_f64()
+                .or_else(|| answer["confidence"].as_f64())?;
+            Some(Reading {
+                answer: choice.to_string(),
+                probability,
+            })
+        }
+        "noul" => {
+            let yes = answer["noul"].as_f64()?;
+            Some(if yes >= 0.5 {
+                Reading {
+                    answer: "yes".to_string(),
+                    probability: yes,
+                }
+            } else {
+                Reading {
+                    answer: "no".to_string(),
+                    probability: 1.0 - yes,
+                }
+            })
+        }
+        _ => None,
+    }
+}
+
+/// How an agent's turn ended, read from its closing message.
+pub const ENDINGS: [&str; 5] = [
+    "done",
+    "handing_over",
+    "asking_a_person",
+    "approved",
+    "changes_requested",
+];
+
+/// The two questions asked about a closing message.
+pub fn turn_questions(changed_files: usize) -> Value {
+    json!({
+        "ending": {
+            "type": "choice",
+            "instructions": format!(
+                "This is the closing message of a coding agent's turn on a task. The turn changed {changed_files} file(s). How did the turn end?"
+            ),
+            "criteria": {
+                "done": "The agent says its own work on the task is complete.",
+                "handing_over": "The agent did part of the work and passes the rest to the next agent, without asking anyone anything.",
+                "asking_a_person": "The agent cannot go on until a person answers a question or makes a decision.",
+                "approved": "The agent reviewed someone else's work and accepts it.",
+                "changes_requested": "The agent reviewed someone else's work and wants it changed before it is accepted."
+            }
+        },
+        "needs_person": {
+            "type": "noul",
+            "instructions": "Does this message need an answer from a person before work on the task can continue?"
+        }
+    })
+}
+
+/// Why a run failed, in the categories Cost control ranks.
+pub const FAILURES: [&str; 10] = [
+    "auth",
+    "rate_limit",
+    "quota",
+    "wrong_model",
+    "out_of_memory",
+    "killed",
+    "timeout",
+    "test_failure",
+    "conflict",
+    "other",
+];
+
+/// The question asked about a failed run's error.
+pub fn failure_questions() -> Value {
+    json!({
+        "failure": {
+            "type": "choice",
+            "instructions": "This is the error a coding agent's run ended with: the first line is the reason, the rest is the end of its output. Why did the run fail?",
+            "criteria": {
+                "auth": "A login, token or API key was missing, expired or refused.",
+                "rate_limit": "The model provider asked to slow down: too many requests for now.",
+                "quota": "A plan's usage limit or credit balance was used up.",
+                "wrong_model": "The model named does not exist or is not available to this account.",
+                "out_of_memory": "A process ran out of memory.",
+                "killed": "The process was killed or stopped from outside, not for memory or time.",
+                "timeout": "The run took longer than it was allowed.",
+                "test_failure": "Tests, a build, a lint or a format check failed.",
+                "conflict": "A merge, rebase or version-control conflict.",
+                "other": "None of the above."
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_choice_reads_as_its_winner_and_that_winners_probability() {
+        let answer = json!({
+            "type": "choice",
+            "choice": "asking_a_person",
+            "probabilities": { "done": 0.04, "asking_a_person": 0.93, "approved": 0.03 },
+            "confidence": 0.9
+        });
+        let read = reading(&answer).unwrap();
+        assert_eq!(read.answer, "asking_a_person");
+        assert_eq!(read.probability, 0.93);
+        assert!(read.is("asking_a_person"));
+        assert!(!read.is("done"));
+    }
+
+    #[test]
+    fn a_yes_or_no_reads_as_the_likelier_side() {
+        let yes = reading(&json!({ "type": "noul", "noul": 0.96 })).unwrap();
+        assert_eq!((yes.answer.as_str(), yes.probability), ("yes", 0.96));
+        let no = reading(&json!({ "type": "noul", "noul": 0.1 })).unwrap();
+        assert_eq!(no.answer, "no");
+        assert!((no.probability - 0.9).abs() < 1e-9);
+        // Sure of neither: an answer, but not one to act on.
+        let unsure = reading(&json!({ "type": "noul", "noul": 0.6 })).unwrap();
+        assert!(!unsure.is("yes"));
+    }
+
+    #[test]
+    fn a_refusal_or_an_unexpected_shape_is_no_answer() {
+        assert_eq!(reading(&json!({ "type": "refusal" })), None);
+        assert_eq!(reading(&json!({ "type": "choice" })), None);
+        assert_eq!(reading(&json!({ "type": "score", "score": 2.0 })), None);
+        assert_eq!(reading(&json!("done")), None);
+    }
+
+    #[test]
+    fn a_long_message_is_shown_from_its_end() {
+        let long = format!("{}THE END", "é".repeat(STATE_CHARS + 500));
+        let shown = tail(&long);
+        assert_eq!(shown.chars().count(), STATE_CHARS);
+        assert!(shown.ends_with("THE END"));
+        assert_eq!(tail("short"), "short");
+    }
+
+    #[test]
+    fn models_are_named_the_way_people_say_them() {
+        assert_eq!(short_name("typesafe/jev-1.14"), "Jev");
+        assert_eq!(short_name("typesafe/jev-1.14-20261014"), "Jev");
+        assert_eq!(short_name("cloudflare/clef"), "Clef");
+        assert_eq!(short_name("cloudflare/clef-flash"), "Clef Flash");
+        assert_eq!(short_name("someone/else"), "the decision model");
+    }
+
+    #[test]
+    fn every_ending_and_failure_is_an_option_of_its_question() {
+        let turn = turn_questions(0);
+        for ending in ENDINGS {
+            assert!(turn["ending"]["criteria"][ending].is_string(), "{ending}");
+        }
+        let failure = failure_questions();
+        for category in FAILURES {
+            assert!(
+                failure["failure"]["criteria"][category].is_string(),
+                "{category}"
+            );
+        }
+    }
+}
