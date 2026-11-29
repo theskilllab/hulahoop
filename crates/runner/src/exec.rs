@@ -1974,7 +1974,7 @@ fn agent_env(
             agent_name,
         ),
     ));
-    // A token minted for the stored app; absent when there is no app, because a
+    // An installation token for the run's repository; absent for a repo-less run or a refused mint, because a
     // variable holding an empty credential is worse than one that is not set.
     if let Some(token) = spec["github_token"]
         .as_str()

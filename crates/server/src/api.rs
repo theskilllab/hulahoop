@@ -1234,6 +1234,7 @@ mod claim_spec_tests {
         let spec = build_run_spec(&engine, &run).await.unwrap();
 
         assert_eq!(spec["issue"]["title"], "Task");
+        assert!(spec["github_token"].is_null());
         let skills = spec["skills"].as_array().expect("claim spec names skills");
         assert_eq!(skills.len(), 1);
         assert_eq!(skills[0]["name"], "hulahoop-context");

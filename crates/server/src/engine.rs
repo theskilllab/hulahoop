@@ -1780,7 +1780,7 @@ impl Engine {
         Ok((Some(app.app_id.clone()), slug))
     }
 
-    /// The token a run acts as the app with. `None` when no app is stored or the
+    /// The app's JWT, for job payloads and minting installation tokens. `None` when no app is stored or the
     /// stored key cannot sign, because handing out a token nobody can verify is
     /// worse than handing out nothing.
     pub async fn github_token(&self) -> Result<Option<String>> {
@@ -6473,6 +6473,74 @@ mod agent_token_tests {
         for remote in [None, Some("https://gitlab.com/o/r.git"), Some("not a url")] {
             assert_eq!(engine.agent_github_token(Some(&repo(remote))).await, None);
         }
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    const KEY: &str = include_str!("../tests/fixtures/github_app_key.pem");
+
+    /// A fake GitHub that finds an installation and answers every access-token
+    /// request with `status`.
+    async fn fake_github(status: u16) -> String {
+        let code = axum::http::StatusCode::from_u16(status).unwrap();
+        let app = axum::Router::new()
+            .route(
+                "/repos/{owner}/{repo}/installation",
+                axum::routing::get(|| async { axum::Json(serde_json::json!({ "id": 77 })) }),
+            )
+            .route(
+                "/app/installations/{id}/access_tokens",
+                axum::routing::post(move || async move {
+                    (
+                        code,
+                        axum::Json(serde_json::json!({ "token": "ghs_installation", "message": "refused" })),
+                    )
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        format!("http://{address}")
+    }
+
+    async fn engine_with_app(status: u16) -> (Engine, std::path::PathBuf) {
+        let (mut engine, directory) = engine().await;
+        let vault = engine.vault().unwrap();
+        let payload = Engine::sealed_payload(&[
+            ("app_id", vault.seal_string("123").unwrap()),
+            ("private_key", vault.seal_string(KEY).unwrap()),
+        ]);
+        engine
+            .write_connector(
+                crate::github::PROVIDER,
+                crate::connectors::KIND_GITHUB_APP,
+                &payload,
+                None,
+            )
+            .await
+            .unwrap();
+        engine.github_api = fake_github(status).await;
+        (engine, directory)
+    }
+
+    #[tokio::test]
+    async fn a_github_repo_gets_the_installation_token_not_the_app_jwt() {
+        let (engine, directory) = engine_with_app(201).await;
+        let repo = repo(Some("https://github.com/acme/widgets"));
+        let token = engine.agent_github_token(Some(&repo)).await;
+        assert_eq!(token.as_deref(), Some("ghs_installation"));
+        let jwt = engine.github_token().await.unwrap().unwrap();
+        assert_ne!(token.unwrap(), jwt);
+        assert_eq!(jwt.matches('.').count(), 2);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn a_refused_mint_gives_no_agent_token() {
+        let (engine, directory) = engine_with_app(422).await;
+        let repo = repo(Some("https://github.com/acme/widgets"));
+        assert_eq!(engine.agent_github_token(Some(&repo)).await, None);
         let _ = std::fs::remove_dir_all(directory);
     }
 }
