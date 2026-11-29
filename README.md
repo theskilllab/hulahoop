@@ -1703,10 +1703,16 @@ restarts the queue, and the agents share context through comments on the task.
 document, defaults to six, may be overridden per section, and reaching it moves
 the task to `Blocked` with a comment naming who kept handing back.
 
+`Rounds:` is the earlier warning. One round is two turns between a pair of agents;
+when a status has passed that many, the server comments on the task, naming both
+agents and the count, and the task keeps going. It defaults to two and follows the
+same rules as `Turns:`.
+
 ```markdown
 # Workflows
 
 Turns: 6
+Rounds: 2
 ```
 
 Nothing else is needed: no handoff marker, no assignment screen. Edit the

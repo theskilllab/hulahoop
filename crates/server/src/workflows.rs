@@ -227,6 +227,17 @@ impl Engine {
             .unwrap_or(parsed.turns))
     }
 
+    /// How many rounds this status may pass between its agents before the
+    /// server says so on the task.
+    pub async fn round_cap(&self, workspace_id: Uuid, status: IssueStatus) -> anyhow::Result<i64> {
+        let doc = self.workflow(workspace_id).await?;
+        let parsed = workflow::parse(&doc.source);
+        Ok(parsed
+            .section(status)
+            .and_then(|section| section.rounds)
+            .unwrap_or(parsed.rounds))
+    }
+
     /// The agent name a status dispatches to, when the document names one.
     pub async fn workflow_agent(
         &self,

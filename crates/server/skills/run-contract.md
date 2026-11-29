@@ -153,3 +153,15 @@ of its own that starts with it. When a plan, a review or a summary has to talk
 about them, call them "the verdict line" and "the question line" rather than
 writing them out; a message whose last such line asks a question blocks the task
 until a person answers.
+
+## When you cannot settle it
+
+A finding raised in the previous review that is still open, and that the other
+agent says it cannot or will not resolve, is not raised a second time as a
+finding. Ask a person with the question line: name the finding, say what each
+side holds, and offer the choices. Reviewer or developer, whoever sees the repeat
+first asks.
+
+An agent that cannot complete part of the task asks with the question line too.
+It does not end with a handover marked `done` that says the rest is "not built"
+or "out of reach": a `done` handover claims the whole task.
