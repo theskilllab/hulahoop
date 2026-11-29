@@ -5,8 +5,10 @@ use crate::{auth, db};
 use anyhow::{bail, Context};
 use std::path::PathBuf;
 
-const USAGE: &str = "usage: hulahoop user create --owner --name NAME --email EMAIL \
-     [--password PASSWORD | HULAHOOP_PASSWORD=…] [--data-dir DIR]\n       \
+const USAGE: &str = "usage: HULAHOOP_PASSWORD=… hulahoop user create --owner --name NAME \
+     --email EMAIL [--data-dir DIR]\n       \
+     With no HULAHOOP_PASSWORD, a terminal is asked for it. --password PASSWORD also works, \
+     but ps and shell history show it.\n       \
      hulahoop user setup-link [--data-dir DIR]";
 
 #[derive(Default)]
@@ -19,10 +21,7 @@ struct Options {
 }
 
 fn parse(args: &[String]) -> anyhow::Result<Options> {
-    let mut options = Options {
-        password: std::env::var("HULAHOOP_PASSWORD").ok(),
-        ..Options::default()
-    };
+    let mut options = Options::default();
     let mut args = args.iter();
     while let Some(flag) = args.next() {
         let mut value = |what: &str| {
@@ -65,10 +64,14 @@ async fn create(database: &db::Db, options: Options) -> anyhow::Result<()> {
     if !options.owner {
         bail!("only the first owner can be created here; invite others from Settings → Members\n{USAGE}");
     }
-    let (Some(name), Some(email), Some(password)) = (options.name, options.email, options.password)
-    else {
-        bail!("--name, --email and a password (--password or HULAHOOP_PASSWORD) are required\n{USAGE}");
+    let (Some(name), Some(email)) = (options.name, options.email) else {
+        bail!("--name and --email are required\n{USAGE}");
     };
+    let password = resolve_password(
+        options.password,
+        std::env::var("HULAHOOP_PASSWORD").ok(),
+        || prompt_password().context("a password is needed: set HULAHOOP_PASSWORD"),
+    )?;
     match auth::create_owner(database, &name, &email, &password).await {
         Ok(()) => {
             println!("{email} is now the owner; sign in from the Hulahoop app");
@@ -76,6 +79,65 @@ async fn create(database: &db::Db, options: Options) -> anyhow::Result<()> {
         }
         Err(error) => bail!("{}", auth::describe(&error)),
     }
+}
+
+/// `--password` wins over `HULAHOOP_PASSWORD`; with neither, ask.
+fn resolve_password(
+    flag: Option<String>,
+    env: Option<String>,
+    prompt: impl FnOnce() -> anyhow::Result<String>,
+) -> anyhow::Result<String> {
+    match flag.or(env) {
+        Some(password) => Ok(password),
+        None => prompt(),
+    }
+}
+
+/// Switches terminal echo off and restores it on drop, also on an early return.
+struct EchoOff(libc::termios);
+
+impl EchoOff {
+    fn new() -> anyhow::Result<Self> {
+        // SAFETY: tcgetattr fills a termios we own; fd 0 is only read.
+        let saved = unsafe {
+            let mut term = std::mem::zeroed::<libc::termios>();
+            if libc::tcgetattr(0, &mut term) != 0 {
+                bail!("stdin is not a terminal");
+            }
+            term
+        };
+        let mut quiet = saved;
+        quiet.c_lflag &= !libc::ECHO;
+        // SAFETY: `quiet` is a valid termios from tcgetattr.
+        if unsafe { libc::tcsetattr(0, libc::TCSANOW, &quiet) } != 0 {
+            bail!("could not turn off echo");
+        }
+        Ok(Self(saved))
+    }
+}
+
+impl Drop for EchoOff {
+    fn drop(&mut self) {
+        // SAFETY: restores the termios saved in `new`.
+        unsafe { libc::tcsetattr(0, libc::TCSANOW, &self.0) };
+    }
+}
+
+fn read_hidden(label: &str) -> anyhow::Result<String> {
+    let _echo = EchoOff::new()?;
+    eprint!("{label}: ");
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    eprintln!();
+    Ok(line.trim_end_matches(['\r', '\n']).to_string())
+}
+
+fn prompt_password() -> anyhow::Result<String> {
+    let password = read_hidden("Password")?;
+    if read_hidden("Confirm")? != password {
+        bail!("the two passwords differ");
+    }
+    Ok(password)
 }
 
 /// A fresh single-use link, for a server whose first link expired.
@@ -91,4 +153,52 @@ async fn setup_link(database: &db::Db, data_dir: &std::path::Path) -> anyhow::Re
         .unwrap_or_else(|| "http://<server address>".into());
     println!("{base}/setup?token={token}  (valid 30 minutes, one use)");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn never() -> anyhow::Result<String> {
+        panic!("the prompt must not run when a password was given")
+    }
+
+    #[test]
+    fn the_flag_wins_over_the_variable() {
+        let got = resolve_password(Some("flag".into()), Some("env".into()), never).unwrap();
+        assert_eq!(got, "flag");
+    }
+
+    #[test]
+    fn the_variable_is_used_without_prompting() {
+        let got = resolve_password(None, Some("env".into()), never).unwrap();
+        assert_eq!(got, "env");
+    }
+
+    #[test]
+    fn with_neither_it_asks_the_prompt() {
+        let got = resolve_password(None, None, || Ok("typed".into())).unwrap();
+        assert_eq!(got, "typed");
+    }
+
+    #[test]
+    fn a_failing_prompt_fails_the_command() {
+        let got = resolve_password(None, None, || anyhow::bail!("no terminal"));
+        assert!(got.is_err());
+    }
+
+    #[test]
+    fn the_usage_leads_with_the_variable_and_warns_about_the_flag() {
+        let create = USAGE.lines().next().unwrap();
+        let var = create.find("HULAHOOP_PASSWORD").expect("variable in usage");
+        let flag = create.find("--password").unwrap_or(usize::MAX);
+        assert!(
+            var < flag,
+            "usage must lead with HULAHOOP_PASSWORD: {create}"
+        );
+        assert!(
+            USAGE.contains("ps"),
+            "usage must say --password shows in ps"
+        );
+    }
 }

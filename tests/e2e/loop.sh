@@ -92,8 +92,8 @@ setup() {
   for _ in $(seq 1 60); do [ -f "$CONN" ] && break; sleep 0.5; done
   [ -f "$CONN" ] || { echo "the server never wrote $CONN" >&2; cat "$WORK/server.log" >&2; return 1; }
 
-  HULAHOOP_FAKE_SCRIPT="$ROOT/tests/e2e/fake_agent.sh" \
-    "$ROOT/target/debug/hulahoop" runner --server "http://127.0.0.1:$(port)" --token "$(token)" --data-dir "$DATA" \
+  HULAHOOP_TOKEN="$(token)" HULAHOOP_FAKE_SCRIPT="$ROOT/tests/e2e/fake_agent.sh" \
+    "$ROOT/target/debug/hulahoop" runner --server "http://127.0.0.1:$(port)" --data-dir "$DATA" \
     >"$WORK/runner.log" 2>&1 &
   RUNNER_PID=$!
 }

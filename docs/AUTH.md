@@ -24,7 +24,7 @@ an owner who removed it would leave the machine with no one to act as.
   (30 minutes). Opening it takes over the existing `you` user, so its issues, comments
   and runs keep their owner.
 - **Headless.** `hulahoop user create --owner --name … --email …` (password from
-  `--password` or `HULAHOOP_PASSWORD`) does the same without a browser, and
+  `HULAHOOP_PASSWORD`, or a prompt on a terminal; `--password` works but shows in `ps`) does the same without a browser, and
   `hulahoop user setup-link` prints a fresh link when the first one has expired.
 - **Registration** is `closed` (default), `invite` or `open`: `--registration` on
   `serve`/`up`, `HULAHOOP_REGISTRATION`, or Settings → Members. An owner can always
