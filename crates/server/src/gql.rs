@@ -1614,8 +1614,10 @@ impl Mutation {
         .bind(&now)
         .execute(&engine(ctx).db.pool)
         .await?;
-        // A new agent reads the workspace's built-in skills from its first turn.
-        let _ = engine(ctx).seed_builtin_skills(workspace_id).await;
+        // A new agent starts with the workspace's house rules, while it has any.
+        let _ = engine(ctx)
+            .seed_starter_skills(workspace_id, Some(id))
+            .await;
         // Probe straight away: an agent that has never been used should not make
         // the first task that names it wait for a probe.
         let _ = engine(ctx).probe_everywhere(id).await;

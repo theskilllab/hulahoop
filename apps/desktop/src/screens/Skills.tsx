@@ -101,10 +101,7 @@ export default function Skills({ workspaceId }: { workspaceId: string }) {
       setUsage(who);
       setRoster(carriers);
       if (select) setSelected(select);
-      else if (!loaded.some((entry) => entry.id === selected))
-        // The contract ships with every workspace, so land on something the
-        // workspace wrote when there is one.
-        setSelected((loaded.find((entry) => !entry.builtin) ?? loaded[0])?.id ?? null);
+      else if (!loaded.some((entry) => entry.id === selected)) setSelected(loaded[0]?.id ?? null);
       setError(null);
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : String(problem));
@@ -161,7 +158,7 @@ export default function Skills({ workspaceId }: { workspaceId: string }) {
   async function persist(id: string) {
     const entry = latest.current.find((row) => row.id === id);
     unsaved.current = null;
-    if (!entry || entry.builtin) return;
+    if (!entry) return;
     // The name is the skill's directory, so it is normalised the way the server
     // normalises it and nothing else is gated: a missing description is a note
     // under the field, not a reason to hold back the body.
@@ -286,10 +283,7 @@ export default function Skills({ workspaceId }: { workspaceId: string }) {
         {skill ? (
           <div className="skills-pane">
             <div>
-              <div className="row spread">
-                <h2>{skill.name}</h2>
-                {skill.builtin ? <span className="chip">built in</span> : null}
-              </div>
+              <h2>{skill.name}</h2>
               {skill.description ? <p className="skill-desc title">{skill.description}</p> : null}
               {issues.length ? (
                 <ul className="skill-issues" role="alert">
@@ -330,22 +324,6 @@ export default function Skills({ workspaceId }: { workspaceId: string }) {
               </p>
             </div>
 
-            {skill.builtin ? (
-              <div className="field">
-                <span className="field-label">The contract every turn reads</span>
-                <p className="skill-meta">
-                  The server writes this text and reads the markers in it, so it is shown here and
-                  never edited. A skill you write saves as you type, in this same pane.
-                </p>
-                <RichText
-                  value={skill.source}
-                  editable={false}
-                  minHeight={320}
-                  ariaLabel={`${skill.name} body`}
-                  onChange={() => {}}
-                />
-              </div>
-            ) : (
               <>
                 <div className="field">
                   <span className="field-label">Name</span>
@@ -405,7 +383,6 @@ export default function Skills({ workspaceId }: { workspaceId: string }) {
                   </div>
                 ) : null}
               </>
-            )}
           </div>
         ) : (
           <div className="skills-pane">

@@ -1,8 +1,3 @@
----
-name: run-contract
-description: Read before anything else in every turn. How a Hulahoop turn starts, what it may change, and how it ends so the server can read the result.
----
-
 # Run contract
 
 This is one turn. Nothing continues after your final message: no follow-up, no
@@ -37,15 +32,10 @@ second message, no waiting for an answer.
   directory is an empty scratch directory, private to this turn and deleted when
   it ends. See "No repository" below.
 
-## House rules
+## The machine is shared
 
-- `direnv exec . just test` must pass before you finish, and so must the house
-  rules the repository declares (`just fmt-check`, `just lint`). Run them.
-- Do not edit `flake.nix`, `flake.lock`, `justfile` or `.envrc`. Those are the
-  contract; a change there is a change to the loop itself.
 - `just setup` has already run. If a dependency is genuinely missing, say so and
   stop.
-- Run the whole suite rather than a subset. A passing subset says little.
 - Stop only processes you started, by the PID you got when you started them
   (`kill <pid>`). Never use `pkill -f`, `killall` or another kill by name or
   pattern: other agents, the runner and the person's own shells run on the same
@@ -56,8 +46,8 @@ second message, no waiting for an answer.
 ## No repository
 
 A task that belongs to no project has no repository. Then there is no checkout,
-nothing to commit, no pull request, and no `just test`; the house rules above do
-not apply. Work in the current directory as scratch space. Your final message is
+nothing to commit, no pull request, and no suite to run; rules about the suite
+do not apply. Work in the current directory as scratch space. Your final message is
 the result: put the answer, findings or deliverable in it. A file a person needs
 goes into `$HULAHOOP_ARTIFACT_DIR` (kept with the run) or is attached to the task
 if your tools allow it; name it in the summary. End with the same last line as
@@ -122,7 +112,7 @@ reviewer who sends work back saves the general lesson behind it.
 
 Your final message is the handover: the next agent, and the person reading the
 task, see it as the turn's summary. Say what you did and why, name the files, and
-quote the final result of `just test`.
+quote the final result of the checks you ran.
 
 If you changed files, name the commit on its own line before the last one:
 
@@ -156,8 +146,7 @@ rework; that line is the review. Or:
 HULAHOOP_QUESTION: <one sentence a person can answer>
 ```
 
-when a decision only a person can make is blocking you. `done` with a failing
-suite is a lie that costs a whole review cycle.
+when a decision only a person can make is blocking you.
 
 These lines are read by a program, so write one only when you mean it, on a line
 of its own that starts with it. When a plan, a review or a summary has to talk

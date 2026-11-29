@@ -94,7 +94,8 @@ pub struct Skill {
     pub description: String,
     /// The whole `SKILL.md`, front matter included.
     pub source: String,
-    /// 1 for the skills a workspace is born with. They are read, never edited.
+    /// Unused: the run contract was once stored as a skill and marked here.
+    #[graphql(skip)]
     pub builtin: i64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
