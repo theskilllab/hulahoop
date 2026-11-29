@@ -4176,8 +4176,8 @@ button.link.danger-link { color: var(--bad); }
 .task-due { white-space: nowrap; }
 .task-due.overdue { color: var(--bad); }
 .running-dot { color: var(--accent); }
-/* Why a queued run has not started: the host has no room for it yet. */
-.task-wait { min-width: 0; color: var(--warn); font-size: var(--fs-xs); font-weight: 400; }
+/* A queued run: the same dot as a running one, amber and still. */
+.queued-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--warn); display: inline-block; flex: none; }
 
 /* --- list --- */
 .task-list {

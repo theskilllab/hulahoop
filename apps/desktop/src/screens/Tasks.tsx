@@ -27,13 +27,23 @@ import IssueDetail, { useIssueDetail, type DraftUpdate, type TaskDraft } from ".
 
 type Layout = "board" | "list";
 const LAYOUT_KEY = "hulahoop.tasks.layout";
-/** `3 running · 1 waiting · 4.2 GB room`: the host at a glance, with
- *  `· 1 paused for memory` when the host is short and a run gave way. The room is
- *  what one more run could have on the runner that reported last, after its
- *  reserve and its live runs' needs; the counts cover every runner. */
+/** `1 of 8 running · 2 queued · 3.1 GB short`: the host at a glance. The
+ *  running count is out of the runner's cap when it has one. Queued runs are
+ *  named only while there are some, with how much more memory (or `disk`) the
+ *  first of them needs before it can start, when room is what it waits for.
+ *  `· 1 paused for memory` is added when the host is short and a run gave way. */
 export function capacityLine(capacity: RunnerCapacity): string {
-  const line = `${capacity.running} running · ${capacity.waiting} waiting · ${fmtGb(capacity.freeMemoryBytes)} room`;
-  return capacity.paused > 0 ? `${line} · ${capacity.paused} paused for memory` : line;
+  const parts = [
+    capacity.maxRuns ? `${capacity.running} of ${capacity.maxRuns} running` : `${capacity.running} running`,
+  ];
+  if (capacity.waiting > 0) {
+    parts.push(`${capacity.waiting} queued`);
+    if (capacity.shortBytes) {
+      parts.push(`${fmtGb(capacity.shortBytes)} ${capacity.shortOf === "disk" ? "disk short" : "short"}`);
+    }
+  }
+  if (capacity.paused > 0) parts.push(`${capacity.paused} paused for memory`);
+  return parts.join(" · ");
 }
 
 /** The header filter is "all", "none" (tasks without a project) or a project id. */
@@ -193,6 +203,7 @@ export default function Tasks({
       <PageHeader
         title="Tasks"
         subtitle={capacity ? `${openCount} open · ${capacityLine(capacity)}` : `${openCount} open`}
+        subtitleHint={capacity && capacity.waiting > 0 ? (capacity.shortReason ?? undefined) : undefined}
         actions={
           <>
             <Select

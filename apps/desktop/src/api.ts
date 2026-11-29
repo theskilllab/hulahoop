@@ -597,12 +597,18 @@ export interface RunnerCapacity {
   /** Runs whose builds are paused until the host has memory again. */
   paused: number;
   reportedAt: string;
+  /** How much more room the first queued run needs before it starts, of
+   *  what (`memory` or `disk`), and the sentence its task shows. Null when
+   *  nothing waits, or it waits for something other than room. */
+  shortBytes?: number | null;
+  shortOf?: string | null;
+  shortReason?: string | null;
 }
 
 /** Null when no runner has reported in the last thirty seconds. */
 export async function loadRunnerCapacity(): Promise<RunnerCapacity | null> {
   const data = await gql<{ runnerCapacity: RunnerCapacity | null }>(
-    `query { runnerCapacity { running waiting freeMemoryBytes freeDiskBytes freeCpuCores maxRuns paused reportedAt } }`,
+    `query { runnerCapacity { running waiting freeMemoryBytes freeDiskBytes freeCpuCores maxRuns paused reportedAt shortBytes shortOf shortReason } }`,
   );
   return data.runnerCapacity;
 }

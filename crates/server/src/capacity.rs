@@ -120,11 +120,7 @@ pub fn fit(need: Need, capacity: &Capacity, live_on_runner: u32) -> (Need, Optio
     if need.measured_cores.is_none() {
         return (need.for_share(Some(share)), None);
     }
-    let every = (share * f64::from(live_on_runner + 1)).round().max(1.0) as u32;
-    let alone = capacity
-        .idle_memory_bytes
-        .map(|room| need.widest_fit(room, every).unwrap_or(1));
-    let even = (share.floor().max(1.0) as u32).min(alone.unwrap_or(u32::MAX));
+    let (every, alone, even) = shares(&need, capacity, share, live_on_runner);
     let room = if live_on_runner == 0 {
         capacity.idle_memory_bytes.unwrap_or(capacity.memory_bytes)
     } else {
@@ -147,6 +143,62 @@ pub fn fit(need: Need, capacity: &Capacity, live_on_runner: u32) -> (Need, Optio
         )
     });
     (fitted, narrow)
+}
+
+/// Every core of the runner, the most of them the run's memory fits on an
+/// idle runner, and its even share of them beside the live runs.
+fn shares(
+    need: &Need,
+    capacity: &Capacity,
+    share: f64,
+    live_on_runner: u32,
+) -> (u32, Option<u32>, u32) {
+    let every = (share * f64::from(live_on_runner + 1)).round().max(1.0) as u32;
+    let alone = capacity
+        .idle_memory_bytes
+        .map(|room| need.widest_fit(room, every).unwrap_or(1));
+    let even = (share.floor().max(1.0) as u32).min(alone.unwrap_or(u32::MAX));
+    (every, alone, even)
+}
+
+/// What a waiting run is short of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShortOf {
+    Memory,
+    Disk,
+}
+
+impl ShortOf {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ShortOf::Memory => "memory",
+            ShortOf::Disk => "disk",
+        }
+    }
+}
+
+/// How much more room the runner would have to have for `need` to start
+/// beside its live runs: memory first, then disk. The memory is what the run
+/// takes on the fewest cores [`fit`] would start it on, half its even share,
+/// so the figure is the least that lets it go. None when it waits for
+/// something else: a free slot, a host inside its reserve, another run.
+pub fn short_of(need: Need, capacity: &Capacity, live_on_runner: u32) -> Option<(ShortOf, u64)> {
+    if live_on_runner == 0 || capacity.full().is_some() || capacity.pressure {
+        return None;
+    }
+    let least = match capacity.share_cores.filter(|share| share.is_finite()) {
+        Some(share) if need.measured_cores.is_some() => {
+            let (_, _, even) = shares(&need, capacity, share, live_on_runner);
+            need.for_share(Some(f64::from(even.div_ceil(2))))
+                .memory_bytes
+        }
+        share => need.for_share(share).memory_bytes,
+    };
+    if least > capacity.memory_bytes {
+        return Some((ShortOf::Memory, least - capacity.memory_bytes));
+    }
+    (need.disk_bytes > capacity.disk_bytes)
+        .then(|| (ShortOf::Disk, need.disk_bytes - capacity.disk_bytes))
 }
 
 /// The room a runner has for one more run, after its own reserve and what
@@ -216,10 +268,21 @@ impl Capacity {
 }
 
 /// The last capacity a runner sent, and when.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct Report {
     capacity: Capacity,
     at: DateTime<Utc>,
+    /// What the first run in the queue was short of when it was last tried.
+    short: Option<Short>,
+}
+
+/// What keeps the first queued run from starting, with the sentence its
+/// task shows.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Short {
+    of: ShortOf,
+    bytes: u64,
+    reason: String,
 }
 
 /// What the Tasks page shows about the host: how many runs are going and
@@ -235,6 +298,13 @@ pub struct RunnerCapacity {
     /// Runs whose builds are paused until the host has memory again.
     pub paused: i64,
     pub reported_at: DateTime<Utc>,
+    /// How much more room the first run in the queue needs before it can
+    /// start, and of what: `memory` or `disk`. None when nothing waits, or
+    /// when it waits for something other than room.
+    pub short_bytes: Option<i64>,
+    pub short_of: Option<String>,
+    /// The sentence that run's task shows.
+    pub short_reason: Option<String>,
 }
 
 /// The value at the given percentile, by the nearest-rank method: the
@@ -598,9 +668,13 @@ impl Engine {
     /// run now.
     pub async fn report_capacity(&self, capacity: &Capacity) -> Result<bool> {
         if let Ok(mut report) = self.runner_capacity.lock() {
+            // What the queue was short of stays until this claim has tried
+            // it again, so a reader between the two does not see it vanish.
+            let short = report.take().and_then(|report| report.short);
             *report = Some(Report {
                 capacity: *capacity,
                 at: Utc::now(),
+                short: short.filter(|_| capacity.full().is_none() && !capacity.pressure),
             });
         }
         let reason = match capacity.full() {
@@ -676,6 +750,8 @@ impl Engine {
         let mut held: Option<String> = None;
         let mut further_along: Option<String> = None;
         let mut position = 0;
+        // What the first run tried lacks, for the Tasks page.
+        let mut short: Option<Short> = None;
         for (standing, run) in queued {
             if busy.contains(&run.issue_id) {
                 self.set_wait_reason(run.id, HELD_FOR_TASK).await?;
@@ -718,6 +794,7 @@ impl Engine {
                 }
             };
             // What it needs with the cores it would get here.
+            let predicted_need = need;
             let (mut need, narrow) = fit(need, &capacity, live_on_runner);
             need.rank = Some(standing.to_rank());
             match admit(&need, &capacity, live_on_runner).and_then(|()| narrow.map_or(Ok(()), Err))
@@ -733,10 +810,20 @@ impl Engine {
                             basis = need.basis,
                             "claimed a run that fits"
                         );
+                        self.note_short(None);
                         return Ok(Some((claimed, need)));
                     }
                 }
                 Err(reason) => {
+                    if position == 1 {
+                        short = short_of(predicted_need, &capacity, live_on_runner).map(
+                            |(of, bytes)| Short {
+                                of,
+                                bytes,
+                                reason: reason.clone(),
+                            },
+                        );
+                    }
                     self.set_wait_reason(run.id, &with_position(&reason, position))
                         .await?;
                     if standing.is_underway() && further_along.is_none() {
@@ -750,7 +837,18 @@ impl Engine {
                 }
             }
         }
+        self.note_short(short);
         Ok(None)
+    }
+
+    /// Keeps what the first queued run is short of beside the runner's last
+    /// report.
+    fn note_short(&self, short: Option<Short>) {
+        if let Ok(mut report) = self.runner_capacity.lock() {
+            if let Some(report) = report.as_mut() {
+                report.short = short;
+            }
+        }
     }
 
     /// The queued runs, each with where its task stands, in no particular
@@ -807,7 +905,11 @@ impl Engine {
     /// What the runner last reported, with the runs going and waiting now;
     /// none when no runner reported in the last thirty seconds.
     pub async fn runner_capacity(&self) -> Result<Option<RunnerCapacity>> {
-        let report = self.runner_capacity.lock().ok().and_then(|report| *report);
+        let report = self
+            .runner_capacity
+            .lock()
+            .ok()
+            .and_then(|report| report.clone());
         let Some(report) = report else {
             return Ok(None);
         };
@@ -829,6 +931,12 @@ impl Engine {
             max_runs: report.capacity.max_runs.map(i64::from),
             paused: report.capacity.paused.map_or(0, i64::from),
             reported_at: report.at,
+            short_bytes: report.short.as_ref().map(|short| bytes(short.bytes)),
+            short_of: report
+                .short
+                .as_ref()
+                .map(|short| short.of.as_str().to_string()),
+            short_reason: report.short.map(|short| short.reason),
         }))
     }
 
@@ -1476,6 +1584,13 @@ mod tests {
             waiting.wait_reason.as_deref(),
             Some("Waiting for memory: needs ~3.2 GB, 1.1 GB free")
         );
+        // The Tasks page is told how much more room would start it.
+        let report = world.engine.runner_capacity().await.unwrap().unwrap();
+        assert_eq!(
+            (report.short_bytes, report.short_of.as_deref()),
+            (Some(3 * GIB as i64 - 1_100_000_000), Some("memory"))
+        );
+        assert_eq!(report.short_reason, waiting.wait_reason);
 
         let claimed = world
             .engine
@@ -1486,6 +1601,66 @@ mod tests {
             .0;
         assert_eq!(claimed.id, run.id);
         assert_eq!(claimed.wait_reason, None, "a claimed run waits for nothing");
+        let report = world.engine.runner_capacity().await.unwrap().unwrap();
+        assert_eq!(report.short_bytes, None, "nothing is left waiting for room");
+    }
+
+    /// What a waiting run is short of is the least that would start it: its
+    /// memory on half its even share of the cores, or the disk it lacks.
+    #[test]
+    fn a_waiting_run_is_short_by_what_would_start_it() {
+        let gb = 1_000_000_000;
+        // Two gigabytes whatever its cores, one more for each of them.
+        let build = Need {
+            floor_bytes: 2 * gb,
+            measured_cores: Some(8.0),
+            ..need(10 * gb, gb, 1.0)
+        };
+        let beside = |free: u64| Capacity {
+            share_cores: Some(4.0),
+            idle_memory_bytes: Some(12 * gb),
+            running: Some(1),
+            ..room(free, 50 * gb, 8.0)
+        };
+        // Its even share is four cores, so it starts on two: four gigabytes.
+        assert_eq!(short_of(build, &beside(6 * gb), 1), None);
+        assert_eq!(
+            short_of(build, &beside(3 * gb), 1),
+            Some((ShortOf::Memory, gb)),
+            "room for one core is still too narrow to start on"
+        );
+        assert_eq!(
+            short_of(build, &beside(gb), 1),
+            Some((ShortOf::Memory, 3 * gb))
+        );
+        // Memory fits, the disk does not.
+        let no_disk = Capacity {
+            disk_bytes: gb / 4,
+            ..beside(6 * gb)
+        };
+        assert_eq!(
+            short_of(build, &no_disk, 1),
+            Some((ShortOf::Disk, gb - gb / 4))
+        );
+        // Alone it starts whatever the room, and a full or pressed runner is
+        // not short of room: more of it would start nothing.
+        assert_eq!(short_of(build, &beside(gb), 0), None);
+        let full = Capacity {
+            max_runs: Some(1),
+            ..beside(gb)
+        };
+        assert_eq!(short_of(build, &full, 1), None);
+        let pressed = Capacity {
+            pressure: true,
+            ..beside(gb)
+        };
+        assert_eq!(short_of(build, &pressed, 1), None);
+        // A run whose history does not say how memory follows cores is
+        // short by its whole need.
+        assert_eq!(
+            short_of(need(10 * gb, gb, 1.0), &beside(gb), 1),
+            Some((ShortOf::Memory, 9 * gb))
+        );
     }
 
     #[tokio::test]
