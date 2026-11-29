@@ -24,6 +24,7 @@ fn default_max_runs() -> usize {
         .unwrap_or(4)
 }
 
+/// Prefer `HULAHOOP_TOKEN` to `--token`: an argument shows in `ps` and shell history.
 /// Where the work comes from: `--server`/`--token` (or `HULAHOOP_SERVER`,
 /// `HULAHOOP_TOKEN`) point the runner at a host that already runs the server;
 /// without them it reads the `connection.json` a local server wrote.
@@ -67,7 +68,9 @@ fn resolve_connection(
         (Some(server), Some(token)) => {
             client::Connection::remote(&server, &token, data_dir.clone())
         }
-        (Some(_), None) => anyhow::bail!("--server needs --token (or HULAHOOP_TOKEN)"),
+        (Some(_), None) => anyhow::bail!(
+            "--server needs a token: set HULAHOOP_TOKEN (or --token, which shows in ps)"
+        ),
         _ => client::Connection::load(&data_dir)?,
     };
     let data_dir = connection.data_dir.clone();

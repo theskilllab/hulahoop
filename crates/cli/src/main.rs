@@ -36,7 +36,8 @@ async fn main() -> Result<()> {
                  hulahoop serve [--data-dir DIR] [--port N]                just the server\n  \
                  hulahoop user create --owner --name N --email E           first owner, headless\n  \
                  hulahoop user setup-link                                  a fresh setup link\n  \
-                 hulahoop runner [--server URL --token T]                  just the runner\n  \
+                 hulahoop runner [--server URL]                            just the runner\n  \
+                 \x20                (token: HULAHOOP_TOKEN; --token T shows in ps)\n  \
                  hulahoop seed --repo URL|PATH [--name NAME]               register a repo\n  \
                  hulahoop doctor                                           check this machine"
             );
@@ -137,7 +138,7 @@ async fn up(args: &[String]) -> Result<()> {
     // Anything left here is stale, and a stale file reads like a live server.
     let _ = std::fs::remove_file(&connection_path);
 
-    let mut server = spawn(&["serve"], &server_args)?;
+    let mut server = spawn(&["serve"], &server_args, &[])?;
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let connection = loop {
@@ -164,16 +165,11 @@ async fn up(args: &[String]) -> Result<()> {
         .map(|url| url.to_string())
         .unwrap_or_else(|| format!("http://127.0.0.1:{}", connection["port"]));
     let token = connection["token"].as_str().unwrap_or_default().to_string();
-    let runner_args = vec![
-        "--data-dir".to_string(),
-        data_dir.display().to_string(),
-        "--server".to_string(),
-        url.clone(),
-        "--token".to_string(),
-        token,
-    ];
-
-    let mut runner = spawn(&["runner"], &runner_args)?;
+    let mut runner = spawn(
+        &["runner"],
+        &runner_args(&data_dir, &url),
+        &[("HULAHOOP_TOKEN", token.as_str())],
+    )?;
     tracing::info!(
         server = %url,
         data_dir = %data_dir.display(),
@@ -251,12 +247,25 @@ fn interrupted() -> bool {
     FLAG.load(Ordering::SeqCst)
 }
 
+/// The arguments `up` gives its runner. The token is not one of them: it goes
+/// in `HULAHOOP_TOKEN`, because arguments show in `ps`.
+fn runner_args(data_dir: &std::path::Path, url: &str) -> Vec<String> {
+    vec![
+        "--data-dir".to_string(),
+        data_dir.display().to_string(),
+        "--server".to_string(),
+        url.to_string(),
+    ]
+}
+
 /// Starts another instance of this executable, so `up` needs no second binary.
-fn spawn(command: &[&str], args: &[String]) -> Result<std::process::Child> {
+/// `envs` is for secrets: unlike arguments, `ps` does not show them.
+fn spawn(command: &[&str], args: &[String], envs: &[(&str, &str)]) -> Result<std::process::Child> {
     let exe = std::env::current_exe().context("locating this executable")?;
     Command::new(&exe)
         .args(command)
         .args(args)
+        .envs(envs.iter().copied())
         .spawn()
         .with_context(|| format!("starting {}", command.join(" ")))
 }
@@ -524,4 +533,34 @@ fn clone_source(repo: &str) -> Result<String> {
         return Ok(repo.to_string());
     }
     bail!("{repo} is neither a local repository nor a url to clone from")
+}
+
+#[cfg(test)]
+mod secret_tests {
+    use super::*;
+
+    /// `up` starts its runner with these arguments; the token goes in the
+    /// environment, never here, where `ps` would show it.
+    #[test]
+    fn the_runner_started_by_up_gets_no_token_argument() {
+        let args = runner_args(std::path::Path::new("/data"), "http://127.0.0.1:1234");
+        assert!(!args.iter().any(|arg| arg.contains("token")), "{args:?}");
+        let at = args.iter().position(|arg| arg == "--server").unwrap();
+        assert_eq!(args[at + 1], "http://127.0.0.1:1234");
+    }
+
+    #[test]
+    fn the_end_to_end_loop_hands_its_runner_the_token_by_environment() {
+        let script = include_str!("../../../tests/e2e/loop.sh");
+        let line = script
+            .lines()
+            .find(|line| line.contains("hulahoop\" runner"))
+            .expect("loop.sh starts a runner");
+        assert!(!line.contains("--token"), "{line}");
+        assert!(line.contains("--server"), "still the remote way: {line}");
+        assert!(
+            script.contains("HULAHOOP_TOKEN="),
+            "token goes by environment"
+        );
+    }
 }
