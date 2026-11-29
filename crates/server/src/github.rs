@@ -406,6 +406,18 @@ mod tests {
     }
 
     #[test]
+    fn graphql_lives_beside_the_rest_api() {
+        assert_eq!(
+            graphql_url("https://api.github.com"),
+            "https://api.github.com/graphql"
+        );
+        assert_eq!(
+            graphql_url("https://ghe.example/api/v3"),
+            "https://ghe.example/api/graphql"
+        );
+    }
+
+    #[test]
     fn base64url_matches_the_known_alphabet_and_drops_padding() {
         assert_eq!(base64url(b"f"), "Zg");
         assert_eq!(base64url(b"fo"), "Zm8");
@@ -484,6 +496,24 @@ pub struct Github {
     http: reqwest::Client,
     base: String,
     token: String,
+}
+
+/// The full address of `path`: a path under the base, or an address of its own.
+fn endpoint(base: &str, path: &str) -> String {
+    if path.starts_with("http") {
+        path.to_string()
+    } else {
+        format!("{base}{path}")
+    }
+}
+
+/// Where GraphQL lives for a REST base: GitHub Enterprise serves REST under
+/// `/api/v3` and GraphQL beside it at `/api/graphql`.
+fn graphql_url(base: &str) -> String {
+    match base.strip_suffix("/api/v3") {
+        Some(root) => format!("{root}/api/graphql"),
+        None => format!("{base}/graphql"),
+    }
 }
 
 /// Why a call to GitHub failed, kept typed so callers can tell a pull request
@@ -588,7 +618,7 @@ impl Github {
     ) -> Result<serde_json::Value> {
         let mut request = self
             .http
-            .request(method.clone(), format!("{}{path}", self.base))
+            .request(method.clone(), endpoint(&self.base, path))
             .query(query)
             .header("accept", "application/vnd.github+json")
             .header("x-github-api-version", "2022-11-28")
@@ -821,6 +851,61 @@ impl Github {
             5,
         )
         .await
+    }
+
+    /// What a check run reported line by line, such as a code scanning rule and
+    /// its message.
+    pub async fn check_run_annotations(
+        &self,
+        owner: &str,
+        repo: &str,
+        check_run_id: i64,
+    ) -> Result<Vec<serde_json::Value>> {
+        self.list(
+            &format!("/repos/{owner}/{repo}/check-runs/{check_run_id}/annotations"),
+            &[],
+            None,
+            2,
+        )
+        .await
+    }
+
+    /// The pull request's review threads with their comments, resolved or not.
+    /// REST has no resolved flag, so this goes through GraphQL.
+    pub async fn review_threads(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: i64,
+    ) -> Result<Vec<serde_json::Value>> {
+        const QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { \
+            repository(owner: $owner, name: $name) { pullRequest(number: $number) { \
+            reviewThreads(first: 100) { nodes { isResolved isOutdated comments(first: 20) { \
+            nodes { author { login } body path line originalLine url } } } } } } }";
+        let body = serde_json::json!({
+            "query": QUERY,
+            "variables": { "owner": owner, "name": repo, "number": number },
+        });
+        let answer = self
+            .send(
+                reqwest::Method::POST,
+                &graphql_url(&self.base),
+                &[],
+                Some(&body),
+            )
+            .await?;
+        if let Some(errors) = answer["errors"].as_array().filter(|e| !e.is_empty()) {
+            bail!(
+                "GitHub GraphQL refused the review threads: {}",
+                errors[0]["message"]
+            );
+        }
+        Ok(
+            answer["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
+        )
     }
 
     /// The older commit-status API, folded into one state by GitHub. A commit

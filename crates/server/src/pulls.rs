@@ -23,6 +23,7 @@ use std::time::Duration;
 use anyhow::{anyhow, bail, Context as _, Result};
 use async_graphql::{ComplexObject, Context, Enum, SimpleObject, ID};
 use chrono::{DateTime, Utc};
+use hulahoop_core::runspec::{CheckAnnotation, FailingCheck, PullRequestInput, ReviewCommentInput};
 use hulahoop_core::IssueStatus;
 use serde_json::Value;
 use uuid::Uuid;
@@ -752,6 +753,176 @@ fn non_empty(value: &Value) -> Option<String> {
         .as_str()
         .filter(|text| !text.trim().is_empty())
         .map(str::to_string)
+}
+
+/// Unresolved review comments. GraphQL knows what is resolved; if it fails the
+/// REST comments that still point at a line stand in, resolved or not.
+async fn unresolved_comments(
+    github: &Github,
+    owner: &str,
+    repo: &str,
+    number: i64,
+) -> Result<Vec<ReviewCommentInput>> {
+    match github.review_threads(owner, repo, number).await {
+        Ok(threads) => Ok(thread_comments(&threads)),
+        Err(error) => {
+            tracing::warn!("review threads of #{number} unreadable, using comments: {error:#}");
+            let comments = github.review_comments(owner, repo, number).await?;
+            Ok(rest_comments(&comments))
+        }
+    }
+}
+
+/// The annotations of every failing check run that has some. One that cannot
+/// be read leaves its check without them.
+async fn annotations_of(
+    github: &Github,
+    owner: &str,
+    repo: &str,
+    runs: &[Value],
+) -> HashMap<i64, Vec<Value>> {
+    let reads = runs
+        .iter()
+        .filter(|run| is_failing_run(run))
+        .filter(|run| run["output"]["annotations_count"].as_i64().unwrap_or(0) > 0)
+        .filter_map(|run| run["id"].as_i64())
+        .map(|id| async move {
+            let notes = github.check_run_annotations(owner, repo, id).await;
+            (id, notes)
+        });
+    let mut out = HashMap::new();
+    for (id, notes) in futures::future::join_all(reads).await {
+        match notes {
+            Ok(notes) => {
+                out.insert(id, notes);
+            }
+            Err(error) => tracing::warn!("annotations of check run {id} unreadable: {error:#}"),
+        }
+    }
+    out
+}
+
+/// A finished check run that did not succeed. A run still going has not failed.
+fn is_failing_run(run: &Value) -> bool {
+    run["status"].as_str() == Some("completed")
+        && !matches!(
+            run["conclusion"].as_str(),
+            Some("success" | "neutral" | "skipped")
+        )
+}
+
+fn failing_check_run(run: &Value, annotations: &HashMap<i64, Vec<Value>>) -> FailingCheck {
+    let notes = run["id"].as_i64().and_then(|id| annotations.get(&id));
+    FailingCheck {
+        name: run["name"].as_str().unwrap_or_default().to_string(),
+        conclusion: run["conclusion"].as_str().unwrap_or_default().to_string(),
+        url: non_empty(&run["html_url"]),
+        title: non_empty(&run["output"]["title"]),
+        summary: non_empty(&run["output"]["summary"]),
+        annotations: notes
+            .into_iter()
+            .flatten()
+            .map(|note| CheckAnnotation {
+                path: note["path"].as_str().unwrap_or_default().to_string(),
+                start_line: note["start_line"].as_i64().unwrap_or(0),
+                level: note["annotation_level"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+                title: non_empty(&note["title"]),
+                message: note["message"].as_str().unwrap_or_default().to_string(),
+            })
+            .collect(),
+    }
+}
+
+/// A commit status that failed or errored, as a check.
+fn failing_status(status: &Value) -> Option<FailingCheck> {
+    let state = status["state"].as_str()?;
+    if !matches!(state, "failure" | "error") {
+        return None;
+    }
+    Some(FailingCheck {
+        name: status["context"].as_str().unwrap_or_default().to_string(),
+        conclusion: state.to_string(),
+        url: non_empty(&status["target_url"]),
+        title: None,
+        summary: non_empty(&status["description"]),
+        annotations: Vec::new(),
+    })
+}
+
+/// Every comment of every unresolved thread. An outdated thread is still open,
+/// so its comments stay, at the line they were made on.
+fn thread_comments(threads: &[Value]) -> Vec<ReviewCommentInput> {
+    threads
+        .iter()
+        .filter(|thread| thread["isResolved"].as_bool() == Some(false))
+        .flat_map(|thread| thread["comments"]["nodes"].as_array().into_iter().flatten())
+        .filter_map(|comment| {
+            let line = comment["line"]
+                .as_i64()
+                .or_else(|| comment["originalLine"].as_i64())?;
+            Some(ReviewCommentInput {
+                path: comment["path"].as_str().unwrap_or_default().to_string(),
+                line,
+                author: comment["author"]["login"]
+                    .as_str()
+                    .unwrap_or("ghost")
+                    .to_string(),
+                body: comment["body"].as_str().unwrap_or_default().to_string(),
+                url: non_empty(&comment["url"]),
+            })
+        })
+        .collect()
+}
+
+/// REST line comments whose line is still in the diff.
+fn rest_comments(comments: &[Value]) -> Vec<ReviewCommentInput> {
+    comments
+        .iter()
+        .filter_map(|comment| {
+            Some(ReviewCommentInput {
+                path: comment["path"].as_str().unwrap_or_default().to_string(),
+                line: comment["line"].as_i64()?,
+                author: comment["user"]["login"]
+                    .as_str()
+                    .unwrap_or("ghost")
+                    .to_string(),
+                body: comment["body"].as_str().unwrap_or_default().to_string(),
+                url: non_empty(&comment["html_url"]),
+            })
+        })
+        .collect()
+}
+
+/// The section, or `None` when there is nothing to fix.
+fn feedback_from(
+    pull: &Value,
+    runs: &[Value],
+    combined: &Value,
+    annotations: &HashMap<i64, Vec<Value>>,
+    comments: Vec<ReviewCommentInput>,
+) -> Option<PullRequestInput> {
+    let statuses = combined["statuses"].as_array().into_iter().flatten();
+    let checks: Vec<FailingCheck> = runs
+        .iter()
+        .filter(|run| is_failing_run(run))
+        .map(|run| failing_check_run(run, annotations))
+        .chain(statuses.filter_map(failing_status))
+        .collect();
+    if checks.is_empty() && comments.is_empty() {
+        return None;
+    }
+    Some(PullRequestInput {
+        number: pull["number"].as_i64().unwrap_or_default(),
+        url: pull["html_url"].as_str().unwrap_or_default().to_string(),
+        head_sha: pull["head"]["sha"].as_str().unwrap_or_default().to_string(),
+        checks,
+        comments,
+        omitted_checks: 0,
+        omitted_comments: 0,
+    })
 }
 
 /// The cached row, as stored.
@@ -1633,6 +1804,44 @@ impl Engine {
         Ok(())
     }
 
+    // ------------------------------------------- feedback for a rework
+
+    /// What is wrong with a pull request, for the input of a rework turn:
+    /// checks that are not passing (with their annotations) and unresolved
+    /// review comments, bots included. `None` when nothing is wrong or the
+    /// task's repository is not on GitHub. An error means GitHub could not be
+    /// read; the caller decides whether that matters.
+    pub async fn pull_request_feedback(
+        &self,
+        repo_id: Uuid,
+        number: i64,
+    ) -> Result<Option<PullRequestInput>> {
+        let Some(repo) = self.linked_repo(repo_id).await? else {
+            return Ok(None);
+        };
+        self.read_github(&repo, |github| {
+            let (o, r) = (repo.owner.clone(), repo.name.clone());
+            async move {
+                let pull = github.pull(&o, &r, number).await?;
+                let head = pull["head"]["sha"].as_str().unwrap_or_default();
+                let (runs, combined, comments) = futures::try_join!(
+                    github.check_runs(&o, &r, head),
+                    github.combined_status(&o, &r, head),
+                    unresolved_comments(&github, &o, &r, number),
+                )?;
+                let annotations = annotations_of(&github, &o, &r, &runs).await;
+                Ok(feedback_from(
+                    &pull,
+                    &runs,
+                    &combined,
+                    &annotations,
+                    comments,
+                ))
+            }
+        })
+        .await
+    }
+
     // -------------------------------------------------------- one review
 
     /// One pull request, read live from GitHub: its files, comments, reviews
@@ -2500,6 +2709,14 @@ mod tests {
         pull_reads: HashMap<i64, usize>,
         /// Reviewers asked again: `(number, logins)`.
         asked_again: Vec<(i64, Value)>,
+        /// Annotations by check run id.
+        annotations: HashMap<i64, Vec<Value>>,
+        /// GraphQL review threads, as GitHub returns them.
+        threads: Vec<Value>,
+        /// GraphQL answers with a server error.
+        graphql_broken: bool,
+        /// Replaces the REST review comments when set.
+        rest_comments: Option<Vec<Value>>,
     }
 
     type Shared = Arc<Mutex<Fake>>;
@@ -2650,7 +2867,13 @@ mod tests {
         (StatusCode::OK, Json(json!({ "id": 1, "state": state })))
     }
 
-    async fn comments(UrlPath((_, _, _)): UrlPath<(String, String, i64)>) -> Reply {
+    async fn comments(
+        State(fake): State<Shared>,
+        UrlPath((_, _, _)): UrlPath<(String, String, i64)>,
+    ) -> Reply {
+        if let Some(rest) = fake.lock().unwrap().rest_comments.clone() {
+            return (StatusCode::OK, Json(json!(rest)));
+        }
         (
             StatusCode::OK,
             Json(json!([{
@@ -2764,6 +2987,28 @@ mod tests {
         )
     }
 
+    async fn annotations(
+        State(fake): State<Shared>,
+        UrlPath((_, _, id)): UrlPath<(String, String, i64)>,
+    ) -> Reply {
+        let fake = fake.lock().unwrap();
+        let list = fake.annotations.get(&id).cloned().unwrap_or_default();
+        (StatusCode::OK, Json(json!(list)))
+    }
+
+    async fn graphql(State(fake): State<Shared>, Json(_body): Json<Value>) -> Reply {
+        let fake = fake.lock().unwrap();
+        if fake.graphql_broken {
+            return refused(StatusCode::BAD_GATEWAY, "Bad Gateway");
+        }
+        (
+            StatusCode::OK,
+            Json(json!({ "data": { "repository": { "pullRequest": {
+                "reviewThreads": { "nodes": fake.threads }
+            } } } })),
+        )
+    }
+
     async fn status(
         State(fake): State<Shared>,
         UrlPath((_, _, sha)): UrlPath<(String, String, String)>,
@@ -2807,6 +3052,11 @@ mod tests {
                 get(check_runs),
             )
             .route("/repos/{owner}/{repo}/commits/{sha}/status", get(status))
+            .route(
+                "/repos/{owner}/{repo}/check-runs/{id}/annotations",
+                get(annotations),
+            )
+            .route("/graphql", axum::routing::post(graphql))
             .with_state(fake);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -4059,5 +4309,215 @@ mod tests {
         );
         assert_eq!(token_hint("ghp_abcdefghijklmnop"), "ghp_…mnop");
         assert_eq!(token_hint("short"), "…");
+    }
+
+    fn thread(resolved: bool, outdated: bool, comments: Vec<Value>) -> Value {
+        json!({ "isResolved": resolved, "isOutdated": outdated,
+                "comments": { "nodes": comments } })
+    }
+
+    fn thread_comment(author: &str, path: &str, line: Option<i64>, body: &str) -> Value {
+        json!({ "author": { "login": author }, "body": body, "path": path,
+                "line": line, "originalLine": 9,
+                "url": "https://github.com/acme/widgets/pull/1#discussion_r1" })
+    }
+
+    /// A world with pull request 1 at `sha1`, a token, and nothing else wrong.
+    async fn feedback_world() -> World {
+        let world = world().await;
+        world.engine.set_github_token(GOOD).await.unwrap();
+        let mut fake = world.fake.lock().unwrap();
+        fake.pulls = vec![pull_json(1, "hulahoop-dev[bot]", "sha1")];
+        fake.rest_comments = Some(vec![]);
+        drop(fake);
+        world
+    }
+
+    #[tokio::test]
+    async fn a_failing_check_reaches_the_input_with_its_summary_and_annotations() {
+        let world = feedback_world().await;
+        {
+            let mut fake = world.fake.lock().unwrap();
+            fake.checks.insert(
+                "sha1".into(),
+                vec![
+                    json!({ "id": 11, "name": "fmt", "status": "completed", "conclusion": "success" }),
+                    json!({ "id": 12, "name": "neutral", "status": "completed", "conclusion": "neutral" }),
+                    json!({ "id": 13, "name": "skip", "status": "completed", "conclusion": "skipped" }),
+                    json!({ "id": 14, "name": "slow", "status": "in_progress", "conclusion": null }),
+                    json!({ "id": 15, "name": "CodeQL", "status": "completed", "conclusion": "failure",
+                            "html_url": "https://github.com/acme/widgets/runs/15",
+                            "output": { "title": "2 new alerts", "summary": "Found a SQL injection",
+                                        "annotations_count": 1 } }),
+                ],
+            );
+            fake.annotations.insert(
+                15,
+                vec![json!({ "path": "src/db.rs", "start_line": 12, "annotation_level": "failure",
+                             "title": "rust/sql-injection", "message": "User input reaches a query" })],
+            );
+            fake.statuses.insert(
+                "sha1".into(),
+                json!({ "state": "failure", "statuses": [
+                    { "context": "deploy", "state": "error", "description": "deploy broke",
+                      "target_url": "https://ci/deploy" },
+                    { "context": "lint", "state": "success", "description": "ok", "target_url": null },
+                ] }),
+            );
+        }
+        let input = world
+            .engine
+            .pull_request_feedback(world.repo, 1)
+            .await
+            .unwrap()
+            .expect("a failing check is a section");
+        assert_eq!(input.number, 1);
+        assert_eq!(input.url, "https://github.com/acme/widgets/pull/1");
+        assert_eq!(input.head_sha, "sha1");
+        let names: Vec<&str> = input.checks.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, vec!["CodeQL", "deploy"], "only what is not passing");
+        let codeql = &input.checks[0];
+        assert_eq!(codeql.conclusion, "failure");
+        assert_eq!(
+            codeql.url.as_deref(),
+            Some("https://github.com/acme/widgets/runs/15")
+        );
+        assert_eq!(codeql.title.as_deref(), Some("2 new alerts"));
+        assert_eq!(codeql.summary.as_deref(), Some("Found a SQL injection"));
+        assert_eq!(codeql.annotations.len(), 1);
+        let note = &codeql.annotations[0];
+        assert_eq!((note.path.as_str(), note.start_line), ("src/db.rs", 12));
+        assert_eq!(note.title.as_deref(), Some("rust/sql-injection"));
+        assert_eq!(note.message, "User input reaches a query");
+        let deploy = &input.checks[1];
+        assert_eq!(deploy.conclusion, "error");
+        assert_eq!(deploy.summary.as_deref(), Some("deploy broke"));
+        assert_eq!(deploy.url.as_deref(), Some("https://ci/deploy"));
+    }
+
+    #[tokio::test]
+    async fn an_unresolved_bot_comment_arrives_with_path_and_line_and_a_resolved_one_does_not() {
+        let world = feedback_world().await;
+        world.fake.lock().unwrap().threads = vec![
+            thread(
+                false,
+                false,
+                vec![thread_comment(
+                    "github-advanced-security[bot]",
+                    "src/db.rs",
+                    Some(12),
+                    "Query built from user input",
+                )],
+            ),
+            thread(
+                true,
+                false,
+                vec![thread_comment(
+                    "octo",
+                    "src/old.rs",
+                    Some(1),
+                    "fixed already",
+                )],
+            ),
+            thread(
+                false,
+                true,
+                vec![thread_comment("octo", "src/moved.rs", None, "still open")],
+            ),
+        ];
+        let input = world
+            .engine
+            .pull_request_feedback(world.repo, 1)
+            .await
+            .unwrap()
+            .expect("an unresolved comment is a section");
+        assert!(input.checks.is_empty());
+        let bodies: Vec<&str> = input.comments.iter().map(|c| c.body.as_str()).collect();
+        assert!(
+            bodies.contains(&"Query built from user input"),
+            "{bodies:?}"
+        );
+        assert!(!bodies.contains(&"fixed already"), "{bodies:?}");
+        let bot = input
+            .comments
+            .iter()
+            .find(|c| c.body.starts_with("Query"))
+            .unwrap();
+        assert_eq!(bot.author, "github-advanced-security[bot]");
+        assert_eq!((bot.path.as_str(), bot.line), ("src/db.rs", 12));
+        // An outdated thread is still unresolved; it keeps its original line.
+        let outdated = input
+            .comments
+            .iter()
+            .find(|c| c.body == "still open")
+            .unwrap();
+        assert_eq!((outdated.path.as_str(), outdated.line), ("src/moved.rs", 9));
+    }
+
+    #[tokio::test]
+    async fn nothing_failing_and_nothing_unresolved_is_no_section() {
+        let world = feedback_world().await;
+        {
+            let mut fake = world.fake.lock().unwrap();
+            fake.checks.insert(
+                "sha1".into(),
+                vec![
+                    json!({ "id": 1, "name": "ci", "status": "completed", "conclusion": "success" }),
+                    json!({ "id": 2, "name": "n", "status": "completed", "conclusion": "neutral" }),
+                    json!({ "id": 3, "name": "s", "status": "completed", "conclusion": "skipped" }),
+                ],
+            );
+            fake.statuses.insert(
+                "sha1".into(),
+                json!({ "state": "success", "statuses": [
+                    { "context": "lint", "state": "success", "description": "ok", "target_url": null } ] }),
+            );
+            fake.threads = vec![thread(
+                true,
+                false,
+                vec![thread_comment("octo", "src/a.rs", Some(1), "done")],
+            )];
+        }
+        assert!(world
+            .engine
+            .pull_request_feedback(world.repo, 1)
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn a_broken_graphql_falls_back_to_the_rest_comments_that_still_point_at_a_line() {
+        let world = feedback_world().await;
+        {
+            let mut fake = world.fake.lock().unwrap();
+            fake.graphql_broken = true;
+            fake.rest_comments = Some(vec![
+                json!({ "id": 1, "path": "src/a.rs", "line": 3, "body": "keep me",
+                        "user": { "login": "octo" }, "created_at": "2026-01-01T00:00:00Z" }),
+                json!({ "id": 2, "path": "src/b.rs", "line": null, "body": "outdated",
+                        "user": { "login": "octo" }, "created_at": "2026-01-01T00:00:00Z" }),
+            ]);
+        }
+        let input = world
+            .engine
+            .pull_request_feedback(world.repo, 1)
+            .await
+            .unwrap()
+            .expect("the fallback still yields comments");
+        let bodies: Vec<&str> = input.comments.iter().map(|c| c.body.as_str()).collect();
+        assert_eq!(bodies, vec!["keep me"]);
+        assert_eq!(input.comments[0].line, 3);
+    }
+
+    /// The caller swallows this error, so a GitHub outage never fails a claim.
+    #[tokio::test]
+    async fn a_pull_request_that_cannot_be_read_is_an_error_not_a_panic() {
+        let world = world().await;
+        assert!(world
+            .engine
+            .pull_request_feedback(world.repo, 1)
+            .await
+            .is_err());
     }
 }
