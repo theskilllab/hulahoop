@@ -68,6 +68,14 @@ pub enum LiveDiffSent {
     TooLarge,
 }
 
+/// What became of a completion the server was sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompletionSent {
+    Sent,
+    /// The server refused the body as too large; a smaller one may be taken.
+    TooLarge,
+}
+
 impl Client {
     pub fn new(connection: &Connection) -> Result<Self> {
         Ok(Client {
@@ -173,10 +181,21 @@ impl Client {
         Ok(())
     }
 
-    pub async fn complete_run(&self, run_id: &str, completion: Value) -> Result<()> {
-        self.post(&format!("/internal/runs/{run_id}/complete"), completion)
-            .await?;
-        Ok(())
+    pub async fn complete_run(&self, run_id: &str, completion: &Value) -> Result<CompletionSent> {
+        let path = format!("/internal/runs/{run_id}/complete");
+        let response = self
+            .http
+            .post(format!("{}{}", self.base, path))
+            .bearer_auth(&self.token)
+            .json(completion)
+            .send()
+            .await
+            .with_context(|| format!("POST {path}"))?;
+        if response.status() == reqwest::StatusCode::PAYLOAD_TOO_LARGE {
+            return Ok(CompletionSent::TooLarge);
+        }
+        self.decode(&path, response).await?;
+        Ok(CompletionSent::Sent)
     }
 
     /// Hand back an OAuth login the harness refreshed, so the server can seal it

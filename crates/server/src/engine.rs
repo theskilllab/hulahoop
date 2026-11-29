@@ -2216,17 +2216,15 @@ impl Engine {
         // What the agent said when it finished, trimmed to a length a person will
         // read. Kept on the run, shown as a comment, handed to the next turn.
         let summary: Option<String> = {
-            let text: String = payload
-                .body
-                .trim()
-                .chars()
-                .take(SUMMARY_CHARS)
-                .collect::<String>();
-            if text.is_empty() {
-                None
-            } else {
-                Some(text)
+            let body = payload.body.trim();
+            let mut text: String = body.chars().take(SUMMARY_CHARS).collect();
+            let dropped = body.chars().count().saturating_sub(SUMMARY_CHARS);
+            if dropped > 0 {
+                text.push_str(&format!(
+                    "\n\n[summary trimmed: {dropped} characters dropped]"
+                ));
             }
+            (!text.is_empty()).then_some(text)
         };
 
         // A plan is the turn's work, so it counts as saying something.

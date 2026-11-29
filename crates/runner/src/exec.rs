@@ -1,7 +1,7 @@
 //! One tick of the loop: claim work, set up a checkout, run the agent, report.
 
 use crate::adapter;
-use crate::client::Client;
+use crate::client::{Client, CompletionSent};
 use crate::redact::Redactor;
 use crate::resources::{dir_size, LiveUse, Meter, Need};
 use crate::vcs::{output_within, Kind, Vcs, NETWORK_TIMEOUT};
@@ -150,14 +150,11 @@ impl Drop for AbortOnDrop {
 /// walk is slow on a big checkout, and what it tells changes slowly.
 const DISK_SAMPLE_EVERY: u64 = 12;
 
-/// A plan is a document, not a dump: past this size `plan.md` is ignored.
-const PLAN_FILE_CAP: u64 = 256 * 1024;
-
 /// The turn's plan: `plan.md` in the artifact directory, when it is there, not
 /// blank and not oversized.
 fn read_plan(artifact_dir: &Path) -> Option<String> {
     let path = artifact_dir.join("plan.md");
-    if std::fs::metadata(&path).ok()?.len() > PLAN_FILE_CAP {
+    if std::fs::metadata(&path).ok()?.len() > hulahoop_core::COMPLETION_PLAN_LIMIT as u64 {
         return None;
     }
     let text = std::fs::read_to_string(path).ok()?;
@@ -381,8 +378,7 @@ impl Executor {
             remove_run_home(&self.data_dir, &run.run_id);
             if !run.run_id.is_empty() {
                 let _ = self
-                    .client
-                    .complete_run(
+                    .post_completion(
                         &run.run_id,
                         run.watch.meter.attach(json!({
                             "status": "failed",
@@ -391,6 +387,30 @@ impl Executor {
                     )
                     .await;
             }
+        }
+    }
+
+    /// Posts a run's completion, trimmed to the limits the server's route is
+    /// built for. A completion still refused as too large is posted once more
+    /// in minimal form, so the verdict is never lost to the size of the rest.
+    pub async fn post_completion(&self, run_id: &str, completion: Value) -> Result<()> {
+        let trimmed = trim_completion(completion);
+        if self.client.complete_run(run_id, &trimmed).await? == CompletionSent::Sent {
+            return Ok(());
+        }
+        tracing::warn!(
+            run_id,
+            "completion refused as too large, posting a minimal one"
+        );
+        match self
+            .client
+            .complete_run(run_id, &minimal_completion(&trimmed))
+            .await?
+        {
+            CompletionSent::Sent => Ok(()),
+            CompletionSent::TooLarge => Err(anyhow!(
+                "the server refused even the minimal completion of run {run_id} as too large"
+            )),
         }
     }
 
@@ -570,8 +590,7 @@ impl Executor {
         if let Err(error) = &result {
             tracing::error!(%error, run_id, "run failed to execute");
             let _ = self
-                .client
-                .complete_run(
+                .post_completion(
                     &run_id,
                     watch.meter.attach(json!({
                         "status": "failed",
@@ -686,25 +705,24 @@ impl Executor {
         meter.disk_after(dir_size(&scratch));
 
         let artifact_limit_hit = dir_size(&artifact_dir) > hulahoop_core::ARTIFACT_LIMIT_BYTES;
-        self.client
-            .complete_run(
-                run_id,
-                meter.attach(json!({
-                    "status": run_status(&outcome),
-                    "exit_code": outcome.exit_code,
-                    "error": outcome.error,
-                    "diff": "",
-                    "changed_paths": Vec::<String>::new(),
-                    "commit": Value::Null,
-                    "question": outcome.question,
-                    "verdict": outcome.verdict,
-                    "body": outcome.final_text,
-                    "plan": read_plan(&artifact_dir),
-                    "artifact_limit_hit": artifact_limit_hit,
-                    "transcript": transcript_tail(&outcome),
-                })),
-            )
-            .await?;
+        self.post_completion(
+            run_id,
+            meter.attach(json!({
+                "status": run_status(&outcome),
+                "exit_code": outcome.exit_code,
+                "error": outcome.error,
+                "diff": "",
+                "changed_paths": Vec::<String>::new(),
+                "commit": Value::Null,
+                "question": outcome.question,
+                "verdict": outcome.verdict,
+                "body": outcome.final_text,
+                "plan": read_plan(&artifact_dir),
+                "artifact_limit_hit": artifact_limit_hit,
+                "transcript": transcript_tail(&outcome),
+            })),
+        )
+        .await?;
         Ok(())
     }
 
@@ -870,12 +888,11 @@ impl Executor {
                 let _turn = mirror_turn.lock().await;
                 let _ = mirror.abandon(&merge);
             }
-            self.client
-                .complete_run(
-                    run_id,
-                    meter.attach(json!({ "status": "failed", "error": failure })),
-                )
-                .await?;
+            self.post_completion(
+                run_id,
+                meter.attach(json!({ "status": "failed", "error": failure })),
+            )
+            .await?;
             return Ok(());
         }
 
@@ -1056,27 +1073,26 @@ impl Executor {
 
         let artifact_limit_hit = dir_size(&artifact_dir) > hulahoop_core::ARTIFACT_LIMIT_BYTES;
 
-        self.client
-            .complete_run(
-                run_id,
-                meter.attach(json!({
-                    "status": status,
-                    "exit_code": outcome.exit_code,
-                    "error": outcome.error,
-                    "diff": diff,
-                    "changed_paths": changed_paths,
-                    "commit": if changed { Some(commit.clone()) } else { None },
-                    "question": outcome.question,
-                    "verdict": outcome.verdict,
-                    "body": outcome.final_text,
-                    "plan": read_plan(&artifact_dir),
-                    "artifact_limit_hit": artifact_limit_hit,
-                    "commit_name": commit_name,
-                    "commit_email": commit_email,
-                    "transcript": transcript_tail(&outcome),
-                })),
-            )
-            .await?;
+        self.post_completion(
+            run_id,
+            meter.attach(json!({
+                "status": status,
+                "exit_code": outcome.exit_code,
+                "error": outcome.error,
+                "diff": diff,
+                "changed_paths": changed_paths,
+                "commit": if changed { Some(commit.clone()) } else { None },
+                "question": outcome.question,
+                "verdict": outcome.verdict,
+                "body": outcome.final_text,
+                "plan": read_plan(&artifact_dir),
+                "artifact_limit_hit": artifact_limit_hit,
+                "commit_name": commit_name,
+                "commit_email": commit_email,
+                "transcript": transcript_tail(&outcome),
+            })),
+        )
+        .await?;
         Ok(())
     }
 
@@ -3899,6 +3915,76 @@ fn run_status(outcome: &Outcome) -> &'static str {
     }
 }
 
+/// A cut applied to one field of a completion.
+type Trim = fn(&str, usize) -> String;
+
+/// The text fields of a completion, cut to the core limits: the start of a
+/// closing message or question, the end of an error or transcript. The plan
+/// and diff get room of their own; the diff is cut at a file boundary.
+fn trim_completion(mut completion: Value) -> Value {
+    use hulahoop_core::{
+        cap_patch, trim_tail, trim_text, COMPLETION_DIFF_LIMIT, COMPLETION_PATHS_LIMIT,
+        COMPLETION_PLAN_LIMIT, COMPLETION_TEXT_LIMIT,
+    };
+    let fields: [(&str, Trim, usize); 6] = [
+        ("body", trim_text, COMPLETION_TEXT_LIMIT),
+        ("question", trim_text, COMPLETION_TEXT_LIMIT),
+        ("plan", trim_text, COMPLETION_PLAN_LIMIT),
+        ("diff", cap_patch, COMPLETION_DIFF_LIMIT),
+        ("error", trim_tail, COMPLETION_TEXT_LIMIT),
+        ("transcript", trim_tail, COMPLETION_TEXT_LIMIT),
+    ];
+    for (field, trim, limit) in fields {
+        if let Some(text) = completion[field].as_str() {
+            completion[field] = Value::String(trim(text, limit));
+        }
+    }
+    if let Some(paths) = completion["changed_paths"].as_array_mut() {
+        paths.truncate(COMPLETION_PATHS_LIMIT);
+    }
+    completion
+}
+
+/// How much of the closing message a minimal completion keeps.
+const MINIMAL_BODY_CHARS: usize = 2000;
+
+/// How many changed paths a minimal completion keeps.
+const MINIMAL_PATHS: usize = 200;
+
+/// What a completion keeps when the full one was refused as too large: the
+/// verdict, the question, the commit and the metering, with no diff and no
+/// plan, and a note saying the rest was dropped.
+fn minimal_completion(completion: &Value) -> Value {
+    let mut minimal = completion.clone();
+    let object = minimal.as_object_mut().expect("a completion is an object");
+    object.remove("transcript");
+    object.insert("diff".into(), json!(""));
+    object.insert("plan".into(), Value::Null);
+    if let Some(paths) = object
+        .get_mut("changed_paths")
+        .and_then(Value::as_array_mut)
+    {
+        paths.truncate(MINIMAL_PATHS);
+    }
+    let original = completion["body"].as_str().unwrap_or_default();
+    let kept: String = original.chars().take(MINIMAL_BODY_CHARS).collect();
+    object.insert(
+        "body".into(),
+        json!(format!(
+            "[the rest of this completion was dropped: the server refused it as too large]\n\n{kept}"
+        )),
+    );
+    for field in ["error", "question"] {
+        if let Some(text) = completion[field].as_str() {
+            object.insert(
+                field.into(),
+                json!(hulahoop_core::trim_tail(text, MINIMAL_BODY_CHARS)),
+            );
+        }
+    }
+    minimal
+}
+
 /// The last lines of the agent's stream, for the server to diagnose a turn
 /// that said nothing.
 fn transcript_tail(outcome: &Outcome) -> String {
@@ -4628,6 +4714,14 @@ mod concurrent_runs_tests {
     /// A server that answers each POST with what `answer` makes of it (no body
     /// for `null`) and keeps what it was sent.
     async fn fake_server(answer: impl Fn(&str) -> Value + Send + Sync + 'static) -> (String, Seen) {
+        fake_server_with_status(move |path, _| (200, answer(path))).await
+    }
+
+    /// [`fake_server`] that also picks the status line, from the path and the
+    /// body it was sent.
+    async fn fake_server_with_status(
+        answer: impl Fn(&str, &Value) -> (u16, Value) + Send + Sync + 'static,
+    ) -> (String, Seen) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let seen: Seen = Arc::default();
@@ -4670,17 +4764,16 @@ mod concurrent_runs_tests {
                         .nth(1)
                         .unwrap_or_default()
                         .to_string();
-                    let reply = answer(&path);
-                    kept.lock()
-                        .unwrap()
-                        .push((path, serde_json::from_str(&body).unwrap_or(Value::Null)));
+                    let parsed = serde_json::from_str(&body).unwrap_or(Value::Null);
+                    let (code, reply) = answer(&path, &parsed);
+                    kept.lock().unwrap().push((path, parsed));
                     let text = if reply.is_null() {
                         String::new()
                     } else {
                         reply.to_string()
                     };
                     let response = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                        "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
                         text.len()
                     );
                     let _ = socket.write_all(response.as_bytes()).await;
@@ -4750,6 +4843,126 @@ mod concurrent_runs_tests {
             .filter(|(to, _)| to == path)
             .map(|(_, body)| body.clone())
             .collect()
+    }
+
+    /// The runner trims a closing message before posting it: a multi-megabyte
+    /// one goes out under the server's body limit, marked as trimmed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_multi_megabyte_closing_message_is_trimmed_before_it_is_posted() {
+        let mut test_env = TestEnv::new().await;
+        let root = temp_root("huge-closing");
+        let script = root.join("fake-agent.sh");
+        executable(
+            &script,
+            concat!(
+                "#!/bin/sh\n",
+                "printf '%s' '{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"'\n",
+                "head -c 5000000 /dev/zero | tr '\\0' 'x'\n",
+                "printf '%s\\n' '\\n\\nHULAHOOP_VERDICT: done\"}]}}'\n",
+            ),
+        );
+        test_env.set("HULAHOOP_FAKE_SCRIPT", &script);
+        let run = uuid::Uuid::now_v7().to_string();
+        let (base, seen) = serve(vec![envelope(&root, &run)], json!({})).await;
+        let client = Client::new(&Connection::remote(&base, "token", root.clone())).unwrap();
+        let executor = Executor::new(client, root.clone());
+        let mut live: Vec<LiveRun> = Vec::new();
+        assert!(executor.tick("runner", &mut live, 4).await.unwrap());
+        until_finished(&live, 30).await;
+
+        let posts = posted_to(&seen, &format!("/internal/runs/{run}/complete"));
+        let body = posts.first().expect("the run completed");
+        assert_eq!(body["status"], "succeeded", "{}", body["error"]);
+        let text = body["body"].as_str().unwrap();
+        assert!(
+            text.len() <= hulahoop_core::COMPLETION_TEXT_LIMIT + 1024,
+            "the closing message was trimmed to {} bytes",
+            text.len()
+        );
+        assert!(text.contains("dropped"), "the trim says so");
+        assert_eq!(body["verdict"], "done", "the verdict outlives the cut");
+        assert!(
+            !text.contains("HULAHOOP_VERDICT"),
+            "the marker at the end of the text was cut"
+        );
+        assert!(body.to_string().len() < hulahoop_core::COMPLETION_BODY_LIMIT);
+        drop(test_env);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A completion the server still refuses as too large is posted again in
+    /// minimal form, which keeps the verdict and says the rest was dropped.
+    #[tokio::test]
+    async fn a_refused_completion_is_retried_minimal_with_its_verdict() {
+        let (base, seen) = fake_server_with_status(|path, body| {
+            if path.ends_with("/complete") && body["plan"].is_string() {
+                (413, json!({}))
+            } else {
+                (200, json!({}))
+            }
+        })
+        .await;
+        let root = temp_root("refused");
+        let client = Client::new(&Connection::remote(&base, "token", root.clone())).unwrap();
+        let executor = Executor::new(client, root.clone());
+        let full = json!({
+            "status": "succeeded",
+            "exit_code": 0,
+            "error": Value::Null,
+            "diff": "diff --git a/x b/x\n+x\n",
+            "changed_paths": ["x"],
+            "commit": "abc123",
+            "question": Value::Null,
+            "verdict": "approved",
+            "body": "The review.\n\nHULAHOOP_VERDICT: approved",
+            "plan": "a plan",
+            "artifact_limit_hit": false,
+            "transcript": "lines",
+        });
+        executor.post_completion("run-1", full).await.unwrap();
+
+        let posts = posted_to(&seen, "/internal/runs/run-1/complete");
+        assert_eq!(posts.len(), 2, "refused once, then posted again");
+        let minimal = &posts[1];
+        assert_eq!(minimal["status"], "succeeded");
+        assert_eq!(minimal["verdict"], "approved");
+        assert_eq!(minimal["commit"], "abc123");
+        assert_eq!(minimal["diff"], "");
+        assert!(minimal["plan"].is_null());
+        assert!(minimal["body"]
+            .as_str()
+            .unwrap()
+            .starts_with("[the rest of this completion was dropped"));
+        drop(root);
+    }
+
+    /// A minimal completion that is refused too is an error, not a success.
+    #[tokio::test]
+    async fn a_refused_minimal_completion_is_an_error() {
+        let (base, seen) = fake_server_with_status(|_, _| (413, json!({}))).await;
+        let root = temp_root("refused-twice");
+        let client = Client::new(&Connection::remote(&base, "token", root.clone())).unwrap();
+        let executor = Executor::new(client, root.clone());
+        let result = executor
+            .post_completion("run-3", json!({"status": "succeeded", "body": "x"}))
+            .await;
+        assert!(result.is_err());
+        assert_eq!(posted_to(&seen, "/internal/runs/run-3/complete").len(), 2);
+    }
+
+    /// The retry is for a refusal only, and only once: any other failure is
+    /// returned after a single post.
+    #[tokio::test]
+    async fn only_a_413_is_retried() {
+        let (base, seen) = fake_server_with_status(|_, _| (500, json!({}))).await;
+        let root = temp_root("not-413");
+        let client = Client::new(&Connection::remote(&base, "token", root.clone())).unwrap();
+        let executor = Executor::new(client, root.clone());
+        let result = executor
+            .post_completion("run-2", json!({"status": "succeeded", "body": "x"}))
+            .await;
+        assert!(result.is_err());
+        assert_eq!(posted_to(&seen, "/internal/runs/run-2/complete").len(), 1);
     }
 
     /// Two runs claimed one after the other execute at the same time: each
