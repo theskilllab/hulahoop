@@ -158,6 +158,7 @@ mod tests {
         directory: std::path::PathBuf,
         repo: Uuid,
         developer: Uuid,
+        reviewer: Uuid,
         issue: Uuid,
     }
 
@@ -208,6 +209,7 @@ mod tests {
             directory,
             repo,
             developer,
+            reviewer,
             issue,
         }
     }
@@ -218,6 +220,37 @@ mod tests {
                 .bind(Uuid::now_v7()).bind(self.issue).bind(self.repo).bind(self.developer)
                 .bind(status).bind(error).bind(at).bind(at)
                 .execute(&self.engine.db.pool).await.unwrap();
+        }
+
+        /// A turn the Developer finished, with the head it published if any.
+        async fn worked(&self, at: DateTime<Utc>, head: Option<&str>) -> Uuid {
+            let id = Uuid::now_v7();
+            sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, head_bookmark, created_at, finished_at) values (?,?,?,?,1,'main','prompt','/tmp','succeeded','model-x',?,?,?)")
+                .bind(id).bind(self.issue).bind(self.repo).bind(self.developer)
+                .bind(head).bind(at).bind(at)
+                .execute(&self.engine.db.pool).await.unwrap();
+            id
+        }
+
+        /// A turn the Reviewer finished, and its id.
+        async fn reviewed(&self, at: DateTime<Utc>) -> Uuid {
+            let id = Uuid::now_v7();
+            sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, created_at, finished_at) values (?,?,?,?,1,'main','prompt','/tmp','succeeded','model-x',?,?)")
+                .bind(id).bind(self.issue).bind(self.repo).bind(self.reviewer)
+                .bind(at).bind(at)
+                .execute(&self.engine.db.pool).await.unwrap();
+            id
+        }
+
+        async fn live_parent(&self) -> Option<Uuid> {
+            let (parent,): (Option<Uuid>,) = sqlx::query_as(
+                "select parent_run_id from runs where issue_id = ? and status in ('queued', 'running')",
+            )
+            .bind(self.issue)
+            .fetch_one(&self.engine.db.pool)
+            .await
+            .unwrap();
+            parent
         }
 
         async fn live_runs(&self) -> i64 {
@@ -318,5 +351,52 @@ mod tests {
         );
         assert_eq!(task.live_runs().await, 1);
         assert_eq!(task.engine.issue(task.issue).await.unwrap().turns_used, 1);
+    }
+
+    /// HUL-55 and HUL-56: the Developer's rework was stopped for memory, and
+    /// the run that replaced it was handed the stopped run instead of the
+    /// review. With nothing to answer it changed nothing, and the task blocked.
+    #[tokio::test]
+    async fn a_run_that_replaces_a_lost_one_answers_the_same_turn() {
+        const SHORT: &str =
+            "the host ran out of memory, so this run was stopped: it was the newest one running.";
+        let task = fixture(Duration::minutes(10)).await;
+        let review = task.reviewed(Utc::now() - Duration::minutes(8)).await;
+        task.finished_run(Utc::now() - Duration::minutes(5), "failed", Some(SHORT))
+            .await;
+        assert_eq!(
+            task.engine.resume_owed_turns().await.unwrap(),
+            vec![task.issue]
+        );
+        assert_eq!(task.live_parent().await, Some(review));
+    }
+
+    /// A change request stays the turn to answer until the work changes: a
+    /// Developer turn that finished without touching it did not answer it.
+    #[tokio::test]
+    async fn an_open_change_request_is_handed_over_until_the_work_changes() {
+        let task = fixture(Duration::minutes(10)).await;
+        let pool = &task.engine.db.pool;
+        let head = task
+            .worked(Utc::now() - Duration::minutes(9), Some("issue/x/head/1"))
+            .await;
+        let review = task.reviewed(Utc::now() - Duration::minutes(8)).await;
+        sqlx::query("insert into reviews (id, issue_id, reviewed_run_id, reviewer_run_id, verdict, body, created_at) values (?,?,?,?,'changes_requested','Fix the date field.',?)")
+            .bind(Uuid::now_v7()).bind(task.issue).bind(head).bind(review).bind(Utc::now())
+            .execute(pool).await.unwrap();
+        sqlx::query("update issues set current_run_id = ? where id = ?")
+            .bind(head)
+            .bind(task.issue)
+            .execute(pool)
+            .await
+            .unwrap();
+        // The Developer's next turn changed nothing.
+        task.worked(Utc::now() - Duration::minutes(5), None).await;
+
+        assert_eq!(
+            task.engine.resume_owed_turns().await.unwrap(),
+            vec![task.issue]
+        );
+        assert_eq!(task.live_parent().await, Some(review));
     }
 }
