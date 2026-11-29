@@ -1283,6 +1283,11 @@ mod tests {
         // With the run gone, its memory and its checkout's growth come back.
         assert_eq!(room["idleMemoryBytes"], 11 * GIB - reserve);
         assert_eq!(room["idleDiskBytes"], 31 * GIB - 10 * GIB);
+        // The raw figures let the server say what "free" means.
+        assert_eq!(room["hostMemoryBytes"], 10 * GIB);
+        assert_eq!(room["hostDiskBytes"], 30 * GIB);
+        assert_eq!(room["memoryReserveBytes"], reserve);
+        assert_eq!(room["diskReserveBytes"], disk_reserve(&host));
 
         // Inside the reserve the host is under pressure, and says so: a live
         // run that merely reserved the room is not the same thing.
@@ -1333,5 +1338,29 @@ mod tests {
         // The limit on its cores travels with the need.
         let limited = Need::from_envelope(&json!({ "memoryBytes": 5, "maxCores": 5 }));
         assert_eq!(limited.max_cores, Some(5));
+    }
+
+    #[test]
+    fn a_claim_envelope_carries_the_rank_and_an_older_one_is_unranked() {
+        let need = Need::from_envelope(&json!({
+            "memoryBytes": 1, "diskBytes": 2, "cpuCores": 1.0,
+            "rank": { "tier": 1, "dueDay": 20000, "priority": 2, "queuedAtMs": 1234 }
+        }));
+        assert_eq!(
+            need.rank,
+            Rank {
+                tier: 1,
+                due_day: 20000,
+                priority: 2,
+                queued_ms: 1234
+            }
+        );
+        let none = Need::from_envelope(&json!({
+            "memoryBytes": 1, "rank": { "tier": 0, "priority": 0, "queuedAtMs": 5 }
+        }));
+        assert_eq!(none.rank.due_day, u32::MAX, "no milestone date sorts last");
+        let old = Need::from_envelope(&json!({ "memoryBytes": 1 }));
+        assert_eq!(old.rank, Rank::UNRANKED);
+        assert_eq!(Need::from_envelope(&Value::Null).rank, Rank::UNRANKED);
     }
 }

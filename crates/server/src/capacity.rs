@@ -1423,9 +1423,13 @@ mod tests {
             .unwrap()
             .is_none());
         let held = world.engine.run(newer.id).await.unwrap();
-        assert_eq!(
-            held.wait_reason.as_deref(),
-            Some("Waiting for an older run that needs more room")
+        assert!(
+            held.wait_reason
+                .as_deref()
+                .unwrap()
+                .starts_with("behind KEP-1 ("),
+            "the held run names the task it waits behind: {:?}",
+            held.wait_reason
         );
         let older = world.engine.run(older.id).await.unwrap();
         assert!(older
@@ -1752,6 +1756,308 @@ mod tests {
             run.disk_growth_bytes,
             Some(0),
             "a shrinking checkout grew by nothing"
+        );
+    }
+
+    // ---- Ranking: finish started work first ----
+
+    /// Sets what the ranking looks at on a task: its status, priority and
+    /// the target date of a milestone it belongs to.
+    async fn standing(world: &World, issue: Uuid, status: &str, priority: &str, due: Option<&str>) {
+        let pool = &world.engine.db.pool;
+        let milestone = match due {
+            Some(date) => {
+                let id = Uuid::now_v7();
+                let now = Utc::now();
+                sqlx::query("insert into milestones (id, workspace_id, title, target_date, created_at, updated_at) values (?,?,'M',?,?,?)")
+                    .bind(id).bind(world.workspace).bind(date).bind(now).bind(now)
+                    .execute(pool).await.unwrap();
+                Some(id)
+            }
+            None => None,
+        };
+        sqlx::query("update issues set status = ?, priority = ?, milestone_id = ? where id = ?")
+            .bind(status)
+            .bind(priority)
+            .bind(milestone)
+            .bind(issue)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    async fn queued_ago(world: &World, issue: Uuid, minutes: i64) -> Run {
+        let run = queued(world, issue, world.developer).await;
+        sqlx::query("update runs set created_at = ? where id = ?")
+            .bind(Utc::now() - Duration::minutes(minutes))
+            .bind(run.id)
+            .execute(&world.engine.db.pool)
+            .await
+            .unwrap();
+        run
+    }
+
+    /// Room beside one live run for exactly one default run.
+    fn one_slot() -> Capacity {
+        beside_one(4 * GIB, 500 * GIB, 8.0)
+    }
+
+    async fn claimed_with(world: &World, capacity: Capacity) -> Option<Uuid> {
+        world
+            .engine
+            .claim_run("r1", Some(capacity))
+            .await
+            .unwrap()
+            .map(|(run, _)| run.id)
+    }
+
+    /// Done when 1.
+    #[tokio::test]
+    async fn the_run_of_a_task_in_review_starts_before_an_older_to_do_run() {
+        let world = world("rank-status").await;
+        let todo = task(&world, 1, true).await;
+        let review = task(&world, 2, true).await;
+        let in_progress = task(&world, 3, true).await;
+        let a = queued_ago(&world, todo, 5).await;
+        let b = queued_ago(&world, in_progress, 4).await;
+        let c = queued_ago(&world, review, 3).await;
+        standing(&world, todo, "todo", "urgent", Some("2026-01-01")).await;
+        standing(&world, in_progress, "in_progress", "low", None).await;
+        standing(&world, review, "in_review", "low", None).await;
+        // Status outranks due date and priority.
+        assert_eq!(claimed_with(&world, one_slot()).await, Some(c.id));
+        sqlx::query("update runs set status = 'succeeded' where id = ?")
+            .bind(c.id)
+            .execute(&world.engine.db.pool)
+            .await
+            .unwrap();
+        assert_eq!(claimed_with(&world, one_slot()).await, Some(b.id));
+        sqlx::query("update runs set status = 'succeeded' where id = ?")
+            .bind(b.id)
+            .execute(&world.engine.db.pool)
+            .await
+            .unwrap();
+        assert_eq!(claimed_with(&world, one_slot()).await, Some(a.id));
+    }
+
+    /// Done when 2: due date, then priority, then age.
+    #[tokio::test]
+    async fn within_a_status_due_date_then_priority_then_age_decide() {
+        // Earlier milestone date first, even when queued later and less urgent;
+        // a dated task before an undated one.
+        let world = world("rank-due").await;
+        let undated = task(&world, 1, true).await;
+        let late = task(&world, 2, true).await;
+        let early = task(&world, 3, true).await;
+        queued_ago(&world, undated, 9).await;
+        queued_ago(&world, late, 8).await;
+        let expected = queued_ago(&world, early, 7).await;
+        standing(&world, undated, "in_progress", "urgent", None).await;
+        standing(&world, late, "in_progress", "urgent", Some("2026-09-01")).await;
+        standing(&world, early, "in_progress", "low", Some("2026-03-01")).await;
+        assert_eq!(claimed_with(&world, one_slot()).await, Some(expected.id));
+
+        // No dates: the higher priority first.
+        let world = self::world("rank-priority").await;
+        let low = task(&world, 1, true).await;
+        let high = task(&world, 2, true).await;
+        let medium = task(&world, 3, true).await;
+        queued_ago(&world, low, 9).await;
+        queued_ago(&world, medium, 8).await;
+        let expected = queued_ago(&world, high, 7).await;
+        standing(&world, low, "in_progress", "low", None).await;
+        standing(&world, medium, "in_progress", "medium", None).await;
+        standing(&world, high, "in_progress", "high", None).await;
+        assert_eq!(claimed_with(&world, one_slot()).await, Some(expected.id));
+
+        // Otherwise the older run.
+        let world = self::world("rank-age").await;
+        let newer = task(&world, 1, true).await;
+        let older = task(&world, 2, true).await;
+        queued_ago(&world, newer, 3).await;
+        let expected = queued_ago(&world, older, 6).await;
+        standing(&world, newer, "in_progress", "medium", Some("2026-03-01")).await;
+        standing(&world, older, "in_progress", "medium", Some("2026-03-01")).await;
+        assert_eq!(claimed_with(&world, one_slot()).await, Some(expected.id));
+    }
+
+    /// A world where the repository's runs are big and repo-less runs small:
+    /// beside one live run only a small run fits.
+    async fn big_and_small(world: &World) -> Capacity {
+        for n in 10..13 {
+            let issue = task(world, n, true).await;
+            measured(
+                world,
+                issue,
+                Some(world.repo),
+                world.developer,
+                (6_000_000_000, 1.0, 1_000),
+            )
+            .await;
+            let scratch = task(world, n + 10, false).await;
+            measured(
+                world,
+                scratch,
+                None,
+                world.developer,
+                (100_000_000, 0.1, 1_000),
+            )
+            .await;
+        }
+        Capacity {
+            idle_memory_bytes: Some(8 * GIB),
+            idle_disk_bytes: Some(500 * GIB),
+            ..beside_one(3 * GIB, 500 * GIB, 8.0)
+        }
+    }
+
+    /// Done when 3.
+    #[tokio::test]
+    async fn a_to_do_run_is_held_while_started_work_waits() {
+        let world = world("hold").await;
+        let half = big_and_small(&world).await;
+        let big = task(&world, 1, true).await;
+        let small = task(&world, 2, false).await;
+        let started = queued_ago(&world, big, 1).await;
+        let fresh = queued_ago(&world, small, 0).await;
+        standing(&world, big, "in_progress", "medium", None).await;
+        standing(&world, small, "todo", "medium", None).await;
+        // The small run would fit, but the task that is further along waits.
+        assert_eq!(claimed_with(&world, half).await, None);
+        let held = world.engine.run(fresh.id).await.unwrap();
+        let reason = held.wait_reason.unwrap();
+        assert!(
+            reason.starts_with("held: KEP-1 is further along"),
+            "{reason}"
+        );
+        let waiting = world.engine.run(started.id).await.unwrap();
+        assert!(waiting
+            .wait_reason
+            .unwrap()
+            .starts_with("Waiting for memory"));
+
+        // A To do run waiting behind a To do run is not held that way: the
+        // small run takes the gap.
+        standing(&world, big, "todo", "medium", None).await;
+        assert_eq!(claimed_with(&world, half).await, Some(fresh.id));
+    }
+
+    /// Done when 4.
+    #[tokio::test]
+    async fn a_run_that_waited_past_the_ageing_threshold_goes_first() {
+        let world = world("ageing").await;
+        let todo = task(&world, 1, true).await;
+        let review = task(&world, 2, true).await;
+        let aged = queued_ago(&world, todo, 61).await;
+        queued_ago(&world, review, 2).await;
+        standing(&world, todo, "todo", "low", None).await;
+        standing(&world, review, "in_review", "urgent", Some("2026-01-01")).await;
+        assert_eq!(claimed_with(&world, one_slot()).await, Some(aged.id));
+
+        // Under the threshold the ranking still rules.
+        let world = self::world("not-aged").await;
+        let todo = task(&world, 1, true).await;
+        let review = task(&world, 2, true).await;
+        queued_ago(&world, todo, 50).await;
+        let expected = queued_ago(&world, review, 2).await;
+        standing(&world, todo, "todo", "low", None).await;
+        standing(&world, review, "in_review", "low", None).await;
+        assert_eq!(claimed_with(&world, one_slot()).await, Some(expected.id));
+    }
+
+    /// Done when 5, with a ranking that differs from the queue order: the
+    /// top run is the newer, higher-priority one.
+    #[tokio::test]
+    async fn a_lower_ranked_small_run_starts_only_while_the_top_run_is_within_the_fairness_window()
+    {
+        let world = world("gap").await;
+        let half = big_and_small(&world).await;
+        let big = task(&world, 1, true).await;
+        let small = task(&world, 2, false).await;
+        let small_run = queued_ago(&world, small, 30).await;
+        let top = queued_ago(&world, big, 5).await;
+        standing(&world, big, "in_progress", "high", None).await;
+        standing(&world, small, "in_progress", "low", None).await;
+        assert_eq!(claimed_with(&world, half).await, Some(small_run.id));
+        sqlx::query("update runs set status = 'queued', runner_id = null where id = ?")
+            .bind(small_run.id)
+            .execute(&world.engine.db.pool)
+            .await
+            .unwrap();
+
+        sqlx::query("update runs set created_at = ? where id = ?")
+            .bind(Utc::now() - Duration::minutes(11))
+            .bind(top.id)
+            .execute(&world.engine.db.pool)
+            .await
+            .unwrap();
+        assert_eq!(claimed_with(&world, half).await, None);
+        let held = world.engine.run(small_run.id).await.unwrap();
+        assert!(
+            held.wait_reason.unwrap().starts_with("behind KEP-1 ("),
+            "the reason names the run it waits behind"
+        );
+    }
+
+    /// Done when 6: the reason names the queue position past the first.
+    #[tokio::test]
+    async fn a_waiting_run_shows_its_place_in_the_queue() {
+        let world = world("position").await;
+        let first = task(&world, 1, true).await;
+        let second = task(&world, 2, true).await;
+        let a = queued_ago(&world, first, 6).await;
+        let b = queued_ago(&world, second, 5).await;
+        let none = beside_one(GIB, 500 * GIB, 8.0);
+        assert_eq!(claimed_with(&world, none).await, None);
+        let top = world.engine.run(a.id).await.unwrap().wait_reason.unwrap();
+        assert!(top.starts_with("Waiting for memory"), "{top}");
+        assert!(!top.contains("in the queue"), "{top}");
+        let next = world.engine.run(b.id).await.unwrap().wait_reason.unwrap();
+        assert!(next.ends_with("(#2 in the queue)"), "{next}");
+    }
+
+    /// Done when 8, server half: the claim carries a rank the runner orders by.
+    #[tokio::test]
+    async fn a_claim_sends_the_rank_of_its_run() {
+        let world = world("rank-wire").await;
+        let issue = task(&world, 1, true).await;
+        queued_ago(&world, issue, 5).await;
+        standing(&world, issue, "in_review", "high", Some("1970-01-11")).await;
+        let (_, need) = world
+            .engine
+            .claim_run("r1", Some(one_slot()))
+            .await
+            .unwrap()
+            .unwrap();
+        let rank = serde_json::to_value(need).unwrap()["rank"].clone();
+        assert_eq!(rank["tier"], 0);
+        assert_eq!(rank["priority"], 1);
+        assert_eq!(rank["dueDay"], 10);
+        assert!(rank["queuedAtMs"].as_i64().unwrap() > 0);
+    }
+
+    /// Done when 6: say what the numbers mean.
+    #[test]
+    fn resource_reasons_say_what_free_means() {
+        let gb = 1_000_000_000;
+        let reported = |memory: u64, disk: u64| -> Capacity {
+            serde_json::from_value(serde_json::json!({
+                "memoryBytes": memory, "diskBytes": disk, "cpuCores": 4.0,
+                "maxRuns": 4, "running": 1,
+                "hostMemoryBytes": 2 * gb, "hostDiskBytes": 12 * gb,
+                "memoryReserveBytes": gb, "diskReserveBytes": 10 * gb,
+            }))
+            .unwrap()
+        };
+        let capacity = reported(1_100_000_000, 0);
+        assert_eq!(
+            admit(&need(gb, 300_000_000, 1.0), &capacity, 1),
+            Err("Waiting for disk: needs ~0.3 GB; 0.0 GB left after the 10.0 GB reserve and running builds (12.0 GB free on disk)".to_string())
+        );
+        let capacity = reported(100_000_000, 9 * gb);
+        assert_eq!(
+            admit(&need(3_200_000_000, gb, 1.0), &capacity, 1),
+            Err("Waiting for memory: needs ~3.2 GB; 0.1 GB left after the 1.0 GB reserve and running builds (2.0 GB free memory)".to_string())
         );
     }
 }
