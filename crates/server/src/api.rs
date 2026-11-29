@@ -1510,6 +1510,92 @@ mod claim_spec_tests {
         let _ = std::fs::remove_dir_all(directory);
     }
 
+    /// A reviewer's input carries its own earlier review and the handover that
+    /// answers it, keyed by agent identity; a first review, or another agent's,
+    /// has none.
+    #[tokio::test]
+    async fn a_second_review_carries_the_first_review_and_its_handover() {
+        let directory =
+            std::env::temp_dir().join(format!("hulahoop-prev-review-{}", Uuid::now_v7()));
+        let db = Db::open(&directory).await.unwrap();
+        let workspace = db.seed_local().await.unwrap();
+        let (dev, rev, other, issue) = (
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+        );
+        let t0 = Utc::now() - Duration::seconds(60);
+        let at = |n: i64| t0 + Duration::seconds(n);
+        for (id, name) in [(dev, "Dev"), (rev, "Checker"), (other, "Second opinion")] {
+            sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?,?,'pi','model-x',?,?)")
+                .bind(id).bind(workspace).bind(name).bind(t0).bind(t0).execute(&db.pool).await.unwrap();
+        }
+        sqlx::query("insert into issues (id, workspace_id, project_id, repo_id, issue_key, number, title, status, created_at, updated_at) values (?,?,null,null, 'TSK-1',1,'Task','in_review',?,?)")
+            .bind(issue).bind(workspace).bind(t0).bind(t0).execute(&db.pool).await.unwrap();
+        let artifacts = directory.join("artifacts");
+        std::fs::create_dir_all(&artifacts).unwrap();
+        let (work, first, rework, second, third, outsider) = (
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+        );
+        for (id, agent, status, summary, n) in [
+            (work, dev, "succeeded", Some("First draft."), 1),
+            (first, rev, "succeeded", None, 2),
+            (rework, dev, "succeeded", Some("Fixed the date field."), 3),
+            (second, rev, "running", None, 4),
+            (third, rev, "running", None, 0),
+            (outsider, other, "running", None, 5),
+        ] {
+            sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, summary, created_at) values (?,?,null,?,1,'','prompt',?,?,'model-x',?,?)")
+                .bind(id).bind(issue).bind(agent)
+                .bind(artifacts.to_string_lossy().to_string()).bind(status).bind(summary).bind(at(n))
+                .execute(&db.pool).await.unwrap();
+        }
+        sqlx::query("insert into reviews (id, issue_id, reviewed_run_id, reviewer_run_id, verdict, body, created_at) values (?,?,?,?,'changes_requested','Blocking: the date field is missing.',?)")
+            .bind(Uuid::now_v7()).bind(issue).bind(work).bind(first).bind(at(2))
+            .execute(&db.pool).await.unwrap();
+
+        let engine = Engine::new(db);
+        let input_of = |id: Uuid| {
+            let engine = &engine;
+            async move {
+                let run: Run = sqlx::query_as("select * from runs where id = ?")
+                    .bind(id)
+                    .fetch_one(&engine.db.pool)
+                    .await
+                    .unwrap();
+                let spec = build_run_spec(engine, &run).await.unwrap();
+                serde_json::from_str::<serde_json::Value>(
+                    &std::fs::read_to_string(spec["input_path"].as_str().unwrap()).unwrap(),
+                )
+                .unwrap()
+            }
+        };
+
+        // A first review has nothing earlier (the `third` run predates the
+        // review, so it stands for a reviewer that never reviewed before).
+        let input = input_of(third).await;
+        assert!(input["previous_review"].is_null(), "{input}");
+
+        // The same agent, a second time, reads its review and the answer.
+        let input = input_of(second).await;
+        let previous = &input["previous_review"];
+        assert_eq!(previous["verdict"], "changes_requested");
+        assert_eq!(previous["body"], "Blocking: the date field is missing.");
+        assert_eq!(previous["handover"], "Fixed the date field.");
+
+        // Another agent on the same issue does not inherit it.
+        let input = input_of(outsider).await;
+        assert!(input["previous_review"].is_null(), "{input}");
+
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
     /// A repo-less task with a planner, a test author and a developer, and the
     /// developer's run ready to claim. Returns what a test needs.
     async fn plan_fixture(

@@ -219,6 +219,7 @@ mod tests {
                 base_bookmark: "main".into(),
             },
             parent: None,
+            previous_review: None,
             blocked_answer: None,
             limits: Limits::default(),
             skills: vec![],
@@ -289,6 +290,31 @@ mod tests {
         let trimmed = long.truncate_text();
         assert!(trimmed.comments[0].body.len() <= MAX_COMMENT_BYTES + 64);
         assert!(trimmed.comments[0].body.contains("truncated at"));
+    }
+
+    #[test]
+    fn a_previous_review_round_trips_and_is_truncated() {
+        let mut original = spec("body");
+        original.previous_review = Some(PreviousReview {
+            verdict: "changes_requested".into(),
+            body: "z".repeat(MAX_TEXT_BYTES * 2),
+            handover: "h".repeat(MAX_TEXT_BYTES * 2),
+        });
+        let trimmed = original.truncate_text();
+        let previous = trimmed.previous_review.unwrap();
+        assert_eq!(previous.verdict, "changes_requested");
+        assert!(previous.body.len() <= MAX_TEXT_BYTES + 64);
+        assert!(previous.body.contains("truncated at"));
+        assert!(previous.handover.len() <= MAX_TEXT_BYTES + 64);
+        assert!(previous.handover.contains("truncated at"));
+    }
+
+    #[test]
+    fn an_old_input_without_a_previous_review_still_reads() {
+        let mut value = serde_json::to_value(spec("body")).unwrap();
+        value.as_object_mut().unwrap().remove("previous_review");
+        let read: RunSpec = serde_json::from_value(value).unwrap();
+        assert!(read.previous_review.is_none());
     }
 
     #[test]
