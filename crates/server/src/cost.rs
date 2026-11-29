@@ -91,17 +91,43 @@ struct Cohort {
     tasks: i64,
     runs: i64,
     failed_runs: i64,
-    elapsed_minutes: f64,
+    succeeded_runs: i64,
+    tokens_in: i64,
+    tokens_out: i64,
     active_runs: i64,
     active_minutes: f64,
     known_cost_runs: i64,
     equivalent_usd: f64,
-    known_cash_runs: i64,
-    cash_usd: f64,
     known_turn_runs: i64,
     turns: i64,
     known_tool_runs: i64,
     tools: i64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelCohort {
+    label: String,
+    #[serde(flatten)]
+    cohort: Cohort,
+}
+
+impl<'r> FromRow<'r, SqliteRow> for ModelCohort {
+    fn from_row(row: &'r SqliteRow) -> sqlx::Result<Self> {
+        Ok(Self {
+            label: row.try_get("label")?,
+            cohort: Cohort::from_row(row)?,
+        })
+    }
+}
+
+/// An agent and a model it has run with, so each filter can offer only what
+/// goes with the other.
+#[derive(Debug, FromRow, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Pair {
+    agent_id: Uuid,
+    model: String,
 }
 
 #[derive(Debug, FromRow, Serialize)]
@@ -126,13 +152,14 @@ fn window(period: &str) -> async_graphql::Result<(DateTime<Utc>, DateTime<Utc>)>
         .expect("valid UTC day");
     let start = match period {
         "today" => midnight,
+        "3d" => midnight - Duration::days(2),
         "7d" => midnight - Duration::days(6),
         "30d" => midnight - Duration::days(29),
         "mtd" => Utc
             .with_ymd_and_hms(end.year(), end.month(), 1, 0, 0, 0)
             .single()
             .expect("valid UTC month"),
-        _ => return Err("period must be today, 7d, 30d or mtd".into()),
+        _ => return Err("period must be today, 3d, 7d, 30d or mtd".into()),
     };
     Ok((start, end))
 }
@@ -145,6 +172,7 @@ fn prior_window(
     match period {
         // Yesterday up to the same time of day, so a morning compares with a morning.
         "today" => (start - Duration::days(1), end - Duration::days(1)),
+        "3d" => (start - Duration::days(3), end - Duration::days(3)),
         "7d" => (start - Duration::days(7), end - Duration::days(7)),
         "30d" => (start - Duration::days(30), end - Duration::days(30)),
         _ => {
@@ -214,6 +242,27 @@ async fn breakdown(
         .await
 }
 
+/// The runs behind tasks merged in the window. Only the runs that match the
+/// agent and model count, so choosing an agent shows that agent's share of each
+/// task; a task none of them touched is left out. Runs after the merge are not
+/// part of the task.
+const COHORT: &str = "count(distinct i.id) as tasks, count(r.id) as runs,
+ coalesce(sum(case when r.status in ('failed', 'timed_out') then 1 else 0 end),0) as failed_runs,
+ coalesce(sum(case when r.status = 'succeeded' then 1 else 0 end),0) as succeeded_runs,
+ coalesce(sum(r.tokens_in),0) as tokens_in, coalesce(sum(r.tokens_out),0) as tokens_out,
+ count(case when r.started_at is not null then 1 end) as active_runs,
+ coalesce(sum(case when r.started_at is not null
+   then max(0.0,(julianday(r.finished_at)-julianday(r.started_at))*1440) end),0.0) as active_minutes,
+ count(r.api_equivalent_usd) as known_cost_runs,
+ coalesce(sum(r.api_equivalent_usd),0.0) as equivalent_usd,
+ count(r.model_turns) as known_turn_runs, coalesce(sum(r.model_turns),0) as turns,
+ count(r.tool_calls) as known_tool_runs, coalesce(sum(r.tool_calls),0) as tools
+ from issues i join runs r on r.issue_id = i.id
+   and r.finished_at is not null and julianday(r.finished_at) <= julianday(i.merged_at)
+ where i.workspace_id = ? and i.merged_at is not null
+   and unixepoch(i.merged_at) >= ? and unixepoch(i.merged_at) < ?
+   and (? is null or r.agent_id = ?) and (? is null or coalesce(r.actual_model, r.model) = ?)";
+
 async fn cohort(
     db: &Db,
     workspace: Uuid,
@@ -222,46 +271,40 @@ async fn cohort(
     agent: Option<Uuid>,
     model: Option<&str>,
 ) -> sqlx::Result<Cohort> {
-    // One row per finished issue before summing: a task's earlier failed attempts
-    // and all collaborators belong to the full task effort at merge time.
-    sqlx::query_as("select count(*) as tasks, coalesce(sum(t.runs),0) as runs,
-        coalesce(sum(t.failed_runs),0) as failed_runs,
-        coalesce(sum(t.elapsed_minutes),0.0) as elapsed_minutes,
-        coalesce(sum(t.active_runs),0) as active_runs,
-        coalesce(sum(t.active_minutes),0.0) as active_minutes,
-        coalesce(sum(t.known_cost_runs),0) as known_cost_runs,
-        coalesce(sum(t.equivalent_usd),0.0) as equivalent_usd,
-        coalesce(sum(t.known_cash_runs),0) as known_cash_runs,
-        coalesce(sum(t.cash_usd),0.0) as cash_usd,
-        coalesce(sum(t.known_turn_runs),0) as known_turn_runs,
-        coalesce(sum(t.turns),0) as turns,
-        coalesce(sum(t.known_tool_runs),0) as known_tool_runs,
-        coalesce(sum(t.tools),0) as tools
-        from (select i.id, count(r.id) as runs,
-          sum(case when r.status in ('failed', 'timed_out') then 1 else 0 end) as failed_runs,
-          max(0.0,(julianday(i.merged_at)-julianday(i.created_at))*1440) as elapsed_minutes,
-          count(case when r.started_at is not null and r.finished_at is not null then 1 end) as active_runs,
-          coalesce(sum(case when r.started_at is not null and r.finished_at is not null
-            then max(0.0,(julianday(r.finished_at)-julianday(r.started_at))*1440) end),0.0) as active_minutes,
-          count(r.api_equivalent_usd) as known_cost_runs,
-          coalesce(sum(r.api_equivalent_usd),0.0) as equivalent_usd,
-          count(r.actual_cost_usd) as known_cash_runs,
-          coalesce(sum(r.actual_cost_usd),0.0) as cash_usd,
-          count(r.model_turns) as known_turn_runs, coalesce(sum(r.model_turns),0) as turns,
-          count(r.tool_calls) as known_tool_runs, coalesce(sum(r.tool_calls),0) as tools
-          from issues i left join runs r on r.issue_id = i.id
-            and r.finished_at is not null and julianday(r.finished_at) <= julianday(i.merged_at)
-          where i.workspace_id = ? and i.merged_at is not null
-            and unixepoch(i.merged_at) >= ? and unixepoch(i.merged_at) < ?
-            and ((? is null and ? is null) or exists
-                (select 1 from runs picked where picked.issue_id = i.id
-                  and picked.finished_at is not null
-                  and julianday(picked.finished_at) <= julianday(i.merged_at)
-                  and (? is null or picked.agent_id = ?) and (? is null or coalesce(picked.actual_model, picked.model) = ?)))
-          group by i.id) t")
-        .bind(workspace).bind(start).bind(end)
-        .bind(agent).bind(model).bind(agent).bind(agent).bind(model).bind(model)
-        .fetch_one(&db.pool).await
+    sqlx::query_as(&format!("select {COHORT}"))
+        .bind(workspace)
+        .bind(start)
+        .bind(end)
+        .bind(agent)
+        .bind(agent)
+        .bind(model)
+        .bind(model)
+        .fetch_one(&db.pool)
+        .await
+}
+
+/// The same cohort split by model: what each model spent on the merged tasks
+/// it worked on.
+async fn model_cohorts(
+    db: &Db,
+    workspace: Uuid,
+    start: i64,
+    end: i64,
+    agent: Option<Uuid>,
+    model: Option<&str>,
+) -> sqlx::Result<Vec<ModelCohort>> {
+    sqlx::query_as(&format!(
+        "select coalesce(r.actual_model, r.model) as label, {COHORT} group by label order by label"
+    ))
+    .bind(workspace)
+    .bind(start)
+    .bind(end)
+    .bind(agent)
+    .bind(agent)
+    .bind(model)
+    .bind(model)
+    .fetch_all(&db.pool)
+    .await
 }
 
 pub async fn report(
@@ -308,6 +351,24 @@ pub async fn report(
         agent,
         model,
     )
+    .await?;
+    let model_tasks = model_cohorts(
+        db,
+        workspace,
+        start.timestamp(),
+        end.timestamp(),
+        agent,
+        model,
+    )
+    .await?;
+    let pairs: Vec<Pair> = sqlx::query_as(
+        "select distinct r.agent_id, coalesce(r.actual_model, r.model) as model
+        from runs r join issues i on i.id = r.issue_id
+        where i.workspace_id = ? and r.agent_id is not null and r.finished_at is not null
+        order by model",
+    )
+    .bind(workspace)
+    .fetch_all(&db.pool)
     .await?;
     let daily = breakdown(
         db,
@@ -431,6 +492,7 @@ pub async fn report(
     Ok(Json(json!({
         "period": period, "start": start, "end": end, "priorStart": prior,
         "current": current, "previous": previous, "tasks": tasks, "priorTasks": prior_tasks,
+        "modelTasks": model_tasks, "pairs": pairs,
         "month": month, "planUsage": plan_usage, "monthElapsedDays": (end - month_start).num_seconds() as f64 / 86_400.0,
         "monthTotalDays": (next_month - month_start).num_days(), "unsuccessfulTasks": unsuccessful_tasks.0,
         "daily": daily, "dailyModels": daily_models, "agents": agents, "models": models,
@@ -582,9 +644,14 @@ mod tests {
             values (?,?,?,?, 'CST-2',2,'No runs','done',?,?,?)")
             .bind(empty_issue).bind(workspace).bind(project).bind(repo)
             .bind(now - Duration::days(1)).bind(now).bind(now).execute(&db.pool).await.unwrap();
+        // A task merged without a run has no agent effort to average in.
         assert_eq!(
             report(&db, workspace, "7d", None, None).await.unwrap().0["tasks"]["tasks"],
-            2
+            1
+        );
+        assert_eq!(
+            report(&db, workspace, "3d", None, None).await.unwrap().0["tasks"]["tasks"],
+            1
         );
         let filtered = report(&db, workspace, "7d", Some(agent), Some("model-x"))
             .await
@@ -592,7 +659,18 @@ mod tests {
             .0;
         assert_eq!(filtered["current"]["runs"], 1);
         assert_eq!(filtered["tasks"]["tasks"], 1);
-        assert_eq!(filtered["tasks"]["runs"], 2); // full effort for a touched task
+        assert_eq!(filtered["tasks"]["runs"], 1); // only the chosen model's share of the task
+        assert_eq!(filtered["tasks"]["equivalentUsd"], 0.25);
+        let by_model = full["modelTasks"].as_array().unwrap();
+        assert_eq!(by_model.len(), 2);
+        assert_eq!(by_model[0]["label"], "model-x");
+        assert_eq!(by_model[0]["tasks"], 1);
+        assert_eq!(by_model[0]["tokensIn"], 100);
+        let pairs = revised["pairs"].as_array().unwrap();
+        assert_eq!(pairs.len(), 3); // every model the agent has run with, merged or not
+        assert!(pairs
+            .iter()
+            .all(|pair| pair["agentId"] == agent.to_string()));
         save_settings(&db, workspace, Some(150.0), Some(80.0))
             .await
             .unwrap();
@@ -612,7 +690,7 @@ mod tests {
             .unwrap()
             .0;
         assert_eq!(observed["current"]["runs"], 1);
-        assert_eq!(observed["tasks"]["runs"], 2); // all attempts on a selected task
+        assert_eq!(observed["tasks"]["runs"], 1);
         assert_eq!(observed["models"][0]["label"], "model-z");
         let gql_db = Db {
             pool: db.pool.clone(),
@@ -629,7 +707,7 @@ mod tests {
         assert!(result.errors.is_empty(), "{:?}", result.errors);
         assert_eq!(
             result.data.into_json().unwrap()["costReport"]["tasks"]["tasks"],
-            2
+            1
         );
         let owner = db.local_user_id().await.unwrap();
         let save = async_graphql::Request::new(format!("mutation {{ saveCostPlan(workspaceId: \"{workspace}\", connectorId: \"claude-sub\", label: \"Claude Max\", monthlyFeeUsd: 100.0, allowanceTokens: 16000000) }}"))
