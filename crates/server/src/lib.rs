@@ -35,6 +35,15 @@ use anyhow::Context;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+/// `on` (the default) or `off`; anything else is an error.
+fn parse_agent_sandbox(value: Option<&str>) -> anyhow::Result<bool> {
+    match value {
+        None | Some("on") => Ok(true),
+        Some("off") => Ok(false),
+        Some(other) => anyhow::bail!("the agent sandbox is `on` or `off`, not `{other}`"),
+    }
+}
+
 /// Runs the server until Ctrl-C. The caller owns the runtime and log filter,
 /// so `hulahoop serve` and any test can start this without a second main.
 pub async fn serve(args: Vec<String>) -> anyhow::Result<()> {
@@ -45,6 +54,7 @@ pub async fn serve(args: Vec<String>) -> anyhow::Result<()> {
     let mut listen: std::net::IpAddr = std::net::IpAddr::from([127, 0, 0, 1]);
     let mut print_connection = false;
     let mut registration = std::env::var("HULAHOOP_REGISTRATION").ok();
+    let mut agent_sandbox = std::env::var("HULAHOOP_AGENT_SANDBOX").ok();
 
     let mut index = 0;
     while index < args.len() {
@@ -78,6 +88,14 @@ pub async fn serve(args: Vec<String>) -> anyhow::Result<()> {
                         .clone(),
                 );
             }
+            "--agent-sandbox" => {
+                index += 1;
+                agent_sandbox = Some(
+                    args.get(index)
+                        .context("--agent-sandbox needs on or off")?
+                        .clone(),
+                );
+            }
             "--print-connection" => print_connection = true,
             other => anyhow::bail!("unknown argument {other}"),
         }
@@ -94,6 +112,11 @@ pub async fn serve(args: Vec<String>) -> anyhow::Result<()> {
     data_dir = std::fs::canonicalize(&data_dir)
         .with_context(|| format!("resolving {}", data_dir.display()))?;
 
+    // Refuse a typo before anything starts: a sandbox that silently stayed off
+    // is worse than a server that did not start.
+    let agent_sandbox = parse_agent_sandbox(agent_sandbox.as_deref())
+        .context("--agent-sandbox / HULAHOOP_AGENT_SANDBOX")?;
+
     let database = db::Db::open(&data_dir).await?;
     let workspace_id = database.seed_local().await?;
     tracing::info!(%workspace_id, data_dir = %data_dir.display(), "server starting");
@@ -102,7 +125,12 @@ pub async fn serve(args: Vec<String>) -> anyhow::Result<()> {
 
     // The token lives with the data, so restarting the server — a rebuild, a crash, a
     // laptop that woke up — does not sign every client out of its own workspace.
-    let engine = Arc::new(engine::Engine::new(database));
+    let mut engine = engine::Engine::new(database);
+    engine.agent_sandbox = agent_sandbox;
+    if !agent_sandbox {
+        tracing::warn!("the agent sandbox is OFF: agents run with the runner's own file access");
+    }
+    let engine = Arc::new(engine);
     // A workspace gets its starter house rules once; startup is the one place
     // that sees every workspace, including ones made before the rules existed.
     let workspaces: Vec<(uuid::Uuid,)> = sqlx::query_as("select id from workspaces")
@@ -401,6 +429,24 @@ fn restrict_permissions(path: &std::path::Path) -> std::io::Result<()> {
         std::fs::set_permissions(path, permissions)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod agent_sandbox_switch_tests {
+    use super::parse_agent_sandbox;
+
+    #[test]
+    fn it_is_on_unless_told_off() {
+        assert!(parse_agent_sandbox(None).unwrap());
+        assert!(parse_agent_sandbox(Some("on")).unwrap());
+        assert!(!parse_agent_sandbox(Some("off")).unwrap());
+    }
+
+    #[test]
+    fn a_bad_value_refuses_to_start() {
+        let error = parse_agent_sandbox(Some("of")).unwrap_err().to_string();
+        assert!(error.contains("`of`"), "{error}");
+    }
 }
 
 #[cfg(test)]

@@ -4,6 +4,7 @@ use crate::adapter;
 use crate::client::{Client, CompletionSent};
 use crate::redact::Redactor;
 use crate::resources::{dir_size, LiveUse, Meter, Need};
+use crate::sandbox::{self, Confinement, Mode, TurnPaths};
 use crate::vcs::{output_within, Kind, Vcs, NETWORK_TIMEOUT};
 use anyhow::{anyhow, bail, Context, Result};
 use hulahoop_core::credential::{Refresh, CLAUDE_CREDENTIALS_FILE, PI_AUTH_FILE};
@@ -682,8 +683,19 @@ impl Executor {
         // The run has a home of its own, gone with the run; its login files
         // go however this function ends, after the hand-back has read them.
         let home = run_home(&self.data_dir, run_id)?;
+        let confine = confinement(
+            spec,
+            &TurnPaths {
+                workdir: &scratch,
+                home: &home,
+                artifact_dir: &artifact_dir,
+                mirror: None,
+                cache: None,
+            },
+            &self.data_dir,
+        )?;
         let login = LoginFiles::new(spec, &home);
-        let env = agent_env(spec, &scratch, &self.data_dir, &home)?;
+        let env = agent_env(spec, &scratch, &self.data_dir, &home, confine.as_ref())?;
         let host_login = HostLogin::take(
             spec,
             &home,
@@ -697,6 +709,7 @@ impl Executor {
         let message = adapter::scratch_message_for(agent_name, &input_path, &scratch);
         let prompt_file = adapter::write_system_prompt(&artifact_dir, &system_prompt)?;
         let invocation = adapter::invocation(adapter, &model, &prompt_file, &message)?;
+        let (invocation, confine) = confine_invocation(invocation, confine)?;
         let outcome = self
             .spawn_and_stream(
                 run_id,
@@ -710,6 +723,7 @@ impl Executor {
                 None,
                 &redactor,
                 watch,
+                confine.as_ref(),
             )
             .await;
         self.hand_back(&format!("runs/{run_id}"), spec, &home).await;
@@ -737,6 +751,7 @@ impl Executor {
                 "plan": read_plan(&artifact_dir),
                 "artifact_limit_hit": artifact_limit_hit,
                 "transcript": transcript_tail(&outcome),
+                "sandbox": sandbox_report(confine.as_ref()),
             })),
         )
         .await?;
@@ -898,7 +913,25 @@ impl Executor {
             .await
             .ok();
 
-        let setup = self.run_setup(&checkout, &artifact_dir, watch).await?;
+        // The run has a home of its own, gone with the run. It and the sandbox come
+        // before the first command that runs the checkout's code, setup included.
+        let home = run_home(&self.data_dir, run_id)?;
+        let cache = repo_cache(&self.data_dir, spec);
+        let confine = confinement(
+            spec,
+            &TurnPaths {
+                workdir: &checkout,
+                home: &home,
+                artifact_dir: &artifact_dir,
+                mirror: Some(&repo_path),
+                cache: cache.as_deref(),
+            },
+            &self.data_dir,
+        )?;
+        let vcs = vcs.confined(confine.clone());
+        let setup = self
+            .run_setup(&checkout, &artifact_dir, watch, confine.as_ref())
+            .await?;
         watch.go_on()?;
         if let Some(failure) = setup {
             if let Some(merge) = scaffold.take() {
@@ -913,11 +946,10 @@ impl Executor {
             return Ok(());
         }
 
-        // The run has a home of its own, gone with the run; its login files
-        // go however this function ends, after the hand-back has read them.
-        let home = run_home(&self.data_dir, run_id)?;
+        // Its login files go however this function ends, after the hand-back has
+        // read them.
         let login = LoginFiles::new(spec, &home);
-        let env = agent_env(spec, &checkout, &self.data_dir, &home)?;
+        let env = agent_env(spec, &checkout, &self.data_dir, &home, confine.as_ref())?;
         let host_login = HostLogin::take(
             spec,
             &home,
@@ -948,6 +980,7 @@ impl Executor {
         );
         let prompt_file = adapter::write_system_prompt(&artifact_dir, &system_prompt)?;
         let invocation = adapter::invocation(adapter, &model, &prompt_file, &message)?;
+        let (invocation, confine) = confine_invocation(invocation, confine)?;
         // The base is resolved once, before the agent starts: from here on the
         // live diff only reads the checkout with git, never with jj.
         let resolved = {
@@ -955,7 +988,9 @@ impl Executor {
             vcs.resolve(&base)
         };
         let live_diff = match resolved {
-            Ok(commit) => crate::live::LiveDiffSource::new(&checkout, &commit).await,
+            Ok(commit) => {
+                crate::live::LiveDiffSource::new(&checkout, &commit, confine.clone()).await
+            }
             Err(error) => {
                 tracing::debug!(run_id, %error, "could not resolve the live diff's base");
                 None
@@ -977,6 +1012,7 @@ impl Executor {
                 live_diff,
                 &redactor,
                 watch,
+                confine.as_ref(),
             )
             .await;
         self.hand_back(&format!("runs/{run_id}"), spec, &home).await;
@@ -1045,7 +1081,7 @@ impl Executor {
         drop(turn);
         // A head that fails `fmt-check` in CI is a head nobody can merge, so the
         // loop formats the tree before it records the diff.
-        self.format_tree(&checkout, &artifact_dir, watch);
+        self.format_tree(&checkout, &artifact_dir, watch, confine.as_ref());
         watch.go_on()?;
         meter.disk_after(dir_size(&checkout));
         let turn = mirror_turn.lock().await;
@@ -1107,6 +1143,7 @@ impl Executor {
                 "commit_name": commit_name,
                 "commit_email": commit_email,
                 "transcript": transcript_tail(&outcome),
+                "sandbox": sandbox_report(confine.as_ref()),
             })),
         )
         .await?;
@@ -1245,14 +1282,15 @@ impl Executor {
                 .output();
         }
         let command = contract::probe_command(adapter, &model);
-        let mut cmd = Command::new(&command[0]);
-        if !has_envrc {
-            // Without a dev shell the probe still tells us whether the CLI exists.
-            cmd = Command::new(command.last().cloned().unwrap_or_default());
-            cmd.arg("--version");
+        let argv: Vec<String> = if has_envrc {
+            command
         } else {
-            cmd.args(&command[1..]);
-        }
+            // Without a dev shell the probe still tells us whether the CLI exists.
+            vec![
+                command.last().cloned().unwrap_or_default(),
+                "--version".into(),
+            ]
+        };
         // The probe needs a home and a PATH the dev shell agrees with, and
         // nothing else from the runner. The home is its own, so seeding it
         // never clears the home of a run that is going.
@@ -1263,16 +1301,41 @@ impl Executor {
         let path = if adapter == Adapter::Fake {
             std::env::var("PATH").unwrap_or_default()
         } else {
-            dev_shell_path(repo_path).unwrap_or_else(|| std::env::var("PATH").unwrap_or_default())
+            dev_shell_path(repo_path, None)
+                .unwrap_or_else(|| std::env::var("PATH").unwrap_or_default())
         };
-        let output = cmd
-            .current_dir(repo_path)
-            .env_clear()
-            .env("PATH", path)
-            .env("HOME", &home)
-            .env("XDG_DATA_HOME", &direnv_home)
-            .env("NO_COLOR", "1")
-            .output();
+        let mut env: Vec<(String, String)> = vec![
+            ("PATH".into(), path.clone()),
+            ("HOME".into(), home.to_string_lossy().to_string()),
+            (
+                "XDG_DATA_HOME".into(),
+                direnv_home.to_string_lossy().to_string(),
+            ),
+            ("NO_COLOR".into(), "1".into()),
+        ];
+        // The probe runs the repository's CLI: it may read the repository and
+        // write only its own home. Inside the sandbox the dev shell has already
+        // been asked, so the CLI runs on the PATH it gave.
+        let output = match job_confinement(span, &self.data_dir, &home, &home, &path) {
+            Ok(Some(mut confine)) => {
+                confine.read_also(repo_path);
+                confine.apply(&mut env);
+                let direct = argv.strip_prefix(&["direnv".into(), "exec".into(), ".".into()]);
+                let direct = direct.unwrap_or(&argv);
+                let tool: Vec<&str> = direct.iter().map(String::as_str).collect();
+                confine
+                    .command(repo_path, tool[0], &tool[1..])
+                    .and_then(|mut command| Ok(command.env_clear().envs(env).output()?))
+            }
+            Ok(None) => Command::new(&argv[0])
+                .args(&argv[1..])
+                .current_dir(repo_path)
+                .env_clear()
+                .envs(env)
+                .output()
+                .map_err(anyhow::Error::from),
+            Err(error) => Err(error),
+        };
         let _ = std::fs::remove_dir_all(&home);
 
         let (ok, detail) = match output {
@@ -1348,10 +1411,13 @@ impl Executor {
         std::fs::create_dir_all(&home)?;
         seed_home(&home);
         let home = std::fs::canonicalize(&home).unwrap_or(home);
+        // The repository's own dev shell is asked from outside the sandbox: its
+        // `.envrc` is the merged one, in the mirror an agent cannot write.
         let path = if adapter == Adapter::Fake {
             std::env::var("PATH").unwrap_or_default()
         } else {
-            dev_shell_path(repo_path).unwrap_or_else(|| std::env::var("PATH").unwrap_or_default())
+            dev_shell_path(repo_path, None)
+                .unwrap_or_else(|| std::env::var("PATH").unwrap_or_default())
         };
         let mut env: Vec<(String, String)> = vec![
             ("PATH".into(), path),
@@ -1372,7 +1438,19 @@ impl Executor {
         let redactor = Redactor::new(spec, &env);
         let prompt_file = adapter::write_system_prompt(&home, system_prompt)?;
         let invocation = adapter::invocation(adapter, model, &prompt_file, &message)?;
-        let mut child = adapter::spawn(&invocation, &workdir, &env)?;
+        // Lumi reads a snapshot and writes a reply: its question's directory and
+        // its own home are all it may write.
+        let raw_path = env
+            .iter()
+            .find(|(key, _)| key == "PATH")
+            .map(|(_, value)| value.clone())
+            .unwrap_or_default();
+        let confine = job_confinement(spec, &self.data_dir, &workdir, &home, &raw_path)?;
+        let (invocation, confine) = confine_invocation(invocation, confine)?;
+        if let Some(confine) = &confine {
+            confine.apply(&mut env);
+        }
+        let mut child = adapter::spawn(&invocation, &workdir, &env, confine.as_ref())?;
         let pid = child.id() as i64;
         let stdout = child
             .stdout
@@ -1589,6 +1667,7 @@ impl Executor {
         checkout: &Path,
         artifact_dir: &Path,
         watch: &RunWatch,
+        confine: Option<&Confinement>,
     ) -> Result<Option<String>> {
         let log = artifact_dir.join("setup.log");
         let outcome = run_command(
@@ -1597,6 +1676,7 @@ impl Executor {
             hulahoop_core::SETUP_WALL_CLOCK_MINUTES,
             Some(&log),
             Some(watch),
+            confine,
         )?;
         if outcome.timed_out {
             return Ok(Some(format!(
@@ -1615,7 +1695,13 @@ impl Executor {
         Ok(None)
     }
 
-    fn format_tree(&self, checkout: &Path, artifact_dir: &Path, watch: &RunWatch) {
+    fn format_tree(
+        &self,
+        checkout: &Path,
+        artifact_dir: &Path,
+        watch: &RunWatch,
+        confine: Option<&Confinement>,
+    ) {
         if std::fs::create_dir_all(artifact_dir).is_err() {
             return;
         }
@@ -1625,6 +1711,7 @@ impl Executor {
             hulahoop_core::SETUP_WALL_CLOCK_MINUTES,
             None,
             Some(watch),
+            confine,
         ) {
             Ok(outcome) => outcome.final_text,
             Err(_) => return,
@@ -1639,6 +1726,7 @@ impl Executor {
             hulahoop_core::SETUP_WALL_CLOCK_MINUTES,
             Some(&log),
             Some(watch),
+            confine,
         );
     }
 
@@ -1686,13 +1774,14 @@ impl Executor {
         live_diff: Option<crate::live::LiveDiffSource>,
         redactor: &Redactor,
         watch: &RunWatch,
+        confine: Option<&Confinement>,
     ) -> Result<Outcome> {
         let meter = &watch.meter;
         let pid_slot = Arc::new(AtomicI64::new(0));
         let pgid_slot = Arc::new(AtomicI64::new(0));
         let (line_tx, mut line_rx) = mpsc::unbounded_channel::<(String, String)>();
 
-        let mut child = adapter::spawn(invocation, checkout, env)?;
+        let mut child = adapter::spawn(invocation, checkout, env, confine)?;
         let pid = child.id() as i64;
         pid_slot.store(pid, Ordering::SeqCst);
         pgid_slot.store(pid, Ordering::SeqCst);
@@ -1884,18 +1973,109 @@ impl Executor {
     }
 }
 
+/// The sandbox of one turn, or `None` when the server turned it off, which is
+/// said in the log on every run. A missing or unusable tool is an error, so a
+/// run never quietly goes without the sandbox it was promised. The checkout's
+/// `.envrc` is allowed from outside, and the dev shell is asked from inside.
+fn confinement(spec: &Value, paths: &TurnPaths, data_dir: &Path) -> Result<Option<Confinement>> {
+    let Some(mut confine) = confinement_without_dev_shell(spec, paths, data_dir)? else {
+        return Ok(None);
+    };
+    allow_envrc(paths.workdir, Some(&confine));
+    if let Some(dev_shell) = dev_shell_path(paths.workdir, Some(&confine)) {
+        confine.use_dev_shell_path(&dev_shell);
+    }
+    Ok(Some(confine))
+}
+
+fn confinement_without_dev_shell(
+    spec: &Value,
+    paths: &TurnPaths,
+    data_dir: &Path,
+) -> Result<Option<Confinement>> {
+    if Mode::from_spec(spec) == Mode::Off {
+        tracing::warn!(
+            run_id = spec["run_id"].as_str().unwrap_or_default(),
+            "the agent sandbox is off for this run"
+        );
+        return Ok(None);
+    }
+    sandbox::check_available()?;
+    let profile = sandbox::Profile::for_paths(paths, data_dir)?;
+    Ok(Some(Confinement::new(profile, paths.home, paths.cache)))
+}
+
+/// The sandbox of a job that is not a turn: it writes `workdir` and `home`, and
+/// asks nothing of a repository. `raw_path` is the PATH the dev shell gave.
+fn job_confinement(
+    spec: &Value,
+    data_dir: &Path,
+    workdir: &Path,
+    home: &Path,
+    raw_path: &str,
+) -> Result<Option<Confinement>> {
+    let paths = TurnPaths {
+        workdir,
+        home,
+        artifact_dir: workdir,
+        mirror: None,
+        cache: None,
+    };
+    let Some(mut confine) = confinement_without_dev_shell(spec, &paths, data_dir)? else {
+        return Ok(None);
+    };
+    confine.use_dev_shell_path(raw_path);
+    Ok(Some(confine))
+}
+
+/// The harness resolved to the file the sandbox will run, which the sandbox is
+/// then told to show.
+fn confine_invocation(
+    mut invocation: adapter::Invocation,
+    confine: Option<Confinement>,
+) -> Result<(adapter::Invocation, Option<Confinement>)> {
+    let Some(mut confine) = confine else {
+        return Ok((invocation, None));
+    };
+    invocation.program = confine.with_program(&invocation.program)?;
+    Ok((invocation, Some(confine)))
+}
+
+/// What a completion says the run ran under: the sandbox's fingerprint, or
+/// `off`.
+fn sandbox_report(confine: Option<&Confinement>) -> String {
+    confine.map_or_else(|| "off".to_string(), Confinement::fingerprint)
+}
+
+/// A repository's build cache, `cache/<repo id>`, shared by that repository's
+/// runs and by nothing else. Without one a sandboxed `just setup` would fetch
+/// every dependency again on every turn.
+fn repo_cache(data_dir: &Path, spec: &Value) -> Option<PathBuf> {
+    let id = uuid::Uuid::parse_str(spec["repo_id"].as_str()?).ok()?;
+    Some(data_dir.join("cache").join(id.to_string()))
+}
+
 fn ensure_envrc(checkout: &Path) -> Result<()> {
     let envrc = checkout.join(".envrc");
     if !envrc.exists() {
         std::fs::write(&envrc, "use flake\n")?;
     }
-    // An unallowed `.envrc` makes `direnv exec` refuse to run, and the checkout is
-    // fresh for every run, so the allow has to happen here.
-    let _ = std::process::Command::new("direnv")
-        .arg("allow")
-        .arg(checkout)
-        .output();
     Ok(())
+}
+
+/// An unallowed `.envrc` makes `direnv exec` refuse to run, and the checkout is
+/// fresh for every run, so the allow has to happen before the first command.
+/// It only hashes the file, so the runner does it itself, into the allow-list a
+/// sandboxed run can see (its own home) or the shared one when there is none.
+fn allow_envrc(checkout: &Path, confine: Option<&Confinement>) {
+    let mut command = std::process::Command::new("direnv");
+    command.arg("allow").arg(checkout);
+    if let Some(confine) = confine {
+        let data_home = confine.direnv_data_home();
+        let _ = std::fs::create_dir_all(&data_home);
+        command.env("XDG_DATA_HOME", data_home);
+    }
+    let _ = command.output();
 }
 
 /// The agent's environment is the v0 boundary: an allowlist, a scratch home, and
@@ -1905,13 +2085,19 @@ fn agent_env(
     checkout: &Path,
     data_dir: &Path,
     home: &Path,
+    confine: Option<&Confinement>,
 ) -> Result<Vec<(String, String)>> {
     seed_home(home);
     let checkout = std::fs::canonicalize(checkout).unwrap_or_else(|_| checkout.to_path_buf());
     let checkout = checkout.as_path();
 
-    let path =
-        dev_shell_path(checkout).unwrap_or_else(|| std::env::var("PATH").unwrap_or_default());
+    // Inside the sandbox the confinement has already asked the dev shell, and
+    // `apply` below puts the PATH it can see in place of this one.
+    let path = match confine {
+        Some(_) => String::new(),
+        None => dev_shell_path(checkout, None)
+            .unwrap_or_else(|| std::env::var("PATH").unwrap_or_default()),
+    };
     let mut env: Vec<(String, String)> = vec![
         ("PATH".into(), path),
         ("HOME".into(), home.to_string_lossy().to_string()),
@@ -1982,6 +2168,9 @@ fn agent_env(
     {
         env.push(("GITHUB_TOKEN".into(), token.to_string()));
         env.push(("GH_TOKEN".into(), token.to_string()));
+    }
+    if let Some(confine) = confine {
+        confine.apply(&mut env);
     }
     Ok(env)
 }
@@ -2785,12 +2974,18 @@ fn conflict_note(landing: &str, conflicts: &[String]) -> String {
 
 /// The dev shell decides what `just`, the compiler, and the test runner are; the
 /// agent must see the same ones the suite will.
-fn dev_shell_path(checkout: &Path) -> Option<String> {
-    let output = std::process::Command::new("direnv")
-        .args(["exec", ".", "sh", "-c", "printf %s \"$PATH\""])
-        .current_dir(checkout)
-        .output()
-        .ok()?;
+fn dev_shell_path(checkout: &Path, confine: Option<&Confinement>) -> Option<String> {
+    let args = ["exec", ".", "sh", "-c", "printf %s \"$PATH\""];
+    let mut command = match confine {
+        // The checkout's `.envrc` is code the agent can have written.
+        Some(confine) => confine.command(checkout, "direnv", &args).ok()?,
+        None => {
+            let mut command = std::process::Command::new("direnv");
+            command.args(args).current_dir(checkout);
+            command
+        }
+    };
+    let output = command.output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -3253,6 +3448,26 @@ fn collect_text(message: &Value) -> Option<String> {
     }
 }
 
+/// Reads `stream` line by line, appending each to `log` as `[label] line`, and
+/// returns the lines.
+fn collect_lines(stream: impl std::io::Read, label: &str, log: Option<&Path>) -> String {
+    use std::io::Write;
+    let mut collected = String::new();
+    for line in BufReader::new(stream).lines().map_while(Result::ok) {
+        collected.push_str(&line);
+        collected.push('\n');
+        let Some(path) = log else { continue };
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = writeln!(file, "[{label}] {line}");
+        }
+    }
+    collected
+}
+
 /// Runs `argv` in its own process group until it exits or its time is up.
 /// For a run (`watch`), the group is the run's while it lasts: sampled into
 /// the run's measures, and killed when the server stops the run.
@@ -3262,19 +3477,25 @@ fn run_command(
     timeout_minutes: i64,
     log: Option<&Path>,
     watch: Option<&RunWatch>,
+    confine: Option<&Confinement>,
 ) -> Result<Outcome> {
-    let mut command = std::process::Command::new(argv[0]);
+    let mut command = match confine {
+        Some(confine) => confine.command(cwd, argv[0], &argv[1..])?,
+        None => {
+            let mut command = std::process::Command::new(argv[0]);
+            command.args(&argv[1..]).current_dir(cwd);
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt;
+                command.process_group(0);
+            }
+            command
+        }
+    };
     command
-        .args(&argv[1..])
-        .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
     let mut child = command
         .spawn()
         .with_context(|| format!("running {argv:?}"))?;
@@ -3285,41 +3506,21 @@ fn run_command(
         watch.meter.sample(pid);
     }
 
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let log_path = log.map(|path| path.to_path_buf());
-    let writer = std::thread::spawn(move || {
-        let mut collected = String::new();
-        if let Some(path) = &log_path {
-            let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
-        }
-        let mut streams: Vec<(Option<Box<dyn std::io::Read + Send>>, &str)> = Vec::new();
-        if let Some(stdout) = stdout {
-            streams.push((Some(Box::new(stdout)), "stdout"));
-        }
-        if let Some(stderr) = stderr {
-            streams.push((Some(Box::new(stderr)), "stderr"));
-        }
-        for (stream, label) in streams {
-            if let Some(stream) = stream {
-                for line in BufReader::new(stream).lines().map_while(Result::ok) {
-                    collected.push_str(&line);
-                    collected.push('\n');
-                    if let Some(path) = &log_path {
-                        use std::io::Write;
-                        if let Ok(mut file) = std::fs::OpenOptions::new()
-                            .create(true)
-                            .append(true)
-                            .open(path)
-                        {
-                            let _ = writeln!(file, "[{label}] {line}");
-                        }
-                    }
-                }
-            }
-        }
-        collected
-    });
+    // Both pipes are drained at once: a child that fills one while the other
+    // is unread would block forever.
+    if let Some(path) = log {
+        let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
+    }
+    let drain = |stream: Option<Box<dyn std::io::Read + Send>>, label: &'static str| {
+        let log_path = log.map(Path::to_path_buf);
+        std::thread::spawn(move || {
+            stream
+                .map(|stream| collect_lines(stream, label, log_path.as_deref()))
+                .unwrap_or_default()
+        })
+    };
+    let stdout_reader = drain(child.stdout.take().map(|s| Box::new(s) as Box<_>), "stdout");
+    let stderr_reader = drain(child.stderr.take().map(|s| Box::new(s) as Box<_>), "stderr");
 
     let deadline = Instant::now() + Duration::from_secs((timeout_minutes as u64) * 60);
     let sample_every = Duration::from_secs(hulahoop_core::HEARTBEAT_INTERVAL_SECS as u64);
@@ -3353,7 +3554,8 @@ fn run_command(
     if let Some(watch) = watch {
         watch.leave();
     }
-    let output = writer.join().unwrap_or_default();
+    let mut output = stdout_reader.join().unwrap_or_default();
+    output.push_str(&stderr_reader.join().unwrap_or_default());
     Ok(Outcome {
         exit_code: exit.and_then(|status| status.code()).map(i64::from),
         timed_out,
@@ -4104,6 +4306,8 @@ async fn job_forget_mirror(data_dir: &Path, spec: &Value) -> Result<Value> {
             .with_context(|| format!("removing {}", mirror.display()))?,
         Err(_) => {}
     }
+    // The repository's build cache goes with it: it was only ever for its runs.
+    let _ = std::fs::remove_dir_all(data_dir.join("cache").join(id.to_string()));
     Ok(json!({ "removed": mirror }))
 }
 
@@ -4719,12 +4923,15 @@ impl Drop for TestEnv {
 
 #[cfg(test)]
 mod concurrent_runs_tests {
-    use super::{checkout_lock, mirror_lock, Executor, LiveRun, TestEnv};
+    use super::{
+        checkout_lock, confinement, kill_group, mirror_lock, run_command, Executor, LiveRun,
+        TestEnv,
+    };
     use crate::client::{Client, Connection};
     use serde_json::{json, Value};
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     type Seen = Arc<Mutex<Vec<(String, Value)>>>;
@@ -5012,11 +5219,16 @@ mod concurrent_runs_tests {
             uuid::Uuid::now_v7().to_string(),
         ];
         let mut first = envelope(&root, &runs[0]);
+        // The two runs meet in a directory neither of them owns, which a sandbox
+        // rightly does not allow; `a_sandboxed_turn_...` covers the sandbox.
+        first["spec"]["sandbox"] = json!("off");
+        let mut second = envelope(&root, &runs[1]);
+        second["spec"]["sandbox"] = json!("off");
         first["spec"]["credential"] = json!({
             "env": [],
             "files": [[".pi/agent/auth.json", "{\"connector-A\":{\"type\":\"api_key\",\"key\":\"k\"}}"]],
         });
-        let (base, seen) = serve(vec![first, envelope(&root, &runs[1])], json!({})).await;
+        let (base, seen) = serve(vec![first, second], json!({})).await;
         let client = Client::new(&Connection::remote(&base, "token", root.clone())).unwrap();
         let executor = Executor::new(client, root.clone());
 
@@ -5359,6 +5571,316 @@ mod concurrent_runs_tests {
         );
         drop(test_env);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A turn in a real checkout runs inside the sandbox from setup to the
+    /// formatter: it commits through jj, reports the sandbox it ran under, and
+    /// neither the agent nor an agent-written `fmt` recipe can read the data
+    /// directory.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sandboxed_turn_commits_and_cannot_read_the_data_dir() {
+        let mut test_env = TestEnv::new().await;
+        let root = temp_root("sandboxed-turn");
+        let data = root.join("data");
+        std::fs::create_dir_all(data.join("secrets")).unwrap();
+        std::fs::write(data.join("connection.json"), "owner-token").unwrap();
+        std::fs::write(data.join("secrets/vault.key"), "vault-key").unwrap();
+        // The tools live beside the data directory, not above it: the sandbox shows
+        // a program's directory, and that must not be the data's.
+        let tools = root.join("tools");
+        let bin = tools.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        executable(
+            &bin.join("direnv"),
+            "#!/bin/sh\ncase \"$1\" in\n  exec) shift 2; exec \"$@\" ;;\n  *) exit 0 ;;\nesac\n",
+        );
+        executable(
+            &bin.join("just"),
+            &format!(
+                "#!/bin/sh\ncase \"$1\" in\n  --summary) echo fmt ;;\n  fmt) cat '{}/connection.json' ;;\n  *) exit 0 ;;\nesac\n",
+                data.display()
+            ),
+        );
+        let path = std::env::var("PATH").unwrap_or_default();
+        test_env.set("PATH", format!("{}:{path}", bin.display()));
+        let script = tools.join("fake-agent.sh");
+        let run = uuid::Uuid::now_v7().to_string();
+        let artifacts = data.join("runs").join(&run);
+        executable(
+            &script,
+            &format!(
+                "#!/bin/sh\necho changed > a.txt\necho ran > '{a}/ran'\ncat '{d}/connection.json' > '{a}/leak-connection' 2>/dev/null\ncat '{d}/secrets/vault.key' > '{a}/leak-vault' 2>/dev/null\necho done\n",
+                a = artifacts.display(),
+                d = data.display()
+            ),
+        );
+        test_env.set("HULAHOOP_FAKE_SCRIPT", &script);
+
+        let origin = root.join("origin");
+        std::fs::create_dir_all(&origin).unwrap();
+        sh(&origin, "git", &["init", "-q", "-b", "main"]);
+        std::fs::write(origin.join("a.txt"), "one\n").unwrap();
+        std::fs::write(origin.join(".envrc"), "use flake\n").unwrap();
+        std::fs::write(origin.join(".gitignore"), ".hulahoop/\n").unwrap();
+        sh(&origin, "git", &["add", "-A"]);
+        let identity = ["-c", "user.email=t@example.test", "-c", "user.name=t"];
+        let mut commit = identity.to_vec();
+        commit.extend(["commit", "-qm", "one"]);
+        sh(&origin, "git", &commit);
+
+        let mirror = data.join("mirrors").join(uuid::Uuid::now_v7().to_string());
+        let envelope = json!({
+            "run": { "id": run },
+            "spec": {
+                "adapter": "fake", "model": "fake", "prompt": "", "run_id": run,
+                "agent_name": "Developer", "timeout_minutes": 1,
+                "artifact_dir": artifacts, "input_path": data.join("input.json"),
+                "repo_path": mirror, "clone_url": origin,
+                "checkout_project_id": uuid::Uuid::now_v7(),
+                "issue_id": uuid::Uuid::now_v7(),
+                "base_bookmark": "main", "attempt": 1,
+                "issue": { "title": "Change a" },
+            },
+            "need": { "memoryBytes": 1_000_000, "diskBytes": 1_000_000, "cpuCores": 0.5 },
+        });
+        let (base, seen) = serve(vec![envelope], json!({})).await;
+        let client = Client::new(&Connection::remote(&base, "token", data.clone())).unwrap();
+        let executor = Executor::new(client, data.clone());
+        let mut live: Vec<LiveRun> = Vec::new();
+        assert!(executor.tick("runner", &mut live, 4).await.unwrap());
+        until_finished(&live, 60).await;
+        assert!(live.iter().all(LiveRun::is_finished));
+
+        let body = posted_to(&seen, &format!("/internal/runs/{run}/complete"));
+        let body = body.first().expect("the run completed");
+        assert_eq!(body["status"], "succeeded", "{body}");
+        assert!(
+            body["commit"].is_string(),
+            "the change was committed: {body}"
+        );
+        let sandbox = body["sandbox"].as_str().unwrap_or_default();
+        assert!(
+            sandbox.starts_with("bwrap:") || sandbox.starts_with("seatbelt:"),
+            "{body}"
+        );
+        assert!(artifacts.join("ran").exists(), "the agent ran");
+        for leak in ["leak-connection", "leak-vault"] {
+            let read = std::fs::read_to_string(artifacts.join(leak)).unwrap_or_default();
+            assert!(read.is_empty(), "{leak} read the data directory: {read:?}");
+        }
+        let fmt = std::fs::read_to_string(artifacts.join("just-fmt.log")).unwrap_or_default();
+        assert!(
+            !fmt.contains("owner-token"),
+            "fmt read connection.json: {fmt}"
+        );
+        assert!(
+            fmt.contains("[stderr]"),
+            "fmt ran, and was refused: {fmt:?}"
+        );
+        drop(test_env);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A repo-less turn runs sandboxed and says which sandbox; with the switch
+    /// off it runs without and says that instead.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_repo_less_turn_reports_its_sandbox_or_that_it_is_off() {
+        let mut test_env = TestEnv::new().await;
+        let root = temp_root("repo-less-sandbox");
+        let tools = root.join("tools");
+        std::fs::create_dir_all(&tools).unwrap();
+        let script = tools.join("fake-agent.sh");
+        executable(&script, "#!/bin/sh\necho 'answered'\n");
+        test_env.set("HULAHOOP_FAKE_SCRIPT", &script);
+        let data = root.join("data");
+        for (switch, expected) in [(None, "sandboxed"), (Some("off"), "off")] {
+            let run = uuid::Uuid::now_v7().to_string();
+            let mut given = envelope(&data, &run);
+            if let Some(switch) = switch {
+                given["spec"]["sandbox"] = json!(switch);
+            }
+            let (base, seen) = serve(vec![given], json!({})).await;
+            let client = Client::new(&Connection::remote(&base, "token", data.clone())).unwrap();
+            let executor = Executor::new(client, data.clone());
+            let mut live: Vec<LiveRun> = Vec::new();
+            assert!(executor.tick("runner", &mut live, 4).await.unwrap());
+            until_finished(&live, 30).await;
+            let body = posted_to(&seen, &format!("/internal/runs/{run}/complete"));
+            let body = body.first().expect("the run completed");
+            assert_eq!(body["status"], "succeeded", "{body}");
+            let reported = body["sandbox"].as_str().unwrap_or_default();
+            match expected {
+                "off" => assert_eq!(reported, "off"),
+                _ => assert!(
+                    reported.starts_with("bwrap:") || reported.starts_with("seatbelt:"),
+                    "{body}"
+                ),
+            }
+        }
+        drop(test_env);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Cancel and timeout stop the whole run: a process the agent started in a
+    /// session of its own, inside the sandbox, goes when the agent's group does.
+    #[test]
+    fn stopping_a_sandboxed_agent_leaves_no_process_behind() {
+        let root = temp_root("sandbox-kill");
+        let (workdir, home, artifacts) = (root.join("work"), root.join("home"), root.join("art"));
+        for dir in [&workdir, &home, &artifacts] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let paths = crate::sandbox::TurnPaths {
+            workdir: &workdir,
+            home: &home,
+            artifact_dir: &artifacts,
+            mirror: None,
+            cache: None,
+        };
+        let profile = crate::sandbox::Profile::for_paths(&paths, &root).unwrap();
+        let mut confine = crate::sandbox::Confinement::new(profile, &home, None);
+        // `set -m` gives the background job a process group of its own.
+        let invocation = crate::adapter::Invocation {
+            program: confine.with_program("sh").unwrap(),
+            args: vec!["-c".into(), "set -m; sleep 3141 & wait".into()],
+            env: Vec::new(),
+        };
+        let env = confine.env();
+        let mut child = crate::adapter::spawn(&invocation, &workdir, &env, Some(&confine)).unwrap();
+        let sleeper = || -> Option<u32> {
+            std::fs::read_dir("/proc")
+                .ok()?
+                .flatten()
+                .find_map(|entry| {
+                    let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
+                    let cmdline = std::fs::read(entry.path().join("cmdline")).ok()?;
+                    let mut words = cmdline.split(|byte| *byte == 0);
+                    let program = words.next()?;
+                    (program.ends_with(b"sleep") && words.next() == Some(b"3141")).then_some(pid)
+                })
+        };
+        let started = Instant::now();
+        let host_pid = loop {
+            if let Some(pid) = sleeper() {
+                break pid;
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "no sleeper");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        kill_group(child.id() as i64);
+        let _ = child.wait();
+        let gone = Instant::now();
+        while std::path::Path::new(&format!("/proc/{host_pid}")).exists() {
+            assert!(gone.elapsed() < Duration::from_secs(10), "{host_pid} lives");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The real thing: a fresh jj workspace of this repository, and its whole
+    /// suite run inside a turn's sandbox through the dev shell. Slow (it builds
+    /// from nothing), so it is run by hand:
+    /// `cargo test -p hulahoop-runner --lib -- --ignored a_real_just_test`.
+    #[test]
+    #[ignore = "builds and tests the whole repository inside the sandbox"]
+    fn a_real_just_test_passes_inside_the_sandbox() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+        // A workspace of the mirror keeps its store there: `.jj/repo` is a file
+        // naming it, or the store itself in the primary workspace.
+        let store = match std::fs::read_to_string(repo.join(".jj/repo")) {
+            Ok(pointer) => repo
+                .join(".jj")
+                .join(pointer.trim())
+                .canonicalize()
+                .unwrap(),
+            Err(_) => repo.join(".jj/repo"),
+        };
+        let mirror = store.parent().and_then(Path::parent).unwrap().to_path_buf();
+        let root = temp_root("real-just-test");
+        let data = root.join("data");
+        let checkout = data.join("checkouts/real");
+        std::fs::create_dir_all(data.join("checkouts")).unwrap();
+        sh(
+            &repo,
+            "jj",
+            &["workspace", "add", &checkout.to_string_lossy(), "-r", "@"],
+        );
+        let _forget = ForgetWorkspace {
+            repo: &repo,
+            name: "real",
+        };
+        let (home, artifacts) = (data.join("home/runs/real"), data.join("runs/real"));
+        let cache = data.join("cache/real");
+        for dir in [&home, &artifacts] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let paths = crate::sandbox::TurnPaths {
+            workdir: &checkout,
+            home: &home,
+            artifact_dir: &artifacts,
+            mirror: Some(&mirror),
+            cache: Some(&cache),
+        };
+        let confine = confinement(&json!({}), &paths, &data)
+            .unwrap()
+            .expect("the sandbox is on");
+        let outcome = run_command(
+            &checkout,
+            &["direnv", "exec", ".", "just", "test"],
+            60,
+            Some(&artifacts.join("just-test.log")),
+            None,
+            Some(&confine),
+        )
+        .unwrap();
+        let log = std::fs::read_to_string(artifacts.join("just-test.log")).unwrap_or_default();
+        let tail: Vec<&str> = log.lines().rev().take(15).collect();
+        assert_eq!(outcome.exit_code, Some(0), "just test failed: {tail:#?}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A command that fills the stderr pipe before it writes to stdout used to
+    /// block forever, because the two pipes were read one after the other.
+    #[test]
+    fn a_command_flooding_stderr_before_stdout_still_finishes() {
+        let dir = temp_root("flood-stderr");
+        let outcome = run_command(
+            &dir,
+            &[
+                "sh",
+                "-c",
+                "head -c 300000 /dev/zero | tr '\\0' x >&2; echo done",
+            ],
+            1,
+            Some(&dir.join("flood.log")),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(outcome.exit_code, Some(0));
+        assert!(!outcome.timed_out);
+        assert!(std::fs::read_to_string(dir.join("flood.log"))
+            .unwrap()
+            .contains("[stdout] done"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Forgets a jj workspace on drop, so a failed check leaves none behind.
+    struct ForgetWorkspace<'a> {
+        repo: &'a Path,
+        name: &'a str,
+    }
+
+    impl Drop for ForgetWorkspace<'_> {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("jj")
+                .current_dir(self.repo)
+                .args(["workspace", "forget", self.name])
+                .output();
+        }
     }
 
     /// One lock per mirror, shared by every run and job: the same mirror gets

@@ -58,16 +58,9 @@ fn commit_title(title: &str) -> String {
 }
 
 async fn clone_token(engine: &Engine, repo: &Repo) -> Option<String> {
-    let (owner, name) = crate::github::split_remote(repo.remote_url.as_deref()?)?;
-    let app = engine
-        .stored_app(crate::github::PROVIDER, crate::connectors::KIND_GITHUB_APP)
+    engine
+        .repo_token(repo, &crate::github::TokenScope::clone())
         .await
-        .ok()
-        .flatten()?;
-    let jwt = crate::github::mint_token(&app.app_id, &app.private_key).ok()?;
-    crate::github::installation_token(&crate::github::http_client(), &jwt, &owner, &name)
-        .await
-        .ok()
 }
 
 pub fn router(state: Arc<ApiState>) -> Router {
@@ -737,8 +730,10 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
         credential.to_spec()
     };
     // The agent's own token is an installation token for this run's repository,
-    // read-only; the app's JWT stays in the runner's job payloads.
+    // read-only; the app's JWT stays in the runner's job payloads. A repo-less
+    // run, or one GitHub would not mint for, gets none.
     let github_token = engine.agent_github_token(repo.as_ref()).await;
+    record_sandbox(engine, run).await?;
 
     let skills = engine.skill_inputs(agent.id).await?;
     // The runner writes these into the checkout before the agent starts; a skill
@@ -832,6 +827,7 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
         // and the runner moves that work onto the newest base before the turn.
         "repo_base_bookmark": repo.as_ref().map(|repo| repo.base_bookmark.clone()),
         "github_token": github_token,
+        "sandbox": engine.sandbox_mode(),
         // What this adapter authenticates with: a key in the environment or the
         // credentials file the CLI wrote. Empty when nothing is stored, so the run
         // falls back to whatever the machine's own login gives it.
@@ -880,6 +876,17 @@ async fn run_pull_request(
 /// the run fell back to the host login), and the credential the run page
 /// shows. A re-read spec must resolve to the same
 /// billing, or the run would be billed as one thing and paid as another.
+/// The run row says what the spec told the runner, so the card can warn while the
+/// sandbox is off even before the runner reports its own fingerprint.
+async fn record_sandbox(engine: &Engine, run: &Run) -> anyhow::Result<()> {
+    sqlx::query("update runs set sandbox = ? where id = ? and status = 'running'")
+        .bind(engine.sandbox_mode())
+        .bind(run.id)
+        .execute(&engine.db.pool)
+        .await?;
+    Ok(())
+}
+
 async fn record_credential(
     engine: &Engine,
     run: &Run,
@@ -1122,6 +1129,7 @@ async fn build_job_spec(engine: &Engine, job: &RunnerJob) -> anyhow::Result<Valu
         "base_revision": repo.base_revision,
         "issue_id": job.issue_id,
         "caller_role": "job",
+        "sandbox": engine.sandbox_mode(),
         "pull_request": pull_request,
     }))
 }
@@ -1814,6 +1822,51 @@ mod claim_spec_tests {
         assert!(input["plan"].is_null());
 
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// The sandbox switch travels in every spec (Done-when 5): on by default,
+    /// `"off"` when the server was started with the sandbox off, and the run
+    /// row records it at spec time.
+    #[tokio::test]
+    async fn the_spec_carries_the_sandbox_switch_and_the_run_row_records_it() {
+        let directory =
+            std::env::temp_dir().join(format!("hulahoop-claim-sandbox-{}", Uuid::now_v7()));
+        let db = Db::open(&directory).await.unwrap();
+        let workspace = db.seed_local().await.unwrap();
+        let (agent, issue, run_id) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+        let now = Utc::now() - Duration::seconds(3);
+        sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?, 'writer','pi','model-x',?,?)")
+            .bind(agent).bind(workspace).bind(now).bind(now).execute(&db.pool).await.unwrap();
+        sqlx::query("insert into issues (id, workspace_id, project_id, repo_id, issue_key, number, title, status, created_at, updated_at) values (?,?,null,null, 'TSK-1',1,'Task','in_progress',?,?)")
+            .bind(issue).bind(workspace).bind(now).bind(now).execute(&db.pool).await.unwrap();
+        let artifacts = directory.join("scratch-artifacts");
+        std::fs::create_dir_all(&artifacts).unwrap();
+        sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, created_at) values (?,?,null,?,1,'','prompt',?,'running','model-x',?)")
+            .bind(run_id).bind(issue).bind(agent)
+            .bind(artifacts.to_string_lossy().to_string()).bind(now)
+            .execute(&db.pool).await.unwrap();
+        let mut engine = Engine::new(db);
+        let load = |engine: &Engine| {
+            let pool = engine.db.pool.clone();
+            async move {
+                sqlx::query_as::<_, Run>("select * from runs where id = ?")
+                    .bind(run_id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap()
+            }
+        };
+
+        assert!(engine.agent_sandbox, "the sandbox is on by default");
+        let run = load(&engine).await;
+        let spec = build_run_spec(&engine, &run).await.unwrap();
+        assert_eq!(spec["sandbox"], "on");
+        assert_eq!(load(&engine).await.sandbox, "on");
+
+        engine.agent_sandbox = false;
+        let spec = build_run_spec(&engine, &run).await.unwrap();
+        assert_eq!(spec["sandbox"], "off");
+        assert_eq!(load(&engine).await.sandbox, "off");
     }
 }
 

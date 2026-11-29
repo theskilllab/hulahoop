@@ -1,6 +1,7 @@
 //! Everything that touches the repo: workspaces, bookmarks, diffs, rebases.
 //! jj is the supported path; git is a fallback for repos without `.jj`.
 
+use crate::sandbox::Confinement;
 use anyhow::{anyhow, bail, Context, Result};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -67,6 +68,8 @@ pub fn output_within(command: &mut Command, limit: Duration) -> Result<Output> {
 
 pub struct Vcs {
     pub root: PathBuf,
+    /// The sandbox every command runs in, for a checkout an agent has written.
+    confine: Option<Confinement>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,7 +85,26 @@ impl Vcs {
         }
         Ok(Vcs {
             root: root.to_path_buf(),
+            confine: None,
         })
+    }
+
+    /// The same repository, with every command run inside `confine`. A checkout
+    /// is what an agent writes, so what the runner reads from it (a config, a
+    /// hook, a filter) must not run outside the sandbox.
+    pub fn confined(mut self, confine: Option<Confinement>) -> Self {
+        self.confine = confine;
+        self
+    }
+
+    /// `program` with `args` in `cwd`: inside the sandbox when there is one.
+    fn command(&self, cwd: &Path, program: &str, args: &[&str]) -> Result<Command> {
+        if let Some(confine) = &self.confine {
+            return confine.command(cwd, program, args);
+        }
+        let mut command = Command::new(program);
+        command.args(args).current_dir(cwd);
+        Ok(command)
     }
 
     pub fn kind(&self) -> Kind {
@@ -98,9 +120,8 @@ impl Vcs {
     }
 
     fn run(&self, cwd: &Path, program: &str, args: &[&str]) -> Result<String> {
-        let output = Command::new(program)
-            .args(args)
-            .current_dir(cwd)
+        let output = self
+            .command(cwd, program, args)?
             .output()
             .with_context(|| format!("running {program} {args:?} in {}", cwd.display()))?;
         if !output.status.success() {
@@ -318,9 +339,8 @@ impl Vcs {
         name: &str,
         email: &str,
     ) -> Result<()> {
-        let output = Command::new("jj")
-            .args(["describe", "-m", message])
-            .current_dir(checkout)
+        let output = self
+            .command(checkout, "jj", &["describe", "-m", message])?
             .env("JJ_USER", name)
             .env("JJ_EMAIL", email)
             .output()
@@ -336,9 +356,8 @@ impl Vcs {
     }
 
     pub fn set_working_copy_author(&self, checkout: &Path, name: &str, email: &str) -> Result<()> {
-        let output = Command::new("jj")
-            .args(["metaedit", "--update-author"])
-            .current_dir(checkout)
+        let output = self
+            .command(checkout, "jj", &["metaedit", "--update-author"])?
             .env("JJ_USER", name)
             .env("JJ_EMAIL", email)
             .output()
@@ -397,9 +416,8 @@ impl Vcs {
     /// run branched from, so a rebase elsewhere cannot change what it means.
     pub fn diff_from(&self, checkout: &Path, base: &str) -> Result<String> {
         let resolved = self.resolve(base)?;
-        let output = Command::new("jj")
-            .args(["diff", "--from", &resolved, "--git"])
-            .current_dir(checkout)
+        let output = self
+            .command(checkout, "jj", &["diff", "--from", &resolved, "--git"])?
             .output()
             .with_context(|| format!("running jj diff in {}", checkout.display()))?;
         if !output.status.success() {
@@ -541,9 +559,8 @@ impl Vcs {
 
     /// Files the checkout's working copy still holds in conflict.
     pub fn conflicted_paths(&self, checkout: &Path) -> Result<Vec<String>> {
-        let output = Command::new("jj")
-            .args(["resolve", "--list"])
-            .current_dir(checkout)
+        let output = self
+            .command(checkout, "jj", &["resolve", "--list"])?
             .output()
             .with_context(|| format!("running jj resolve --list in {}", checkout.display()))?;
         if !output.status.success() {

@@ -1,0 +1,595 @@
+//! What a run may touch. One profile per run, built from the paths its turn
+//! needs, and one wrapper that puts any command line inside it: bubblewrap on
+//! Linux, Seatbelt (`sandbox-exec`) on macOS. `docs/SANDBOX.md` lists the sets.
+//!
+//! Everything that runs code from the task goes through [`wrap`]; nothing else
+//! decides what the sandbox is. It fails closed: a missing or unusable tool is
+//! an error the run reports, never a run without the sandbox.
+
+use anyhow::{bail, Context, Result};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+/// The environment variable that names the bubblewrap binary.
+pub const BWRAP_VAR: &str = "HULAHOOP_BWRAP";
+/// Extra read-only paths, colon separated. There is no write counterpart.
+const READ_VAR: &str = "HULAHOOP_SANDBOX_READ";
+
+/// Whether a spec asks for the sandbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    On,
+    Off,
+}
+
+impl Mode {
+    /// `"sandbox": "off"` turns it off; a missing field or anything else is on.
+    pub fn from_spec(spec: &Value) -> Mode {
+        if spec["sandbox"] == "off" {
+            Mode::Off
+        } else {
+            Mode::On
+        }
+    }
+}
+
+/// The paths one turn is given.
+pub struct TurnPaths<'a> {
+    pub workdir: &'a Path,
+    pub home: &'a Path,
+    pub artifact_dir: &'a Path,
+    pub mirror: Option<&'a Path>,
+    pub cache: Option<&'a Path>,
+}
+
+/// What a run may touch. Every path is canonical and existed when it was built.
+#[derive(Debug, Clone)]
+pub struct Profile {
+    /// Writable trees.
+    pub write: Vec<PathBuf>,
+    /// Read-only trees beyond the system set.
+    pub read: Vec<PathBuf>,
+    /// Files inside a writable tree that stay read-only: the repository's
+    /// config and hooks, which the runner's own git and jj read.
+    pub read_only_over: Vec<PathBuf>,
+    /// The run's temporary directory (`TMPDIR`).
+    pub tmp: PathBuf,
+    /// What the harness program needs to be read.
+    pub program_roots: Vec<PathBuf>,
+    data_dir: PathBuf,
+    /// Where the macOS profile is written.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    artifact_dir: PathBuf,
+}
+
+/// Where the data directory keeps what no agent may reach.
+const DENIED_IN_DATA: [&str; 4] = ["secrets", "signin", "backups", "direnv"];
+
+impl Profile {
+    /// The profile of a turn. Fails when a writable path would reach into what
+    /// the data directory keeps from agents, which is a bug in the caller.
+    pub fn for_paths(paths: &TurnPaths, data_dir: &Path) -> Result<Profile> {
+        let data_dir = canonical(data_dir)?;
+        let tmp =
+            canonical(&paths.home.join("tmp")).or_else(|_| make_dir(&paths.home.join("tmp")))?;
+        let mut write = vec![
+            canonical(paths.workdir)?,
+            canonical(paths.home)?,
+            canonical(paths.artifact_dir)?,
+        ];
+        let mut read_only_over = Vec::new();
+        if let Some(mirror) = paths.mirror {
+            let mirror = canonical(mirror)?;
+            write.push(make_dir(&mirror.join(".jj"))?);
+            write.push(make_dir(&mirror.join(".git"))?);
+            // The runner's own jj and git read these; an agent that could write
+            // them would run code as the runner (`core.fsmonitor`, `pre-push`).
+            read_only_over.push(make_dir(&mirror.join(".git/hooks"))?);
+            read_only_over.push(make_file(&mirror.join(".git/config"))?);
+            read_only_over.push(make_dir(&mirror.join(".jj/repo"))?.join("config.toml"));
+            make_file(&mirror.join(".jj/repo/config.toml"))?;
+        }
+        if let Some(cache) = paths.cache {
+            write.push(make_dir(cache)?);
+        }
+        for path in &write {
+            let inside = |name: &str| path.starts_with(data_dir.join(name));
+            if data_dir.starts_with(path) || DENIED_IN_DATA.iter().any(|name| inside(name)) {
+                bail!("{} is not a path a run may write", path.display());
+            }
+        }
+        let mut read = Vec::new();
+        for extra in std::env::var(READ_VAR).unwrap_or_default().split(':') {
+            if let Ok(path) = canonical(Path::new(extra)) {
+                if !extra.is_empty() {
+                    read.push(path);
+                }
+            }
+        }
+        if let Ok(script) = std::env::var("HULAHOOP_FAKE_SCRIPT") {
+            if let Ok(path) = canonical(Path::new(&script)) {
+                read.push(path);
+            }
+        }
+        Ok(Profile {
+            write,
+            read,
+            read_only_over,
+            tmp,
+            program_roots: Vec::new(),
+            artifact_dir: canonical(paths.artifact_dir)?,
+            data_dir,
+        })
+    }
+
+    /// Resolves `program` against `path_env`, makes it absolute and canonical,
+    /// and adds what it needs to be readable: its `node_modules` root, or its
+    /// directory. Returns the program to run.
+    pub fn with_program(&mut self, program: &str, path_env: &str) -> Result<String> {
+        let found = if program.contains('/') {
+            PathBuf::from(program)
+        } else {
+            std::env::split_paths(path_env)
+                .map(|dir| dir.join(program))
+                .find(|candidate| candidate.is_file())
+                .with_context(|| format!("{program} is not on the sandbox's PATH"))?
+        };
+        let found = canonical(&found).with_context(|| format!("resolving {program}"))?;
+        let root = found
+            .ancestors()
+            .filter(|dir| dir.file_name().is_some_and(|name| name == "node_modules"))
+            .last()
+            .map(Path::to_path_buf)
+            .or_else(|| found.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| found.clone());
+        if !self.readable(&root) {
+            self.program_roots.push(root);
+        }
+        Ok(found.to_string_lossy().to_string())
+    }
+
+    /// Whether the sandbox already shows `path`.
+    fn readable(&self, path: &Path) -> bool {
+        system_set()
+            .iter()
+            .chain(&self.write)
+            .chain(&self.read)
+            .chain(&self.program_roots)
+            .any(|root| path.starts_with(root))
+    }
+
+    /// A stable name for what this profile allows: the tool, and an FNV-1a hash
+    /// of the paths. Stored on the run, so a run says what it ran under.
+    pub fn fingerprint(&self) -> String {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        let lists = [
+            &self.write,
+            &self.read,
+            &self.read_only_over,
+            &self.program_roots,
+        ];
+        for list in lists {
+            for path in list {
+                for byte in path.as_os_str().as_encoded_bytes().iter().chain(b"\0") {
+                    hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+                }
+            }
+            hash = (hash ^ 0xff).wrapping_mul(0x0100_0000_01b3);
+        }
+        format!("{TOOL}:{hash:016x}")
+    }
+}
+
+#[cfg(target_os = "macos")]
+const TOOL: &str = "seatbelt";
+#[cfg(not(target_os = "macos"))]
+const TOOL: &str = "bwrap";
+
+fn canonical(path: &Path) -> Result<PathBuf> {
+    std::fs::canonicalize(path).with_context(|| format!("resolving {}", path.display()))
+}
+
+fn make_dir(path: &Path) -> Result<PathBuf> {
+    std::fs::create_dir_all(path).with_context(|| format!("creating {}", path.display()))?;
+    canonical(path)
+}
+
+/// An empty file when there is none; whatever is there is left alone.
+fn make_file(path: &Path) -> Result<PathBuf> {
+    if !path.exists() {
+        std::fs::write(path, "").with_context(|| format!("creating {}", path.display()))?;
+    }
+    canonical(path)
+}
+
+/// What every sandbox shows read-only, whatever the run: the toolchain and the
+/// system's own files. Only what exists on this host.
+fn system_set() -> Vec<PathBuf> {
+    let roots: &[&str] = if cfg!(target_os = "macos") {
+        &[
+            "/System",
+            "/usr",
+            "/bin",
+            "/sbin",
+            "/Library",
+            "/private/etc",
+            "/private/var/db/timezone",
+            "/dev",
+            "/nix",
+            "/opt/homebrew",
+            "/Applications/Xcode.app",
+            "/Library/Developer",
+        ]
+    } else {
+        &[
+            "/nix",
+            "/usr",
+            "/bin",
+            "/sbin",
+            "/lib",
+            "/lib64",
+            "/etc",
+            "/sys",
+            "/run/current-system",
+            "/run/wrappers",
+            "/run/opengl-driver",
+            "/run/nscd",
+            "/run/systemd/resolve",
+        ]
+    };
+    roots
+        .iter()
+        .map(PathBuf::from)
+        .filter(|path| path.symlink_metadata().is_ok())
+        .collect()
+}
+
+/// `path_env` with every entry canonical, and only the ones the sandbox shows.
+pub fn sandbox_path(path_env: &str, profile: &Profile) -> String {
+    let mut kept: Vec<PathBuf> = Vec::new();
+    for entry in std::env::split_paths(path_env) {
+        let Ok(entry) = std::fs::canonicalize(&entry) else {
+            continue;
+        };
+        if profile.readable(&entry) && !kept.contains(&entry) {
+            kept.push(entry);
+        }
+    }
+    std::env::join_paths(kept)
+        .map(|joined| joined.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
+/// The argv of the platform tool around `argv`. On macOS it also writes the
+/// profile to `<artifact_dir>/sandbox.sb`.
+pub fn wrap(profile: &Profile, cwd: &Path, argv: &[String]) -> Result<Vec<String>> {
+    #[cfg(target_os = "macos")]
+    {
+        let file = profile.artifact_dir.join("sandbox.sb");
+        std::fs::write(&file, seatbelt_profile(profile))
+            .with_context(|| format!("writing {}", file.display()))?;
+        let mut out = vec![
+            "sandbox-exec".to_string(),
+            "-f".into(),
+            file.to_string_lossy().to_string(),
+        ];
+        out.extend(argv.iter().cloned());
+        let _ = cwd;
+        Ok(out)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut out = vec![bwrap_program()];
+        out.extend(bwrap_args(profile, cwd));
+        out.push("--".into());
+        out.extend(argv.iter().cloned());
+        Ok(out)
+    }
+}
+
+/// The bubblewrap binary: `HULAHOOP_BWRAP`, else `bwrap` on the runner's PATH,
+/// made absolute because the child's own PATH is not the runner's.
+fn bwrap_program() -> String {
+    let named = std::env::var(BWRAP_VAR).unwrap_or_else(|_| "bwrap".to_string());
+    if named.contains('/') {
+        return named;
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(&named))
+        .find(|candidate| candidate.is_file())
+        .map(|found| found.to_string_lossy().to_string())
+        .unwrap_or(named)
+}
+
+/// Bubblewrap's flags: a new root that holds only what is bound into it. The
+/// order matters: a bind over a bind wins, so the read-only files come after the
+/// trees they sit in, and the root is made read-only last.
+fn bwrap_args(profile: &Profile, cwd: &Path) -> Vec<String> {
+    fn bind(args: &mut Vec<String>, flag: &str, path: &Path) {
+        args.extend([flag.to_string(), text(path), text(path)]);
+    }
+    let mut args: Vec<String> = ["--die-with-parent", "--unshare-pid"]
+        .map(String::from)
+        .to_vec();
+    for root in system_set() {
+        match std::fs::read_link(&root) {
+            Ok(target) => args.extend(["--symlink".into(), text(&target), text(&root)]),
+            Err(_) => bind(&mut args, "--ro-bind", &root),
+        }
+    }
+    // The run's temporary directory is also `/tmp`, bound first so what is bound
+    // below it sits on top. Not when the run's own paths live under `/tmp`:
+    // anything written there would then be writable.
+    let under_tmp = profile
+        .write
+        .iter()
+        .chain(&profile.read)
+        .chain(&profile.program_roots)
+        .any(|path| path.starts_with("/tmp"));
+    if !under_tmp {
+        args.extend(["--bind".into(), text(&profile.tmp), "/tmp".into()]);
+    }
+    for path in profile.read.iter().chain(&profile.program_roots) {
+        bind(&mut args, "--ro-bind", path);
+    }
+    for path in &profile.write {
+        bind(&mut args, "--bind", path);
+    }
+    for path in &profile.read_only_over {
+        bind(&mut args, "--ro-bind", path);
+    }
+    args.extend(["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/dev/shm"].map(String::from));
+    args.extend(["--chdir".into(), text(cwd)]);
+    args.extend(["--remount-ro".into(), "/".into()]);
+    args
+}
+
+fn text(path: &Path) -> String {
+    path.to_string_lossy().to_string()
+}
+
+/// Seatbelt's profile: everything is allowed except file writes, which are
+/// re-allowed for the write set, and reads of the places a person's files live,
+/// which are re-allowed for the read set. A later rule beats an earlier one.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn seatbelt_profile(profile: &Profile) -> String {
+    let quote = |path: &Path| {
+        format!(
+            "\"{}\"",
+            text(path).replace('\\', "\\\\").replace('"', "\\\"")
+        )
+    };
+    let subpaths = |paths: &[&PathBuf]| {
+        paths
+            .iter()
+            .map(|path| format!("(subpath {})", quote(path)))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let hidden = [
+        "/Users",
+        "/Volumes",
+        "/private/tmp",
+        "/private/var/folders",
+        &text(&profile.data_dir),
+    ];
+    let hidden = hidden
+        .iter()
+        .map(|path| format!("(subpath {})", quote(Path::new(path))))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let writable: Vec<&PathBuf> = profile.write.iter().chain([&profile.tmp]).collect();
+    let system = system_set();
+    let shown: Vec<&PathBuf> = system
+        .iter()
+        .chain(writable.iter().copied())
+        .chain(&profile.read)
+        .chain(&profile.program_roots)
+        .collect();
+    let locked: Vec<&PathBuf> = profile.read_only_over.iter().collect();
+    format!(
+        "(version 1)\n(allow default)\n\
+         (deny file-write*)\n\
+         (allow file-write* {writes} (literal \"/dev/null\") (regex #\"^/dev/(tty|fd/)\"))\n\
+         (deny file-read* {hidden})\n\
+         (deny network-outbound (remote unix-socket (subpath \"/private/tmp\") (subpath \"/Users\")))\n\
+         (allow file-read* {reads})\n\
+         (deny file-write* {locks})\n",
+        writes = subpaths(&writable),
+        reads = subpaths(&shown),
+        locks = subpaths(&locked),
+    )
+}
+
+/// Whether the sandbox can run here. The error is a sentence a person can act on.
+pub fn check_available() -> Result<()> {
+    check_tool(&bwrap_program())
+}
+
+/// [`check_available`] for a named bubblewrap, so a test need not touch the
+/// environment.
+pub fn check_tool(program: &str) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = program;
+        let probe = std::process::Command::new("sandbox-exec")
+            .args(["-p", "(version 1)(allow default)", "true"])
+            .output()
+            .context(
+                "the agent sandbox needs sandbox-exec, which was not found. Set HULAHOOP_AGENT_SANDBOX=off to run without it",
+            )?;
+        if !probe.status.success() {
+            bail!(
+                "sandbox-exec refused to run: {}. Set HULAHOOP_AGENT_SANDBOX=off to run without the sandbox",
+                String::from_utf8_lossy(&probe.stderr).trim()
+            );
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let probe = std::process::Command::new(program)
+            .args(["--ro-bind", "/", "/", "--unshare-pid", "true"])
+            .output()
+            .with_context(|| {
+                format!(
+                    "the agent sandbox needs bubblewrap, and `{program}` could not be run. Install bwrap, put it on PATH, or name it in {BWRAP_VAR}; or set HULAHOOP_AGENT_SANDBOX=off to run without the sandbox"
+                )
+            })?;
+        if !probe.status.success() {
+            bail!(
+                "bubblewrap could not start a sandbox: {}. If this is Ubuntu 24.04 or later, user namespaces are restricted: run `sysctl kernel.apparmor_restrict_unprivileged_userns=0`. Or set HULAHOOP_AGENT_SANDBOX=off to run without the sandbox",
+                String::from_utf8_lossy(&probe.stderr).trim()
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Variables passed through from the runner when it has them: where nix lives,
+/// the certificates and proxies the network needs, the locale.
+const PASS_THROUGH: [&str; 12] = [
+    "NIX_REMOTE",
+    "NIX_SSL_CERT_FILE",
+    "SSL_CERT_FILE",
+    "DIRENV_CONFIG",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+    "LANG",
+    "TERM",
+];
+
+/// A run's profile and the environment its commands share: what the setup, the
+/// formatter, the dev-shell evaluation and the runner's own jj and git run in.
+#[derive(Debug, Clone)]
+pub struct Confinement {
+    profile: Profile,
+    raw_path: String,
+    home: PathBuf,
+    cache: Option<PathBuf>,
+}
+
+impl Confinement {
+    /// Confines to `profile`. The tools the runner runs inside it (`direnv`,
+    /// `just`, `jj`, `git`) are found on the runner's PATH and made readable.
+    pub fn new(mut profile: Profile, home: &Path, cache: Option<&Path>) -> Self {
+        let raw_path = std::env::var("PATH").unwrap_or_default();
+        for tool in ["direnv", "just", "jj", "git", "sh"] {
+            let _ = profile.with_program(tool, &raw_path);
+        }
+        Confinement {
+            profile,
+            raw_path,
+            home: home.to_path_buf(),
+            cache: cache.map(Path::to_path_buf),
+        }
+    }
+
+    /// The PATH the dev shell gave, ahead of the runner's own.
+    pub fn use_dev_shell_path(&mut self, dev_shell: &str) {
+        self.raw_path = format!("{dev_shell}:{}", self.raw_path);
+    }
+
+    /// Resolves the harness against the PATH, makes what it needs readable, and
+    /// returns the absolute program.
+    pub fn with_program(&mut self, program: &str) -> Result<String> {
+        self.profile.with_program(program, &self.raw_path)
+    }
+
+    /// Shows the sandbox `path`, read-only.
+    pub fn read_also(&mut self, path: &Path) {
+        if let Ok(path) = std::fs::canonicalize(path) {
+            self.profile.read.push(path);
+        }
+    }
+
+    pub fn fingerprint(&self) -> String {
+        self.profile.fingerprint()
+    }
+
+    /// The environment of a command that is not the agent: no credentials, no
+    /// task variables.
+    pub fn env(&self) -> Vec<(String, String)> {
+        let mut env = vec![("NO_COLOR".to_string(), "1".to_string())];
+        self.apply(&mut env);
+        env
+    }
+
+    /// Sets the variables that keep a run inside what it may write, over
+    /// whatever `env` already holds.
+    pub fn apply(&self, env: &mut Vec<(String, String)>) {
+        let mut set = |key: &str, value: String| {
+            env.retain(|(k, _)| k != key);
+            env.push((key.to_string(), value));
+        };
+        set("PATH", sandbox_path(&self.raw_path, &self.profile));
+        set("HOME", text(&self.home));
+        set("TMPDIR", text(&self.profile.tmp));
+        // direnv's allow-list lives in the run's home: the shared one is not
+        // visible, and the runner allows the checkout there before it starts.
+        set("XDG_DATA_HOME", text(&self.direnv_data_home()));
+        if let Some(cache) = &self.cache {
+            set("CARGO_HOME", text(&cache.join("cargo")));
+            set("XDG_CACHE_HOME", text(&cache.join("xdg")));
+            set("npm_config_cache", text(&cache.join("npm")));
+            set("npm_config_store_dir", text(&cache.join("pnpm-store")));
+        }
+        for key in PASS_THROUGH {
+            if let Ok(value) = std::env::var(key) {
+                set(key, value);
+            }
+        }
+    }
+
+    /// Where direnv keeps what it has allowed, inside the run's home.
+    pub fn direnv_data_home(&self) -> PathBuf {
+        self.home.join(".local/share")
+    }
+
+    /// `argv` inside the sandbox.
+    pub fn wrap(&self, cwd: &Path, argv: &[String]) -> Result<Vec<String>> {
+        wrap(&self.profile, cwd, argv)
+    }
+
+    /// A command for `program` inside the sandbox, in `cwd`, with the shared
+    /// environment and nothing of the runner's, in a session of its own.
+    pub fn command(
+        &self,
+        cwd: &Path,
+        program: &str,
+        args: &[&str],
+    ) -> Result<std::process::Command> {
+        let mut argv = vec![program.to_string()];
+        argv.extend(args.iter().map(|arg| arg.to_string()));
+        let wrapped = self.wrap(cwd, &argv)?;
+        let mut command = std::process::Command::new(&wrapped[0]);
+        command
+            .args(&wrapped[1..])
+            .current_dir(cwd)
+            .env_clear()
+            .envs(self.env());
+        #[cfg(unix)]
+        own_session(&mut command);
+        Ok(command)
+    }
+}
+
+/// Starts `command` in a session of its own, so the process group id is its pid
+/// (what cancel and timeout kill) and the runner's terminal is out of reach.
+#[cfg(unix)]
+pub fn own_session(command: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: setsid is async-signal-safe, which is all `pre_exec` allows.
+    unsafe {
+        command.pre_exec(|| {
+            nix::unistd::setsid()
+                .map(|_| ())
+                .map_err(std::io::Error::from)
+        });
+    }
+}

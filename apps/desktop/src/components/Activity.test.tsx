@@ -84,6 +84,14 @@ describe("RunCard", () => {
     expect(screen.queryByText(/Credential:/)).toBeNull();
   });
 
+  it("warns when the run had no agent sandbox, and only then", () => {
+    const { unmount } = render(<RunCard run={run({ sandbox: "off" })} agentName="Builder" onOpenTranscript={vi.fn()} />);
+    expect(screen.getByText("Ran without the agent sandbox")).toBeTruthy();
+    unmount();
+    render(<RunCard run={run({ sandbox: "bwrap:0123456789abcdef" })} agentName="Builder" onOpenTranscript={vi.fn()} />);
+    expect(screen.queryByText(/without the agent sandbox/)).toBeNull();
+  });
+
   it("says why a queued run has not started, and nothing once it runs", () => {
     const reason = "Waiting for memory: needs ~2.4 GB, 1.1 GB free";
     publishRunnerCapacity(room);

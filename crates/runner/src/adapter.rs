@@ -1,6 +1,7 @@
 //! Turning one adapter into one process. The runner owns process groups and
 //! timeouts; the adapter layer owns nothing but argv.
 
+use crate::sandbox::Confinement;
 use anyhow::{Context, Result};
 use hulahoop_core::Adapter;
 use std::path::Path;
@@ -196,15 +197,23 @@ pub fn write_system_prompt(dir: &Path, text: &str) -> Result<std::path::PathBuf>
 }
 
 /// Spawn the agent in its own process group so a cancel or a timeout can kill
-/// the whole tree, including a build the agent started.
+/// the whole tree, including a build the agent started. With a `sandbox` the
+/// command runs inside it, in a session of its own: the process group is still
+/// the agent's pid, and the runner's terminal is out of its reach.
 pub fn spawn(
     invocation: &Invocation,
     cwd: &Path,
     env: &[(String, String)],
+    sandbox: Option<&Confinement>,
 ) -> Result<std::process::Child> {
-    let mut command = Command::new(&invocation.program);
+    let mut argv = vec![invocation.program.clone()];
+    argv.extend(invocation.args.iter().cloned());
+    if let Some(sandbox) = sandbox {
+        argv = sandbox.wrap(cwd, &argv)?;
+    }
+    let mut command = Command::new(&argv[0]);
     command
-        .args(&invocation.args)
+        .args(&argv[1..])
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -214,9 +223,12 @@ pub fn spawn(
         command.env(key, value);
     }
     #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
+    match sandbox {
+        Some(_) => crate::sandbox::own_session(&mut command),
+        None => {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
     }
     let child = command
         .spawn()

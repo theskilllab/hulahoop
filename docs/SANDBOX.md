@@ -1,0 +1,109 @@
+# The agent sandbox
+
+Every command that runs code from a task runs inside one per-run sandbox: the
+agent harness, `just setup` and `just fmt`, the dev-shell evaluation of the
+checkout's `.envrc`, the runner's own jj and git calls in a checkout, the live
+diff, Lumi, and the preflight probe. The runner builds the profile
+(`crates/runner/src/sandbox.rs`) and wraps the command:
+
+- **Linux:** bubblewrap. Everything not bound into the new root is absent,
+  which includes unix sockets (ssh-agent, gpg-agent, dbus). `--unshare-pid` with
+  a fresh `/proc` hides other processes. It needs unprivileged user namespaces.
+- **macOS:** Seatbelt, `sandbox-exec -f <artifact dir>/sandbox.sb`. The profile
+  allows everything, denies file writes, re-allows the write set, denies reads of
+  `/Users`, `/Volumes`, the temp directories and the data dir, then re-allows the
+  read set.
+
+It fails closed: a missing tool, or a refused user namespace, fails the run with
+a reason a person can act on. The commands start in a session of their own
+(`setsid`), so the process group is still the agent's pid and cancel and
+timeout still kill the whole tree.
+
+## What a run may touch
+
+| | Turn (repo) | Scratch run | Lumi | Preflight |
+|---|---|---|---|---|
+| **Write** | checkout; run home `home/runs/<run>` (including `tmp/`); artifact dir `runs/<run>`; `<mirror>/.jj`, `<mirror>/.git`; `cache/<repo id>` | scratch dir; run home; artifact dir | `jobs/<job>`; `home/lumi/<job>` | `home/preflight/<job>` |
+| **Read-only** | the above, plus the system set and the harness set | same | same | same, plus the mirror's working tree |
+| **Read-only inside a writable tree** | `<mirror>/.git/config`, `<mirror>/.git/hooks/`, `<mirror>/.jj/repo/config.toml` | — | — | — |
+
+The last row is what the runner's own git and jj read from the shared
+repository. An agent that could write them would run code as the runner
+(`core.fsmonitor`, a `pre-push` hook), so they are bound read-only over the
+writable tree; the runner creates an empty hooks directory and `config.toml`
+first when they are missing. The runner's git calls on an agent-written
+checkout also pass `core.fsmonitor=false` and `core.hooksPath=/dev/null`.
+
+**System set (Linux):** read-only `/nix`, `/usr`, `/bin`, `/sbin`, `/lib`,
+`/lib64`, `/etc`, `/sys`, and where they exist `/run/current-system`,
+`/run/wrappers`, `/run/opengl-driver`, `/run/nscd`, `/run/systemd/resolve`; a
+fresh `/proc`, `/dev` and `/dev/shm`. The root is remounted read-only last, so a
+write outside the set fails instead of vanishing. `/tmp` is the run's `tmp/`
+(unless the run's own paths live under `/tmp`, as in tests).
+
+**System set (macOS):** readable `/System`, `/usr`, `/bin`, `/sbin`,
+`/Library`, `/private/etc`, `/private/var/db/timezone`, `/dev`, `/nix`,
+`/opt/homebrew`, `/Applications/Xcode.app`; writable `/dev/null`, `/dev/tty*`,
+`/dev/fd/*`.
+
+**Harness set:** the runner resolves the harness against the sandbox's `PATH`,
+canonicalizes it, and shows the outermost `node_modules` ancestor of the file,
+or its directory. `HULAHOOP_FAKE_SCRIPT` is shown when set.
+
+**PATH:** every entry is canonicalized (`~/.nix-profile/bin` becomes
+`/nix/store/…/bin`); entries the sandbox cannot see are dropped.
+
+**Denied** is everything else, explicitly `secrets/`, `hulahoop.sqlite*`,
+`connection.json`, `signin/`, `backups/`, `direnv/`, other tasks' `checkouts/`,
+`runs/`, `home/` and `jobs/`, `cache/<other repo>`, `mirrors/<other repo>`, the
+mirror's own working tree (turns), `/run/user`, and the person's home.
+
+## The environment
+
+`env_clear`, then: `PATH`, `HOME` (the run home), `TMPDIR` (`<run home>/tmp`),
+`XDG_DATA_HOME` (`<run home>/.local/share`, where `direnv allow` is recorded,
+by the runner, before the first command), the per-repo cache variables
+(`CARGO_HOME`, `XDG_CACHE_HOME`, `npm_config_cache`, `npm_config_store_dir`,
+all under `cache/<repo id>/`), and when set on the runner: `NIX_REMOTE`,
+`NIX_SSL_CERT_FILE`, `SSL_CERT_FILE`, `DIRENV_CONFIG`, `HTTP(S)_PROXY`,
+`NO_PROXY` and their lowercase forms, `LANG`, `TERM`. The agent also gets its
+credential, `GITHUB_TOKEN` and the `HULAHOOP_*` task variables; setup, fmt and
+the dev-shell evaluation get none of those.
+
+`HULAHOOP_SANDBOX_READ` is a colon-separated list of absolute paths on the
+runner that are shown read-only. There is no write escape hatch.
+
+## The GitHub token
+
+An agent's `GITHUB_TOKEN` is an installation token requested with
+`repositories: [<task repo>]` and `contents`, `metadata` and `pull_requests`
+read, never the app's own key. If it cannot be minted, or the run is repo-less
+or not on GitHub, there is no token. The runner's `clone_token` (clone, fetch,
+land push) is scoped to the one repository with `contents: write`.
+
+## Turning it off
+
+`hulahoop up --agent-sandbox off`, `hulahoop serve --agent-sandbox off`,
+`HULAHOOP_AGENT_SANDBOX=off`, or `services.hulahoop.agentSandbox = false`. It is
+a process-level setting, not a GraphQL one: the owner token is what a breakout
+would steal. While it is off, every run card says "Ran without the agent
+sandbox". `runs.sandbox` holds `off`, `on`, or the fingerprint the runner
+reported (`bwrap:<16 hex>` / `seatbelt:<16 hex>`).
+
+## Known limits
+
+- File metadata (`stat`) of bound paths only; the network is open.
+- Abstract unix sockets (Linux) and mach services such as the Keychain (macOS)
+  stay reachable.
+- `/etc` is readable, including `/etc/nix/nix.conf`.
+- The dev-shell evaluation for Lumi and preflight reads the mirror's merged
+  `.envrc` outside the sandbox; only the commands it starts are confined.
+- Ubuntu 24.04 restricts unprivileged user namespaces; run
+  `sysctl kernel.apparmor_restrict_unprivileged_userns=0` (CI does).
+
+## Tools found writing to unexpected places
+
+`HOME`, `TMPDIR`, `XDG_*` and the cache variables cover the known ones. Add
+each new one to the profile and to this list.
+
+- none yet beyond the cache variables above.

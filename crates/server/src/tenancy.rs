@@ -1070,7 +1070,14 @@ impl Engine {
             })?;
         let jwt = crate::github::mint_token(&app.app_id, &app.private_key)?;
         let http = crate::github::http_client();
-        let token = crate::github::installation_token(&http, &jwt, &owner, &name).await?;
+        let token = crate::github::installation_token(
+            &http,
+            &jwt,
+            &owner,
+            &name,
+            &crate::github::TokenScope::repository(),
+        )
+        .await?;
         let state = crate::github::pull_request(&http, &token, &owner, &name, number).await?;
 
         if !state.merged {
