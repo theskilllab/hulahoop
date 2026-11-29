@@ -21,11 +21,17 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// The cores each of `runs` live runs may use, oldest run first, out of the
-/// cores the runner itself may use. Shares differ by one core at most, the
-/// older runs getting the larger ones. With more runs than cores every run
-/// still gets one, shared with others.
-pub fn core_shares(cores: &[usize], runs: usize) -> Vec<Vec<usize>> {
+/// The cores each live run may use, oldest run first, out of the cores the
+/// runner itself may use. `limits` has one entry per run: the most cores it
+/// may have, or none.
+///
+/// Shares are even and differ by one core at most, the older runs getting the
+/// larger ones. A run limited to fewer than its even share leaves the rest to
+/// the runs that may still take more, oldest first; cores nobody may take
+/// stay idle. With more runs than cores every run still gets one, shared with
+/// others.
+pub fn core_shares(cores: &[usize], limits: &[Option<usize>]) -> Vec<Vec<usize>> {
+    let runs = limits.len();
     if runs == 0 || cores.is_empty() {
         return vec![Vec::new(); runs];
     }
@@ -34,11 +40,23 @@ pub fn core_shares(cores: &[usize], runs: usize) -> Vec<Vec<usize>> {
             .map(|run| vec![cores[run % cores.len()]])
             .collect();
     }
+    let limit = |run: usize| limits[run].map_or(usize::MAX, |most| most.max(1));
     let (each, extra) = (cores.len() / runs, cores.len() % runs);
+    let mut take: Vec<usize> = (0..runs)
+        .map(|run| (each + usize::from(run < extra)).min(limit(run)))
+        .collect();
+    let mut spare = cores.len() - take.iter().sum::<usize>();
+    while spare > 0 {
+        let Some(run) = (0..runs).find(|&run| take[run] < limit(run)) else {
+            break;
+        };
+        let more = spare.min(limit(run) - take[run]);
+        take[run] += more;
+        spare -= more;
+    }
     let mut next = 0;
-    (0..runs)
-        .map(|run| {
-            let take = each + usize::from(run < extra);
+    take.into_iter()
+        .map(|take| {
             let share = cores[next..next + take].to_vec();
             next += take;
             share
@@ -375,28 +393,60 @@ mod tests {
     #[test]
     fn one_run_has_every_core_and_more_runs_split_them_evenly() {
         let cores: Vec<usize> = (0..8).collect();
-        assert_eq!(core_shares(&cores, 1), vec![cores.clone()]);
+        assert_eq!(core_shares(&cores, &[None]), vec![cores.clone()]);
         assert_eq!(
-            core_shares(&cores, 2),
+            core_shares(&cores, &[None; 2]),
             vec![vec![0, 1, 2, 3], vec![4, 5, 6, 7]]
         );
         assert_eq!(
-            core_shares(&cores, 3),
+            core_shares(&cores, &[None; 3]),
             vec![vec![0, 1, 2], vec![3, 4, 5], vec![6, 7]]
         );
-        assert!(core_shares(&cores, 0).is_empty());
+        assert!(core_shares(&cores, &[]).is_empty());
+    }
+
+    /// A run the server limited keeps to its limit, and what it leaves goes
+    /// to the runs that may still take more.
+    #[test]
+    fn a_limited_run_leaves_its_spare_cores_to_the_others() {
+        let cores: Vec<usize> = (0..8).collect();
+        // Alone and limited: the rest of the cores stay idle.
+        assert_eq!(core_shares(&cores, &[Some(5)]), vec![vec![0, 1, 2, 3, 4]]);
+        // A limit above the even share changes nothing.
+        assert_eq!(
+            core_shares(&cores, &[Some(5), None]),
+            vec![vec![0, 1, 2, 3], vec![4, 5, 6, 7]]
+        );
+        // Under it, the other run takes what is left.
+        assert_eq!(
+            core_shares(&cores, &[Some(2), None]),
+            vec![vec![0, 1], vec![2, 3, 4, 5, 6, 7]]
+        );
+        // The spare goes to the oldest run that may take it, up to its limit.
+        assert_eq!(
+            core_shares(&cores, &[Some(1), Some(4), Some(2)]),
+            vec![vec![0], vec![1, 2, 3, 4], vec![5, 6]]
+        );
+        // A limit of nothing is still a core.
+        assert_eq!(core_shares(&cores, &[Some(0)]), vec![vec![0]]);
     }
 
     /// The runner may itself be confined: its cores are what is shared.
     #[test]
     fn the_shares_come_out_of_the_cores_the_runner_has() {
-        assert_eq!(core_shares(&[2, 3, 6, 7], 2), vec![vec![2, 3], vec![6, 7]]);
+        assert_eq!(
+            core_shares(&[2, 3, 6, 7], &[None; 2]),
+            vec![vec![2, 3], vec![6, 7]]
+        );
     }
 
     #[test]
     fn more_runs_than_cores_still_get_a_core_each() {
-        assert_eq!(core_shares(&[0, 1], 3), vec![vec![0], vec![1], vec![0]]);
-        assert_eq!(core_shares(&[], 2), vec![Vec::<usize>::new(); 2]);
+        assert_eq!(
+            core_shares(&[0, 1], &[None; 3]),
+            vec![vec![0], vec![1], vec![0]]
+        );
+        assert_eq!(core_shares(&[], &[None; 2]), vec![Vec::<usize>::new(); 2]);
     }
 
     /// A child confined to one core sees one core, and so does what it starts.

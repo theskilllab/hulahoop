@@ -30,6 +30,9 @@ pub struct Need {
     pub memory_bytes: u64,
     pub disk_bytes: u64,
     pub cpu_cores: f64,
+    /// The most cores the run may have: more and its memory would not fit
+    /// the host. None when the server set no limit.
+    pub max_cores: Option<usize>,
 }
 
 impl Need {
@@ -39,6 +42,7 @@ impl Need {
         memory_bytes: 3 * GIB,
         disk_bytes: 4 * GIB,
         cpu_cores: 1.0,
+        max_cores: None,
     };
 
     /// The `need` of a claim envelope; the defaults when the server sent none.
@@ -54,6 +58,10 @@ impl Need {
                 .as_u64()
                 .unwrap_or(Need::DEFAULT.disk_bytes),
             cpu_cores: need["cpuCores"].as_f64().unwrap_or(Need::DEFAULT.cpu_cores),
+            max_cores: need["maxCores"]
+                .as_u64()
+                .filter(|cores| *cores > 0)
+                .map(|cores| cores as usize),
         }
     }
 }
@@ -511,6 +519,11 @@ impl Meter {
     /// `pgid` is the agent itself, which a pause leaves running.
     pub fn agent_is(&self, pgid: i64) {
         self.agent.store(pgid, Ordering::Relaxed);
+    }
+
+    /// The most cores the server allows the run, when it set a limit.
+    pub fn max_cores(&self) -> Option<usize> {
+        self.need.max_cores
     }
 
     /// Confines the run to `cores` from now on. Returns whether that changed.
@@ -1252,6 +1265,7 @@ mod tests {
                 memory_bytes: 3 * GIB,
                 disk_bytes: 4 * GIB,
                 cpu_cores: 1.5,
+                max_cores: None,
             },
             rss: GIB,
             grown: GIB,
@@ -1312,8 +1326,12 @@ mod tests {
             Need {
                 memory_bytes: 5,
                 disk_bytes: 6,
-                cpu_cores: 0.5
+                cpu_cores: 0.5,
+                max_cores: None,
             }
         );
+        // The limit on its cores travels with the need.
+        let limited = Need::from_envelope(&json!({ "memoryBytes": 5, "maxCores": 5 }));
+        assert_eq!(limited.max_cores, Some(5));
     }
 }

@@ -268,7 +268,11 @@ impl Executor {
     /// that ends gives its share back within a moment.
     fn share(&self, live: &[LiveRun], host: Option<&crate::resources::Host>) {
         let going: Vec<&LiveRun> = live.iter().filter(|run| !run.is_finished()).collect();
-        let shares = crate::shares::core_shares(host_cores(), going.len());
+        let limits: Vec<Option<usize>> = going
+            .iter()
+            .map(|run| run.watch.meter.max_cores())
+            .collect();
+        let shares = crate::shares::core_shares(host_cores(), &limits);
         for (run, cores) in going.iter().zip(&shares) {
             if run.watch.meter.set_cores(cores) {
                 tracing::info!(
@@ -6006,6 +6010,7 @@ mod reclaim_tests {
             memory_bytes: GIB,
             disk_bytes: GIB,
             cpu_cores: 1.0,
+            max_cores: None,
         }));
         assert!(!watch.is_out_of_disk());
         watch.stop_for_disk();
