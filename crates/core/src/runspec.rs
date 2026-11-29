@@ -20,6 +20,12 @@ pub const MAX_COMMENT_BYTES: usize = 4 * 1024;
 /// agent can always ask for the full thread through the task.
 pub const MAX_RUN_COMMENTS: usize = 20;
 
+/// How many failing checks, annotations per check and review comments the
+/// `pull_request` section carries. The rest is counted, not sent.
+pub const MAX_PR_CHECKS: usize = 20;
+pub const MAX_PR_ANNOTATIONS: usize = 30;
+pub const MAX_PR_COMMENTS: usize = 50;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RunSpec {
     pub run_id: Uuid,
@@ -57,6 +63,59 @@ pub struct RunSpec {
     /// against, so `truncate_text` never cuts it.
     #[serde(default)]
     pub plan: Option<PlanInput>,
+    /// What GitHub says is wrong with the task's pull request: checks that are
+    /// not passing and unresolved review comments. Absent when there is no pull
+    /// request, GitHub could not be read, or nothing is wrong.
+    #[serde(default)]
+    pub pull_request: Option<PullRequestInput>,
+}
+
+/// The state of a pull request a rework has to fix.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PullRequestInput {
+    pub number: i64,
+    pub url: String,
+    pub head_sha: String,
+    pub checks: Vec<FailingCheck>,
+    pub comments: Vec<ReviewCommentInput>,
+    /// Failing checks left out because of `MAX_PR_CHECKS`.
+    #[serde(default)]
+    pub omitted_checks: u32,
+    /// Unresolved comments left out because of `MAX_PR_COMMENTS`.
+    #[serde(default)]
+    pub omitted_comments: u32,
+}
+
+/// A check run or commit status that is not passing.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FailingCheck {
+    pub name: String,
+    pub conclusion: String,
+    pub url: Option<String>,
+    pub title: Option<String>,
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub annotations: Vec<CheckAnnotation>,
+}
+
+/// One line-level finding a check reported, such as a code scanning alert.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CheckAnnotation {
+    pub path: String,
+    pub start_line: i64,
+    pub level: String,
+    pub title: Option<String>,
+    pub message: String,
+}
+
+/// An unresolved review comment, from a person or a bot.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReviewCommentInput {
+    pub path: String,
+    pub line: i64,
+    pub author: String,
+    pub body: String,
+    pub url: Option<String>,
 }
 
 /// The task's plan artifact as it stands now, including a person's edits.
@@ -168,6 +227,9 @@ impl RunSpec {
         for comment in &mut self.comments {
             comment.body = truncate_to(&comment.body, MAX_COMMENT_BYTES);
         }
+        if let Some(pull_request) = &mut self.pull_request {
+            pull_request.cap();
+        }
         if let Some(parent) = &mut self.parent {
             parent.body = truncate(&parent.body);
         }
@@ -194,6 +256,34 @@ impl RunSpec {
         let bytes = std::fs::read(path)?;
         serde_json::from_slice(&bytes)
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+    }
+}
+
+impl PullRequestInput {
+    /// Bound the section like the rest of the input: keep the first checks and
+    /// the newest comments, cut every text, and count what was dropped.
+    fn cap(&mut self) {
+        if self.checks.len() > MAX_PR_CHECKS {
+            self.omitted_checks += (self.checks.len() - MAX_PR_CHECKS) as u32;
+            self.checks.truncate(MAX_PR_CHECKS);
+        }
+        for check in &mut self.checks {
+            check.annotations.truncate(MAX_PR_ANNOTATIONS);
+            for text in [&mut check.title, &mut check.summary].into_iter().flatten() {
+                *text = truncate_to(text, MAX_COMMENT_BYTES);
+            }
+            for note in &mut check.annotations {
+                note.message = truncate_to(&note.message, MAX_COMMENT_BYTES);
+            }
+        }
+        if self.comments.len() > MAX_PR_COMMENTS {
+            let dropped = self.comments.len() - MAX_PR_COMMENTS;
+            self.omitted_comments += dropped as u32;
+            self.comments.drain(..dropped);
+        }
+        for comment in &mut self.comments {
+            comment.body = truncate_to(&comment.body, MAX_COMMENT_BYTES);
+        }
     }
 }
 
@@ -252,6 +342,7 @@ mod tests {
                 created_at: "2026-01-01T00:00:00Z".into(),
             }],
             plan: None,
+            pull_request: None,
         }
     }
 
@@ -374,5 +465,90 @@ mod tests {
         let content = "q".repeat(MAX_TEXT_BYTES * 3);
         huge.plan = Some(plan(content.clone()));
         assert_eq!(huge.truncate_text().plan.unwrap().content, content);
+    }
+
+    fn feedback() -> PullRequestInput {
+        PullRequestInput {
+            number: 7,
+            url: "https://github.com/acme/widgets/pull/7".into(),
+            head_sha: "abc123".into(),
+            checks: vec![FailingCheck {
+                name: "ci".into(),
+                conclusion: "failure".into(),
+                url: Some("https://github.com/acme/widgets/runs/1".into()),
+                title: Some("1 test failed".into()),
+                summary: Some("s".repeat(MAX_COMMENT_BYTES * 3)),
+                annotations: vec![CheckAnnotation {
+                    path: "src/lib.rs".into(),
+                    start_line: 4,
+                    level: "failure".into(),
+                    title: Some("rust/unused".into()),
+                    message: "m".repeat(MAX_COMMENT_BYTES * 3),
+                }],
+            }],
+            comments: vec![ReviewCommentInput {
+                path: "src/lib.rs".into(),
+                line: 4,
+                author: "github-advanced-security[bot]".into(),
+                body: "b".repeat(MAX_COMMENT_BYTES * 3),
+                url: None,
+            }],
+            omitted_checks: 0,
+            omitted_comments: 0,
+        }
+    }
+
+    #[test]
+    fn pull_request_feedback_round_trips_and_is_cut_to_the_comment_limit() {
+        let dir = std::env::temp_dir().join(format!("hulahoop-spec-{}", Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("input.json");
+        let mut original = spec("body");
+        original.pull_request = Some(feedback());
+        original.write(&path).unwrap();
+        assert_eq!(RunSpec::read(&path).unwrap(), original);
+
+        let trimmed = original.truncate_text().pull_request.unwrap();
+        let check = &trimmed.checks[0];
+        assert!(check.summary.as_ref().unwrap().len() <= MAX_COMMENT_BYTES + 64);
+        assert!(check.summary.as_ref().unwrap().contains("truncated at"));
+        assert!(check.annotations[0].message.len() <= MAX_COMMENT_BYTES + 64);
+        assert!(trimmed.comments[0].body.len() <= MAX_COMMENT_BYTES + 64);
+        assert!(trimmed.comments[0].body.contains("truncated at"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn too_many_checks_annotations_and_comments_are_capped_and_counted() {
+        let mut big = feedback();
+        let check = big.checks[0].clone();
+        big.checks = vec![check; MAX_PR_CHECKS + 5];
+        for check in &mut big.checks {
+            check.annotations = vec![check.annotations[0].clone(); MAX_PR_ANNOTATIONS + 5];
+        }
+        let comment = big.comments[0].clone();
+        big.comments = vec![comment; MAX_PR_COMMENTS + 3];
+        let mut original = spec("body");
+        original.pull_request = Some(big);
+        let trimmed = original.truncate_text().pull_request.unwrap();
+        assert_eq!(trimmed.checks.len(), MAX_PR_CHECKS);
+        assert_eq!(trimmed.omitted_checks, 5);
+        assert!(trimmed
+            .checks
+            .iter()
+            .all(|c| c.annotations.len() == MAX_PR_ANNOTATIONS));
+        assert_eq!(trimmed.comments.len(), MAX_PR_COMMENTS);
+        assert_eq!(trimmed.omitted_comments, 3);
+    }
+
+    #[test]
+    fn no_pull_request_is_no_section_and_an_old_input_still_reads() {
+        let mut value = serde_json::to_value(spec("body")).unwrap();
+        assert!(value
+            .get("pull_request")
+            .is_none_or(serde_json::Value::is_null));
+        value.as_object_mut().unwrap().remove("pull_request");
+        let read: RunSpec = serde_json::from_value(value).unwrap();
+        assert!(read.pull_request.is_none());
     }
 }

@@ -775,6 +775,7 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
         files: run_files(engine, issue.id).await?,
         comments: run_comments(engine, issue.id, run.id).await?,
         plan: run_plan(engine, issue.id).await?,
+        pull_request: run_pull_request(engine, &issue, run).await,
     }
     .truncate_text();
 
@@ -855,6 +856,23 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
         "prompt_revision": engine.prompt_revision(&prompt),
     });
     Ok((envelope, memory))
+}
+
+/// What GitHub says is wrong with the task's pull request. Best effort: a
+/// GitHub outage costs the run this section, never the claim.
+async fn run_pull_request(
+    engine: &Engine,
+    issue: &Issue,
+    run: &Run,
+) -> Option<hulahoop_core::runspec::PullRequestInput> {
+    let (repo_id, number) = (run.repo_id?, issue.pr_number?);
+    match engine.pull_request_feedback(repo_id, number).await {
+        Ok(feedback) => feedback,
+        Err(error) => {
+            tracing::warn!(issue = %issue.id, "pull request feedback unavailable: {error:#}");
+            None
+        }
+    }
 }
 
 /// Write down what a run was given, once, at its first claim: the billing a

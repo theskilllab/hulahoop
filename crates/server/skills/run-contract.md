@@ -20,6 +20,12 @@ second message, no waiting for an answer.
   version. A person may also correct it in a comment instead: a comment is newer
   than the plan it disagrees with, and a turn that acts on it writes the
   corrected decision back into `plan.md`.
+- `pull_request`, when present, is what GitHub says is wrong with the task's
+  pull request: its number and head commit, each check that is not passing
+  (name, conclusion, summary, and annotations such as a code scanning rule and
+  message) and the unresolved review comments (path, line, author, body, bots
+  included). Fixing what it lists is part of a rework. It is absent when there
+  is no pull request, nothing is failing, or GitHub could not be read.
 - Your checkout is a workspace of the repository, parked on the current base.
   Work there. `jj` records it; you do not commit or push by hand.
 - The task keeps that checkout for all of its turns. Ignored build output
