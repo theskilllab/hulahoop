@@ -849,4 +849,32 @@ mod starter_tests {
         );
         assert!(world.carries(developer.id).await.is_empty());
     }
+
+    /// v0.0.49 and older ask for `builtin` on every skill when they load a
+    /// workspace. Dropping the field locked those apps out at sign-in.
+    #[tokio::test]
+    async fn an_app_released_before_this_can_still_read_skills() {
+        let world = world().await;
+        let db = &world.engine.db;
+        let schema = crate::gql::build_schema(std::sync::Arc::new(Engine::new(Db {
+            pool: db.pool.clone(),
+            data_dir: db.data_dir.clone(),
+            changes: db.changes.clone(),
+        })));
+        let asked = schema
+            .execute(r#"{ __type(name: "Skill") { fields(includeDeprecated: true) { name } } }"#)
+            .await;
+        assert!(asked.errors.is_empty(), "{:?}", asked.errors);
+        let fields = asked.data.into_json().unwrap().to_string();
+        for field in [
+            "id",
+            "name",
+            "description",
+            "source",
+            "builtin",
+            "updatedAt",
+        ] {
+            assert!(fields.contains(&format!("\"name\":\"{field}\"")), "{field}");
+        }
+    }
 }
