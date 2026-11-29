@@ -317,8 +317,8 @@ export interface Skill {
   name: string;
   description: string;
   source: string;
-  /** 1 for the skills a workspace is born with. They are read, never edited. */
-  builtin: number;
+  /** Read in full at the start of every turn, instead of being offered by its
+   *  description and opened when the work calls for it. */
   updatedAt: string;
 }
 
@@ -744,7 +744,7 @@ export async function deleteArtifact(id: string): Promise<boolean> {
   return data.deleteArtifact;
 }
 
-export const SKILL_FIELDS = `id name description source builtin updatedAt`;
+export const SKILL_FIELDS = `id name description source updatedAt`;
 
 export async function loadSkills(workspaceId: string): Promise<Skill[]> {
   const data = await gql<{ skills: Skill[] }>(
@@ -777,7 +777,12 @@ export async function updateSkill(
     `mutation ($id: UUID!, $n: String, $d: String, $s: String) {
       updateSkill(id: $id, name: $n, description: $d, source: $s) { ${SKILL_FIELDS} }
     }`,
-    { id, n: changes.name ?? null, d: changes.description ?? null, s: changes.source ?? null },
+    {
+      id,
+      n: changes.name ?? null,
+      d: changes.description ?? null,
+      s: changes.source ?? null,
+    },
   );
   return data.updateSkill;
 }

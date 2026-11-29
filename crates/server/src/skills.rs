@@ -5,11 +5,19 @@ use uuid::Uuid;
 use crate::engine::Engine;
 use crate::model::{Skill, SkillUsage};
 
-/// The contract every turn has to read: the markers the server parses, the
-/// house rules, and how a turn ends. Embedded, because a run must never depend on
-/// the checkout's contents.
-pub const CONTRACT_SKILL: &str = include_str!("../skills/run-contract.md");
-pub const CONTRACT_NAME: &str = "run-contract";
+/// The contract every turn has to read: what the server hands over, the
+/// markers it parses, and how a turn ends. It is the server's own text and part
+/// of every prompt; it is not a skill, and nobody attaches or edits it.
+pub const CONTRACT: &str = include_str!("../skills/run-contract.md");
+/// What the contract was called while it was stored as a built-in skill.
+const OLD_CONTRACT_SKILL: &str = "run-contract";
+
+/// The rules a workspace starts with: which checks a turn runs before it ends
+/// and what it never edits. An ordinary skill from the moment it is created:
+/// a person edits it, detaches it or deletes it, and the server never writes
+/// it again.
+pub const HOUSE_RULES: &str = include_str!("../skills/house-rules.md");
+pub const HOUSE_RULES_NAME: &str = "house-rules";
 
 /// Told to every agent whose task has no repository. The run contract covers the
 /// same case; this says it for the turn at hand, so nothing hinges on the agent
@@ -19,7 +27,7 @@ pub const NO_REPOSITORY: &str = "# This task has no repository
 This task belongs to no repository, so there is no checkout. Your working \
 directory is an empty scratch directory that is yours for this turn only and is \
 deleted when the turn ends. Work there freely. There is nothing to commit, no \
-pull request, and no `just test` to run; skip the house rules about the suite. \
+pull request, and no suite to run; skip any rule about the suite. \
 Your result is your final message: put the answer, the findings or the \
 deliverable in it. If you produce a file a person needs, copy it into \
 `$HULAHOOP_ARTIFACT_DIR` (kept with the run) or attach it to the task if your \
@@ -28,73 +36,108 @@ short. End with the \
 usual `HULAHOOP_VERDICT:` or `HULAHOOP_QUESTION:` line.";
 
 impl Engine {
-    /// Give a workspace the skills it is born with, and give every agent the
-    /// contract. Idempotent: it runs at startup and after a workspace is created,
-    /// and a second call changes nothing.
-    pub async fn seed_builtin_skills(&self, workspace_id: Uuid) -> anyhow::Result<()> {
+    /// Give a workspace the house rules it starts with, once. Runs at startup
+    /// and when an agent is created; `new_agent` is that agent.
+    ///
+    /// The first time, every agent gets the skill. A workspace that still has
+    /// the old built-in contract skill keeps its attachments: that row becomes
+    /// the house rules. After that the skill is the workspace's own, so a
+    /// later call only gives it to a newly created agent, and only while the
+    /// skill still exists. An edit, a detach or a delete is never undone.
+    pub async fn seed_starter_skills(
+        &self,
+        workspace_id: Uuid,
+        new_agent: Option<Uuid>,
+    ) -> anyhow::Result<()> {
         let now = crate::db::now_rfc3339();
-        let existing: Option<(Uuid,)> =
-            sqlx::query_as("select id from skills where workspace_id = ? and name = ? limit 1")
-                .bind(workspace_id)
-                .bind(CONTRACT_NAME)
-                .fetch_optional(&self.db.pool)
-                .await?;
-        // The file carries a `SKILL.md` front matter so editors understand it; the
-        // prompt gets the body alone, because the agent reads markdown, not YAML.
-        let (_, description, body) = split_front_matter(
-            CONTRACT_NAME,
-            "Read before anything else in every turn. How a turn starts, what it may change, and how it ends.",
-            CONTRACT_SKILL,
-        );
-        let id = match existing {
-            Some((id,)) => {
-                // The contract is the wire format, so the binary's copy wins: an
-                // upgrade that adds a marker must reach every existing workspace,
-                // and the desktop shows this skill read-only for the same reason.
+        let marker = format!("house_rules_seeded:{workspace_id}");
+        let seeded: Option<(String,)> = sqlx::query_as("select value from meta where key = ?")
+            .bind(&marker)
+            .fetch_optional(&self.db.pool)
+            .await?;
+        let named = |name: &'static str| async move {
+            sqlx::query_as::<_, (Uuid,)>(
+                "select id from skills where workspace_id = ? and name = ? limit 1",
+            )
+            .bind(workspace_id)
+            .bind(name)
+            .fetch_optional(&self.db.pool)
+            .await
+            .map(|row| row.map(|(id,)| id))
+        };
+        if seeded.is_some() {
+            if let (Some(agent), Some(skill)) = (new_agent, named(HOUSE_RULES_NAME).await?) {
                 sqlx::query(
-                    "update skills set description = ?, source = ?, builtin = 1, updated_at = ?
-                     where id = ? and (source != ? or builtin != 1 or description != ?)",
+                    "insert or ignore into agent_skills (agent_id, skill_id) values (?, ?)",
                 )
+                .bind(agent)
+                .bind(skill)
+                .execute(&self.db.pool)
+                .await?;
+            }
+            return Ok(());
+        }
+
+        let (_, description, body) = split_front_matter(HOUSE_RULES_NAME, "", HOUSE_RULES);
+        let old = named(OLD_CONTRACT_SKILL).await?;
+        let own = named(HOUSE_RULES_NAME).await?;
+        match (own, old) {
+            // The workspace already wrote its own: the old contract row just goes.
+            (Some(_), Some(old)) => {
+                sqlx::query("delete from agent_skills where skill_id = ?")
+                    .bind(old)
+                    .execute(&self.db.pool)
+                    .await?;
+                sqlx::query("delete from skills where id = ? and builtin = 1")
+                    .bind(old)
+                    .execute(&self.db.pool)
+                    .await?;
+            }
+            (Some(_), None) => {}
+            // The agents that read the contract read the house rules instead.
+            (None, Some(old)) => {
+                sqlx::query(
+                    "update skills set name = ?, description = ?, source = ?, builtin = 0,
+                        updated_at = ? where id = ?",
+                )
+                .bind(HOUSE_RULES_NAME)
                 .bind(&description)
                 .bind(&body)
                 .bind(&now)
-                .bind(id)
-                .bind(&body)
-                .bind(&description)
+                .bind(old)
                 .execute(&self.db.pool)
                 .await?;
-                id
             }
-            None => {
+            (None, None) => {
                 let id = Uuid::now_v7();
                 sqlx::query(
-                    "insert into skills (id, workspace_id, name, description, source, builtin, created_at, updated_at)
-                     values (?, ?, ?, ?, ?, 1, ?, ?)",
+                    "insert into skills (id, workspace_id, name, description, source, created_at, updated_at)
+                     values (?, ?, ?, ?, ?, ?, ?)",
                 )
                 .bind(id)
                 .bind(workspace_id)
-                .bind(CONTRACT_NAME)
+                .bind(HOUSE_RULES_NAME)
                 .bind(&description)
                 .bind(&body)
                 .bind(&now)
                 .bind(&now)
                 .execute(&self.db.pool)
                 .await?;
-                id
-            }
-        };
-        // Every agent reads it, including the ones that existed before it did.
-        let agents: Vec<(Uuid,)> = sqlx::query_as("select id from agents where workspace_id = ?")
-            .bind(workspace_id)
-            .fetch_all(&self.db.pool)
-            .await?;
-        for (agent_id,) in agents {
-            sqlx::query("insert or ignore into agent_skills (agent_id, skill_id) values (?, ?)")
-                .bind(agent_id)
+                sqlx::query(
+                    "insert or ignore into agent_skills (agent_id, skill_id)
+                     select id, ? from agents where workspace_id = ?",
+                )
                 .bind(id)
+                .bind(workspace_id)
                 .execute(&self.db.pool)
                 .await?;
+            }
         }
+        sqlx::query("insert or ignore into meta (key, value) values (?, ?)")
+            .bind(&marker)
+            .bind(&now)
+            .execute(&self.db.pool)
+            .await?;
         Ok(())
     }
 
@@ -164,9 +207,6 @@ impl Engine {
             .fetch_optional(&self.db.pool)
             .await?
             .ok_or_else(|| anyhow::anyhow!("Issue not found"))?;
-        if skill.builtin == 1 {
-            anyhow::bail!("the run contract is the server's text, so it is not edited here");
-        }
         let (name, description, source) = split_front_matter(
             name.unwrap_or(&skill.name),
             description.unwrap_or(&skill.description),
@@ -277,7 +317,6 @@ impl Engine {
             .agent_skills(agent_id)
             .await?
             .into_iter()
-            .filter(|skill| skill.builtin == 0)
             .map(|skill| hulahoop_core::runspec::SkillInput {
                 name: skill.name,
                 description: skill.description,
@@ -288,13 +327,14 @@ impl Engine {
 
     /// What the agent is told before it starts.
     ///
-    /// The workspace's built-in skills come first and in full: they are the run
-    /// contract, and a turn that never reads the markers produces nothing the
-    /// server can read back. The agent's own instructions follow, because they say
-    /// what this person does rather than what the loop needs. Attached skills are
-    /// named by their description only — the runner writes them into the checkout,
-    /// and the harness opens the one that fits the work. Inlining every body would
-    /// spend the same context on the four skills this task never needed.
+    /// The run contract comes first and in full: a turn that never reads the
+    /// markers produces nothing the server can read back. It is the server's
+    /// text, the same for every agent. The agent's own instructions follow,
+    /// because they say what this person does rather than what the loop needs.
+    /// The attached skills are named by their description only — the
+    /// runner writes them into the checkout, and the harness opens the one that
+    /// fits the work. Inlining every body would spend the same context on the
+    /// four skills this task never needed.
     ///
     /// `has_repo` is false for a task with no repository: the agent is told it
     /// works in an empty scratch directory and reports through its summary.
@@ -307,11 +347,8 @@ impl Engine {
     ) -> anyhow::Result<String> {
         let skills = self.agent_skills(agent.id).await?;
         let mut prompt = String::new();
-        for skill in skills.iter().filter(|skill| skill.builtin == 1) {
-            prompt.push_str(&format!("# {}\n\n", skill.name));
-            prompt.push_str(skill.source.trim());
-            prompt.push_str("\n\n");
-        }
+        prompt.push_str(CONTRACT.trim());
+        prompt.push_str("\n\n");
         if !has_repo {
             prompt.push_str(NO_REPOSITORY);
             prompt.push_str("\n\n");
@@ -325,7 +362,7 @@ impl Engine {
             prompt.push_str("\n# What you already know\n\n");
             prompt.push_str(memory_index);
         }
-        let carried: Vec<&Skill> = skills.iter().filter(|skill| skill.builtin == 0).collect();
+        let carried = &skills;
         if !carried.is_empty() {
             prompt.push_str("\n# Skills you carry\n\n");
             prompt.push_str(
@@ -484,7 +521,7 @@ mod skill_markdown_tests {
     /// it, that the input carries it, and that departing from it is a question.
     #[test]
     fn the_run_contract_describes_the_plan() {
-        let contract = super::CONTRACT_SKILL;
+        let contract = super::CONTRACT;
         let (_, section) = contract.split_once("## The plan").expect("a plan section");
         let section = section.split("\n## ").next().unwrap();
         assert!(section.contains("plan.md"), "names plan.md");
@@ -515,7 +552,7 @@ mod skill_markdown_tests {
     /// The contract says what may send work back and how a later review runs.
     #[test]
     fn the_contract_defines_blocking_findings_and_later_rounds() {
-        let contract = super::CONTRACT_SKILL;
+        let contract = super::CONTRACT;
         assert!(contract.contains("`previous_review`"), "input is described");
         let (_, section) = contract
             .split_once("# Reviewing")
@@ -532,5 +569,284 @@ mod skill_markdown_tests {
         ] {
             assert!(section.contains(phrase), "Reviewing lacks: {phrase}");
         }
+    }
+}
+
+#[cfg(test)]
+mod starter_tests {
+    use super::{CONTRACT, HOUSE_RULES, HOUSE_RULES_NAME};
+    use crate::db::Db;
+    use crate::engine::Engine;
+    use crate::model::Skill;
+    use uuid::Uuid;
+
+    struct World {
+        engine: Engine,
+        directory: std::path::PathBuf,
+        workspace: Uuid,
+    }
+
+    impl Drop for World {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.directory);
+        }
+    }
+
+    async fn world() -> World {
+        let directory = std::env::temp_dir().join(format!("hulahoop-starter-{}", Uuid::now_v7()));
+        let db = Db::open(&directory).await.unwrap();
+        let workspace = db.seed_local().await.unwrap();
+        World {
+            engine: Engine::new(db),
+            directory,
+            workspace,
+        }
+    }
+
+    impl World {
+        async fn agent(&self, name: &str) -> crate::model::Agent {
+            let id = Uuid::now_v7();
+            let now = crate::db::now_rfc3339();
+            sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?,?,'pi','model-x',?,?)")
+                .bind(id).bind(self.workspace).bind(name).bind(&now).bind(&now)
+                .execute(&self.engine.db.pool).await.unwrap();
+            sqlx::query_as("select * from agents where id = ?")
+                .bind(id)
+                .fetch_one(&self.engine.db.pool)
+                .await
+                .unwrap()
+        }
+
+        async fn rules(&self) -> Option<Skill> {
+            self.engine
+                .skills(self.workspace)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|skill| skill.name == HOUSE_RULES_NAME)
+        }
+
+        async fn carries(&self, agent: Uuid) -> Vec<String> {
+            let skills = self.engine.agent_skills(agent).await.unwrap();
+            skills.into_iter().map(|skill| skill.name).collect()
+        }
+    }
+
+    /// The contract is the server's and says nothing of which checks to run;
+    /// the starter rules say who runs the suite and who does not.
+    #[test]
+    fn the_contract_holds_the_protocol_and_the_starter_holds_the_policy() {
+        for marker in [
+            "HULAHOOP_VERDICT:",
+            "HULAHOOP_QUESTION:",
+            "HULAHOOP_MEMORY:",
+            "$HULAHOOP_INPUT",
+            "plan.md",
+        ] {
+            assert!(CONTRACT.contains(marker), "the contract lost {marker}");
+        }
+        assert!(!CONTRACT.contains("## House rules"));
+        assert!(!CONTRACT.contains("must pass"));
+        assert!(
+            !CONTRACT.trim_start().starts_with("---"),
+            "it is not a SKILL.md"
+        );
+        assert!(HOUSE_RULES.contains("just test"));
+        assert!(HOUSE_RULES.contains("only judges"));
+        assert!(HOUSE_RULES.contains("does not run the whole suite"));
+        assert!(HOUSE_RULES.contains("flake.nix"));
+    }
+
+    /// A workspace starts with the house rules on every agent: a skill like
+    /// any other, offered by a description that says every turn reads it.
+    #[tokio::test]
+    async fn a_workspace_starts_with_house_rules_every_agent_reads() {
+        let world = world().await;
+        let developer = world.agent("Developer").await;
+        let reviewer = world.agent("Reviewer").await;
+        world
+            .engine
+            .seed_starter_skills(world.workspace, None)
+            .await
+            .unwrap();
+
+        let rules = world.rules().await.expect("the starter skill");
+        assert_eq!(rules.builtin, 0);
+        assert!(
+            !rules.source.starts_with("---"),
+            "the body is stored without front matter"
+        );
+        assert!(!rules.description.is_empty());
+        for agent in [&developer, &reviewer] {
+            assert_eq!(world.carries(agent.id).await, vec![HOUSE_RULES_NAME]);
+        }
+
+        let prompt = world
+            .engine
+            .compose_prompt(&reviewer, true, "")
+            .await
+            .unwrap();
+        assert!(prompt.starts_with("# Run contract"));
+        let contract = prompt.find("HULAHOOP_VERDICT:").expect("the contract");
+        let offered = prompt.find("- `house-rules`").expect("the rules offered");
+        assert!(contract < offered);
+        assert!(prompt.contains("Read at the start of every turn"));
+        assert!(
+            !prompt.contains("only judges"),
+            "the body is in the checkout, not the prompt"
+        );
+        let written = world.engine.skill_inputs(reviewer.id).await.unwrap();
+        assert_eq!(written.len(), 1);
+        assert!(written[0].body.contains("only judges"));
+    }
+
+    /// The contract reaches an agent that carries no skill at all.
+    #[tokio::test]
+    async fn an_agent_with_no_skills_still_reads_the_contract() {
+        let world = world().await;
+        let agent = world.agent("Loner").await;
+        let prompt = world.engine.compose_prompt(&agent, true, "").await.unwrap();
+        assert!(prompt.contains("HULAHOOP_VERDICT:"));
+        assert!(!prompt.contains("house-rules"));
+    }
+
+    /// The rules are the workspace's own once they exist: an edit, a detach
+    /// and a delete all survive a restart.
+    #[tokio::test]
+    async fn the_server_never_writes_the_rules_a_second_time() {
+        let world = world().await;
+        let developer = world.agent("Developer").await;
+        let reviewer = world.agent("Reviewer").await;
+        world
+            .engine
+            .seed_starter_skills(world.workspace, None)
+            .await
+            .unwrap();
+        let rules = world.rules().await.unwrap();
+
+        world
+            .engine
+            .update_skill(rules.id, None, None, Some("Ship on Fridays."))
+            .await
+            .unwrap();
+        world
+            .engine
+            .set_agent_skills(reviewer.id, &[])
+            .await
+            .unwrap();
+        world
+            .engine
+            .seed_starter_skills(world.workspace, None)
+            .await
+            .unwrap();
+        let after = world.rules().await.unwrap();
+        assert_eq!(after.source, "Ship on Fridays.");
+        assert!(world.carries(reviewer.id).await.is_empty());
+        assert_eq!(world.carries(developer.id).await, vec![HOUSE_RULES_NAME]);
+        let written = world.engine.skill_inputs(developer.id).await.unwrap();
+        assert_eq!(written[0].body, "Ship on Fridays.");
+
+        // An agent made later starts with them while they exist...
+        let architect = world.agent("Architect").await;
+        world
+            .engine
+            .seed_starter_skills(world.workspace, Some(architect.id))
+            .await
+            .unwrap();
+        assert_eq!(world.carries(architect.id).await, vec![HOUSE_RULES_NAME]);
+        assert!(world.carries(reviewer.id).await.is_empty());
+
+        // ...and a workspace that deleted them does not get them back.
+        assert!(world.engine.delete_skill(rules.id).await.unwrap());
+        let tester = world.agent("Test Author").await;
+        world
+            .engine
+            .seed_starter_skills(world.workspace, Some(tester.id))
+            .await
+            .unwrap();
+        world
+            .engine
+            .seed_starter_skills(world.workspace, None)
+            .await
+            .unwrap();
+        assert!(world.rules().await.is_none());
+        assert!(world.carries(tester.id).await.is_empty());
+    }
+
+    /// A workspace from before this change has the contract stored as a
+    /// built-in skill. That row becomes the house rules, on the same agents.
+    #[tokio::test]
+    async fn an_old_built_in_contract_becomes_the_house_rules() {
+        let world = world().await;
+        let developer = world.agent("Developer").await;
+        let reviewer = world.agent("Reviewer").await;
+        let old = Uuid::now_v7();
+        let now = crate::db::now_rfc3339();
+        sqlx::query("insert into skills (id, workspace_id, name, description, source, builtin, created_at, updated_at) values (?,?, 'run-contract', 'old', '# Run contract', 1, ?, ?)")
+            .bind(old).bind(world.workspace).bind(&now).bind(&now)
+            .execute(&world.engine.db.pool).await.unwrap();
+        sqlx::query("insert into agent_skills (agent_id, skill_id) values (?, ?)")
+            .bind(developer.id)
+            .bind(old)
+            .execute(&world.engine.db.pool)
+            .await
+            .unwrap();
+
+        world
+            .engine
+            .seed_starter_skills(world.workspace, None)
+            .await
+            .unwrap();
+        let skills = world.engine.skills(world.workspace).await.unwrap();
+        assert_eq!(skills.len(), 1);
+        let rules = &skills[0];
+        assert_eq!((rules.id, rules.name.as_str()), (old, HOUSE_RULES_NAME));
+        assert_eq!(rules.builtin, 0);
+        assert!(rules.source.contains("only judges"));
+        assert_eq!(world.carries(developer.id).await, vec![HOUSE_RULES_NAME]);
+        assert!(world.carries(reviewer.id).await.is_empty());
+        // And it is now editable like any other.
+        world
+            .engine
+            .update_skill(old, None, None, Some("Ours."))
+            .await
+            .unwrap();
+        assert_eq!(world.rules().await.unwrap().source, "Ours.");
+    }
+
+    /// A workspace that already wrote a skill called house-rules keeps it; the
+    /// old contract row just goes.
+    #[tokio::test]
+    async fn a_workspaces_own_house_rules_are_kept() {
+        let world = world().await;
+        let developer = world.agent("Developer").await;
+        let own = world
+            .engine
+            .create_skill(world.workspace, "house-rules", "ours", "Never on Fridays.")
+            .await
+            .unwrap();
+        let old = Uuid::now_v7();
+        let now = crate::db::now_rfc3339();
+        sqlx::query("insert into skills (id, workspace_id, name, description, source, builtin, created_at, updated_at) values (?,?, 'run-contract', 'old', '# Run contract', 1, ?, ?)")
+            .bind(old).bind(world.workspace).bind(&now).bind(&now)
+            .execute(&world.engine.db.pool).await.unwrap();
+        sqlx::query("insert into agent_skills (agent_id, skill_id) values (?, ?)")
+            .bind(developer.id)
+            .bind(old)
+            .execute(&world.engine.db.pool)
+            .await
+            .unwrap();
+        world
+            .engine
+            .seed_starter_skills(world.workspace, None)
+            .await
+            .unwrap();
+        let skills = world.engine.skills(world.workspace).await.unwrap();
+        assert_eq!(skills.len(), 1);
+        assert_eq!(
+            (skills[0].id, skills[0].source.as_str()),
+            (own.id, "Never on Fridays.")
+        );
+        assert!(world.carries(developer.id).await.is_empty());
     }
 }
