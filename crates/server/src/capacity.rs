@@ -5,9 +5,12 @@
 
 use crate::engine::Engine;
 use crate::model::Run;
+use crate::rank::{self, Rank, Standing};
 use anyhow::Result;
 use async_graphql::SimpleObject;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
+use hulahoop_core::IssueStatus;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 const GIB: u64 = 1 << 30;
@@ -28,6 +31,9 @@ const MIN_HISTORY: usize = 3;
 /// A run that has waited this long for room stops newer, smaller runs from
 /// jumping ahead of it; otherwise a big run could wait forever.
 const FAIRNESS_SECS: i64 = 10 * 60;
+/// A run that has waited this long goes before every other, whatever their
+/// rank, so low-ranked work is never starved.
+const AGEING_SECS: i64 = 60 * 60;
 /// A runner reports its capacity with every claim; an older report says
 /// nothing about the host now.
 const REPORT_FRESH_SECS: i64 = 30;
@@ -54,6 +60,11 @@ pub struct Need {
     /// fit the host. The runner keeps the run to it for as long as it runs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_cores: Option<u32>,
+    /// Where the run ranked when it was claimed, for the runner to decide
+    /// which run gives way when the host is short. None for a run claimed
+    /// without ranking (an older runner).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rank: Option<Rank>,
 }
 
 impl Need {
@@ -131,7 +142,7 @@ pub fn fit(need: Need, capacity: &Capacity, live_on_runner: u32) -> (Need, Optio
     };
     let narrow = (live_on_runner > 0 && now.is_some() && cores * 2 < even).then(|| {
         format!(
-            "Waiting for memory: room for {cores} of its {even} cores, {} free",
+            "Waiting for memory: room for {cores} of its {even} cores; {} left after the reserve and running builds",
             gb(capacity.memory_bytes)
         )
     });
@@ -171,6 +182,18 @@ pub struct Capacity {
     /// of memory.
     #[serde(default)]
     pub paused: Option<u32>,
+    /// What the host reports free, and the reserve the runner keeps back from
+    /// it. `memory_bytes` and `disk_bytes` are what is left after the reserve
+    /// and what the live runs are still expected to take; these say why they
+    /// read as they do.
+    #[serde(default)]
+    pub host_memory_bytes: Option<u64>,
+    #[serde(default)]
+    pub host_disk_bytes: Option<u64>,
+    #[serde(default)]
+    pub memory_reserve_bytes: Option<u64>,
+    #[serde(default)]
+    pub disk_reserve_bytes: Option<u64>,
 }
 
 impl Capacity {
@@ -249,17 +272,21 @@ pub fn admit(need: &Need, capacity: &Capacity, live_on_runner: u32) -> Result<()
         return Ok(());
     }
     if need.memory_bytes > capacity.memory_bytes {
-        return Err(format!(
-            "Waiting for memory: needs ~{}, {} free",
-            gb(need.memory_bytes),
-            gb(capacity.memory_bytes)
+        return Err(short_reason(
+            "memory",
+            need.memory_bytes,
+            capacity.memory_bytes,
+            (capacity.memory_reserve_bytes, capacity.host_memory_bytes),
+            "free memory",
         ));
     }
     if need.disk_bytes > capacity.disk_bytes {
-        return Err(format!(
-            "Waiting for disk: needs ~{}, {} free",
-            gb(need.disk_bytes),
-            gb(capacity.disk_bytes)
+        return Err(short_reason(
+            "disk",
+            need.disk_bytes,
+            capacity.disk_bytes,
+            (capacity.disk_reserve_bytes, capacity.host_disk_bytes),
+            "free on disk",
         ));
     }
     // A runner that splits its cores has a share for every run it takes; one
@@ -281,8 +308,53 @@ pub fn admit(need: &Need, capacity: &Capacity, live_on_runner: u32) -> Result<()
     Ok(())
 }
 
-/// The reason a queued run waits behind an older one that has waited too long.
-const HELD_FOR_OLDER: &str = "Waiting for an older run that needs more room";
+/// Why a run waits for `what`. `left` is the room after the reserve and the
+/// live runs' expected growth, which is not what the host has free; a runner
+/// that reports `(reserve, host free)` has both said, so a person can tell
+/// them apart.
+fn short_reason(
+    what: &str,
+    needs: u64,
+    left: u64,
+    (reserve, host_free): (Option<u64>, Option<u64>),
+    free_label: &str,
+) -> String {
+    let Some((reserve, host_free)) = reserve.zip(host_free) else {
+        return format!(
+            "Waiting for {what}: needs ~{}, {} free",
+            gb(needs),
+            gb(left)
+        );
+    };
+    format!(
+        "Waiting for {what}: needs ~{}; {} left after the {} reserve and running builds ({} {free_label})",
+        gb(needs),
+        gb(left),
+        gb(reserve),
+        gb(host_free)
+    )
+}
+
+/// The reason a queued run waits behind a higher-ranked one that has waited
+/// past the fairness window.
+fn behind_reason(top: &Standing) -> String {
+    format!("behind {} ({})", top.key, top.status.title().to_lowercase())
+}
+
+/// The reason a To do run waits while the work of a started task waits.
+fn further_along_reason(key: &str) -> String {
+    format!("held: {key} is further along")
+}
+
+/// `reason`, with the run's place in the queue when it is not the first.
+fn with_position(reason: &str, position: usize) -> String {
+    if position > 1 {
+        format!("{reason} (#{position} in the queue)")
+    } else {
+        reason.to_string()
+    }
+}
+
 const HELD_FOR_TASK: &str = "Waiting for this task's other run to finish";
 const PRESSURE: &str = "Waiting for memory: the host is short of memory";
 
@@ -306,6 +378,7 @@ fn default_need(repo_less: bool, later_turn: bool) -> Need {
         floor_bytes: 0,
         measured_cores: None,
         max_cores: None,
+        rank: None,
     }
 }
 
@@ -489,6 +562,7 @@ impl Engine {
             floor_bytes,
             measured_cores,
             max_cores: None,
+            rank: None,
         })
     }
 
@@ -547,11 +621,13 @@ impl Engine {
     /// Hands a queued run to the runner, with the need it was admitted on so
     /// the runner keeps that much room for it. Without a capacity (an older
     /// runner) the oldest queued run goes, as it always did. With one, queued
-    /// runs are tried oldest first and the first that fits goes; every run
-    /// passed over is told why it waits. A run that has waited longer than ten
-    /// minutes holds the queue, so nothing newer starts before it, as long as
-    /// it fits an idle runner at all: one that never fits beside others would
-    /// hold it for nothing, and starts once the runner is idle instead.
+    /// runs are tried best-ranked first (see [`rank`]) and the first that fits
+    /// goes; every run passed over is told why it waits. To do runs are not
+    /// tried while the run of a task that is further along waits. A run that
+    /// has waited longer than ten minutes holds the queue, so nothing ranked
+    /// below it starts before it, as long as it fits an idle runner at all:
+    /// one that never fits beside others would hold it for nothing, and starts
+    /// once the runner is idle instead.
     pub async fn claim_run(
         &self,
         runner_id: &str,
@@ -582,30 +658,38 @@ impl Engine {
         // for a runner that does not say.
         let live_on_runner = capacity.running.unwrap_or(live_on_runner.max(0) as u32);
 
-        let busy: std::collections::HashSet<Uuid> =
+        let busy: HashSet<Uuid> =
             sqlx::query_as::<_, (Uuid,)>("select issue_id from runs where status = 'running'")
                 .fetch_all(&self.db.pool)
                 .await?
                 .into_iter()
                 .map(|(issue,)| issue)
                 .collect();
-        let queued: Vec<Run> =
-            sqlx::query_as("select * from runs where status = 'queued' order by created_at")
-                .fetch_all(&self.db.pool)
-                .await?;
+        let now = Utc::now();
+        let queued = rank::order(self.queued_with_standing().await?, now, AGEING_SECS);
         // Runs of one repository by one agent at the same stage of their task
         // are predicted alike, so a long queue reads each history once.
-        let mut predicted: std::collections::HashMap<(Option<Uuid>, Uuid, bool), Need> =
-            std::collections::HashMap::new();
-        let now = Utc::now();
-        let mut held = false;
-        for run in queued {
-            if held {
-                self.set_wait_reason(run.id, HELD_FOR_OLDER).await?;
-                continue;
-            }
+        let mut predicted: HashMap<(Option<Uuid>, Uuid, bool), Need> = HashMap::new();
+        // The reason every later run waits, once a run that waited too long
+        // holds the queue; and the task whose started work waits, which holds
+        // back every To do run after it.
+        let mut held: Option<String> = None;
+        let mut further_along: Option<String> = None;
+        let mut position = 0;
+        for (standing, run) in queued {
             if busy.contains(&run.issue_id) {
                 self.set_wait_reason(run.id, HELD_FOR_TASK).await?;
+                continue;
+            }
+            position += 1;
+            let hold = match (&held, &further_along) {
+                (Some(reason), _) => Some(reason.clone()),
+                (None, Some(key)) if !standing.is_underway() => Some(further_along_reason(key)),
+                _ => None,
+            };
+            if let Some(reason) = hold {
+                self.set_wait_reason(run.id, &with_position(&reason, position))
+                    .await?;
                 continue;
             }
             let later_turn = match self.checkout_exists(&run).await {
@@ -634,7 +718,8 @@ impl Engine {
                 }
             };
             // What it needs with the cores it would get here.
-            let (need, narrow) = fit(need, &capacity, live_on_runner);
+            let (mut need, narrow) = fit(need, &capacity, live_on_runner);
+            need.rank = Some(standing.to_rank());
             match admit(&need, &capacity, live_on_runner).and_then(|()| narrow.map_or(Ok(()), Err))
             {
                 Ok(()) => {
@@ -652,16 +737,52 @@ impl Engine {
                     }
                 }
                 Err(reason) => {
-                    self.set_wait_reason(run.id, &reason).await?;
+                    self.set_wait_reason(run.id, &with_position(&reason, position))
+                        .await?;
+                    if standing.is_underway() && further_along.is_none() {
+                        further_along = Some(standing.key.clone());
+                    }
                     if (now - run.created_at).num_seconds() > FAIRNESS_SECS
                         && capacity.fits_idle(&need)
                     {
-                        held = true;
+                        held = Some(behind_reason(&standing));
                     }
                 }
             }
         }
         Ok(None)
+    }
+
+    /// The queued runs, each with where its task stands, in no particular
+    /// order. One query reads the tasks and their milestones' dates.
+    async fn queued_with_standing(&self) -> Result<Vec<(Standing, Run)>> {
+        let runs: Vec<Run> = sqlx::query_as("select * from runs where status = 'queued'")
+            .fetch_all(&self.db.pool)
+            .await?;
+        let rows: Vec<(Uuid, String, String, String, Option<String>)> = sqlx::query_as(
+            "select r.id, i.issue_key, i.status, i.priority, m.target_date
+               from runs r join issues i on i.id = r.issue_id
+               left join milestones m on m.id = i.milestone_id
+              where r.status = 'queued'",
+        )
+        .fetch_all(&self.db.pool)
+        .await?;
+        let mut tasks: HashMap<Uuid, _> = rows
+            .into_iter()
+            .map(|(run, key, status, priority, due)| (run, (key, status, priority, due)))
+            .collect();
+        Ok(runs
+            .into_iter()
+            .filter_map(|run| {
+                let (key, status, priority, due) = tasks.remove(&run.id)?;
+                let status = IssueStatus::parse(&status).unwrap_or(IssueStatus::Backlog);
+                let due = due.and_then(|due| NaiveDate::parse_from_str(&due, "%Y-%m-%d").ok());
+                Some((
+                    Standing::new(status, &priority, due, run.created_at, key),
+                    run,
+                ))
+            })
+            .collect())
     }
 
     /// Claims one queued run atomically: a second claimer finds it taken.
@@ -777,6 +898,7 @@ mod tests {
             floor_bytes: 0,
             measured_cores: None,
             max_cores: None,
+            rank: None,
         }
     }
 
@@ -792,6 +914,10 @@ mod tests {
             idle_disk_bytes: None,
             share_cores: None,
             paused: None,
+            host_memory_bytes: None,
+            host_disk_bytes: None,
+            memory_reserve_bytes: None,
+            disk_reserve_bytes: None,
         }
     }
 

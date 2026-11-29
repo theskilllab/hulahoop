@@ -24,6 +24,49 @@ use std::time::Instant;
 
 const GIB: u64 = 1 << 30;
 
+/// Where a run ranked when the server claimed it for this runner; lower is
+/// better. Fields compare in order, so the derived order is the ranking: the
+/// task closest to done, the earliest milestone date, the priority, then the
+/// run queued first. When the host is short, the worst-ranked live run gives
+/// way first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Rank {
+    pub tier: u8,
+    /// Days since 1970-01-01 of the milestone's date; `u32::MAX` for none.
+    pub due_day: u32,
+    pub priority: u8,
+    pub queued_ms: i64,
+}
+
+impl Rank {
+    /// What a claim from an older server says: all runs rank alike, so they
+    /// keep the oldest-first order they were given in.
+    pub const UNRANKED: Rank = Rank {
+        tier: 0,
+        due_day: u32::MAX,
+        priority: 0,
+        queued_ms: 0,
+    };
+
+    fn from_envelope(rank: &Value) -> Rank {
+        let (Some(tier), Some(priority), Some(queued_ms)) = (
+            rank["tier"].as_u64(),
+            rank["priority"].as_u64(),
+            rank["queuedAtMs"].as_i64(),
+        ) else {
+            return Rank::UNRANKED;
+        };
+        Rank {
+            tier: tier.min(u64::from(u8::MAX)) as u8,
+            due_day: rank["dueDay"]
+                .as_u64()
+                .map_or(u32::MAX, |day| day.min(u64::from(u32::MAX)) as u32),
+            priority: priority.min(u64::from(u8::MAX)) as u8,
+            queued_ms,
+        }
+    }
+}
+
 /// What the server expects a run to take while it runs.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Need {
@@ -33,6 +76,7 @@ pub struct Need {
     /// The most cores the run may have: more and its memory would not fit
     /// the host. None when the server set no limit.
     pub max_cores: Option<usize>,
+    pub rank: Rank,
 }
 
 impl Need {
@@ -43,6 +87,7 @@ impl Need {
         disk_bytes: 4 * GIB,
         cpu_cores: 1.0,
         max_cores: None,
+        rank: Rank::UNRANKED,
     };
 
     /// The `need` of a claim envelope; the defaults when the server sent none.
@@ -62,6 +107,7 @@ impl Need {
                 .as_u64()
                 .filter(|cores| *cores > 0)
                 .map(|cores| cores as usize),
+            rank: Rank::from_envelope(&need["rank"]),
         }
     }
 }
@@ -822,6 +868,10 @@ pub fn capacity(host: &Host, live: &[LiveUse], max_runs: usize) -> Value {
         "pressure": host.memory_available < memory_reserve,
         "idleMemoryBytes": idle_memory,
         "idleDiskBytes": idle_disk,
+        "hostMemoryBytes": host.memory_available,
+        "hostDiskBytes": host.disk_available,
+        "memoryReserveBytes": memory_reserve,
+        "diskReserveBytes": disk_reserve,
     })
 }
 
@@ -1266,6 +1316,7 @@ mod tests {
                 disk_bytes: 4 * GIB,
                 cpu_cores: 1.5,
                 max_cores: None,
+                rank: Rank::UNRANKED,
             },
             rss: GIB,
             grown: GIB,
@@ -1333,6 +1384,7 @@ mod tests {
                 disk_bytes: 6,
                 cpu_cores: 0.5,
                 max_cores: None,
+                rank: Rank::UNRANKED,
             }
         );
         // The limit on its cores travels with the need.

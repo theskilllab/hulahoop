@@ -9,25 +9,35 @@
 //! any of those tools.
 //!
 //! Memory cannot be taken back from a build that holds it unless the host has
-//! swap, so it is guarded instead: when the host gets short the newest run's
-//! builds are paused so the older ones can finish, and when it is nearly out
-//! the newest run is stopped and queued again. Where the service was given
+//! swap, so it is guarded instead: when the host gets short the lowest-ranked run's
+//! builds are paused so the better-ranked ones can finish, and when it is
+//! nearly out the lowest-ranked run is stopped and queued again. Where the service was given
 //! control groups of its own, each run also gets a hard limit that only its
 //! own processes pay for, and a soft one when there is swap to squeeze into.
 //!
 //! The deciding is in plain functions over numbers; the files and system
 //! calls they drive are thin and do nothing where the host has none.
 
+use crate::resources::Rank;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// The cores each live run may use, oldest run first, out of the cores the
+/// The indices of `ranks`, best ranked first. Runs of equal rank keep the
+/// order they were given in, which is oldest first. Every ordering of live
+/// runs below is by this, so the lowest-ranked run is the one that gives way.
+pub fn rank_order(ranks: &[Rank]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..ranks.len()).collect();
+    order.sort_by_key(|&run| ranks[run]);
+    order
+}
+
+/// The cores each live run may use, best-ranked run first, out of the cores the
 /// runner itself may use. `limits` has one entry per run: the most cores it
 /// may have, or none.
 ///
-/// Shares are even and differ by one core at most, the older runs getting the
+/// Shares are even and differ by one core at most, the best-ranked runs getting the
 /// larger ones. A run limited to fewer than its even share leaves the rest to
-/// the runs that may still take more, oldest first; cores nobody may take
+/// the runs that may still take more, best-ranked first; cores nobody may take
 /// stay idle. With more runs than cores every run still gets one, shared with
 /// others.
 pub fn core_shares(cores: &[usize], limits: &[Option<usize>]) -> Vec<Vec<usize>> {
@@ -164,7 +174,7 @@ const STALLED_OUT: f64 = 50.0;
 /// stopped and queued again: its agent cannot wait on a build for ever.
 pub const PAUSED_AT_MOST: Duration = Duration::from_secs(10 * 60);
 
-/// One live run as the memory guard sees it, oldest first.
+/// One live run as the memory guard sees it, best-ranked first.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Guarded {
     /// Its builds are paused, and for how long they have been.
@@ -189,11 +199,11 @@ pub enum MemoryGuard {
 /// `stalled` is [`memory_pressure`].
 ///
 /// Nearly out (half the reserve left, or stalled most of the time): the
-/// newest run is stopped, a paused one first, since a paused build still
+/// last run (the lowest-ranked) is stopped, a paused one first, since a paused build still
 /// holds what it took. Short (inside the reserve, or stalled a fifth of the
-/// time): the newest run that is still going is paused, as long as an older
+/// time): the last run that is still going is paused, as long as another
 /// one is left to finish. Room again (half as much again as the reserve):
-/// the oldest paused run goes on. A run paused longer than
+/// the first paused run goes on. A run paused longer than
 /// [`PAUSED_AT_MOST`] is stopped. One step at a time; the caller waits
 /// between steps for the host to show what the last one did.
 pub fn memory_guard(
@@ -702,7 +712,7 @@ mod tests {
             MemoryGuard::Stop(0)
         );
         // Once the To do run is paused it is still the one stopped.
-        let paused_first = [paused(5), GOING];
+        let paused_first = [GOING, paused(5)];
         assert_eq!(
             live(memory_guard(reserve / 2 - 1, reserve, None, &paused_first)),
             MemoryGuard::Stop(0)

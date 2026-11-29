@@ -39,6 +39,12 @@ impl LiveRun {
     }
 }
 
+/// The ranks the server gave `live` runs when it claimed them, in the order
+/// given.
+fn ranks_of<'a>(live: impl Iterator<Item = &'a LiveRun>) -> Vec<crate::resources::Rank> {
+    live.map(|run| run.watch.meter.need.rank).collect()
+}
+
 /// One live run as its work, its keepalive and the loop share it: what it
 /// uses, the process group working for it now (the agent, `just setup`,
 /// `just fmt`), and whether the server has stopped it.
@@ -262,12 +268,14 @@ impl Executor {
         Ok(true)
     }
 
-    /// Splits the host among the live runs, oldest first: an even share of
-    /// the cores each, and where runs have control groups, the memory limits
+    /// Splits the host among the live runs, best ranked first: an even share
+    /// of the cores each, the larger ones to the better ranked, and where runs have control groups, the memory limits
     /// that go with what the others hold now. Redone on every tick, so a run
     /// that ends gives its share back within a moment.
     fn share(&self, live: &[LiveRun], host: Option<&crate::resources::Host>) {
-        let going: Vec<&LiveRun> = live.iter().filter(|run| !run.is_finished()).collect();
+        let mut going: Vec<&LiveRun> = live.iter().filter(|run| !run.is_finished()).collect();
+        let order = crate::shares::rank_order(&ranks_of(going.iter().copied()));
+        going = order.into_iter().map(|index| going[index]).collect();
         let limits: Vec<Option<usize>> = going
             .iter()
             .map(|run| run.watch.meter.max_cores())
@@ -298,8 +306,9 @@ impl Executor {
         }
     }
 
-    /// Short of memory, the newest run's builds are paused so the older runs
-    /// can finish; nearly out, the newest run is stopped and queued again.
+    /// Short of memory, the lowest-ranked run's builds are paused so the
+    /// others can finish; nearly out, the lowest-ranked run is stopped and
+    /// queued again, whichever started first.
     /// One step at a time, with a wait between steps: what a step frees
     /// takes a moment to show.
     fn guard_memory(&self, live: &[LiveRun], host: Option<&crate::resources::Host>) {
@@ -308,8 +317,10 @@ impl Executor {
         let Some(host) = host.filter(|_| !live.is_empty()) else {
             return;
         };
-        let runs: Vec<crate::shares::Guarded> = live
+        let order = crate::shares::rank_order(&ranks_of(live.iter()));
+        let runs: Vec<crate::shares::Guarded> = order
             .iter()
+            .map(|&index| &live[index])
             .map(|run| crate::shares::Guarded {
                 paused: run.watch.meter.paused_for(),
                 stopping: run.is_finished()
@@ -324,9 +335,12 @@ impl Executor {
             crate::shares::memory_pressure(),
             &runs,
         );
-        if step == crate::shares::MemoryGuard::Fine {
-            return;
-        }
+        let step = match step {
+            crate::shares::MemoryGuard::Fine => return,
+            crate::shares::MemoryGuard::Pause(at) => crate::shares::MemoryGuard::Pause(order[at]),
+            crate::shares::MemoryGuard::Resume(at) => crate::shares::MemoryGuard::Resume(order[at]),
+            crate::shares::MemoryGuard::Stop(at) => crate::shares::MemoryGuard::Stop(order[at]),
+        };
         let due = LAST_STEP
             .lock()
             .map(|mut last| {
@@ -344,7 +358,7 @@ impl Executor {
         match step {
             crate::shares::MemoryGuard::Fine => {}
             crate::shares::MemoryGuard::Pause(index) => {
-                tracing::warn!(run_id = %live[index].run_id, free_mb, "the host is short of memory; pausing the newest run's builds so the others can finish");
+                tracing::warn!(run_id = %live[index].run_id, free_mb, "the host is short of memory; pausing the lowest-ranked run's builds so the others can finish");
                 live[index].watch.meter.pause();
             }
             crate::shares::MemoryGuard::Resume(index) => {
@@ -352,7 +366,7 @@ impl Executor {
                 live[index].watch.meter.resume();
             }
             crate::shares::MemoryGuard::Stop(index) => {
-                tracing::warn!(run_id = %live[index].run_id, free_mb, "the host is nearly out of memory; stopping the newest run, which is queued again");
+                tracing::warn!(run_id = %live[index].run_id, free_mb, "the host is nearly out of memory; stopping the lowest-ranked run, which is queued again");
                 live[index].watch.stop_for_memory();
             }
         }
@@ -368,7 +382,6 @@ impl Executor {
                 index += 1;
                 continue;
             }
-            // In order: the oldest run comes first, and the newest gives way.
             let run = live.remove(index);
             let Err(error) = run.task.await else {
                 continue;
@@ -6011,6 +6024,7 @@ mod reclaim_tests {
             disk_bytes: GIB,
             cpu_cores: 1.0,
             max_cores: None,
+            rank: crate::resources::Rank::UNRANKED,
         }));
         assert!(!watch.is_out_of_disk());
         watch.stop_for_disk();

@@ -20,6 +20,7 @@ pub mod mentions;
 pub mod model;
 pub mod models;
 pub mod pulls;
+pub mod rank;
 pub mod resume;
 pub mod signin;
 pub mod skills;
