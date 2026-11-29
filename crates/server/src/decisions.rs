@@ -767,6 +767,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_run_the_host_stopped_stays_a_runner_failure_whatever_the_model_says() {
+        let stage = stage("failure-host").await;
+        stage.connect().await;
+        stage.answers(json!({ "failure": choice("out_of_memory", 0.99) }));
+
+        let run = stage
+            .finish(json!({
+                "status": "failed",
+                "error": "the host ran out of memory, so this run was stopped: 9 GB",
+            }))
+            .await;
+
+        assert_eq!(run.failure_category.as_deref(), Some("runner"));
+    }
+
+    #[tokio::test]
     async fn an_unsure_failure_reading_keeps_the_keyword_category() {
         let stage = stage("failure-unsure").await;
         stage.connect().await;

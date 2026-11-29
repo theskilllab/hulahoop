@@ -2289,6 +2289,13 @@ impl Issue {
         Ok(engine(ctx).runs_since_cap(self).await?)
     }
 
+    /// Runs the cap leaves out: cancelled by a person, or lost to the runner or
+    /// the server.
+    async fn runs_excluded_from_cap(&self, ctx: &Context<'_>) -> async_graphql::Result<i64> {
+        let (cancelled, runner) = engine(ctx).runs_excluded_from_cap(self).await?;
+        Ok(cancelled + runner)
+    }
+
     async fn run_limit(&self) -> i64 {
         hulahoop_core::RUNS_PER_ISSUE
     }

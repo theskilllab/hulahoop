@@ -576,6 +576,8 @@ function Actions({ issue, busy, run }: { issue: Issue; busy: string | null; run:
         <div className="tpage-form" role="status">
           <p className="small">
             This task has used <strong>{issue.runsSinceCap} of {limit} runs</strong>. No agent starts until you allow more.
+            {(issue.runsExcludedFromCap ?? 0) > 0 &&
+              ` ${issue.runsExcludedFromCap} runs were not counted (cancelled by a person, or lost to the runner or server).`}
           </p>
           <button
             type="button"

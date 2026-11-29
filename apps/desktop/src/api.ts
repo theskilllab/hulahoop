@@ -184,6 +184,8 @@ export interface Issue {
   turnsUsed?: number;
   /** Runs used since a person last allowed more; at `runLimit` no agent starts. */
   runsSinceCap?: number;
+  /** Runs the cap leaves out: cancelled by a person, or lost to the runner or server. */
+  runsExcludedFromCap?: number;
   runLimit?: number;
   /** The task's attached files; only the detail query carries them. */
   files?: Artifact[];
@@ -197,7 +199,7 @@ export interface Issue {
  *  whether a run is live. The body and the turn queue only matter to the open task. */
 export type IssueSummary = Omit<
   Issue,
-  "body" | "turnRemaining" | "turnsUsed" | "runsSinceCap" | "runLimit" | "runs" | "reviews" | "comments" | "currentRun" | "files" | "stats"
+  "body" | "turnRemaining" | "turnsUsed" | "runsSinceCap" | "runsExcludedFromCap" | "runLimit" | "runs" | "reviews" | "comments" | "currentRun" | "files" | "stats"
 > & {
   currentRun: Pick<Run, "id" | "agentId" | "status" | "waitReason"> | null;
 };
@@ -580,7 +582,7 @@ export const ISSUE_DETAIL_FIELDS = `
   runs { ${RUN_FIELDS} summary model actualModel modelTurns toolCalls apiEquivalentUsd cacheReadTokens failureCategory parentRunId createdAt decisions { kind answer probability used reader } }
   reviews { id reviewedRunId reviewerRunId verdict body createdAt }
   comments(newestFirst: true) { id author authorType body pinned createdAt runId mentions { type id name } }
-  turnRemaining turnsUsed runsSinceCap runLimit moves
+  turnRemaining turnsUsed runsSinceCap runsExcludedFromCap runLimit moves
   currentRun { ${RUN_FIELDS} }
 `;
 

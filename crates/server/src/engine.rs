@@ -1895,8 +1895,9 @@ impl Engine {
         // deliberate act rather than a side effect of a new attempt.
         let count = self.runs_since_cap(&issue).await?;
         if count >= hulahoop_core::RUNS_PER_ISSUE {
+            let excluded = cap_excluded_note(self.runs_excluded_from_cap(&issue).await?);
             bail!(
-                "this issue has used {count} of {} runs. Human override required: call clearRunCap to continue.",
+                "this issue has used {count} of {} runs. {excluded}Human override required: call clearRunCap to continue.",
                 hulahoop_core::RUNS_PER_ISSUE
             );
         }
@@ -2400,7 +2401,15 @@ impl Engine {
                         .fetch_optional(&self.db.pool)
                         .await?
                         .flatten();
-                if let Some(category) = self.read_failure(&run, reason, keyword.as_deref()).await {
+                // A run the host or the server cut short is not a question for a
+                // model: its category keeps it out of the run cap.
+                let lost = keyword.as_deref() == Some("runner");
+                let read = if lost {
+                    None
+                } else {
+                    self.read_failure(&run, reason, keyword.as_deref()).await
+                };
+                if let Some(category) = read {
                     sqlx::query("update runs set failure_category = ? where id = ?")
                         .bind(&category)
                         .bind(run_id)
@@ -2595,20 +2604,31 @@ impl Engine {
         self.run(run_id).await
     }
 
-    /// Runs the task has used since a person last allowed more. Every run counts,
-    /// failed ones too, across every agent and status.
+    /// Runs the task has used since a person last allowed more. Failed runs
+    /// count, across every agent, but a run cancelled by a person or lost to the
+    /// runner or the server was not an attempt at the work and does not.
     pub async fn runs_since_cap(&self, issue: &Issue) -> Result<i64> {
-        let since = issue
-            .run_cap_cleared_at
-            .map(|t| t.to_rfc3339())
-            .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string());
-        let (count,): (i64,) =
-            sqlx::query_as("select count(*) from runs where issue_id = ? and created_at >= ?")
-                .bind(issue.id)
-                .bind(&since)
-                .fetch_one(&self.db.pool)
-                .await?;
+        let (count,): (i64,) = sqlx::query_as(
+            "select count(*) from runs where issue_id = ? and created_at >= ? and status != 'cancelled' and coalesce(failure_category, '') != 'runner'",
+        )
+        .bind(issue.id)
+        .bind(cap_cleared_since(issue))
+        .fetch_one(&self.db.pool)
+        .await?;
         Ok(count)
+    }
+
+    /// The runs `runs_since_cap` leaves out: `(cancelled by a person, lost to the
+    /// runner or the server)`. A cancelled run counts as cancelled only.
+    pub async fn runs_excluded_from_cap(&self, issue: &Issue) -> Result<(i64, i64)> {
+        let (cancelled, runner): (i64, i64) = sqlx::query_as(
+            "select coalesce(sum(status = 'cancelled'), 0), coalesce(sum(status != 'cancelled' and failure_category = 'runner'), 0) from runs where issue_id = ? and created_at >= ?",
+        )
+        .bind(issue.id)
+        .bind(cap_cleared_since(issue))
+        .fetch_one(&self.db.pool)
+        .await?;
+        Ok((cancelled, runner))
     }
 
     /// A person allows another round of runs. The count starts again, and the
@@ -3532,6 +3552,34 @@ fn estimate(
     Some(((fresh + cached) / 1_000_000.0, source))
 }
 
+/// Where the cap's count starts: the last human override, or the beginning.
+fn cap_cleared_since(issue: &Issue) -> String {
+    issue
+        .run_cap_cleared_at
+        .map(|t| t.to_rfc3339())
+        .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string())
+}
+
+/// The sentence in the cap refusal that says which runs were left out and why;
+/// empty when none were.
+fn cap_excluded_note((cancelled, runner): (i64, i64)) -> String {
+    let mut parts = Vec::new();
+    if cancelled > 0 {
+        parts.push(format!("{cancelled} cancelled by a person"));
+    }
+    if runner > 0 {
+        parts.push(format!("{runner} lost to the runner or the server"));
+    }
+    if parts.is_empty() {
+        return String::new();
+    }
+    format!(
+        "{} more were not counted: {}. ",
+        cancelled + runner,
+        parts.join(", ")
+    )
+}
+
 async fn persist_run_metrics(
     db: &Db,
     run: &Run,
@@ -3591,7 +3639,10 @@ async fn persist_run_metrics(
         let reason = error.lines().next().unwrap_or_default();
         if reason.contains("timed out") {
             "timeout"
-        } else if reason.contains("heartbeating") || reason.contains("host ran out of memory") {
+        } else if reason.contains("heartbeating")
+            || reason.contains("host ran out of memory")
+            || reason.contains("the server could not finish this run")
+        {
             "runner"
         } else if reason.contains("frozen test") {
             "frozen_tests"
@@ -4601,6 +4652,124 @@ mod repo_less_tests {
         .await
         .unwrap();
         assert_eq!(status, "queued");
+
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// Insert `n` earlier runs with a status and failure category.
+    async fn earlier_runs(
+        engine: &Engine,
+        issue: Uuid,
+        agent: Uuid,
+        n: i64,
+        status: &str,
+        category: Option<&str>,
+    ) {
+        let earlier = Utc::now() - Duration::seconds(30);
+        for _ in 0..n {
+            sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, failure_category, model, created_at) values (?,?,null,?,1,'main','prompt','/tmp',?,?,'model-x',?)")
+                .bind(Uuid::now_v7()).bind(issue).bind(agent).bind(status).bind(category).bind(earlier)
+                .execute(&engine.db.pool).await.unwrap();
+        }
+    }
+
+    /// Runs lost to the runner do not use up the cap: 11 counted runs and 3
+    /// runner failures still leave room for a run.
+    #[tokio::test]
+    async fn runner_failures_do_not_use_the_run_cap() {
+        let (directory, engine, workspace, developer) = fixture("cap-runner").await;
+        let issue = task(&engine, workspace, 1).await;
+        earlier_runs(&engine, issue, developer, 11, "failed", Some("other")).await;
+        earlier_runs(&engine, issue, developer, 3, "failed", Some("runner")).await;
+        let row = engine.issue(issue).await.unwrap();
+        assert_eq!(engine.runs_since_cap(&row).await.unwrap(), 11);
+        engine
+            .start_run(issue, Some(developer), None)
+            .await
+            .expect("a run can start");
+
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// A run cancelled by a person does not count; a failed run with no
+    /// category still does. The refusal says what was left out and why.
+    #[tokio::test]
+    async fn cancelled_runs_do_not_use_the_run_cap() {
+        let (directory, engine, workspace, developer) = fixture("cap-cancelled").await;
+        let issue = task(&engine, workspace, 1).await;
+        earlier_runs(&engine, issue, developer, 11, "failed", None).await;
+        earlier_runs(&engine, issue, developer, 2, "cancelled", None).await;
+        let row = engine.issue(issue).await.unwrap();
+        assert_eq!(engine.runs_since_cap(&row).await.unwrap(), 11);
+
+        earlier_runs(&engine, issue, developer, 1, "failed", None).await;
+        assert_eq!(engine.runs_since_cap(&row).await.unwrap(), 12);
+        let refused = engine
+            .start_run(issue, Some(developer), None)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("clearRunCap"), "{refused}");
+        assert!(refused.contains("cancelled by a person"), "{refused}");
+
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// A run the reaper declared dead is a runner failure: it leaves the cap
+    /// and a new run can start.
+    #[tokio::test]
+    async fn a_reaped_run_does_not_use_the_run_cap() {
+        let (directory, engine, workspace, developer) = fixture("cap-reaped").await;
+        let issue = task(&engine, workspace, 1).await;
+        let run = engine
+            .start_run(issue, Some(developer), None)
+            .await
+            .unwrap();
+        sqlx::query("update runs set status = 'running', last_heartbeat_at = ? where id = ?")
+            .bind(
+                (Utc::now() - Duration::seconds(hulahoop_core::HEARTBEAT_DEAD_SECS + 60))
+                    .to_rfc3339(),
+            )
+            .bind(run.id)
+            .execute(&engine.db.pool)
+            .await
+            .unwrap();
+        assert_eq!(engine.reap_dead_runs().await.unwrap().len(), 1);
+        let row = engine.issue(issue).await.unwrap();
+        let (counted, excluded) = (
+            engine.runs_since_cap(&row).await.unwrap(),
+            engine.runs_excluded_from_cap(&row).await.unwrap(),
+        );
+        assert_eq!((counted, excluded), (0, (0, 1)));
+        engine
+            .start_run(issue, Some(developer), None)
+            .await
+            .expect("a run can start");
+
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// A completion the server refused is a runner failure, not `other`, even
+    /// when its text mentions a provider or a model.
+    #[tokio::test]
+    async fn a_refused_completion_is_a_runner_failure() {
+        let (directory, engine, workspace, developer) = fixture("cap-refused").await;
+        let issue = task(&engine, workspace, 1).await;
+        let run = engine
+            .start_run(issue, Some(developer), None)
+            .await
+            .unwrap();
+        engine
+            .finish_server_error(issue, developer, "provider model mismatch", run.id)
+            .await
+            .unwrap();
+        let (category,): (Option<String>,) =
+            sqlx::query_as("select failure_category from runs where id = ?")
+                .bind(run.id)
+                .fetch_one(&engine.db.pool)
+                .await
+                .unwrap();
+        assert_eq!(category.as_deref(), Some("runner"));
 
         let _ = std::fs::remove_dir_all(directory);
     }
