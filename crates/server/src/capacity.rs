@@ -50,6 +50,10 @@ pub struct Need {
     /// they did not say.
     #[serde(skip)]
     pub measured_cores: Option<f64>,
+    /// The most cores the run may have, when its memory at more would not
+    /// fit the host. The runner keeps the run to it for as long as it runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_cores: Option<u32>,
 }
 
 impl Need {
@@ -71,6 +75,67 @@ impl Need {
         self.memory_bytes = floor.saturating_add(above as u64).max(1);
         self
     }
+
+    /// The most whole cores, up to `widest`, at which the run's memory fits
+    /// `room`. None when it does not fit even on one, or when the history
+    /// does not say how its memory follows its cores.
+    fn widest_fit(&self, room: u64, widest: u32) -> Option<u32> {
+        self.measured_cores?;
+        (1..=widest.max(1))
+            .rev()
+            .find(|cores| self.for_share(Some(f64::from(*cores))).memory_bytes <= room)
+    }
+}
+
+/// The need of a run as this runner would start it now, and why it should
+/// wait instead when it would start too narrow.
+///
+/// A build takes memory by the jobs it runs at once, and it runs one per core
+/// it can see. So a run whose memory at its full share of the cores does not
+/// fit is given fewer cores instead of being started to run the host out:
+///
+/// - Alone on the runner it may have as many cores as fit the room an idle
+///   runner has, and at least one.
+/// - Beside other runs it may have as many as fit the room left now. With
+///   less than half its even share, it waits: two runs squeezed that far
+///   finish later than one after the other.
+///
+/// A run narrowed by the room left now stays that narrow. One that fits its
+/// share now may widen when the others end, up to what fits an idle runner.
+pub fn fit(need: Need, capacity: &Capacity, live_on_runner: u32) -> (Need, Option<String>) {
+    let Some(share) = capacity.share_cores.filter(|share| share.is_finite()) else {
+        return (need, None);
+    };
+    if need.measured_cores.is_none() {
+        return (need.for_share(Some(share)), None);
+    }
+    let every = (share * f64::from(live_on_runner + 1)).round().max(1.0) as u32;
+    let alone = capacity
+        .idle_memory_bytes
+        .map(|room| need.widest_fit(room, every).unwrap_or(1));
+    let even = (share.floor().max(1.0) as u32).min(alone.unwrap_or(u32::MAX));
+    let room = if live_on_runner == 0 {
+        capacity.idle_memory_bytes.unwrap_or(capacity.memory_bytes)
+    } else {
+        capacity.memory_bytes
+    };
+    let now = need.widest_fit(room, even);
+    let cores = now.unwrap_or(1);
+    let mut fitted = need.for_share(Some(f64::from(cores)));
+    // Narrowed by what is free now, it keeps that; otherwise the most an
+    // idle runner has room for, which is no limit when that is every core.
+    fitted.max_cores = if cores < even {
+        Some(cores)
+    } else {
+        alone.filter(|alone| *alone < every)
+    };
+    let narrow = (live_on_runner > 0 && now.is_some() && cores * 2 < even).then(|| {
+        format!(
+            "Waiting for memory: room for {cores} of its {even} cores, {} free",
+            gb(capacity.memory_bytes)
+        )
+    });
+    (fitted, narrow)
 }
 
 /// The room a runner has for one more run, after its own reserve and what
@@ -240,6 +305,7 @@ fn default_need(repo_less: bool, later_turn: bool) -> Need {
         basis: "defaults",
         floor_bytes: 0,
         measured_cores: None,
+        max_cores: None,
     }
 }
 
@@ -376,6 +442,27 @@ impl Engine {
             .filter_map(|m| m.4)
             .filter(|cores| *cores >= 1.0)
             .collect();
+        let floor_bytes = percentile(&floor, 90.0).unwrap_or(0);
+        let measured_cores = percentile(&allowed, 50.0);
+        // Runs are measured with whatever share of the cores they had, so
+        // their peaks are not compared as they are: each says what one core
+        // added above its largest process, and the prediction is that, for
+        // the cores the history was typically given.
+        let per_core: Vec<f64> = history
+            .iter()
+            .filter_map(|m| {
+                let cores = m.4.filter(|cores| *cores >= 1.0)?;
+                let above = (m.0.max(0) as u64).saturating_sub(m.3?.max(0) as u64);
+                Some(above as f64 / cores)
+            })
+            .collect();
+        let every_run_said = per_core.len() == history.len();
+        let memory_bytes = match (percentile(&per_core, 90.0), measured_cores) {
+            (Some(per_core), Some(cores)) if every_run_said => {
+                floor_bytes.saturating_add((per_core * cores) as u64)
+            }
+            _ => percentile(&memory, 90.0).unwrap_or(DEFAULT_MEMORY),
+        };
 
         let disk_bytes = if repo.is_none() {
             percentile(&disk, 90.0).unwrap_or(REPO_LESS_DISK)
@@ -395,12 +482,13 @@ impl Engine {
         Ok(Need {
             // Never zero: a run always takes some memory, so a runner whose
             // live runs reserved all the room fits nothing more beside them.
-            memory_bytes: percentile(&memory, 90.0).unwrap_or(DEFAULT_MEMORY).max(1),
+            memory_bytes: memory_bytes.max(1),
             disk_bytes,
             cpu_cores: percentile(&cpu, 90.0).unwrap_or(DEFAULT_CPU),
             basis,
-            floor_bytes: percentile(&floor, 90.0).unwrap_or(0),
-            measured_cores: percentile(&allowed, 50.0),
+            floor_bytes,
+            measured_cores,
+            max_cores: None,
         })
     }
 
@@ -545,9 +633,10 @@ impl Engine {
                     need
                 }
             };
-            // What it needs with the share of cores it would get here.
-            let need = need.for_share(capacity.share_cores);
-            match admit(&need, &capacity, live_on_runner) {
+            // What it needs with the cores it would get here.
+            let (need, narrow) = fit(need, &capacity, live_on_runner);
+            match admit(&need, &capacity, live_on_runner).and_then(|()| narrow.map_or(Ok(()), Err))
+            {
                 Ok(()) => {
                     if let Some(claimed) = self.take(run.id, runner_id).await? {
                         tracing::info!(
@@ -555,6 +644,7 @@ impl Engine {
                             memory = need.memory_bytes,
                             disk = need.disk_bytes,
                             cpu = need.cpu_cores,
+                            max_cores = need.max_cores,
                             basis = need.basis,
                             "claimed a run that fits"
                         );
@@ -686,6 +776,7 @@ mod tests {
             basis: "test",
             floor_bytes: 0,
             measured_cores: None,
+            max_cores: None,
         }
     }
 
@@ -760,6 +851,101 @@ mod tests {
             admit(&need(gb, gb, 1.0), &crowded, 4),
             Err("Waiting for CPU: every core already has a run".to_string())
         );
+    }
+
+    /// A build that needs more memory than the host has at every core is
+    /// started on the cores it fits, not started to run the host out.
+    #[test]
+    fn a_run_that_does_not_fit_every_core_starts_on_fewer() {
+        let gb = 1_000_000_000;
+        // 10 GB on 8 cores, 2 GB of it in one process: 1 GB a core above it.
+        let build = Need {
+            floor_bytes: 2 * gb,
+            measured_cores: Some(8.0),
+            ..need(10 * gb, gb, 1.0)
+        };
+        let idle = Capacity {
+            share_cores: Some(8.0),
+            idle_memory_bytes: Some(7 * gb),
+            ..room(7 * gb, 50 * gb, 8.0)
+        };
+        let (alone, wait) = fit(build, &idle, 0);
+        assert_eq!(alone.max_cores, Some(5));
+        assert_eq!(alone.memory_bytes, 7 * gb);
+        assert_eq!(wait, None);
+        assert_eq!(admit(&alone, &idle, 0), Ok(()));
+
+        // Room for every core: no limit at all.
+        let roomy = Capacity {
+            idle_memory_bytes: Some(12 * gb),
+            ..idle
+        };
+        let (wide, _) = fit(build, &roomy, 0);
+        assert_eq!(wide.max_cores, None);
+        assert_eq!(wide.memory_bytes, 10 * gb);
+
+        // An idle runner takes the run even when one core is too many.
+        let tiny = Capacity {
+            idle_memory_bytes: Some(gb),
+            ..idle
+        };
+        let (squeezed, wait) = fit(build, &tiny, 0);
+        assert_eq!(squeezed.max_cores, Some(1));
+        assert_eq!(wait, None);
+
+        // Nothing says how its memory follows its cores: left as it is.
+        let (plain, wait) = fit(need(10 * gb, gb, 1.0), &idle, 0);
+        assert_eq!((plain.max_cores, plain.memory_bytes), (None, 10 * gb));
+        assert_eq!(wait, None);
+    }
+
+    /// Beside another run, a run takes the cores the room left allows, and
+    /// waits when that is less than half its even share.
+    #[test]
+    fn beside_others_a_run_narrows_a_little_or_waits() {
+        let gb = 1_000_000_000;
+        let build = Need {
+            floor_bytes: 2 * gb,
+            measured_cores: Some(8.0),
+            ..need(10 * gb, gb, 1.0)
+        };
+        let beside = |free: u64| Capacity {
+            share_cores: Some(4.0),
+            idle_memory_bytes: Some(12 * gb),
+            running: Some(1),
+            ..room(free, 50 * gb, 8.0)
+        };
+        // Its even share fits: it may widen to every core once alone.
+        let (even, wait) = fit(build, &beside(6 * gb), 1);
+        assert_eq!((even.max_cores, even.memory_bytes), (None, 6 * gb));
+        assert_eq!(wait, None);
+        // Three of its four cores fit: it starts, and stays at three.
+        let (narrowed, wait) = fit(build, &beside(5 * gb), 1);
+        assert_eq!(
+            (narrowed.max_cores, narrowed.memory_bytes),
+            (Some(3), 5 * gb)
+        );
+        assert_eq!(wait, None);
+        assert_eq!(admit(&narrowed, &beside(5 * gb), 1), Ok(()));
+        // One of four is too narrow to be worth starting beside the other.
+        let (thin, wait) = fit(build, &beside(3 * gb), 1);
+        assert_eq!(thin.max_cores, Some(1));
+        assert!(wait
+            .unwrap()
+            .starts_with("Waiting for memory: room for 1 of its 4 cores"));
+        // Not even one fits: the usual wait for memory.
+        let (none, wait) = fit(build, &beside(gb), 1);
+        assert_eq!(wait, None);
+        assert!(admit(&none, &beside(gb), 1)
+            .unwrap_err()
+            .starts_with("Waiting for memory: needs ~3.0 GB"));
+        // A host that only has room for five cores alone: the even share of
+        // four is under that, and the limit once alone is five.
+        let small = Capacity {
+            idle_memory_bytes: Some(7 * gb),
+            ..beside(6 * gb)
+        };
+        assert_eq!(fit(build, &small, 1).0.max_cores, Some(5));
     }
 
     /// [`room`] on a runner that already has one run live.
@@ -922,6 +1108,45 @@ mod tests {
             .execute(&world.engine.db.pool).await.unwrap();
         // Distinct creation times keep "the first run of its task" well defined.
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+
+    /// A measured run that also says its largest process and its cores.
+    async fn measured_on(world: &World, number: i64, memory: i64, process: i64, cores: f64) {
+        let issue = task(world, number, true).await;
+        measured(
+            world,
+            issue,
+            Some(world.repo),
+            world.developer,
+            (memory, 1.0, 10),
+        )
+        .await;
+        sqlx::query("update runs set peak_process_bytes = ?, cores_allowed = ? where issue_id = ?")
+            .bind(process)
+            .bind(cores)
+            .bind(issue)
+            .execute(&world.engine.db.pool)
+            .await
+            .unwrap();
+    }
+
+    /// Runs measured on different shares of the cores agree on what a core
+    /// adds; their peaks alone would not, and the widest would be scaled as
+    /// if it were measured on the typical share.
+    #[tokio::test]
+    async fn runs_measured_on_different_shares_predict_per_core() {
+        let world = world("per-core").await;
+        // 200 in one process and 100 a core, on 8, 4 and 4 cores.
+        measured_on(&world, 20, 1000, 200, 8.0).await;
+        measured_on(&world, 21, 600, 200, 4.0).await;
+        measured_on(&world, 22, 600, 200, 4.0).await;
+        let issue = task(&world, 1, true).await;
+        let run = queued(&world, issue, world.developer).await;
+        let need = world.engine.predict_need(&run).await.unwrap();
+        assert_eq!(need.measured_cores, Some(4.0));
+        assert_eq!(need.floor_bytes, 200);
+        assert_eq!(need.memory_bytes, 600);
+        assert_eq!(need.for_share(Some(8.0)).memory_bytes, 1000);
     }
 
     async fn queued(world: &World, issue: Uuid, agent: Uuid) -> Run {
