@@ -1780,7 +1780,7 @@ impl Engine {
         Ok((Some(app.app_id.clone()), slug))
     }
 
-    /// The token a run acts as the app with. `None` when no app is stored or the
+    /// The app's JWT, for job payloads and minting installation tokens. `None` when no app is stored or the
     /// stored key cannot sign, because handing out a token nobody can verify is
     /// worse than handing out nothing.
     pub async fn github_token(&self) -> Result<Option<String>> {
@@ -1794,6 +1794,30 @@ impl Engine {
             return Ok(None);
         }
         crate::github::mint_token(&app.app_id, &app.private_key).map(Some)
+    }
+
+    /// The token an agent's `gh` uses: an installation token for the run's
+    /// repository, read-only. Never the app's JWT. `None` when the run has no
+    /// repository, no GitHub remote, no usable app, or GitHub refuses the mint;
+    /// the agent then has no token and the run goes on.
+    pub async fn agent_github_token(&self, repo: Option<&Repo>) -> Option<String> {
+        let (owner, name) = crate::github::split_remote(repo?.remote_url.as_deref()?)?;
+        let jwt = self.github_token().await.ok().flatten()?;
+        match crate::github::agent_token_at(
+            &crate::github::http_client(),
+            &self.github_api,
+            &jwt,
+            &owner,
+            &name,
+        )
+        .await
+        {
+            Ok(token) => Some(token),
+            Err(error) => {
+                tracing::warn!("no GitHub token for the agent on {owner}/{name}: {error:#}");
+                None
+            }
+        }
     }
 
     // ------------------------------------------------------------------ runs
@@ -6403,6 +6427,120 @@ exit {exit}
         assert_eq!(count.0, 1);
         let gone = engine.clear_connection("opencode-go").await.unwrap();
         assert!(gone.plan.is_none() && !gone.connected);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+}
+
+#[cfg(test)]
+mod agent_token_tests {
+    use super::*;
+    use crate::db::Db;
+
+    async fn engine() -> (Engine, std::path::PathBuf) {
+        let directory =
+            std::env::temp_dir().join(format!("hulahoop-agenttoken-{}", Uuid::now_v7()));
+        let db = Db::open(&directory).await.unwrap();
+        db.seed_local().await.unwrap();
+        (Engine::new(db), directory)
+    }
+
+    fn repo(remote: Option<&str>) -> Repo {
+        Repo {
+            id: Uuid::now_v7(),
+            project_id: Uuid::now_v7(),
+            name: "widgets".into(),
+            remote_url: remote.map(str::to_string),
+            vcs: "jj".into(),
+            base_revision: None,
+            base_bookmark: "main".into(),
+            contract: String::new(),
+            contract_version: "1".into(),
+            fetched_at: None,
+            created_at: chrono::Utc::now(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_repo_less_run_gets_no_agent_token() {
+        let (engine, directory) = engine().await;
+        assert_eq!(engine.agent_github_token(None).await, None);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn a_repo_without_a_github_remote_gets_no_agent_token() {
+        let (engine, directory) = engine().await;
+        for remote in [None, Some("https://gitlab.com/o/r.git"), Some("not a url")] {
+            assert_eq!(engine.agent_github_token(Some(&repo(remote))).await, None);
+        }
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    const KEY: &str = include_str!("../tests/fixtures/github_app_key.pem");
+
+    /// A fake GitHub that finds an installation and answers every access-token
+    /// request with `status`.
+    async fn fake_github(status: u16) -> String {
+        let code = axum::http::StatusCode::from_u16(status).unwrap();
+        let app = axum::Router::new()
+            .route(
+                "/repos/{owner}/{repo}/installation",
+                axum::routing::get(|| async { axum::Json(serde_json::json!({ "id": 77 })) }),
+            )
+            .route(
+                "/app/installations/{id}/access_tokens",
+                axum::routing::post(move || async move {
+                    (
+                        code,
+                        axum::Json(serde_json::json!({ "token": "ghs_installation", "message": "refused" })),
+                    )
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        format!("http://{address}")
+    }
+
+    async fn engine_with_app(status: u16) -> (Engine, std::path::PathBuf) {
+        let (mut engine, directory) = engine().await;
+        let vault = engine.vault().unwrap();
+        let payload = Engine::sealed_payload(&[
+            ("app_id", vault.seal_string("123").unwrap()),
+            ("private_key", vault.seal_string(KEY).unwrap()),
+        ]);
+        engine
+            .write_connector(
+                crate::github::PROVIDER,
+                crate::connectors::KIND_GITHUB_APP,
+                &payload,
+                None,
+            )
+            .await
+            .unwrap();
+        engine.github_api = fake_github(status).await;
+        (engine, directory)
+    }
+
+    #[tokio::test]
+    async fn a_github_repo_gets_the_installation_token_not_the_app_jwt() {
+        let (engine, directory) = engine_with_app(201).await;
+        let repo = repo(Some("https://github.com/acme/widgets"));
+        let token = engine.agent_github_token(Some(&repo)).await;
+        assert_eq!(token.as_deref(), Some("ghs_installation"));
+        let jwt = engine.github_token().await.unwrap().unwrap();
+        assert_ne!(token.unwrap(), jwt);
+        assert_eq!(jwt.matches('.').count(), 2);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn a_refused_mint_gives_no_agent_token() {
+        let (engine, directory) = engine_with_app(422).await;
+        let repo = repo(Some("https://github.com/acme/widgets"));
+        assert_eq!(engine.agent_github_token(Some(&repo)).await, None);
         let _ = std::fs::remove_dir_all(directory);
     }
 }

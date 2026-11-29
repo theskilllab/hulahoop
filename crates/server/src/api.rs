@@ -736,9 +736,9 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
         record_credential(engine, run, &credential).await?;
         credential.to_spec()
     };
-    // Committing is the app's act, so every turn gets the app's token: a turn that
-    // changed nothing pushes nothing, and nothing else may decide that in advance.
-    let github_token = engine.github_token().await?;
+    // The agent's own token is an installation token for this run's repository,
+    // read-only; the app's JWT stays in the runner's job payloads.
+    let github_token = engine.agent_github_token(repo.as_ref()).await;
 
     let skills = engine.skill_inputs(agent.id).await?;
     // The runner writes these into the checkout before the agent starts; a skill
@@ -1252,6 +1252,7 @@ mod claim_spec_tests {
         let spec = build_run_spec(&engine, &run).await.unwrap();
 
         assert_eq!(spec["issue"]["title"], "Task");
+        assert!(spec["github_token"].is_null());
         let skills = spec["skills"].as_array().expect("claim spec names skills");
         assert_eq!(skills.len(), 1);
         assert_eq!(skills[0]["name"], "hulahoop-context");

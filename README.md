@@ -1488,7 +1488,7 @@ your subscription.
 
 | provider | kind | what is stored | what a run gets |
 | --- | --- | --- | --- |
-| `github` | `github_app` | app id + private key | `GITHUB_TOKEN`, the bot commit identity, the pull request |
+| `github` | `github_app` | app id + private key | `GITHUB_TOKEN` and `GH_TOKEN` (an installation token for the run's repository only, read-only: metadata, contents, pull requests, checks, statuses, issues, code scanning, actions), the bot commit identity, the pull request |
 | `claude_code` | `subscription` or `api_key` | `.claude/.credentials.json` or `ANTHROPIC_API_KEY` | a copy of that file in the run's scratch home, or the variable |
 | `pi` | `subscription` or `api_key` | `.pi/agent/auth.json` or `PI_API_KEY` | the same |
 | `decision` | `api_key` | an OpenRouter key, and the model chosen (Jev or Clef) | nothing: the server asks the model itself |
