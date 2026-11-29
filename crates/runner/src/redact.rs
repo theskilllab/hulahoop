@@ -47,7 +47,7 @@ impl Redactor {
         for (name, value) in env {
             let host_secret = contract::CREDENTIAL_ENV.contains(&name.as_str())
                 && (name.contains("KEY") || name.contains("TOKEN"));
-            if host_secret || name == "GITHUB_TOKEN" {
+            if host_secret || name == "GITHUB_TOKEN" || name == "GH_TOKEN" {
                 found.push(value.clone());
             }
         }
@@ -161,5 +161,17 @@ mod tests {
             "payload [redacted] here"
         );
         assert_eq!(redactor.redact("nothing secret"), "nothing secret");
+    }
+
+    #[test]
+    fn a_gh_token_is_redacted_like_a_github_token() {
+        let env = vec![(
+            "GH_TOKEN".to_string(),
+            "ghs_installationtoken123".to_string(),
+        )];
+        let redactor = Redactor::new(&json!({}), &env);
+        assert!(!redactor
+            .redact("calling with ghs_installationtoken123 now")
+            .contains("ghs_installationtoken123"));
     }
 }

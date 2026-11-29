@@ -1796,6 +1796,30 @@ impl Engine {
         crate::github::mint_token(&app.app_id, &app.private_key).map(Some)
     }
 
+    /// The token an agent's `gh` uses: an installation token for the run's
+    /// repository, read-only. Never the app's JWT. `None` when the run has no
+    /// repository, no GitHub remote, no usable app, or GitHub refuses the mint;
+    /// the agent then has no token and the run goes on.
+    pub async fn agent_github_token(&self, repo: Option<&Repo>) -> Option<String> {
+        let (owner, name) = crate::github::split_remote(repo?.remote_url.as_deref()?)?;
+        let jwt = self.github_token().await.ok().flatten()?;
+        match crate::github::agent_token_at(
+            &crate::github::http_client(),
+            &self.github_api,
+            &jwt,
+            &owner,
+            &name,
+        )
+        .await
+        {
+            Ok(token) => Some(token),
+            Err(error) => {
+                tracing::warn!("no GitHub token for the agent on {owner}/{name}: {error:#}");
+                None
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ runs
 
     pub(crate) async fn live_run_on_issue(&self, issue_id: Uuid) -> Result<Option<Run>> {
@@ -6403,6 +6427,52 @@ exit {exit}
         assert_eq!(count.0, 1);
         let gone = engine.clear_connection("opencode-go").await.unwrap();
         assert!(gone.plan.is_none() && !gone.connected);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+}
+
+#[cfg(test)]
+mod agent_token_tests {
+    use super::*;
+    use crate::db::Db;
+
+    async fn engine() -> (Engine, std::path::PathBuf) {
+        let directory =
+            std::env::temp_dir().join(format!("hulahoop-agenttoken-{}", Uuid::now_v7()));
+        let db = Db::open(&directory).await.unwrap();
+        db.seed_local().await.unwrap();
+        (Engine::new(db), directory)
+    }
+
+    fn repo(remote: Option<&str>) -> Repo {
+        Repo {
+            id: Uuid::now_v7(),
+            project_id: Uuid::now_v7(),
+            name: "widgets".into(),
+            remote_url: remote.map(str::to_string),
+            vcs: "jj".into(),
+            base_revision: None,
+            base_bookmark: "main".into(),
+            contract: String::new(),
+            contract_version: "1".into(),
+            fetched_at: None,
+            created_at: chrono::Utc::now(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_repo_less_run_gets_no_agent_token() {
+        let (engine, directory) = engine().await;
+        assert_eq!(engine.agent_github_token(None).await, None);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn a_repo_without_a_github_remote_gets_no_agent_token() {
+        let (engine, directory) = engine().await;
+        for remote in [None, Some("https://gitlab.com/o/r.git"), Some("not a url")] {
+            assert_eq!(engine.agent_github_token(Some(&repo(remote))).await, None);
+        }
         let _ = std::fs::remove_dir_all(directory);
     }
 }

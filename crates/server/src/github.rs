@@ -310,6 +310,50 @@ pub async fn installation_token_at(
     owner: &str,
     repo: &str,
 ) -> Result<String> {
+    mint_for_repository(http, base, jwt, owner, repo, None).await
+}
+
+/// What an agent may do with GitHub: read, never write. Checks, pull requests
+/// and code scanning are the need; writing contents stays with the runner.
+const AGENT_PERMISSIONS: [&str; 8] = [
+    "metadata",
+    "contents",
+    "pull_requests",
+    "checks",
+    "statuses",
+    "issues",
+    "security_events",
+    "actions",
+];
+
+/// A read-only token for one repository, for the agent's `GITHUB_TOKEN`. GitHub
+/// enforces the scope, so the request names it; a refusal (the app lacks one of
+/// the read permissions) is an error, never a broader retry.
+pub async fn agent_token_at(
+    http: &reqwest::Client,
+    base: &str,
+    jwt: &str,
+    owner: &str,
+    repo: &str,
+) -> Result<String> {
+    let permissions: serde_json::Map<String, serde_json::Value> = AGENT_PERMISSIONS
+        .iter()
+        .map(|name| ((*name).to_string(), serde_json::json!("read")))
+        .collect();
+    let scope = serde_json::json!({ "repositories": [repo], "permissions": permissions });
+    mint_for_repository(http, base, jwt, owner, repo, Some(scope)).await
+}
+
+/// Finds the installation covering `owner/repo` and asks for an access token,
+/// with `scope` as the request body (none: the installation's full grant).
+async fn mint_for_repository(
+    http: &reqwest::Client,
+    base: &str,
+    jwt: &str,
+    owner: &str,
+    repo: &str,
+    scope: Option<serde_json::Value>,
+) -> Result<String> {
     let base = base.trim_end_matches('/');
     let response = http
         .get(format!("{base}/repos/{owner}/{repo}/installation"))
@@ -330,13 +374,17 @@ pub async fn installation_token_at(
     let installation = body["id"]
         .as_i64()
         .context("the installation response carried no id")?;
-    let response = http
+    let mut request = http
         .post(format!(
             "{base}/app/installations/{installation}/access_tokens"
         ))
         .header("accept", "application/vnd.github+json")
         .header("user-agent", "hulahoop")
-        .bearer_auth(jwt)
+        .bearer_auth(jwt);
+    if let Some(scope) = scope {
+        request = request.json(&scope);
+    }
+    let response = request
         .send()
         .await
         .context("minting an installation token")?;
@@ -380,6 +428,102 @@ mod tests {
     use super::*;
 
     const KEY: &str = include_str!("../tests/fixtures/github_app_key.pem");
+
+    mod scoped {
+        use super::super::*;
+        use axum::extract::State;
+        use axum::routing::{get, post};
+        use axum::Json;
+        use serde_json::{json, Value};
+        use std::sync::{Arc, Mutex};
+
+        type Seen = Arc<Mutex<Vec<(String, Value)>>>;
+
+        /// A fake GitHub that records every access-token request body and
+        /// answers with `status`.
+        async fn fake(status: u16, seen: Seen) -> String {
+            async fn installation() -> Json<Value> {
+                Json(json!({ "id": 77 }))
+            }
+            async fn mint(
+                State((status, seen)): State<(u16, Seen)>,
+                axum::extract::Path(id): axum::extract::Path<i64>,
+                body: String,
+            ) -> (axum::http::StatusCode, Json<Value>) {
+                let parsed = serde_json::from_str(&body).unwrap_or(Value::Null);
+                seen.lock().unwrap().push((format!("{id}"), parsed));
+                let code = axum::http::StatusCode::from_u16(status).unwrap();
+                if code.is_success() {
+                    (code, Json(json!({ "token": "ghs_installation" })))
+                } else {
+                    (code, Json(json!({ "message": "permission not granted" })))
+                }
+            }
+            let app = axum::Router::new()
+                .route("/repos/{owner}/{repo}/installation", get(installation))
+                .route("/app/installations/{id}/access_tokens", post(mint))
+                .with_state((status, seen));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+            format!("http://{address}")
+        }
+
+        #[tokio::test]
+        async fn the_agent_token_request_names_one_repository_and_only_read_permissions() {
+            let seen = Seen::default();
+            let base = fake(201, seen.clone()).await;
+            let token = agent_token_at(&reqwest::Client::new(), &base, "jwt", "acme", "widgets")
+                .await
+                .unwrap();
+            assert_eq!(token, "ghs_installation");
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 1);
+            let body = &seen[0].1;
+            assert_eq!(body["repositories"], json!(["widgets"]));
+            let permissions = body["permissions"].as_object().unwrap();
+            let mut names: Vec<&str> = permissions.keys().map(String::as_str).collect();
+            names.sort();
+            assert_eq!(
+                names,
+                [
+                    "actions",
+                    "checks",
+                    "contents",
+                    "issues",
+                    "metadata",
+                    "pull_requests",
+                    "security_events",
+                    "statuses"
+                ]
+            );
+            assert!(permissions.values().all(|level| level == "read"));
+        }
+
+        #[tokio::test]
+        async fn a_refused_agent_token_is_an_error_and_is_not_retried_broader() {
+            let seen = Seen::default();
+            let base = fake(422, seen.clone()).await;
+            let result =
+                agent_token_at(&reqwest::Client::new(), &base, "jwt", "acme", "widgets").await;
+            assert!(result.is_err());
+            assert_eq!(seen.lock().unwrap().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn the_runners_and_pulls_token_request_stays_unscoped() {
+            let seen = Seen::default();
+            let base = fake(201, seen.clone()).await;
+            installation_token_at(&reqwest::Client::new(), &base, "jwt", "acme", "widgets")
+                .await
+                .unwrap();
+            let seen = seen.lock().unwrap();
+            assert!(seen[0].1.get("repositories").is_none());
+            assert!(seen[0].1.get("permissions").is_none());
+        }
+    }
 
     #[test]
     fn a_complete_key_can_sign() {
