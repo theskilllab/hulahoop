@@ -32,6 +32,10 @@ pub struct RunSpec {
     pub repo: Option<RepoInput>,
     pub checkout: CheckoutInput,
     pub parent: Option<ParentInput>,
+    /// Set when this agent has reviewed the task before: its newest review and
+    /// the handover that answers it, so a later review checks what it asked for.
+    #[serde(default)]
+    pub previous_review: Option<PreviousReview>,
     pub blocked_answer: Option<BlockedAnswer>,
     pub limits: Limits,
     /// The skills this agent carries, so the runner can write them into the
@@ -126,6 +130,14 @@ pub struct ParentInput {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PreviousReview {
+    pub verdict: String,
+    pub body: String,
+    /// What the other agent said when it answered the review; empty when no one has.
+    pub handover: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BlockedAnswer {
     pub question: String,
     pub answer: String,
@@ -158,6 +170,10 @@ impl RunSpec {
         }
         if let Some(parent) = &mut self.parent {
             parent.body = truncate(&parent.body);
+        }
+        if let Some(previous) = &mut self.previous_review {
+            previous.body = truncate(&previous.body);
+            previous.handover = truncate(&previous.handover);
         }
         if let Some(answer) = &mut self.blocked_answer {
             answer.question = truncate(&answer.question);

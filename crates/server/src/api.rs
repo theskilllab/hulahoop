@@ -11,7 +11,8 @@ use axum::routing::post;
 use axum::{Json, Router};
 use hulahoop_core::memory::MEMORY_INDEX_BUDGET_TOKENS;
 use hulahoop_core::runspec::{
-    CheckoutInput, CommentInput, FileInput, IssueInput, Limits, ParentInput, PlanInput, RunSpec,
+    CheckoutInput, CommentInput, FileInput, IssueInput, Limits, ParentInput, PlanInput,
+    PreviousReview, RunSpec,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -547,6 +548,42 @@ async fn unlock_repo(
 /// Everything the runner needs to execute one run, plus the `input.json` the
 /// server writes for the agent. Building it here means the runner never reads
 /// the database.
+/// The run's own agent's newest earlier review of this task and the handover
+/// that answers it. Keyed by agent identity, so it holds for any agent name.
+async fn previous_review(engine: &Engine, run: &Run) -> anyhow::Result<Option<PreviousReview>> {
+    let review: Option<Review> = sqlx::query_as(
+        "select r.* from reviews r join runs rr on rr.id = r.reviewer_run_id
+          where r.issue_id = ? and rr.agent_id = ? and rr.id != ? and r.created_at < ?
+          order by r.created_at desc limit 1",
+    )
+    .bind(run.issue_id)
+    .bind(run.agent_id)
+    .bind(run.id)
+    .bind(run.created_at)
+    .fetch_optional(&engine.db.pool)
+    .await?;
+    let Some(review) = review else {
+        return Ok(None);
+    };
+    let handover: Option<(Option<String>,)> = sqlx::query_as(
+        "select summary from runs
+          where issue_id = ? and agent_id != ? and status = 'succeeded'
+            and created_at > ? and created_at < ?
+          order by created_at desc limit 1",
+    )
+    .bind(run.issue_id)
+    .bind(run.agent_id)
+    .bind(review.created_at)
+    .bind(run.created_at)
+    .fetch_optional(&engine.db.pool)
+    .await?;
+    Ok(Some(PreviousReview {
+        verdict: review.verdict,
+        body: review.body,
+        handover: handover.and_then(|(summary,)| summary).unwrap_or_default(),
+    }))
+}
+
 async fn build_run_spec(engine: &Engine, run: &Run) -> anyhow::Result<Value> {
     Ok(build_spec(engine, run).await?.0)
 }
@@ -730,6 +767,7 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
             base_bookmark: run.base_bookmark.clone(),
         },
         parent,
+        previous_review: previous_review(engine, run).await?,
         blocked_answer,
         limits: Limits::default(),
         skills,
@@ -1547,9 +1585,9 @@ mod claim_spec_tests {
             (work, dev, "succeeded", Some("First draft."), 1),
             (first, rev, "succeeded", None, 2),
             (rework, dev, "succeeded", Some("Fixed the date field."), 3),
-            (second, rev, "running", None, 4),
-            (third, rev, "running", None, 0),
-            (outsider, other, "running", None, 5),
+            (second, rev, "failed", None, 4),
+            (third, rev, "failed", None, 0),
+            (outsider, other, "failed", None, 5),
         ] {
             sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, summary, created_at) values (?,?,null,?,1,'','prompt',?,?,'model-x',?,?)")
                 .bind(id).bind(issue).bind(agent)

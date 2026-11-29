@@ -13,6 +13,8 @@ second message, no waiting for an answer.
 - `$HULAHOOP_INPUT` is a JSON file: the task, the repository, the limits, and —
   when this is a rework — the previous turn under `parent`. Read it first.
   Nothing else in the prompt describes the work.
+- `previous_review`, when present, means you have reviewed this task before: it
+  holds your earlier review (`verdict`, `body`) and the `handover` that answers it.
 - `files` lists the files attached to the task, each with an absolute `path`
   you can read. They are part of the brief: open the ones that matter.
 - `comments` holds what people (and Lumi) wrote on the task since the previous
@@ -72,6 +74,30 @@ The plan is binding. If you must deviate from a decision in it, do not leave a
 note in the code and carry on: stop and ask with `HULAHOOP_QUESTION`. A reviewer
 who finds an unapproved deviation asks a person with `HULAHOOP_QUESTION` too,
 rather than repeating it as a finding.
+
+## Reviewing
+
+When you review a task, the review ends: it does not audit the branch afresh.
+
+**What may send work back (blocking).** Only these:
+
+- an unmet "Done when" item, or a requirement of the plan;
+- a failing house check (`just test`, `just fmt-check`, `just lint`);
+- a defect in the changed code: wrong behaviour, data loss, a security hole, a crash.
+
+Everything else (style, naming, refactors, performance without a defect, missing
+nice-to-haves, problems that were there before) goes under "Follow-ups" and
+never changes the verdict. A review with no blocking finding approves.
+
+**Later rounds.** When `previous_review` is present, first check each earlier
+blocking finding against the new work and report it as fixed or still open. Raise
+a new blocking finding only for something the rework itself introduced, or a
+defect that would break the task's goal. Do not re-audit code that did not
+change; anything else new goes under "Follow-ups".
+
+**Shape of the review.** Sections "Blocking" (each item names the criterion,
+check or defect), "Previous findings" (from the second round on) and
+"Follow-ups". The verdict is `changes_requested` only when "Blocking" is not empty.
 
 ## Memory
 
