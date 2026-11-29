@@ -511,4 +511,26 @@ mod skill_markdown_tests {
             "a correction goes back into plan.md"
         );
     }
+
+    /// The contract says what may send work back and how a later review runs.
+    #[test]
+    fn the_contract_defines_blocking_findings_and_later_rounds() {
+        let contract = super::CONTRACT_SKILL;
+        assert!(contract.contains("`previous_review`"), "input is described");
+        let (_, section) = contract
+            .split_once("# Reviewing")
+            .expect("a Reviewing section");
+        for phrase in [
+            "Done when",
+            "house check",
+            "defect in the changed code",
+            "Follow-ups",
+            "never changes the verdict",
+            "fixed or still open",
+            "rework itself introduced",
+            "break the task's goal",
+        ] {
+            assert!(section.contains(phrase), "Reviewing lacks: {phrase}");
+        }
+    }
 }
