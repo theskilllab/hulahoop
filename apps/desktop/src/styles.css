@@ -3942,15 +3942,15 @@ table.transitions td {
   color: var(--text);
   padding: 0 var(--s2);
 }
-/* The report's filters sit in the page bar, sized like the prototype's. */
-.page-tools > .cost-period,
-.page-tools > .cost-agent { width: 150px; }
-.page-tools > .cost-model { width: 190px; }
+/* The report's filters are the shared searchable dropdown, with the corners of a
+   field rather than a pill. */
+.cost-control .page-tools .sel-btn { border-radius: var(--r-sm); max-width: 220px; }
 .cost-error { color: var(--bad); }
 .cost-section-heading { display: flex; align-items: baseline; gap: var(--s3); flex-wrap: wrap; }
 .cost-section-heading h2, .cost-panel h2 { font-size: var(--fs-md); margin: 0; }
 .cost-section-heading span, .cost-panel-head p { font-size: var(--fs-xs); color: var(--muted); margin: 0; }
 .cost-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--s2); }
+.cost-kpis-three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .cost-tile, .cost-panel {
   border: 1px solid var(--line);
   border-radius: var(--r-md);
@@ -3969,9 +3969,29 @@ table.transitions td {
 .cost-scroll .table { width: 100%; min-width: 480px; }
 .cost-scroll .table td, .cost-scroll .table th { white-space: nowrap; }
 .cost-bars { display: flex; align-items: end; gap: var(--s2); height: 170px; overflow-x: auto; padding-top: var(--s2); }
-.cost-bar-col { display: flex; flex: 1 0 22px; flex-direction: column; align-items: center; gap: var(--s1); min-width: 22px; height: 100%; font-size: var(--fs-2xs); color: var(--muted); }
-.cost-bar-track { display: flex; flex-direction: column-reverse; width: min(100%, 26px); height: 140px; align-items: stretch; justify-content: flex-start; background: var(--bg-2); border-radius: var(--r-xs); overflow: hidden; }
+.cost-bar-col {
+  display: flex; flex: 1 0 22px; flex-direction: column; align-items: center; gap: var(--s1);
+  min-width: 22px; height: 100%; padding: 0; border: 0; border-radius: var(--r-sm);
+  background: transparent; color: var(--muted); font: inherit; cursor: pointer;
+}
+.cost-bar-col:hover, .cost-bar-col:focus-visible { background: var(--bg-2); }
+.cost-bar-col:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.cost-bar-col small { font-size: var(--fs-xs); }
+.cost-bar-track { display: flex; flex-direction: column-reverse; width: min(100%, 26px); height: 140px; align-items: stretch; justify-content: flex-start; }
 .cost-bar-track > span { display: block; flex: none; min-height: 0; }
+.cost-failure-bars { display: grid; gap: var(--s3); }
+.cost-tip {
+  position: fixed; z-index: 300; transform: translate(-50%, calc(-100% - 8px)); pointer-events: none;
+  display: grid; gap: 2px; min-width: 160px; max-width: 260px; padding: var(--s2) var(--s3);
+  background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-sm);
+  box-shadow: var(--shadow); font-size: var(--fs-xs); color: var(--text-2);
+}
+.cost-tip strong { color: var(--text); }
+.cost-tip > span { display: flex; align-items: center; gap: var(--s2); }
+.cost-tip > span > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cost-tip i { width: 8px; height: 8px; border-radius: 2px; flex: none; }
+.cost-tip i.none { background: transparent; }
+.cost-tip b { color: var(--text); font-variant-numeric: tabular-nums; }
 .cost-legend { font-size: var(--fs-xs); color: var(--text-2); }
 .cost-legend > span { display: inline-flex; align-items: center; gap: var(--s1); }
 .cost-legend i { width: 8px; height: 8px; border-radius: 2px; }
@@ -3983,11 +4003,15 @@ table.transitions td {
 .cost-budget p { font-size: var(--fs-xs); margin: var(--s1) 0; }
 .cost-edit { align-items: end; }
 .cost-edit button { height: var(--h-control); }
-.cost-scatter { height: 175px; position: relative; background: linear-gradient(transparent 49.8%, var(--line) 50%, transparent 50.2%), linear-gradient(90deg, transparent 49.8%, var(--line) 50%, transparent 50.2%); border: 1px solid var(--line); border-radius: var(--r-sm); margin: var(--s2) 0; }
-.cost-scatter > span { border-radius: 50%; opacity: .8; position: absolute; transform: translate(-50%, 50%); border: 1px solid var(--bg); }
-.cost-scatter small { position: absolute; color: var(--muted); font-size: var(--fs-xs); }
-.cost-scatter-y { left: var(--s2); top: var(--s1); }
-.cost-scatter-x { right: var(--s2); bottom: var(--s1); }
+.cost-scatter { display: block; width: 100%; min-width: 420px; max-height: 320px; }
+.cost-scatter .grid { stroke: var(--line); shape-rendering: crispEdges; }
+.cost-scatter .target { stroke: var(--muted); stroke-dasharray: 4 3; shape-rendering: crispEdges; }
+.cost-scatter .tick { font-size: 11px; fill: var(--muted); }
+.cost-scatter .axis { font-size: 11px; fill: var(--text-2); }
+.cost-scatter .name { font-size: 12px; fill: var(--text); }
+.cost-scatter .dot { stroke: var(--bg); stroke-width: 2; }
+.cost-scatter .hit { fill: transparent; cursor: pointer; outline: none; }
+.cost-scatter .hit:hover, .cost-scatter .hit:focus-visible { stroke: var(--accent); stroke-width: 2; }
 .cost-verdict { margin: 0; font-size: var(--fs-xs); }
 .cost-task-link { border: 0; background: transparent; color: var(--accent); padding: 0; font: inherit; cursor: pointer; text-align: left; }
 .cost-task-link:hover { text-decoration: underline; }

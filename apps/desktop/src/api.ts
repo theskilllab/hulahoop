@@ -929,17 +929,18 @@ export interface CostTotals {
   tools: number;
 }
 
+/** The runs behind tasks merged in the period, narrowed to the chosen agent and model. */
 export interface CostCohort {
   tasks: number;
   runs: number;
   failedRuns: number;
-  elapsedMinutes: number;
+  succeededRuns: number;
+  tokensIn: number;
+  tokensOut: number;
   activeRuns: number;
   activeMinutes: number;
   knownCostRuns: number;
   equivalentUsd: number;
-  knownCashRuns: number;
-  cashUsd: number;
   knownTurnRuns: number;
   turns: number;
   knownToolRuns: number;
@@ -947,7 +948,7 @@ export interface CostCohort {
 }
 
 export interface CostReport {
-  period: "today" | "7d" | "30d" | "mtd";
+  period: "today" | "3d" | "7d" | "30d" | "mtd";
   start: string;
   end: string;
   priorStart: string;
@@ -955,6 +956,10 @@ export interface CostReport {
   previous: CostTotals;
   tasks: CostCohort;
   priorTasks: CostCohort;
+  /** The same cohort, one row per model. */
+  modelTasks: (CostCohort & { label: string })[];
+  /** Every agent and model that have run together, for narrowing the filters. */
+  pairs: { agentId: string; model: string }[];
   month: CostTotals;
   planUsage: (CostTotals & { label: string })[];
   monthElapsedDays: number;
