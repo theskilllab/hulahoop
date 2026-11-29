@@ -634,6 +634,7 @@ impl Engine {
             self.move_to(issue.id, IssueStatus::Blocked).await?;
             return Ok(());
         }
+        self.notice_rounds(issue, cap).await?;
         // A queue where everybody has served is the workflow's answer, so an
         // automatic turn stays quiet instead of handing the work to whoever
         // happens to be bound to the project.
@@ -650,6 +651,59 @@ impl Engine {
         // nothing, and a run that fails at once refunds a turn already spent.
         self.start_run_spending(issue.id, agent, parent, true)
             .await?;
+        Ok(())
+    }
+
+    /// Say on the task, once, that a status has passed between the same two
+    /// agents for the configured rounds. Only counts: whether the findings are
+    /// the same is for the agents and the people reading to say.
+    async fn notice_rounds(&self, issue: &Issue, cap: i64) -> Result<()> {
+        let rounds = self
+            .round_cap(issue.workspace_id, issue.status_enum())
+            .await?;
+        if issue.turns_used != rounds * 2 || issue.turns_used >= cap {
+            return Ok(());
+        }
+        let names: Vec<(String,)> = sqlx::query_as(
+            "select agents.name from runs join agents on agents.id = runs.agent_id
+              where runs.issue_id = ? and runs.status in ('succeeded', 'failed', 'cancelled', 'timed_out')
+              order by runs.created_at desc limit 2",
+        )
+        .bind(issue.id)
+        .fetch_all(&self.db.pool)
+        .await?;
+        let [(latest,), (before,)] = names.as_slice() else {
+            return Ok(());
+        };
+        if latest == before {
+            return Ok(());
+        }
+        let unit = if rounds == 1 { "round" } else { "rounds" };
+        let body = format!(
+            "`{}` has passed between {before} and {latest} for {rounds} {unit} (`Rounds: {rounds}`). If the same finding keeps coming back, ask a person with a question instead of repeating it.",
+            issue.status_enum().title(),
+        );
+        // A start that is refused spends no turn, so the next dispatch meets the
+        // same count: the notice is posted once per wording, not once per sweep.
+        let said: Option<(Uuid,)> = sqlx::query_as(
+            "select id from comments where issue_id = ? and author_type = 'server' and body = ? limit 1",
+        )
+        .bind(issue.id)
+        .bind(&body)
+        .fetch_optional(&self.db.pool)
+        .await?;
+        if said.is_some() {
+            return Ok(());
+        }
+        let _ = self
+            .comment(
+                issue.id,
+                hulahoop_core::AuthorType::Server,
+                None,
+                &body,
+                false,
+            )
+            .await;
         Ok(())
     }
 
@@ -3948,6 +4002,149 @@ mod rework_tests {
     use uuid::Uuid;
 
     const DOC: &str = "# Workflows\n\nTurns: 6\n\n## Backlog\n\nUsers: human\n\nNext: To do\n\n## To do\n\nUsers: human\n\nNext: In progress\n\n## In progress\n\nUsers: @Developer, @Reviewer\n\nNext: In progress - @Reviewer asks @Developer to work on it again\n\nNext: In review\n\n## Blocked\n\nUsers: human\n\nNext: In progress\n\n## In review\n\nUsers: human\n\nNext: Done\n\n## Done\n\nUsers: human\n\nNext: none\n";
+
+    /// A status that has passed between the same two agents for the configured
+    /// number of rounds is said out loud, once, before the turn limit blocks it.
+    #[tokio::test]
+    async fn rounds_between_two_agents_are_noticed_once() {
+        let directory = std::env::temp_dir().join(format!("hulahoop-rounds-{}", Uuid::now_v7()));
+        let db = Db::open(&directory).await.unwrap();
+        let workspace = db.seed_local().await.unwrap();
+        let (project, repo, developer, reviewer, issue) = (
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+        );
+        let now = Utc::now() - Duration::seconds(30);
+        sqlx::query(
+            "insert into projects (id, workspace_id, name, created_at) values (?,?, 'Rounds',?)",
+        )
+        .bind(project)
+        .bind(workspace)
+        .bind(now)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query("insert into repos (id, project_id, name, remote_url, contract_version, created_at) values (?,?, 'repo','/tmp/repo','1',?)")
+            .bind(repo).bind(project).bind(now).execute(&db.pool).await.unwrap();
+        for (id, name) in [(developer, "Developer"), (reviewer, "Reviewer")] {
+            sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?,?,'pi','model-x',?,?)")
+                .bind(id).bind(workspace).bind(name).bind(now).bind(now).execute(&db.pool).await.unwrap();
+        }
+        sqlx::query("insert into issues (id, workspace_id, project_id, repo_id, issue_key, number, title, status, turn_queue, turn_served, turns_used, created_at, updated_at) values (?,?,?,?, 'RND-1',1,'Task','in_progress','[\"Developer\",\"Reviewer\"]','[]',3,?,?)")
+            .bind(issue).bind(workspace).bind(project).bind(repo).bind(now).bind(now)
+            .execute(&db.pool).await.unwrap();
+        for (i, agent) in [developer, reviewer].into_iter().enumerate() {
+            sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, created_at) values (?,?,?,?,1,'main','prompt','/tmp','succeeded','model-x',?)")
+                .bind(Uuid::now_v7()).bind(issue).bind(repo).bind(agent)
+                .bind(now + Duration::seconds(i as i64)).execute(&db.pool).await.unwrap();
+        }
+
+        let engine = Engine::new(db);
+        let doc = DOC.replace("Turns: 6\n", "Turns: 6\n\nRounds: 2\n");
+        engine.set_workflow(workspace, &doc).await.unwrap();
+        let notices = |engine: &Engine| {
+            let pool = engine.db.pool.clone();
+            async move {
+                let said: Vec<String> = sqlx::query_scalar(
+                    "select body from comments where issue_id = ? and author_type = 'server' and body like '%Rounds:%'",
+                )
+                .bind(issue)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+                said
+            }
+        };
+
+        // Three turns: below two rounds, nothing is said.
+        let task = engine.issue(issue).await.unwrap();
+        // No preflight is seeded, so the turn itself is refused after the notice.
+        let _ = engine.dispatch_if_agent_owns(&task).await;
+        assert!(notices(&engine).await.is_empty());
+
+        // Four turns used: two rounds, the notice names both agents and the count.
+        sqlx::query("update issues set turns_used = 4 where id = ?")
+            .bind(issue)
+            .execute(&engine.db.pool)
+            .await
+            .unwrap();
+        let task = engine.issue(issue).await.unwrap();
+        // No preflight is seeded, so the turn itself is refused after the notice.
+        let _ = engine.dispatch_if_agent_owns(&task).await;
+        let said = notices(&engine).await;
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].contains("Developer") && said[0].contains("Reviewer"),
+            "{}",
+            said[0]
+        );
+        assert!(said[0].contains("2 rounds"), "{}", said[0]);
+        assert_eq!(
+            engine.issue(issue).await.unwrap().status,
+            "in_progress",
+            "not blocking"
+        );
+
+        // The refused start spent no turn, so the next sweep meets the same
+        // count and must not say it again.
+        let _ = engine.dispatch_if_agent_owns(&task).await;
+        assert_eq!(notices(&engine).await.len(), 1);
+
+        // Past the threshold it does not repeat.
+        sqlx::query("update issues set turns_used = 5 where id = ?")
+            .bind(issue)
+            .execute(&engine.db.pool)
+            .await
+            .unwrap();
+        let task = engine.issue(issue).await.unwrap();
+        // No preflight is seeded, so the turn itself is refused after the notice.
+        let _ = engine.dispatch_if_agent_owns(&task).await;
+        assert_eq!(notices(&engine).await.len(), 1);
+
+        // The same agent twice is not a back and forth: nothing is said, and
+        // a single round reads as "1 round".
+        sqlx::query("update runs set agent_id = ? where issue_id = ?")
+            .bind(developer)
+            .bind(issue)
+            .execute(&engine.db.pool)
+            .await
+            .unwrap();
+        sqlx::query("delete from comments where issue_id = ?")
+            .bind(issue)
+            .execute(&engine.db.pool)
+            .await
+            .unwrap();
+        sqlx::query("update issues set turns_used = 2 where id = ?")
+            .bind(issue)
+            .execute(&engine.db.pool)
+            .await
+            .unwrap();
+        engine
+            .set_workflow(
+                workspace,
+                &DOC.replace("Turns: 6\n", "Turns: 6\n\nRounds: 1\n"),
+            )
+            .await
+            .unwrap();
+        let task = engine.issue(issue).await.unwrap();
+        let _ = engine.dispatch_if_agent_owns(&task).await;
+        assert!(notices(&engine).await.is_empty());
+        sqlx::query("update runs set agent_id = ? where created_at = (select max(created_at) from runs where issue_id = ?)")
+            .bind(reviewer)
+            .bind(issue)
+            .execute(&engine.db.pool)
+            .await
+            .unwrap();
+        let _ = engine.dispatch_if_agent_owns(&task).await;
+        let said = notices(&engine).await;
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("for 1 round "), "{}", said[0]);
+
+        let _ = std::fs::remove_dir_all(directory);
+    }
 
     /// A review that asks for changes is the reviewer handing the task back:
     /// the round starts again from the first agent the status names.

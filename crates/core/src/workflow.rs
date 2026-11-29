@@ -51,6 +51,9 @@ pub struct StatusSection {
     pub transitions: Vec<Transition>,
     /// `Turns: 3` inside a section, when that status deserves different rope.
     pub turns: Option<i64>,
+    /// `Rounds: 2` inside a section: how many back-and-forths before the server
+    /// says so on the task.
+    pub rounds: Option<i64>,
     /// Why the move happens. `When:` is what the diagram writes on the arrow and
     /// what the transitions table shows, so the picture and the rule agree.
     pub when: Option<String>,
@@ -67,12 +70,17 @@ pub struct Workflow {
     /// How many turns one status may take before a person is asked. `Turns: 6`
     /// under the title sets it for the whole workflow; a section may override.
     pub turns: i64,
+    /// How many rounds (two turns each) a status may pass between its agents
+    /// before the server says so in a comment. `Rounds: 2`, same grammar as `Turns:`.
+    pub rounds: i64,
 }
 
 /// What a workflow allows when it says nothing: two honest round trips between
 /// two agents and a margin.
 pub const DEFAULT_TURNS: i64 = 6;
 pub const MAX_TURNS: i64 = 12;
+/// Two rounds of two turns: the notice comes before the default turn limit.
+pub const DEFAULT_ROUNDS: i64 = 2;
 
 impl Workflow {
     pub fn section(&self, status: IssueStatus) -> Option<&StatusSection> {
@@ -184,6 +192,7 @@ fn reason_in(token: &str) -> Option<String> {
 pub fn parse(source: &str) -> Workflow {
     let mut workflow = Workflow {
         turns: DEFAULT_TURNS,
+        rounds: DEFAULT_ROUNDS,
         ..Workflow::default()
     };
     let mut current: Option<StatusSection> = None;
@@ -236,6 +245,7 @@ pub fn parse(source: &str) -> Workflow {
                         any_agent: false,
                         transitions: Vec::new(),
                         turns: None,
+                        rounds: None,
                         when: None,
                         body: String::new(),
                     });
@@ -269,6 +279,20 @@ pub fn parse(source: &str) -> Workflow {
                 },
                 _ => workflow.errors.push(format!(
                     "`Turns: {value}` needs a whole number from 1 to {MAX_TURNS}.",
+                    value = value.trim()
+                )),
+            }
+            continue;
+        }
+
+        if let Some(value) = line.strip_prefix("Rounds:") {
+            match value.trim().parse::<i64>() {
+                Ok(n) if (1..=MAX_TURNS).contains(&n) => match current.as_mut() {
+                    Some(section) => section.rounds = Some(n),
+                    None => workflow.rounds = n,
+                },
+                _ => workflow.errors.push(format!(
+                    "`Rounds: {value}` needs a whole number from 1 to {MAX_TURNS}.",
                     value = value.trim()
                 )),
             }
@@ -463,6 +487,48 @@ mod tests {
             Some(2)
         );
         assert_eq!(per_status.turns, DEFAULT_TURNS);
+    }
+
+    #[test]
+    fn rounds_are_a_policy_line_the_document_owns() {
+        let bare = parse(DEFAULT_SOURCE);
+        assert_eq!(bare.rounds, DEFAULT_ROUNDS);
+        const { assert!(DEFAULT_ROUNDS * 2 < DEFAULT_TURNS, "the notice comes first") };
+
+        let body = DEFAULT_SOURCE
+            .trim_start_matches("# Workflows")
+            .trim_start();
+        let document = parse(&format!("# Workflows\n\nRounds: 3\n\n{body}"));
+        assert_eq!(document.rounds, 3);
+        assert!(document.errors.is_empty(), "{:?}", document.errors);
+
+        let with_override = DEFAULT_SOURCE.replace("## In review\n", "## In review\n\nRounds: 1\n");
+        let per_status = parse(&with_override);
+        assert_eq!(
+            per_status
+                .sections
+                .iter()
+                .find(|section| section.status == IssueStatus::InReview)
+                .and_then(|section| section.rounds),
+            Some(1)
+        );
+        assert_eq!(per_status.rounds, DEFAULT_ROUNDS);
+    }
+
+    #[test]
+    fn a_round_count_that_cannot_work_is_refused_loudly() {
+        for bad in ["0", "13", "two", "-1"] {
+            let document = parse(&format!("Rounds: {bad}\n{DEFAULT_SOURCE}"));
+            assert!(
+                document
+                    .errors
+                    .iter()
+                    .any(|error| error.contains("Rounds")
+                        && error.contains("whole number from 1 to")),
+                "`Rounds: {bad}` was accepted"
+            );
+            assert_eq!(document.rounds, DEFAULT_ROUNDS);
+        }
     }
 
     #[test]
