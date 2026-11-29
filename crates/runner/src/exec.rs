@@ -3448,6 +3448,9 @@ fn collect_text(message: &Value) -> Option<String> {
     }
 }
 
+/// Serializes run-log line writes across the stdout and stderr readers.
+static LOG_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Reads `stream` line by line, appending each to `log` as `[label] line`, and
 /// returns the lines.
 fn collect_lines(stream: impl std::io::Read, label: &str, log: Option<&Path>) -> String {
@@ -3457,12 +3460,15 @@ fn collect_lines(stream: impl std::io::Read, label: &str, log: Option<&Path>) ->
         collected.push_str(&line);
         collected.push('\n');
         let Some(path) = log else { continue };
+        // One formatted buffer under a lock, so the two streams never
+        // interleave inside a line.
+        let _held = LOG_WRITE.lock().unwrap_or_else(|e| e.into_inner());
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(path)
         {
-            let _ = writeln!(file, "[{label}] {line}");
+            let _ = file.write_all(format!("[{label}] {line}\n").as_bytes());
         }
     }
     collected
@@ -6963,7 +6969,7 @@ mod agent_github_token_tests {
         let root = temp("ghenv");
         let home = root.join("home");
         std::fs::create_dir_all(&home).unwrap();
-        let env = agent_env(spec, &root, &root, &home).unwrap();
+        let env = agent_env(spec, &root, &root, &home, None).unwrap();
         let _ = std::fs::remove_dir_all(root);
         env
     }
