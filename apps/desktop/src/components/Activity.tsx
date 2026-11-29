@@ -242,8 +242,13 @@ export function RunCard({
   );
 }
 
-/** A blocked task's pinned question, with the answer box that resumes it. */
-function BlockedQuestion({ issue, question, onChanged, onError }: {
+/**
+ * Why a blocked task is blocked, and the way out. An agent's question gets an
+ * answer box. When Hulahoop stopped the task, or a person blocked it without a
+ * word, nothing was asked: the reason is shown with one Resume button, and a
+ * person who wants to steer the next turn comments first.
+ */
+export function BlockedQuestion({ issue, question, onChanged, onError }: {
   issue: Issue;
   question: Comment | null;
   onChanged: () => void | Promise<void>;
@@ -251,13 +256,14 @@ function BlockedQuestion({ issue, question, onChanged, onError }: {
 }) {
   const [answer, setAnswer] = useState("");
   const [busy, setBusy] = useState(false);
+  const asked = question?.authorType === "agent";
   async function resume() {
-    if (!answer.trim()) return;
+    if (asked && !answer.trim()) return;
     setBusy(true);
     try {
       await gql(`mutation ($id: UUID!, $answer: String!) { resumeIssue(issueId: $id, answer: $answer) { id } }`, {
         id: issue.id,
-        answer: answer.trim(),
+        answer: asked ? answer.trim() : "",
       });
       setAnswer("");
       await onChanged();
@@ -268,7 +274,7 @@ function BlockedQuestion({ issue, question, onChanged, onError }: {
     }
   }
   return (
-    <div className="blocked-q" role="region" aria-label="Question from the agent">
+    <div className="blocked-q" role="region" aria-label={asked ? "Question from the agent" : "Why the task is blocked"}>
       <div className="act-head">
         <span className="chip bad">Blocked</span>
         <strong>
@@ -276,26 +282,30 @@ function BlockedQuestion({ issue, question, onChanged, onError }: {
             ? "Hulahoop stopped the task"
             : question
               ? `${question.author} asks`
-              : "This task is waiting for an answer"}
+              : "This task is blocked"}
         </strong>
       </div>
       {question ? <MarkdownView className="cm-body" value={question.body} /> : issue.blockedBy ? <p>{issue.blockedBy}</p> : null}
-      <textarea
-        rows={3}
-        value={answer}
-        aria-label="Your answer"
-        placeholder="Answer, and the agent picks the task back up."
-        onChange={(event) => setAnswer(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-            event.preventDefault();
-            void resume();
-          }
-        }}
-      />
+      {asked ? (
+        <textarea
+          rows={3}
+          value={answer}
+          aria-label="Your answer"
+          placeholder="Answer, and the agent picks the task back up."
+          onChange={(event) => setAnswer(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+              event.preventDefault();
+              void resume();
+            }
+          }}
+        />
+      ) : (
+        <p className="dim blocked-hint">Resuming sends the task back to where it was, with a fresh count of turns. To steer the next turn, comment first.</p>
+      )}
       <div className="row end">
-        <button type="button" className="primary" disabled={busy || !answer.trim()} onClick={() => void resume()}>
-          Answer and resume
+        <button type="button" className="primary" disabled={busy || (asked && !answer.trim())} onClick={() => void resume()}>
+          {asked ? "Answer and resume" : "Resume"}
         </button>
       </div>
     </div>

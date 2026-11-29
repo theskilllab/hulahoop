@@ -15,7 +15,7 @@ const room = vi.hoisted(() => ({
 vi.mock("../api", () => ({ addComment: vi.fn(), gql: vi.fn(), loadRunnerCapacity: vi.fn(async () => room) }));
 
 import { publishRunnerCapacity } from "../runnerCapacity";
-import Activity, { CommentItem, RunCard } from "./Activity";
+import Activity, { BlockedQuestion, CommentItem, RunCard } from "./Activity";
 
 const run = (over: Partial<Run> = {}): Run => ({
   id: "r1",
@@ -190,5 +190,43 @@ describe("running an agent again", () => {
     cleanup();
     show(task([run({ id: "r1", status: "failed", createdAt: "2026-01-01T00:00:00Z" })], { runsSinceCap: 12 }));
     expect(screen.queryByRole("button", { name: "Run Reviewer again" })).toBeNull();
+  });
+});
+
+describe("a blocked task", () => {
+  const pinned = (authorType: string, body: string) =>
+    ({ id: "c1", author: authorType === "agent" ? "Developer" : "Hulahoop", authorType, body, pinned: true, createdAt: "2026-01-01T00:00:00Z", runId: null, mentions: [] }) as unknown as Comment;
+  const blocked = { id: "i1", status: "blocked", blockedBy: null } as unknown as Issue;
+  beforeEach(() => { cleanup(); vi.mocked(gql).mockReset(); vi.mocked(gql).mockResolvedValue({}); });
+
+  it("shows why Hulahoop stopped it, with one Resume button and nothing to answer", async () => {
+    const onChanged = vi.fn();
+    render(<BlockedQuestion issue={blocked} onChanged={onChanged} onError={() => {}}
+      question={pinned("server", "`In progress` has taken 6 turns, which is the limit this workflow sets.")} />);
+    expect(screen.getByText("Hulahoop stopped the task")).toBeTruthy();
+    expect(screen.getByText(/has taken 6 turns/)).toBeTruthy();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Answer and resume" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    await vi.waitFor(() => expect(onChanged).toHaveBeenCalled());
+    expect(vi.mocked(gql).mock.calls[0][1]).toEqual({ id: "i1", answer: "" });
+  });
+
+  it("offers Resume alone when a person blocked it without a question", () => {
+    render(<BlockedQuestion issue={blocked} question={null} onChanged={() => {}} onError={() => {}} />);
+    expect(screen.getByText("This task is blocked")).toBeTruthy();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect((screen.getByRole("button", { name: "Resume" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("still asks for an answer to an agent's question", async () => {
+    render(<BlockedQuestion issue={blocked} question={pinned("agent", "Which database?")} onChanged={() => {}} onError={() => {}} />);
+    expect(screen.getByText("Developer asks")).toBeTruthy();
+    const button = screen.getByRole("button", { name: "Answer and resume" }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    fireEvent.change(screen.getByRole("textbox", { name: "Your answer" }), { target: { value: " Postgres " } });
+    fireEvent.click(button);
+    await vi.waitFor(() => expect(vi.mocked(gql)).toHaveBeenCalled());
+    expect(vi.mocked(gql).mock.calls[0][1]).toEqual({ id: "i1", answer: "Postgres" });
   });
 });

@@ -4472,6 +4472,7 @@ input[type="date"].date-empty::-webkit-datetime-edit { color: var(--line); }
   border-radius: var(--r-md);
 }
 .blocked-q textarea { width: 100%; background: var(--bg); }
+.blocked-q .blocked-hint { margin: 0; font-size: var(--fs-xs); }
 
 /* Activity list */
 /* Like the prototype's `.acts`: no boxes, each entry closed by a hairline.
