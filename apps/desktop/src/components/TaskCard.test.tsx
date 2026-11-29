@@ -22,7 +22,8 @@ vi.mock("../api", async (importOriginal) => ({
 
 import { publishRunnerCapacity } from "../runnerCapacity";
 import { capacityLine } from "../screens/Tasks";
-import { TaskWait } from "./TaskCard";
+import { RunDot } from "./TaskBits";
+import { TaskMeta } from "./TaskCard";
 
 afterEach(() => {
   cleanup();
@@ -32,44 +33,72 @@ afterEach(() => {
 const capacity: RunnerCapacity = room;
 
 const issue = (currentRun: IssueSummary["currentRun"]): IssueSummary =>
-  ({ id: "i1", key: "KEP-1", title: "Task", status: "in_progress", currentRun }) as IssueSummary;
+  ({ id: "i1", key: "KEP-1", title: "Task", status: "in_progress", priority: "medium", currentRun }) as IssueSummary;
 
-describe("TaskWait", () => {
-  it("shows why the task's queued run waits", () => {
-    const reason = "Waiting for CPU: needs ~1.0 cores, 0.4 free";
-    publishRunnerCapacity(capacity);
-    render(<TaskWait issue={issue({ id: "r1", agentId: "a1", status: "queued", waitReason: reason })} />);
-    expect(screen.getByText(reason)).toBeTruthy();
+describe("RunDot", () => {
+  const reason = "Waiting for CPU: needs ~1.0 cores, 0.4 free";
+
+  it("marks a queued run with a still dot that says why on hover", () => {
+    render(<RunDot run={{ status: "queued", waitReason: reason }} runnerOnline />);
+    const dot = screen.getByLabelText("Agent queued");
+    expect(dot.className).toBe("queued-dot");
+    expect(dot.getAttribute("title")).toBe(reason);
   });
 
-  it("hides a reason once no runner keeps it fresh", async () => {
+  it("only says queued once no runner keeps the reason fresh", () => {
+    render(<RunDot run={{ status: "queued", waitReason: reason }} runnerOnline={false} />);
+    expect(screen.getByLabelText("Agent queued").getAttribute("title")).toBe("Queued");
+  });
+
+  it("pulses for a run that is going, whatever reason it once had", () => {
+    render(<RunDot run={{ status: "running", waitReason: "Waiting for disk" }} runnerOnline />);
+    const dot = screen.getByLabelText("Agent working");
+    expect(dot.className).toBe("pulse running-dot");
+    expect(screen.queryByLabelText("Agent queued")).toBeNull();
+  });
+
+  it("shows nothing for a task with no live run", () => {
+    const { container } = render(<RunDot run={{ status: "succeeded" }} runnerOnline />);
+    expect(container.innerHTML).toBe("");
+  });
+});
+
+describe("TaskMeta", () => {
+  it("keeps the reason a run is queued off the card", async () => {
     const reason = "Waiting for CPU: needs ~1.0 cores, 0.4 free";
-    loadRunnerCapacity.mockImplementation(async () => null);
-    publishRunnerCapacity(capacity);
-    render(<TaskWait issue={issue({ id: "r1", agentId: "a1", status: "queued", waitReason: reason })} />);
-    expect(screen.getByText(reason)).toBeTruthy();
     await act(async () => {
-      publishRunnerCapacity(null);
+      publishRunnerCapacity(capacity);
     });
+    render(<TaskMeta issue={issue({ id: "r1", agentId: "a1", status: "queued", waitReason: reason })} />);
+    expect(screen.getByLabelText("Agent queued")).toBeTruthy();
     expect(screen.queryByText(reason)).toBeNull();
-  });
-
-  it("says nothing for a run that is going", () => {
-    const { container } = render(
-      <TaskWait issue={issue({ id: "r1", agentId: "a1", status: "running", waitReason: "Waiting for disk" })} />,
-    );
-    expect(container.textContent).toBe("");
   });
 });
 
 describe("capacityLine", () => {
-  it("counts runs and the memory left", () => {
-    expect(capacityLine(capacity)).toBe("3 running · 1 waiting · 4.2 GB room");
+  it("counts the runs going out of the runner's cap, and nothing else while none waits", () => {
+    expect(capacityLine({ ...capacity, waiting: 0 })).toBe("3 of 4 running");
+    expect(capacityLine({ ...capacity, waiting: 0, maxRuns: null })).toBe("3 running");
+  });
+
+  it("says how much more memory the next queued run needs", () => {
+    expect(capacityLine({ ...capacity, shortBytes: 3_100_000_000, shortOf: "memory" })).toBe(
+      "3 of 4 running · 1 queued · 3.1 GB short",
+    );
+  });
+
+  it("names the disk when that is what is short", () => {
+    expect(capacityLine({ ...capacity, shortBytes: 1_200_000_000, shortOf: "disk" })).toBe(
+      "3 of 4 running · 1 queued · 1.2 GB disk short",
+    );
+  });
+
+  it("only counts the queue when it waits for something other than room", () => {
+    expect(capacityLine({ ...capacity, running: 4, waiting: 2 })).toBe("4 of 4 running · 2 queued");
+    expect(capacityLine({ ...capacity, waiting: 0, shortBytes: 3_100_000_000 })).toBe("3 of 4 running");
   });
 
   it("says when a run is paused because the host is short of memory", () => {
-    expect(capacityLine({ ...capacity, paused: 1 })).toBe(
-      "3 running · 1 waiting · 4.2 GB room · 1 paused for memory",
-    );
+    expect(capacityLine({ ...capacity, paused: 1 })).toBe("3 of 4 running · 1 queued · 1 paused for memory");
   });
 });

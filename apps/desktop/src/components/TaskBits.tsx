@@ -108,6 +108,23 @@ export function isLiveRun(status: string | null | undefined): boolean {
 /** Why a queued run has not started yet, when the server said; nothing for a
  *  run that is going or over, nor while no runner reports (`runnerOnline`
  *  false), since only a polling runner keeps the reason fresh. */
+/** The dot beside a task with a live run: blue and pulsing while an agent
+ *  works, amber and still while its run is queued. Why it is queued is the
+ *  dot's tooltip; the task's own page says it in full. */
+export function RunDot({
+  run,
+  runnerOnline,
+}: {
+  run: { status: string; waitReason?: string | null } | null | undefined;
+  runnerOnline: boolean;
+}) {
+  if (!isLiveRun(run?.status)) return null;
+  if (run?.status === "queued") {
+    return <span className="queued-dot" title={waitingFor(run, runnerOnline) ?? "Queued"} aria-label="Agent queued" />;
+  }
+  return <span className="pulse running-dot" title="An agent is working on this" aria-label="Agent working" />;
+}
+
 export function waitingFor(
   run: { status: string; waitReason?: string | null } | null | undefined,
   runnerOnline: boolean,

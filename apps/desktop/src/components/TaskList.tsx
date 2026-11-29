@@ -2,7 +2,7 @@ import type { MouseEvent } from "react";
 import type { IssueSummary } from "../api";
 import { useRunnerOnline } from "../runnerCapacity";
 import type { Column } from "./TaskBoard";
-import { Avatar, PriorityIcon, StatusIcon, fmtDue, isLiveRun, isOverdue, priorityLabel, waitingFor } from "./TaskBits";
+import { Avatar, PriorityIcon, RunDot, StatusIcon, fmtDue, isOverdue, priorityLabel } from "./TaskBits";
 
 /**
  * Every task in one table, sorted by the workflow's column order. Each row is a
@@ -66,16 +66,7 @@ export default function TaskList({
               <span className="task-key">{issue.key}</span>
               <span className="task-row-title">
                 <span className="truncate">{issue.title}</span>
-                {isLiveRun(issue.currentRun?.status) ? (
-                  <span
-                    className="pulse running-dot"
-                    title={waitingFor(issue.currentRun, runnerOnline) ?? undefined}
-                    aria-label={waitingFor(issue.currentRun, runnerOnline) ? "Agent waiting for room" : "Agent working"}
-                  />
-                ) : null}
-                {waitingFor(issue.currentRun, runnerOnline) ? (
-                  <span className="task-wait truncate">{waitingFor(issue.currentRun, runnerOnline)}</span>
-                ) : null}
+                <RunDot run={issue.currentRun} runnerOnline={runnerOnline} />
               </span>
               <span className="task-row-status">
                 <StatusIcon status={issue.status} />

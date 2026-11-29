@@ -14,6 +14,7 @@ export default function PageHeader({
   back,
   size,
   subtitle,
+  subtitleHint,
   actions,
   ownSearch,
 }: {
@@ -23,6 +24,8 @@ export default function PageHeader({
   size?: "big";
   /// The fact beside the title: a count, a state, a source. Keep it short.
   subtitle?: string;
+  /// The longer sentence behind the subtitle, shown when it is hovered.
+  subtitleHint?: string;
   actions?: React.ReactNode;
   /// The page brings its own search field, so the ⌘K door is left out.
   ownSearch?: boolean;
@@ -39,7 +42,11 @@ export default function PageHeader({
       ) : null}
       <h1 data-drag aria-label={title}>
         {title}
-        {subtitle ? <small data-drag>{subtitle}</small> : null}
+        {subtitle ? (
+          <small data-drag title={subtitleHint}>
+            {subtitle}
+          </small>
+        ) : null}
       </h1>
       <div className="page-tools">
         {actions}
