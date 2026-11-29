@@ -642,9 +642,9 @@ impl Engine {
             return Ok(());
         }
 
-        // The parent is the turn before this one, whoever took it: that is
-        // where the message the next agent has to read lives.
-        let parent = self.last_finished_run(issue.id).await?;
+        // The parent is the turn this one answers: that is where the message
+        // the next agent has to read lives.
+        let parent = self.turn_to_answer(issue, agent).await?;
         // The turn is spent with the run that takes it, in one write: a start
         // the server refused (no preflight yet, the run cap) costs the task
         // nothing, and a run that fails at once refunds a turn already spent.
@@ -787,10 +787,42 @@ impl Engine {
         Ok(repos.len())
     }
 
-    /// The run a turn follows: the newest one that is over.
-    pub async fn last_finished_run(&self, issue_id: Uuid) -> Result<Option<Uuid>> {
+    /// The run whose message the next turn has to read.
+    ///
+    /// While the newest review of the task's head asks for changes, that review
+    /// is it, whatever happened since: a rework that was cut short, or a turn
+    /// that changed nothing and left the task for a person, did not answer it.
+    /// The reviewer's own next turn is the exception, since it wrote it.
+    /// Otherwise it is the last turn that was finished, whoever took it.
+    async fn turn_to_answer(&self, issue: &Issue, agent: Option<Uuid>) -> Result<Option<Uuid>> {
+        if let Some(head) = issue.current_run_id {
+            let newest: Option<(String, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+                "select reviews.verdict, reviews.reviewer_run_id, runs.agent_id
+                   from reviews left join runs on runs.id = reviews.reviewer_run_id
+                  where reviews.reviewed_run_id = ?
+                  order by reviews.created_at desc limit 1",
+            )
+            .bind(head)
+            .fetch_optional(&self.db.pool)
+            .await?;
+            if let Some((verdict, Some(review), reviewer)) = newest {
+                if verdict == "changes_requested" && reviewer != agent {
+                    return Ok(Some(review));
+                }
+            }
+        }
+        self.last_handover_run(issue.id).await
+    }
+
+    /// The newest run on this task that finished its turn and so handed
+    /// something over: a message, a review, a head.
+    ///
+    /// A run that failed, timed out or was cancelled is passed over. It was cut
+    /// short, by the host or by a person, and has nothing for the next agent to
+    /// read; the turn it was answering is still the one to answer.
+    pub async fn last_handover_run(&self, issue_id: Uuid) -> Result<Option<Uuid>> {
         let row: Option<(Uuid,)> = sqlx::query_as(
-            "select id from runs where issue_id = ? and status in ('succeeded', 'failed', 'cancelled', 'timed_out') order by created_at desc limit 1",
+            "select id from runs where issue_id = ? and status = 'succeeded' order by created_at desc limit 1",
         )
         .bind(issue_id)
         .fetch_optional(&self.db.pool)
