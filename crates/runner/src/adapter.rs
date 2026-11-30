@@ -254,7 +254,8 @@ mod tests {
             (Adapter::Pi, "--system-prompt"),
             (Adapter::ClaudeCode, "--append-system-prompt-file"),
         ] {
-            let invocation = invocation(adapter, "model-x", &file, "Read input.json").unwrap();
+            let invocation =
+                invocation(adapter, "model-x", &file, "Read input.json", None).unwrap();
             assert!(invocation.args.iter().all(|arg| !arg.contains("just test")));
             let at = invocation.args.iter().position(|arg| arg == flag).unwrap();
             assert_eq!(invocation.args[at + 1], file.to_string_lossy());
@@ -268,7 +269,7 @@ mod tests {
     #[test]
     fn a_harness_starts_without_the_users_setup() {
         let file = Path::new("/tmp/system-prompt.md");
-        let pi = invocation(Adapter::Pi, "anthropic/x", file, "go").unwrap();
+        let pi = invocation(Adapter::Pi, "anthropic/x", file, "go", None).unwrap();
         for flag in [
             "--no-extensions",
             "--no-context-files",
@@ -277,7 +278,7 @@ mod tests {
         ] {
             assert!(pi.args.iter().any(|arg| arg == flag), "pi lacks {flag}");
         }
-        let claude = invocation(Adapter::ClaudeCode, "sonnet", file, "go").unwrap();
+        let claude = invocation(Adapter::ClaudeCode, "sonnet", file, "go", None).unwrap();
         let at = claude
             .args
             .iter()
@@ -317,7 +318,7 @@ mod tests {
     #[test]
     fn claude_cannot_start_background_tasks() {
         let file = Path::new("/tmp/system-prompt.md");
-        let claude = invocation(Adapter::ClaudeCode, "sonnet", file, "go").unwrap();
+        let claude = invocation(Adapter::ClaudeCode, "sonnet", file, "go", None).unwrap();
         let denied = claude
             .args
             .iter()
@@ -339,7 +340,7 @@ mod tests {
         };
         assert_eq!(env_value("BASH_DEFAULT_TIMEOUT_MS"), Some("900000"));
         assert_eq!(env_value("BASH_MAX_TIMEOUT_MS"), Some("5400000"));
-        let pi = invocation(Adapter::Pi, "m", file, "go").unwrap();
+        let pi = invocation(Adapter::Pi, "m", file, "go", None).unwrap();
         assert!(pi.env.is_empty());
     }
 }

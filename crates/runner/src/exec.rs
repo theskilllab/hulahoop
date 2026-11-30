@@ -5033,6 +5033,10 @@ mod concurrent_runs_tests {
                     let parsed = serde_json::from_str(&body).unwrap_or(Value::Null);
                     let (code, reply) = answer(&path, &parsed);
                     kept.lock().unwrap().push((path, parsed));
+                    // Status 0: hang up without an answer, as a dead endpoint.
+                    if code == 0 {
+                        return;
+                    }
                     let text = if reply.is_null() {
                         String::new()
                     } else {
@@ -5111,24 +5115,64 @@ mod concurrent_runs_tests {
             .collect()
     }
 
+    /// What the fake server's `/mcp` answers to `tools/list`: the tools a run
+    /// token is offered.
+    fn mcp_tools(names: &[&str]) -> (u16, Value) {
+        let tools: Vec<Value> = names.iter().map(|name| json!({ "name": name })).collect();
+        (
+            200,
+            json!({ "jsonrpc": "2.0", "id": 1, "result": { "tools": tools } }),
+        )
+    }
+
+    /// [`serve`] whose `/mcp` answers `mcp`.
+    async fn serve_with_mcp(envelopes: Vec<Value>, mcp: (u16, Value)) -> (String, Seen) {
+        let queue = Arc::new(Mutex::new(envelopes.into_iter()));
+        fake_server_with_status(move |path, _| match path {
+            "/internal/runs/claim" => (200, queue.lock().unwrap().next().unwrap_or(Value::Null)),
+            "/internal/jobs/claim" => (200, Value::Null),
+            "/mcp" => mcp.clone(),
+            _ => (200, json!({})),
+        })
+        .await
+    }
+
+    const TOOLS_SKILL: &str =
+        "---\nname: hulahoop\ndescription: test copy\n---\n\nEnd with `record_verdict`.\n";
+    const RUN_TOKEN: &str = "hrt_0123456789abcdef_run_token";
+
     /// The agent finds the MCP endpoint at the runner's own server address,
-    /// and its run token beside it.
+    /// its run token beside it, and in its home the settings that name the
+    /// endpoint and the skill the server sent.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_run_is_handed_the_mcp_endpoint_of_its_server() {
         let mut test_env = TestEnv::new().await;
         let root = temp_root("mcp-env");
+        let seen_dir = root.join("seen");
+        std::fs::create_dir_all(&seen_dir).unwrap();
         let script = root.join("fake-agent.sh");
         executable(
             &script,
-            r#"#!/bin/sh
+            &format!(
+                "#!/bin/sh\nseen='{}'\n{}",
+                seen_dir.display(),
+                r#"tools="$HOME/.hulahoop-tools"
+cp "$tools/mcp.json" "$seen/mcp.json"
+cp "$tools/skills/hulahoop/SKILL.md" "$seen/SKILL.md"
+cp "$tools/.claude-plugin/plugin.json" "$seen/plugin.json"
+[ -e "$tools/.mcp.json" ] && touch "$seen/plugin-mcp"
 printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"url=%s token=%s\\n\\nHULAHOOP_VERDICT: done"}]}}\n' "$HULAHOOP_MCP_URL" "${HULAHOOP_MCP_TOKEN:+set}"
-"#,
+"#
+            ),
         );
         test_env.set("HULAHOOP_FAKE_SCRIPT", &script);
         let run = uuid::Uuid::now_v7().to_string();
         let mut handed = envelope(&root, &run);
-        handed["spec"]["mcp_token"] = json!("hrt_0123456789abcdef_run_token");
-        let (base, seen) = serve(vec![handed], json!({})).await;
+        handed["spec"]["sandbox"] = json!("off");
+        handed["spec"]["mcp_token"] = json!(RUN_TOKEN);
+        handed["spec"]["tools_skill"] = json!(TOOLS_SKILL);
+        let (base, seen) =
+            serve_with_mcp(vec![handed], mcp_tools(&["read_task", "record_verdict"])).await;
         let client = Client::new(&Connection::remote(&base, "token", root.clone())).unwrap();
         let executor = Executor::new(client, root.clone());
         let mut live: Vec<LiveRun> = Vec::new();
@@ -5137,9 +5181,244 @@ printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"
 
         let posts = posted_to(&seen, &format!("/internal/runs/{run}/complete"));
         let body = posts.first().expect("the run completed");
+        assert_eq!(body["status"], "succeeded", "{}", body["error"]);
         let text = body["body"].as_str().unwrap_or_default();
         assert!(text.contains(&format!("url={base}/mcp ")), "{text}");
         assert!(text.contains("token=set"), "{text}");
+
+        // The runner asked the endpoint for its tools before the agent ran.
+        let asked = posted_to(&seen, "/mcp");
+        assert!(
+            asked.iter().any(|body| body["method"] == "tools/list"),
+            "{asked:?}"
+        );
+        // The settings: the address as written, the token only as a variable.
+        let settings = std::fs::read_to_string(seen_dir.join("mcp.json"))
+            .expect("the settings were in the run home while the agent ran");
+        assert!(!settings.contains(RUN_TOKEN), "{settings}");
+        let settings: Value = serde_json::from_str(&settings).unwrap();
+        let entry = &settings["mcpServers"]["hulahoop"];
+        assert_eq!(entry["url"], format!("{base}/mcp"));
+        assert_eq!(
+            entry["headers"]["Authorization"],
+            "Bearer ${HULAHOOP_MCP_TOKEN}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(seen_dir.join("SKILL.md")).unwrap(),
+            TOOLS_SKILL
+        );
+        let plugin: Value =
+            serde_json::from_str(&std::fs::read_to_string(seen_dir.join("plugin.json")).unwrap())
+                .unwrap();
+        assert_eq!(plugin["name"], "hulahoop");
+        assert!(!seen_dir.join("plugin-mcp").exists());
+        drop(test_env);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Asserts a run stopped before its agent: `sentinel` was never written,
+    /// one completion says why, no prompt event was posted, the reason is on
+    /// the run's events, and the run's home is gone.
+    fn assert_stopped_before_the_agent(
+        seen: &Seen,
+        run: &str,
+        sentinel: &Path,
+        data_dir: &Path,
+        reason: &str,
+    ) {
+        assert!(!sentinel.exists(), "the agent was started");
+        let completed = posted_to(seen, &format!("/internal/runs/{run}/complete"));
+        assert_eq!(completed.len(), 1, "exactly one completion: {completed:?}");
+        let body = &completed[0];
+        assert_eq!(body["status"], "failed", "{body}");
+        let error = body["error"].as_str().unwrap_or_default();
+        assert!(
+            error.starts_with("the run could not reach Hulahoop's tools: "),
+            "{error}"
+        );
+        assert!(
+            error.contains(reason),
+            "the reason {reason:?} is missing: {error}"
+        );
+        assert!(error.contains("hulahoop doctor"), "{error}");
+        assert!(!body.to_string().contains(RUN_TOKEN), "{body}");
+        let events = posted_to(seen, &format!("/internal/runs/{run}/events"));
+        assert!(
+            !events.iter().any(|event| event["kind"] == "prompt"),
+            "no prompt was sent: {events:?}"
+        );
+        assert!(
+            events.iter().any(|event| event["kind"] == "stderr"
+                && event
+                    .to_string()
+                    .contains("could not reach Hulahoop's tools")),
+            "the run's events say why: {events:?}"
+        );
+        assert!(
+            !data_dir.join("home/runs").join(run).exists(),
+            "the run home was removed"
+        );
+    }
+
+    /// A run on a task with no repository whose tools cannot be reached is
+    /// stopped before the agent starts, whichever way the endpoint fails.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_run_whose_tools_cannot_be_reached_never_starts_its_agent() {
+        for (tag, mcp, reason) in [
+            ("hung-up", (0, Value::Null), ""),
+            ("unauthorized", (401, json!({ "error": "no" })), "401"),
+            ("no-verdict", mcp_tools(&["read_task"]), "record_verdict"),
+        ] {
+            let mut test_env = TestEnv::new().await;
+            let root = temp_root(&format!("mcp-{tag}"));
+            let sentinel = root.join("agent-ran");
+            let script = root.join("fake-agent.sh");
+            executable(
+                &script,
+                &format!(
+                    "#!/bin/sh\ntouch '{}'\necho 'HULAHOOP_VERDICT: done'\n",
+                    sentinel.display()
+                ),
+            );
+            test_env.set("HULAHOOP_FAKE_SCRIPT", &script);
+            let run = uuid::Uuid::now_v7().to_string();
+            let mut handed = envelope(&root, &run);
+            handed["spec"]["sandbox"] = json!("off");
+            handed["spec"]["mcp_token"] = json!(RUN_TOKEN);
+            handed["spec"]["tools_skill"] = json!(TOOLS_SKILL);
+            let (base, seen) = serve_with_mcp(vec![handed], mcp).await;
+            let client = Client::new(&Connection::remote(&base, "token", root.clone())).unwrap();
+            let executor = Executor::new(client, root.clone());
+            let mut live: Vec<LiveRun> = Vec::new();
+            assert!(executor.tick("runner", &mut live, 4).await.unwrap());
+            until_finished(&live, 30).await;
+            assert_stopped_before_the_agent(&seen, &run, &sentinel, &root, reason);
+            drop(test_env);
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+
+    /// A Pi run the server handed no token cannot reach the tools either: it
+    /// stops before `pi` is started. (The fake adapter without a token runs
+    /// as before; every other fake run in this module is that case.)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pi_run_without_a_token_never_starts_pi() {
+        let mut test_env = TestEnv::new().await;
+        let root = temp_root("mcp-no-token");
+        let sentinel = root.join("agent-ran");
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        executable(
+            &bin.join("pi"),
+            &format!("#!/bin/sh\ntouch '{}'\n", sentinel.display()),
+        );
+        // The dev shell's PATH is this one, so `pi` is the stand-in above.
+        executable(
+            &bin.join("direnv"),
+            "#!/bin/sh\ncase \"$1\" in\n  exec) shift 2; exec \"$@\" ;;\n  *) exit 0 ;;\nesac\n",
+        );
+        let path = std::env::var("PATH").unwrap_or_default();
+        test_env.set("PATH", format!("{}:{path}", bin.display()));
+        let run = uuid::Uuid::now_v7().to_string();
+        let mut handed = envelope(&root, &run);
+        handed["spec"]["sandbox"] = json!("off");
+        handed["spec"]["adapter"] = json!("pi");
+        handed["spec"]["model"] = json!("anthropic/x");
+        handed["spec"]["tools_skill"] = json!(TOOLS_SKILL);
+        let (base, seen) =
+            serve_with_mcp(vec![handed], mcp_tools(&["read_task", "record_verdict"])).await;
+        let client = Client::new(&Connection::remote(&base, "token", root.clone())).unwrap();
+        let executor = Executor::new(client, root.clone());
+        let mut live: Vec<LiveRun> = Vec::new();
+        assert!(executor.tick("runner", &mut live, 4).await.unwrap());
+        until_finished(&live, 30).await;
+        assert_stopped_before_the_agent(&seen, &run, &sentinel, &root, "no address or token");
+        drop(test_env);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The run with a repository goes through the same check: with the
+    /// endpoint refusing the token, its agent never starts.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_run_in_a_checkout_whose_tools_cannot_be_reached_never_starts_its_agent() {
+        let mut test_env = TestEnv::new().await;
+        let root = temp_root("mcp-checkout");
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        executable(
+            &bin.join("direnv"),
+            "#!/bin/sh\ncase \"$1\" in\n  exec) shift 2; exec \"$@\" ;;\n  *) exit 0 ;;\nesac\n",
+        );
+        executable(&bin.join("just"), "#!/bin/sh\nexit 0\n");
+        let path = std::env::var("PATH").unwrap_or_default();
+        test_env.set("PATH", format!("{}:{path}", bin.display()));
+        let sentinel = root.join("agent-ran");
+        let script = root.join("fake-agent.sh");
+        executable(
+            &script,
+            &format!(
+                "#!/bin/sh\ntouch '{}'\necho 'HULAHOOP_VERDICT: done'\n",
+                sentinel.display()
+            ),
+        );
+        test_env.set("HULAHOOP_FAKE_SCRIPT", &script);
+
+        let origin = root.join("origin");
+        std::fs::create_dir_all(&origin).unwrap();
+        sh(&origin, "git", &["init", "-q", "-b", "main"]);
+        std::fs::write(origin.join("a.txt"), "one\n").unwrap();
+        std::fs::write(origin.join(".envrc"), "use flake\n").unwrap();
+        std::fs::write(origin.join(".gitignore"), ".hulahoop/\n").unwrap();
+        sh(&origin, "git", &["add", "-A"]);
+        sh(
+            &origin,
+            "git",
+            &[
+                "-c",
+                "user.email=t@example.test",
+                "-c",
+                "user.name=t",
+                "commit",
+                "-qm",
+                "one",
+            ],
+        );
+
+        let data = root.join("data");
+        let mirror = data.join("mirrors").join(uuid::Uuid::now_v7().to_string());
+        let run = uuid::Uuid::now_v7().to_string();
+        let envelope = json!({
+            "run": { "id": run },
+            "spec": {
+                "adapter": "fake",
+                "model": "fake",
+                "prompt": "",
+                "run_id": run,
+                "agent_name": "Developer",
+                "timeout_minutes": 1,
+                "sandbox": "off",
+                "artifact_dir": data.join("runs").join(&run),
+                "input_path": data.join("input.json"),
+                "repo_path": mirror,
+                "clone_url": origin,
+                "checkout_project_id": uuid::Uuid::now_v7(),
+                "issue_id": uuid::Uuid::now_v7(),
+                "base_bookmark": "main",
+                "attempt": 1,
+                "issue": { "title": "Tidy" },
+                "mcp_token": RUN_TOKEN,
+                "tools_skill": TOOLS_SKILL,
+            },
+            "need": { "memoryBytes": 1_000_000, "diskBytes": 1_000_000, "cpuCores": 0.5 },
+        });
+        std::fs::create_dir_all(&data).unwrap();
+        let (base, seen) = serve_with_mcp(vec![envelope], (401, json!({ "error": "no" }))).await;
+        let client = Client::new(&Connection::remote(&base, "token", data.clone())).unwrap();
+        let executor = Executor::new(client, data.clone());
+        let mut live: Vec<LiveRun> = Vec::new();
+        assert!(executor.tick("runner", &mut live, 4).await.unwrap());
+        until_finished(&live, 60).await;
+        assert_stopped_before_the_agent(&seen, &run, &sentinel, &data, "401");
         drop(test_env);
         let _ = std::fs::remove_dir_all(root);
     }

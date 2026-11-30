@@ -12,6 +12,8 @@ mod sandbox;
 #[cfg(test)]
 mod sandbox_tests;
 mod shares;
+#[cfg(test)]
+mod tools_tests;
 mod vcs;
 
 use anyhow::Context;

@@ -1189,6 +1189,129 @@ async fn every_call_is_recorded() {
     assert_eq!(calls[0]["ok"], false);
 }
 
+// --- Handing a run its tools -------------------------------------------------
+
+/// Every tool the `hulahoop` skill tells an agent to call is one this server
+/// serves to the token the skill's section speaks of. A rename here, or a
+/// skill naming a tool that does not exist, fails this test.
+#[test]
+fn the_tools_skill_names_only_tools_this_server_serves() {
+    let skill = hulahoop_server::skills::TOOLS_SKILL;
+    let (_, rest) = skill
+        .split_once("## Inside a Hulahoop run")
+        .expect("the skill has a section for runs");
+    let (run, person) = rest
+        .split_once("## In a person's own session")
+        .expect("the skill has a section for a person's session");
+    // Backticked words that are not tools: the server's name, verdict
+    // values, and the arguments of `updates`.
+    let not_tools = [
+        "hulahoop",
+        "approved",
+        "changes_requested",
+        "done",
+        "now",
+        "since",
+    ];
+    let tools_in = |text: &str| -> Vec<String> {
+        text.split('`')
+            .skip(1)
+            .step_by(2)
+            .filter(|word| {
+                !word.is_empty()
+                    && word.split('_').all(|part| {
+                        !part.is_empty() && part.chars().all(|c| c.is_ascii_lowercase())
+                    })
+            })
+            .filter(|word| !not_tools.contains(word))
+            .map(str::to_string)
+            .collect()
+    };
+    let in_run = tools_in(run);
+    let in_person = tools_in(person);
+    assert!(!in_run.is_empty() && !in_person.is_empty());
+    for tool in &in_run {
+        assert!(
+            RUN_TOOLS.contains(&tool.as_str()),
+            "the skill names `{tool}` for a run, which a run token is not served"
+        );
+    }
+    for tool in &in_person {
+        assert!(
+            PERSON_TOOLS.contains(&tool.as_str()),
+            "the skill names `{tool}` for a person, which a person is not served"
+        );
+    }
+    for needed in ["record_verdict", "ask_question", "name_commit"] {
+        assert!(
+            in_run.iter().any(|tool| tool == needed),
+            "the skill lacks `{needed}`"
+        );
+    }
+}
+
+/// The skill reaches the runner in the claim envelope, beside the run token,
+/// and, like the token, never in `input.json`.
+#[tokio::test]
+async fn the_spec_hands_the_run_the_tools_skill_and_input_json_never_does() {
+    let f = fixture().await;
+    let res = f
+        .http
+        .get(format!("{}/internal/runs/{}/spec", f.base, f.run))
+        .bearer_auth(SERVER_TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let spec: Value = res.json().await.unwrap();
+    assert_eq!(
+        spec["tools_skill"].as_str(),
+        Some(hulahoop_server::skills::TOOLS_SKILL),
+        "the spec carries the skill"
+    );
+    let run = f.engine.run(f.run).await.unwrap();
+    let input = std::fs::read_to_string(std::path::Path::new(&run.artifact_dir).join("input.json"))
+        .unwrap();
+    let input: Value = serde_json::from_str(&input).unwrap();
+    assert!(
+        input.get("tools_skill").is_none(),
+        "input.json names the skill"
+    );
+    assert!(!input.to_string().contains("## Inside a Hulahoop run"));
+}
+
+/// A run the runner stopped because the tools could not be reached is a
+/// failure of the host: filed as `runner`, kept out of the run cap, and the
+/// task stays where it is.
+#[tokio::test]
+async fn a_run_that_could_not_reach_the_tools_is_a_host_failure() {
+    let f = fixture().await;
+    let issue = f.engine.issue(f.task).await.unwrap();
+    let counted = f.engine.runs_since_cap(&issue).await.unwrap();
+    let error = "the run could not reach Hulahoop's tools: the endpoint answered 401. The agent \
+                 was not started, so nothing was spent and the task stays where it is. Check that \
+                 the server is up (`hulahoop doctor`) and retry.";
+    f.complete(f.run, json!({"status": "failed", "error": error}))
+        .await;
+
+    let run = f.engine.run(f.run).await.unwrap();
+    assert_eq!(run.status, "failed");
+    assert_eq!(
+        run.error.as_deref(),
+        Some(error),
+        "the reason is on the run"
+    );
+    assert_eq!(run.failure_category.as_deref(), Some("runner"));
+    let issue = f.engine.issue(f.task).await.unwrap();
+    assert_eq!(issue.status, "in_progress", "the task stays where it is");
+    assert_eq!(
+        f.engine.runs_since_cap(&issue).await.unwrap(),
+        counted - 1,
+        "the stopped run is not counted against the cap"
+    );
+    assert!(f.review(f.run).await.is_none());
+}
+
 // --- Documentation ----------------------------------------------------------
 
 #[tokio::test]
