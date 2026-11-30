@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request replaces the run for the push before it. Runs on main
+# are never cancelled: each one is the record for its own commit.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   ci:
     strategy:
@@ -40,7 +46,11 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: ci
         run: nix develop --command just ci
+      # The package is built from scratch each time, about six minutes. On Linux the
+      # nixos-vm job builds the same package and runs it, so only macOS needs it here,
+      # and only on main: a pull request already compiles and tests everything above.
       - name: nix build
+        if: matrix.os == 'macos-latest' && github.event_name == 'push'
         run: nix build .#hulahoop && ./result/bin/hulahoop help
       # The loop itself: the fake adapter, the real state machine, a throwaway repo.
       - name: end-to-end loop
