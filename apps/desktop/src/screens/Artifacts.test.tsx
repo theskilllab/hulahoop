@@ -2,6 +2,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Artifact, IssueSummary, Milestone, Project } from "../api";
+import css from "../styles.css?raw";
 
 const api = vi.hoisted(() => ({ gql: vi.fn(), createArtifact: vi.fn(), deleteArtifact: vi.fn() }));
 vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), ...api }));
@@ -143,6 +144,32 @@ describe("Artifacts list", () => {
     expect(titles(container)).toEqual(["Login plan", "Brand kit"]);
   });
 
+  it("the project filter has a search row even with few projects", async () => {
+    setup();
+    await userEvent.click(screen.getByRole("button", { name: /Project/ }));
+    expect(screen.getByRole("textbox", { name: "Search Project" })).toBeTruthy();
+  });
+
+  it("the project filter narrows by typing", async () => {
+    const { container } = setup();
+    await userEvent.click(screen.getByRole("button", { name: /Project/ }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Search Project" }), "oth");
+    const listbox = screen.getByRole("listbox", { name: "Project" });
+    expect(within(listbox).getAllByRole("option").map((option) => option.textContent?.trim())).toEqual(["OTH · Other"]);
+    await userEvent.click(within(listbox).getByRole("option", { name: /Other/ }));
+    expect(titles(container)).toEqual(["Launch report"]);
+  });
+
+  it("the type filter narrows by typing", async () => {
+    const { container } = setup();
+    await userEvent.click(screen.getByRole("button", { name: /Type/ }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Search Type" }), "rep");
+    const listbox = screen.getByRole("listbox", { name: "Type" });
+    expect(within(listbox).getAllByRole("option").map((option) => option.textContent?.trim())).toEqual(["Reports"]);
+    await userEvent.click(within(listbox).getByRole("option", { name: "Reports" }));
+    expect(titles(container)).toEqual(["Launch report"]);
+  });
+
   it("explains an empty shelf and an empty filter", async () => {
     const copy = "Agents save their plans here automatically when they start a task. You can also add your own.";
     const first = setup([]);
@@ -191,5 +218,20 @@ describe("Artifacts list", () => {
     const calls = [...api.deleteArtifact.mock.calls, ...api.gql.mock.calls];
     expect(JSON.stringify(calls)).toContain("a1");
     expect(onChanged).toHaveBeenCalled();
+  });
+});
+
+describe("Artifacts header styles", () => {
+  const plain = css.replace(/\/\*[\s\S]*?\*\//g, "");
+
+  it("themes the search field with the shared form rule", () => {
+    const forms = plain.match(/((?:[^{}]+,)?\s*input\[type="text"\][^{]*)\{([^}]*)\}/);
+    expect(forms?.[1]).toContain('input[type="search"]');
+    expect(forms?.[2]).toContain("var(--bg)");
+    expect(forms?.[2]).toContain("var(--r-sm)");
+  });
+
+  it("keeps a header search field to toolbar height", () => {
+    expect(plain).toMatch(/\.page-tools > input\[type="search"\]\s*\{[^}]*height: var\(--tb-h\)/);
   });
 });

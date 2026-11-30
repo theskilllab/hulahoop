@@ -873,6 +873,7 @@ button.link:hover {
 /* ---------- Forms ---------- */
 
 input[type="text"],
+input[type="search"],
 input[type="password"],
 input[type="date"],
 input[type="number"],
@@ -887,6 +888,11 @@ select,
   color: var(--text);
   font-size: var(--fs-sm);
   min-width: 0;
+}
+
+input[type="search"] {
+  -webkit-appearance: none;
+  appearance: none;
 }
 
 textarea {
@@ -3944,8 +3950,6 @@ table.transitions td {
   color: var(--text);
   padding: 0 var(--s2);
 }
-/* The report's filters are the shared searchable dropdown; long names are cut short. */
-.cost-control .page-tools .sel-btn { max-width: 220px; }
 .cost-error { color: var(--bad); }
 .cost-section-heading { display: flex; align-items: baseline; gap: var(--s3); flex-wrap: wrap; }
 .cost-section-heading h2, .cost-panel h2 { font-size: var(--fs-md); margin: 0; }
@@ -4035,6 +4039,10 @@ table.transitions td {
 .row.end { justify-content: flex-end; }
 button.small-btn { height: var(--h-compact); padding: 0 var(--s2); font-size: var(--fs-xs); }
 button.link.danger-link { color: var(--bad); }
+.page-tools > input[type="search"] {
+  height: var(--tb-h);
+  width: 200px;
+}
 /* The prototype's `.bar .select`: a filled control with its own chevron. */
 .page-tools > select {
   -webkit-appearance: none;
@@ -4905,6 +4913,8 @@ button.link.new-milestone-choose { justify-self: start; font-size: var(--fs-xs);
    `.pill`, so it wins at equal specificity. */
 .sel-btn { cursor: pointer; gap: var(--s2); border-radius: var(--r-sm); }
 .sel-btn:hover { background: var(--bg-2); }
+/* A page header's dropdowns cut long names short. */
+.page-tools .sel-btn { max-width: 220px; }
 .sel-value { overflow: hidden; text-overflow: ellipsis; }
 .sel-pop:focus { outline: none; }
 .sel-pop {

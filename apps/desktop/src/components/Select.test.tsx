@@ -212,10 +212,11 @@ describe("Select shape", () => {
     }
   });
 
-  it("Cost control's override no longer carries its own radius", () => {
-    const cost = rulesFor(".cost-control .page-tools .sel-btn");
-    expect(cost.length).toBeGreaterThan(0);
-    for (const body of cost) expect(body).not.toMatch(/border-radius/);
+  it("a page header's override carries no radius of its own, and Cost control has none", () => {
+    const header = rulesFor(".page-tools .sel-btn");
+    expect(header.length).toBe(1);
+    expect(header[0]).not.toMatch(/border-radius/);
+    expect(rulesFor(".cost-control .page-tools .sel-btn")).toEqual([]);
   });
 });
 
