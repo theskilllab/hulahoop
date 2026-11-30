@@ -81,6 +81,8 @@ describe("NewTaskDialog dropdowns", () => {
 
   it("Assign to has no search row; typing a letter jumps, Enter picks, and Create sends that assignee", async () => {
     const { onCreated } = setup();
+    // The editor takes focus when it mounts; let it, so it cannot steal the popover's keys.
+    await vi.waitFor(() => expect(document.activeElement).toBe(editor()));
     await userEvent.click(screen.getByRole("button", { name: "Assign to" }));
     expect(screen.queryByRole("textbox", { name: "Search Assign to" })).toBeNull();
     await userEvent.keyboard("c{Enter}");
