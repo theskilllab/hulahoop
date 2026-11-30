@@ -389,6 +389,20 @@ fn seatbelt_profile(profile: &Profile) -> String {
         .chain(&profile.program_roots)
         .collect();
     let locked: Vec<&PathBuf> = profile.read_only_over.iter().collect();
+    // Resolving a path (`realpath`, `getcwd`, what jj and git do) looks at every
+    // directory above it. Their metadata is shown, never their contents.
+    let mut parents: Vec<&Path> = shown
+        .iter()
+        .flat_map(|path| path.ancestors().skip(1))
+        .filter(|dir| *dir != Path::new("/"))
+        .collect();
+    parents.sort();
+    parents.dedup();
+    let parents = parents
+        .iter()
+        .map(|dir| format!("(literal {})", quote(dir)))
+        .collect::<Vec<_>>()
+        .join(" ");
     format!(
         "(version 1)\n(allow default)\n\
          (deny file-write*)\n\
@@ -396,6 +410,7 @@ fn seatbelt_profile(profile: &Profile) -> String {
          (deny file-read* {hidden})\n\
          (deny network-outbound (remote unix-socket (subpath \"/private/tmp\") (subpath \"/Users\")))\n\
          (allow file-read* {reads})\n\
+         (allow file-read-metadata {parents})\n\
          (deny file-write* {locks})\n",
         writes = subpaths(&writable),
         reads = subpaths(&shown),
@@ -592,5 +607,39 @@ pub fn own_session(command: &mut std::process::Command) {
                 .map(|_| ())
                 .map_err(std::io::Error::from)
         });
+    }
+}
+
+#[cfg(test)]
+mod seatbelt_tests {
+    use super::*;
+
+    #[test]
+    fn the_profile_shows_the_directories_above_a_shown_path_by_metadata_only() {
+        let root = std::env::temp_dir().join(format!("hh-seatbelt-{}", std::process::id()));
+        let (work, home, art) = (root.join("w"), root.join("h"), root.join("a"));
+        for dir in [&work, &home, &art] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let paths = TurnPaths {
+            workdir: &work,
+            home: &home,
+            artifact_dir: &art,
+            mirror: None,
+            cache: None,
+        };
+        let profile = Profile::for_paths(&paths, &root).unwrap();
+        let text = seatbelt_profile(&profile);
+        let parent = canonical(&root).unwrap();
+        let rule = format!(
+            "(allow file-read-metadata (literal \"{}\"",
+            parent.display()
+        );
+        assert!(
+            text.contains(&rule) || text.contains(&format!("(literal \"{}\")", parent.display())),
+            "{text}"
+        );
+        assert!(!text.contains("(literal \"/\")"), "{text}");
+        let _ = std::fs::remove_dir_all(root);
     }
 }

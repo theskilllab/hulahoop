@@ -5729,6 +5729,8 @@ mod concurrent_runs_tests {
 
     /// Cancel and timeout stop the whole run: a process the agent started in a
     /// session of its own, inside the sandbox, goes when the agent's group does.
+    /// Linux only: it finds the process through `/proc`, which macOS lacks.
+    #[cfg(target_os = "linux")]
     #[test]
     fn stopping_a_sandboxed_agent_leaves_no_process_behind() {
         let root = temp_root("sandbox-kill");

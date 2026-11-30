@@ -2,7 +2,9 @@
 //! tool (bwrap on Linux, sandbox-exec on macOS) and fail when it is missing,
 //! unless `HULAHOOP_SKIP_SANDBOX_TESTS=1`.
 
-use crate::sandbox::{check_available, check_tool, wrap, Profile, TurnPaths};
+#[cfg(not(target_os = "macos"))]
+use crate::sandbox::check_tool;
+use crate::sandbox::{check_available, wrap, Profile, TurnPaths};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
