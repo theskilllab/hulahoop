@@ -65,10 +65,26 @@ function pillIcon(icon: ReactNode) {
   );
 }
 
+/** What a dismissed New task sheet held; reopening the sheet starts from it. */
+export interface NewTaskDraft {
+  text: string;
+  files: File[];
+  /** "" = no project. */
+  projectId: string;
+  priority: string;
+  /** In `assigneeKey` form. */
+  assignee: string;
+  /** "" = none. */
+  milestoneId: string;
+  /** A task already created whose files did not all upload; Create resumes it. */
+  pending: IssueSummary | null;
+}
+
 /**
- * The New task sheet: one formatted text box, a few pills on the right, files
+ * The New task sheet: one formatted text box, a few dropdowns on the right, files
  * dropped on the text box. It drops from the top of the window like the other
- * sheets.
+ * sheets. Closing it never asks: what it holds goes back to the caller as a
+ * draft, and the sheet opens with that draft next time.
  *
  * A task can belong to no project. Such a task has no repository, and its runs
  * work without a checkout.
@@ -79,6 +95,8 @@ export default function NewTaskDialog({
   agents,
   milestones,
   defaultProjectId,
+  draft,
+  onDraft,
   onCreated,
   onClose,
 }: {
@@ -88,6 +106,10 @@ export default function NewTaskDialog({
   /** Open milestones are offered; the default is none. */
   milestones: Milestone[];
   defaultProjectId: string | null;
+  /** The sheet's content from the last time it was dismissed, if any. */
+  draft: NewTaskDraft | null;
+  /** Receives the content on dismissal, or null when there is nothing to keep. */
+  onDraft: (draft: NewTaskDraft | null) => void;
   /** Called after each task is created (and its files uploaded). */
   onCreated: (issue: IssueSummary) => void | Promise<void>;
   onClose: () => void;
@@ -95,17 +117,22 @@ export default function NewTaskDialog({
   const dialog = useRef<HTMLDialogElement>(null);
   const area = useRef<HTMLDivElement>(null);
   const picker = useRef<HTMLInputElement>(null);
-  const [text, setText] = useState("");
-  const [projectId, setProjectId] = useState(defaultProjectId ?? projects[0]?.id ?? "");
-  const [priority, setPriority] = useState("medium");
-  const [assignee, setAssignee] = useState("");
-  const [milestoneId, setMilestoneId] = useState("");
-  const [files, setFiles] = useState<File[]>([]);
+  const fallbackProjectId = defaultProjectId ?? projects[0]?.id ?? "";
+  const [text, setText] = useState(draft?.text ?? "");
+  const [projectId, setProjectId] = useState(() => {
+    if (!draft) return fallbackProjectId;
+    const known = draft.projectId === "" || projects.some((entry) => entry.id === draft.projectId);
+    return known ? draft.projectId : fallbackProjectId;
+  });
+  const [priority, setPriority] = useState(draft?.priority ?? "medium");
+  const [assignee, setAssignee] = useState(draft?.assignee ?? "");
+  const [milestoneId, setMilestoneId] = useState(draft?.milestoneId ?? "");
+  const [files, setFiles] = useState<File[]>(draft?.files ?? []);
   const [over, setOver] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [created, setCreated] = useState<string[]>([]);
-  const pending = useRef<IssueSummary | null>(null);
+  const pending = useRef<IssueSummary | null>(draft?.pending ?? null);
   // A click closes the sheet only when it both started and ended on the
   // backdrop: a text selection dragged out of the box ends there too.
   const backdrop = useRef({ down: false, up: false });
@@ -128,13 +155,11 @@ export default function NewTaskDialog({
   const agent = assignee.startsWith("agent:") ? (agents.find((entry) => `agent:${entry.id}` === assignee) ?? null) : null;
   const assigneeName = agent?.name ?? (assignee ? "You" : "Unassigned");
 
-  /** Close, after asking when that would throw away typed text or picked files. */
+  /** Close without asking; typed text, picked files and choices are handed back as a draft. */
   function dismiss() {
     if (busy) return;
-    if ((text.trim() || files.length) && !window.confirm("Discard this task? What you typed and the files you added will be lost.")) {
-      focusText();
-      return;
-    }
+    const keep = text.trim() || files.length || pending.current;
+    onDraft(keep ? { text, files, projectId, priority, assignee, milestoneId, pending: pending.current } : null);
     onClose();
   }
 
@@ -181,6 +206,7 @@ export default function NewTaskDialog({
       }
       pending.current = null;
       await onCreated(issue);
+      onDraft(null);
       if (another) {
         setCreated((list) => [...list, issue.key]);
         setText("");

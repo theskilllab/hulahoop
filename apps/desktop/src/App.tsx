@@ -33,7 +33,7 @@ import Icon from "./Icon";
 import Connect from "./screens/Connect";
 import Palette, { type PaletteTarget } from "./screens/Palette";
 import Tasks from "./screens/Tasks";
-import NewTaskDialog from "./components/NewTaskDialog";
+import NewTaskDialog, { type NewTaskDraft } from "./components/NewTaskDialog";
 import Milestones from "./screens/Milestones";
 import Memories from "./screens/Memories";
 import Skills from "./screens/Skills";
@@ -113,14 +113,16 @@ export default function App() {
   const [view, setView] = useState<View>({ name: "tasks" });
   const [connected, setConnected] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
-  /** `all` shows every project's tasks, including the ones filed under none. */
-  const [projectFilter, setProjectFilter] = useState<string | "all">("all");
+  /** Project ids and "none" (tasks without a project); empty shows every task. */
+  const [projectFilter, setProjectFilter] = useState<string[]>([]);
   /** Tasks shows only active work by default; done tasks stay on the server. */
   const [showDone, setShowDone] = useState(false);
   const [doneCount, setDoneCount] = useState(0);
   /** Open pull requests in the server's GitHub cache: the sidebar's count. */
   const [openPrs, setOpenPrs] = useState(0);
   const [creatingTask, setCreatingTask] = useState(false);
+  /** What a dismissed New task sheet held, so reopening it brings the text back. */
+  const [taskDraft, setTaskDraft] = useState<NewTaskDraft | null>(null);
   /** The open task as its detail loaded it: found even when the list left it out. */
   const [openDetail, setOpenDetail] = useState<{ id: string; key: string; title: string } | null>(null);
   /** Every task, done ones too, fetched when the palette opens so it can find them. */
@@ -227,6 +229,8 @@ export default function App() {
   const switchWorkspace = useCallback(
     async (id: string) => {
       localStorage.setItem(WORKSPACE_KEY, id);
+      // The draft's project and milestone belong to the old workspace.
+      setTaskDraft(null);
       await load(id);
       setWsMenu(false);
       setView({ name: "tasks" });
@@ -332,9 +336,10 @@ export default function App() {
       : openDetail?.id === view.id
         ? openDetail
         : (issues.find((issue) => issue.id === view.id) ?? null);
+  const filterProjectId = projectFilter.find((id) => id !== "none") ?? null;
   const project = useMemo(
-    () => projects.find((entry) => entry.id === projectFilter) ?? projects[0] ?? null,
-    [projects, projectFilter],
+    () => projects.find((entry) => entry.id === filterProjectId) ?? projects[0] ?? null,
+    [projects, filterProjectId],
   );
 
   if (view.name === "connect" || !connected) {
@@ -590,7 +595,7 @@ export default function App() {
             workspace={workspace}
             onChanged={reload}
             onOpenTasks={(filter) => {
-              setProjectFilter(filter);
+              setProjectFilter([filter]);
               setView({ name: "tasks" });
             }}
           />
@@ -728,7 +733,9 @@ export default function App() {
           projects={projects}
           agents={agents}
           milestones={milestones}
-          defaultProjectId={projectFilter === "all" || projectFilter === "none" ? null : projectFilter}
+          defaultProjectId={filterProjectId}
+          draft={taskDraft}
+          onDraft={setTaskDraft}
           onCreated={async (issue) => {
             await refresh();
             setView({ name: "issue", id: issue.id });

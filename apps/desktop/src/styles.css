@@ -3942,9 +3942,8 @@ table.transitions td {
   color: var(--text);
   padding: 0 var(--s2);
 }
-/* The report's filters are the shared searchable dropdown, with the corners of a
-   field rather than a pill. */
-.cost-control .page-tools .sel-btn { border-radius: var(--r-sm); max-width: 220px; }
+/* The report's filters are the shared searchable dropdown; long names are cut short. */
+.cost-control .page-tools .sel-btn { max-width: 220px; }
 .cost-error { color: var(--bad); }
 .cost-section-heading { display: flex; align-items: baseline; gap: var(--s3); flex-wrap: wrap; }
 .cost-section-heading h2, .cost-panel h2 { font-size: var(--fs-md); margin: 0; }
@@ -4208,7 +4207,7 @@ button.link.danger-link { color: var(--bad); }
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  --task-cols: 90px minmax(0, 1fr) 120px 96px 140px 90px;
+  --task-cols: 90px minmax(0, 1fr) 120px 96px 140px 140px;
 }
 .task-list-head,
 .task-row {
@@ -4242,6 +4241,21 @@ button.link.danger-link { color: var(--bad); }
 .task-row:hover { background: var(--bg-2); }
 .task-row[aria-current="true"] { background: var(--accent-soft); }
 .task-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* A sortable column header: a bare button in the header's own type. */
+.task-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.task-sort[aria-pressed="true"] { color: var(--text); }
+.task-sort:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .task-row > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-row-title { display: flex; align-items: center; gap: var(--s2); font-weight: 500; }
 .task-row-title .running-dot { flex: none; }
@@ -4885,7 +4899,9 @@ button.link.new-milestone-choose { justify-self: start; font-size: var(--fs-xs);
 
 /* ---------- Searchable dropdown (.sel-pop) ---------- */
 .sel { display: inline-flex; }
-.sel-btn { cursor: pointer; gap: var(--s2); }
+/* The shared dropdown is a field with small corners, not a pill; this rule follows
+   `.pill`, so it wins at equal specificity. */
+.sel-btn { cursor: pointer; gap: var(--s2); border-radius: var(--r-sm); }
 .sel-btn:hover { background: var(--bg-2); }
 .sel-value { overflow: hidden; text-overflow: ellipsis; }
 .sel-pop:focus { outline: none; }

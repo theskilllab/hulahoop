@@ -8,6 +8,9 @@ export default defineConfig({
     environment: "jsdom",
     include: ["src/**/*.test.{ts,tsx}"],
     setupFiles: ["src/test/setup.ts"],
+    // Tests read styles.css as text (`?raw`) to check shared shapes; Vitest
+    // empties CSS it does not include.
+    css: { include: [/styles\.css/] },
     // Every test starts with clean mocks. Vitest 4 narrowed `restoreMocks` to
     // `vi.spyOn` spies, so `mockReset` is what clears the calls and the
     // per-test implementations of the `vi.fn()` mocks, as `restoreMocks` did

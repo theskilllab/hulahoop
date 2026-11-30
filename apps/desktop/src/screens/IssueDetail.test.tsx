@@ -46,7 +46,7 @@ const projects = [
 ] as unknown as Project[];
 const milestones = [{ id: "m1", projectId: "p1", title: "0.1.0", status: "open" }] as unknown as Milestone[];
 
-function setup(value: Issue = issue()) {
+function setup(value: Issue = issue(), agents: Agent[] = []) {
   const onChanged = vi.fn();
   const onClose = vi.fn();
   render(
@@ -55,7 +55,7 @@ function setup(value: Issue = issue()) {
       draft={{}}
       onDraft={() => {}}
       workspaceId="w1"
-      agents={[] as Agent[]}
+      agents={agents}
       projects={projects}
       milestones={milestones}
       columns={[]}
@@ -125,5 +125,28 @@ describe("IssueDetail properties use the shared dropdown", () => {
     expect(document.querySelector(".sel-pop")).toBeNull();
     expect(document.activeElement).toBe(trigger);
     expect(api.updateIssue).not.toHaveBeenCalled();
+  });
+
+  it("opens Assignee without a search row, even with six agents", async () => {
+    const six = ["Ada", "Bea", "Cyd", "Dov", "Eli", "Fay"].map((name) => ({ id: `a-${name}`, name, adapter: "claude" }) as unknown as Agent);
+    setup(issue(), six);
+    await userEvent.click(screen.getByRole("button", { name: "Assignee" }));
+    expect(document.querySelector(".sel-pop")).not.toBeNull();
+    expect(screen.getAllByRole("option").length).toBeGreaterThan(4);
+    expect(screen.queryByRole("textbox", { name: "Search Assignee" })).toBeNull();
+  });
+
+  it("opens none of its five dropdowns with a search row", async () => {
+    setup(issue({ moves: ["in_progress", "in_review", "done", "blocked", "cancelled"] } as never), [
+      { id: "a1", name: "Ada" },
+      { id: "a2", name: "Bea" },
+      { id: "a3", name: "Cyd" },
+    ] as unknown as Agent[]);
+    for (const name of ["Status", "Priority", "Assignee", "Project", "Milestone"]) {
+      await userEvent.click(screen.getByRole("button", { name }));
+      expect(document.querySelector(".sel-pop"), name).not.toBeNull();
+      expect(screen.queryByPlaceholderText("Search…"), name).toBeNull();
+      await userEvent.keyboard("{Escape}");
+    }
   });
 });
