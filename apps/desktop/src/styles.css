@@ -2942,6 +2942,32 @@ table.transitions td {
   min-width: 180px;
 }
 
+/* The GitHub app's grants, per installation, under the GitHub row. */
+.cn-perms {
+  display: grid;
+  gap: var(--s2);
+  margin-top: var(--s2);
+}
+.cn-perm-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+}
+.cn-perm-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--s1);
+}
+.cn-perm {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--s2);
+  align-items: baseline;
+}
+
 /* Sign-in sheet: the page to open, a device code big enough to read across a room. */
 .signin-dialog { width: min(520px, calc(100vw - 2 * var(--s4))); }
 

@@ -1346,6 +1346,35 @@ export async function loadGithubRepos(): Promise<GithubRepo[]> {
   return data.githubRepos;
 }
 
+/// One permission Hulahoop needs from the GitHub app, against what an installation grants.
+export interface GithubPermission {
+  key: string;
+  name: string;
+  needed: string;
+  granted: string | null;
+  ok: boolean;
+  serves: string;
+}
+
+/// One account or organisation the GitHub app is installed on.
+export interface GithubInstallation {
+  id: string;
+  account: string;
+  accountType: string;
+  allRepositories: boolean;
+  suspended: boolean;
+  permissions: GithubPermission[];
+}
+
+/// Where the GitHub app is installed and which needed permissions each installation grants.
+/// Read live from GitHub on every call, since grants change there without telling us.
+export async function loadGithubInstallations(): Promise<GithubInstallation[]> {
+  const data = await gql<{ githubInstallations: GithubInstallation[] }>(
+    `query { githubInstallations { id account accountType allRepositories suspended permissions { key name needed granted ok serves } } }`,
+  );
+  return data.githubInstallations;
+}
+
 /// Link a repository by its url. It has no checkout on this machine, so the
 /// runner clones into a mirror it owns on the first run.
 export async function addRepo(projectId: string, repo: NewRepo): Promise<void> {

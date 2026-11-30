@@ -31,6 +31,42 @@ fn adapter_failure(payload: &RunCompletion) -> Option<String> {
     Some(reason.to_string())
 }
 
+/// The sentence that names the GitHub app permission a job's error says is
+/// missing, and what Hulahoop needs it for. `None` when the error names none.
+fn missing_permission_note(error: &str) -> Option<String> {
+    let needed = crate::github::missing_permission(error)?;
+    let mut serves = needed.serves.chars();
+    let serves = match serves.next() {
+        Some(first) => first.to_lowercase().chain(serves).collect::<String>(),
+        None => String::new(),
+    };
+    Some(format!(
+        "the GitHub app is missing the `{}` permission ({}: {}), which Hulahoop needs for {serves}. \
+         Grant it in the app's settings on GitHub and accept the request on the installation.",
+        needed.key, needed.name, needed.level
+    ))
+}
+
+/// What a task says when a GitHub job of its failed. A failed pull request
+/// always says why; a review or a check watch only when a permission is missing,
+/// since a check timeout is not news.
+fn failed_github_job_comment(kind: &str, error: &str) -> Option<String> {
+    let note = missing_permission_note(error);
+    match (kind, note) {
+        ("open_pr", Some(note)) => Some(format!(
+            "The pull request could not be opened: {note} The next approval or move into In review tries again.\n\nGitHub said: {error}"
+        )),
+        ("open_pr", None) => Some(format!("The pull request could not be opened: {error}")),
+        ("review_pr", Some(note)) => Some(format!(
+            "The review could not be posted: {note}\n\nGitHub said: {error}"
+        )),
+        ("watch_checks", Some(note)) => Some(format!(
+            "The checks could not be read: {note}\n\nGitHub said: {error}"
+        )),
+        _ => None,
+    }
+}
+
 /// A cleanup of a task that takes no more turns: merged, closed or cancelled.
 pub const CLEANUP_FINISHED: &str = "finished";
 /// A cleanup of the checkout a task left behind when it changed project.
@@ -3268,6 +3304,24 @@ impl Engine {
                     }
                 }
             }
+            "open_pr" | "review_pr" | "watch_checks" if error.is_some() => {
+                let error = error.as_deref().unwrap_or_default();
+                if let (Some(issue_id), Some(body)) =
+                    (job.issue_id, failed_github_job_comment(&job.kind, error))
+                {
+                    self.comment(
+                        issue_id,
+                        hulahoop_core::AuthorType::Server,
+                        None,
+                        &body,
+                        false,
+                    )
+                    .await?;
+                }
+                if job.kind == "open_pr" {
+                    self.request_pull_sync(job.repo_id);
+                }
+            }
             "open_pr" => {
                 // The pull request exists on GitHub's side, so its number comes back
                 // from the runner: without it the task cannot link the pull request a
@@ -3337,10 +3391,14 @@ impl Engine {
             _ => {
                 if let Some(issue_id) = job.issue_id {
                     let reason = error.unwrap_or("the runner reported no landed revision");
-                    let body = format!(
+                    let mut body = format!(
                         "The merge could not be pushed to the repository: {reason}. \
                          The base branch there is unchanged; land the work by hand or rework the task."
                     );
+                    if let Some(note) = error.and_then(missing_permission_note) {
+                        body.push(' ');
+                        body.push_str(&note);
+                    }
                     self.comment(
                         issue_id,
                         hulahoop_core::AuthorType::Server,
@@ -6052,6 +6110,173 @@ mod checkout_lifecycle_tests {
         assert!(engine.transition(issue, IssueEvent::Abandon).await.is_err());
         assert_eq!(jobs(&engine, "cleanup").await.len(), 1);
     }
+
+    const WORKFLOWS_REFUSAL: &str =
+        "git could not push hulahoop/KEP-1: To github.com:acme/repo.git\n \
+        ! [remote rejected] hulahoop/KEP-1 -> hulahoop/KEP-1 (refusing to allow a GitHub App to \
+        create or update workflow `.github/workflows/ci.yml` without `workflows` permission)\n\
+        error: failed to push some refs";
+
+    /// Queues a job of `kind` for the task and marks it running, as a runner
+    /// that claimed it would.
+    async fn running_job(engine: &Engine, repo: Uuid, issue: Uuid, kind: &str) -> Uuid {
+        let job = engine
+            .queue_job(repo, Some(issue), kind, serde_json::json!({}))
+            .await
+            .unwrap();
+        sqlx::query("update runner_jobs set status = 'running' where id = ?")
+            .bind(job)
+            .execute(&engine.db.pool)
+            .await
+            .unwrap();
+        job
+    }
+
+    async fn server_comments(engine: &Engine, issue: Uuid) -> Vec<String> {
+        sqlx::query_scalar(
+            "select body from comments where issue_id = ? and author_type = 'server' order by rowid",
+        )
+        .bind(issue)
+        .fetch_all(&engine.db.pool)
+        .await
+        .unwrap()
+    }
+
+    /// HUL-43: GitHub refused the push because the app lacks `workflows`. The
+    /// task says so, naming the permission, instead of staying silent.
+    #[tokio::test]
+    async fn a_push_refused_for_workflows_names_the_permission_on_the_task() {
+        let (engine, _, repo, issue) = task_in_review("open-pr-workflows").await;
+        let job = running_job(&engine, repo, issue, "open_pr").await;
+        engine
+            .complete_job(job, serde_json::json!({}), Some(WORKFLOWS_REFUSAL.into()))
+            .await
+            .unwrap();
+        let bodies = server_comments(&engine, issue).await;
+        let comment = bodies
+            .iter()
+            .find(|b| b.contains("could not be opened"))
+            .unwrap_or_else(|| panic!("no failure comment: {bodies:?}"));
+        assert!(comment.contains("`workflows`"), "{comment}");
+        assert!(comment.contains("Workflows"), "{comment}");
+        assert!(comment.contains("write"), "{comment}");
+        assert!(
+            comment.contains("pushing a branch that changes a file under .github/workflows"),
+            "{comment}"
+        );
+        assert!(comment.contains("GitHub said: "), "{comment}");
+        assert!(comment.contains(WORKFLOWS_REFUSAL), "{comment}");
+    }
+
+    /// Any other failure to open the pull request is also said on the task,
+    /// with the runner's reason.
+    #[tokio::test]
+    async fn a_failed_pull_request_job_says_why_on_the_task() {
+        let (engine, _, repo, issue) = task_in_review("open-pr-failed").await;
+        let job = running_job(&engine, repo, issue, "open_pr").await;
+        let error = "the remote hung up unexpectedly";
+        engine
+            .complete_job(job, serde_json::json!({}), Some(error.into()))
+            .await
+            .unwrap();
+        let bodies = server_comments(&engine, issue).await;
+        assert!(
+            bodies
+                .iter()
+                .any(|b| b == &format!("The pull request could not be opened: {error}")),
+            "{bodies:?}"
+        );
+    }
+
+    /// A landing refused for `workflows` keeps its usual comment and names
+    /// the permission after it.
+    #[tokio::test]
+    async fn a_landing_refused_for_workflows_names_the_permission() {
+        let (engine, _, repo, issue) = task_in_review("land-workflows").await;
+        engine.merge_issue(issue).await.unwrap();
+        let land = claim(&engine, "land").await;
+        let error = "pushing main to the repository's remote failed: ! [remote rejected] main -> main \
+            (refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` \
+            without `workflows` permission)";
+        engine
+            .complete_job(land, serde_json::json!({}), Some(error.into()))
+            .await
+            .unwrap();
+        assert_eq!(base_revision(&engine, repo).await, None);
+        let bodies = server_comments(&engine, issue).await;
+        let comment = bodies
+            .iter()
+            .find(|b| b.starts_with("The merge could not be pushed to the repository: "))
+            .unwrap_or_else(|| panic!("no landing comment: {bodies:?}"));
+        assert!(
+            comment.contains(
+                "The base branch there is unchanged; land the work by hand or rework the task. "
+            ),
+            "the existing wording should come first: {comment}"
+        );
+        assert!(comment.contains("`workflows`"), "{comment}");
+    }
+
+    /// A review that GitHub refused for lack of `pull_requests` says so.
+    #[tokio::test]
+    async fn a_refused_review_names_the_permission_on_the_task() {
+        let (engine, _, repo, issue) = task_in_review("review-refused").await;
+        let job = running_job(&engine, repo, issue, "review_pr").await;
+        let error =
+            "github refused the review (403 Forbidden): Resource not accessible by integration";
+        engine
+            .complete_job(job, serde_json::json!({}), Some(error.into()))
+            .await
+            .unwrap();
+        let bodies = server_comments(&engine, issue).await;
+        let comment = bodies
+            .iter()
+            .find(|b| b.starts_with("The review could not be posted: "))
+            .unwrap_or_else(|| panic!("no review comment: {bodies:?}"));
+        assert!(comment.contains("`pull_requests`"), "{comment}");
+        assert!(
+            comment.contains(&format!("GitHub said: {error}")),
+            "{comment}"
+        );
+    }
+
+    /// Check runs GitHub refused for lack of `checks` are said on the task, but
+    /// an ordinary check-watch failure (a timeout) adds no comment.
+    #[tokio::test]
+    async fn a_failed_check_watch_without_a_permission_problem_stays_quiet() {
+        let (engine, _, repo, issue) = task_in_review("watch-quiet").await;
+        let before = server_comments(&engine, issue).await;
+        let job = running_job(&engine, repo, issue, "watch_checks").await;
+        engine
+            .complete_job(
+                job,
+                serde_json::json!({}),
+                Some("the checks did not finish within 60 minutes".into()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(server_comments(&engine, issue).await, before);
+
+        let job = running_job(&engine, repo, issue, "watch_checks").await;
+        engine
+            .complete_job(
+                job,
+                serde_json::json!({}),
+                Some(
+                    "github refused the check runs (403 Forbidden): Resource not accessible by integration"
+                        .into(),
+                ),
+            )
+            .await
+            .unwrap();
+        let after = server_comments(&engine, issue).await;
+        assert!(
+            after
+                .iter()
+                .any(|b| b.starts_with("The checks could not be read: ") && b.contains("`checks`")),
+            "{after:?}"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -6721,6 +6946,68 @@ mod agent_token_tests {
         let (engine, directory) = engine_with_app(422).await;
         let repo = repo(Some("https://github.com/acme/widgets"));
         assert_eq!(engine.agent_github_token(Some(&repo)).await, None);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// A fake GitHub that lists one installation, and counts the listings.
+    async fn fake_installations(calls: std::sync::Arc<std::sync::atomic::AtomicUsize>) -> String {
+        let app = axum::Router::new().route(
+            "/app/installations",
+            axum::routing::get(move || {
+                let calls = calls.clone();
+                async move {
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    axum::Json(serde_json::json!([{
+                        "id": 77,
+                        "account": {"login": "acme", "type": "Organization"},
+                        "repository_selection": "selected",
+                        "suspended_at": null,
+                        "permissions": {"contents": "write", "pull_requests": "write", "metadata": "read"}
+                    }]))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        format!("http://{address}")
+    }
+
+    #[tokio::test]
+    async fn the_stored_apps_installations_are_read_from_the_engines_github() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+        let (mut with_app, directory) = engine_with_app(201).await;
+        with_app.github_api = fake_installations(calls.clone()).await;
+        let found = with_app.github_installations().await.unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].account, "acme");
+        assert!(!found[0].all_repositories);
+        let workflows = found[0]
+            .permissions
+            .iter()
+            .find(|p| p.key == "workflows")
+            .unwrap();
+        assert!(!workflows.ok);
+        let contents = found[0]
+            .permissions
+            .iter()
+            .find(|p| p.key == "contents")
+            .unwrap();
+        assert!(contents.ok);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let _ = std::fs::remove_dir_all(directory);
+
+        let (mut bare, directory) = engine().await;
+        bare.github_api = fake_installations(calls.clone()).await;
+        assert!(bare.github_installations().await.unwrap().is_empty());
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "an engine without an app asked GitHub"
+        );
         let _ = std::fs::remove_dir_all(directory);
     }
 }

@@ -35,6 +35,15 @@ impl Engine {
         crate::github::list_repositories(&crate::github::http_client(), &jwt).await
     }
 
+    /// Where the app is installed, and what each installation grants against
+    /// what Hulahoop needs. Empty when no app is stored or its key cannot sign.
+    pub async fn github_installations(&self) -> Result<Vec<crate::github::GithubInstallation>> {
+        let Some(jwt) = self.github_token().await? else {
+            return Ok(Vec::new());
+        };
+        crate::github::installations_at(&crate::github::http_client(), &self.github_api, &jwt).await
+    }
+
     // ---- workspaces ----------------------------------------------------------
 
     /// A workspace is the top of the tree: projects live in it, and an issue that

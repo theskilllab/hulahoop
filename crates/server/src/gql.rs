@@ -219,6 +219,18 @@ impl Query {
             .map_err(|e| async_graphql::Error::new(e.to_string()))
     }
 
+    /// Where the GitHub app is installed, and which needed permissions each
+    /// installation grants. Empty until an app is stored.
+    async fn github_installations(
+        &self,
+        ctx: &Context<'_>,
+    ) -> async_graphql::Result<Vec<crate::github::GithubInstallation>> {
+        engine(ctx)
+            .github_installations()
+            .await
+            .map_err(|e| async_graphql::Error::new(e.to_string()))
+    }
+
     /// The signed-in user and their role in the server's workspace.
     async fn me(&self, ctx: &Context<'_>) -> async_graphql::Result<Me> {
         let id = signed_in(ctx)?;
@@ -2962,6 +2974,30 @@ mod repo_url_tests {
         let payload: serde_json::Value = serde_json::from_str(&jobs[0].1).unwrap();
         assert_ne!(payload["checkout"].as_str(), old.to_str());
 
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// With no GitHub app stored, the installations list is empty and asks
+    /// GitHub nothing.
+    #[tokio::test]
+    async fn github_installations_is_empty_without_an_app() {
+        let directory = std::env::temp_dir().join(format!("hulahoop-gql-{}", Uuid::now_v7()));
+        let db = Db::open(&directory).await.unwrap();
+        db.seed_local().await.unwrap();
+        let engine = Arc::new(Engine::new(db));
+        let owner = engine.db.local_user_id().await.unwrap();
+        let schema = build_schema(engine);
+        let response = schema
+            .execute(as_owner(
+                owner,
+                "query { githubInstallations { id account accountType allRepositories suspended permissions { key name needed granted ok serves } } }".to_string(),
+            ))
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        assert_eq!(
+            response.data.into_json().unwrap()["githubInstallations"],
+            serde_json::json!([])
+        );
         let _ = std::fs::remove_dir_all(directory);
     }
 }

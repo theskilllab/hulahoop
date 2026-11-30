@@ -244,6 +244,229 @@ pub async fn installation_ids(http: &reqwest::Client, jwt: &str) -> Result<Vec<i
     Ok(ids)
 }
 
+/// One permission Hulahoop needs from the app, and why.
+#[derive(Debug)]
+pub struct Needed {
+    /// GitHub's key in an installation's `permissions`.
+    pub key: &'static str,
+    /// As GitHub's settings page names it.
+    pub name: &'static str,
+    /// `read` or `write`.
+    pub level: &'static str,
+    /// The feature it serves, one short phrase.
+    pub serves: &'static str,
+}
+
+const fn needed(
+    key: &'static str,
+    name: &'static str,
+    level: &'static str,
+    serves: &'static str,
+) -> Needed {
+    Needed {
+        key,
+        name,
+        level,
+        serves,
+    }
+}
+
+/// Everything Hulahoop needs from the app. The agent token asks for the read
+/// permissions at the bottom, and GitHub refuses the whole token without them.
+pub const NEEDED: [Needed; 8] = [
+    needed(
+        "contents",
+        "Contents",
+        "write",
+        "Pushing a task's branch and landing a merge",
+    ),
+    needed(
+        "pull_requests",
+        "Pull requests",
+        "write",
+        "Opening and updating pull requests, and posting the reviewer's verdict",
+    ),
+    needed(
+        "workflows",
+        "Workflows",
+        "write",
+        "Pushing a branch that changes a file under .github/workflows",
+    ),
+    needed(
+        "checks",
+        "Checks",
+        "read",
+        "Watching a pull request's checks",
+    ),
+    needed(
+        "security_events",
+        "Code scanning alerts",
+        "read",
+        "Agents reading code scanning alerts",
+    ),
+    needed(
+        "statuses",
+        "Commit statuses",
+        "read",
+        "Agents reading commit statuses",
+    ),
+    needed(
+        "issues",
+        "Issues",
+        "read",
+        "Agents reading issues and pull request comments",
+    ),
+    needed(
+        "actions",
+        "Actions",
+        "read",
+        "Agents reading workflow runs and their logs",
+    ),
+];
+
+/// One needed permission against what an installation grants.
+#[derive(Debug, Clone, serde::Serialize, async_graphql::SimpleObject)]
+pub struct GithubPermission {
+    pub key: String,
+    pub name: String,
+    pub needed: String,
+    pub granted: Option<String>,
+    pub ok: bool,
+    pub serves: String,
+}
+
+/// One installation of the app, with what it grants against [`NEEDED`].
+#[derive(Debug, Clone, serde::Serialize, async_graphql::SimpleObject)]
+pub struct GithubInstallation {
+    /// GitHub's numeric id as a string: it can outgrow GraphQL's `Int`.
+    pub id: String,
+    pub account: String,
+    pub account_type: String,
+    pub all_repositories: bool,
+    pub suspended: bool,
+    pub permissions: Vec<GithubPermission>,
+}
+
+/// How much a permission level allows: none < read < write < admin.
+fn level_rank(level: &str) -> u8 {
+    match level {
+        "read" => 1,
+        "write" => 2,
+        "admin" => 3,
+        _ => 0,
+    }
+}
+
+/// One installation's grants against [`NEEDED`], in table order.
+pub fn check_permissions(granted: &serde_json::Value) -> Vec<GithubPermission> {
+    NEEDED
+        .iter()
+        .map(|need| {
+            let level = granted[need.key].as_str().map(str::to_string);
+            let ok = level_rank(level.as_deref().unwrap_or("")) >= level_rank(need.level);
+            GithubPermission {
+                key: need.key.to_string(),
+                name: need.name.to_string(),
+                needed: need.level.to_string(),
+                granted: level,
+                ok,
+                serves: need.serves.to_string(),
+            }
+        })
+        .collect()
+}
+
+fn installation_from(entry: &serde_json::Value) -> GithubInstallation {
+    let id = match &entry["id"] {
+        serde_json::Value::Number(n) => n.to_string(),
+        other => other.as_str().unwrap_or_default().to_string(),
+    };
+    GithubInstallation {
+        id,
+        account: entry["account"]["login"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+        account_type: entry["account"]["type"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+        all_repositories: entry["repository_selection"].as_str() == Some("all"),
+        suspended: !entry["suspended_at"].is_null(),
+        permissions: check_permissions(&entry["permissions"]),
+    }
+}
+
+/// The app's installations with their grants, from `GET {base}/app/installations`.
+pub async fn installations_at(
+    http: &reqwest::Client,
+    base: &str,
+    jwt: &str,
+) -> Result<Vec<GithubInstallation>> {
+    let mut out = Vec::new();
+    for page in 1..=10 {
+        let response = http
+            .get(format!("{base}/app/installations"))
+            .query(&[("per_page", "100"), ("page", &page.to_string())])
+            .header("accept", "application/vnd.github+json")
+            .header("user-agent", "hulahoop")
+            .bearer_auth(jwt)
+            .send()
+            .await
+            .context("asking github where this app is installed")?;
+        let status = response.status();
+        let body: serde_json::Value = response.json().await.unwrap_or(serde_json::Value::Null);
+        if !status.is_success() {
+            bail!(
+                "github would not list the app's installations ({status}): {}",
+                body["message"].as_str().unwrap_or("no reason given")
+            );
+        }
+        let batch = body.as_array().cloned().unwrap_or_default();
+        out.extend(batch.iter().map(installation_from));
+        if batch.len() < 100 {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+fn needed_by_key(key: &str) -> Option<&'static Needed> {
+    NEEDED.iter().find(|n| n.key == key)
+}
+
+/// The word between the last two backticks before `` ` permission``, as in
+/// GitHub's ``without `workflows` permission``.
+fn backticked_permission(error: &str) -> Option<&str> {
+    let end = error.find("` permission")?;
+    let start = error[..end].rfind('`')? + 1;
+    Some(&error[start..end])
+}
+
+/// The needed permission a job's error text says is missing, if any.
+pub fn missing_permission(error: &str) -> Option<&'static Needed> {
+    if let Some(word) = backticked_permission(error) {
+        return needed_by_key(word);
+    }
+    if error.contains("Resource not accessible by integration") {
+        const PULL_REQUESTS: [&str; 3] = [
+            "github refused the pull request",
+            "github refused the review",
+            "github refused the verdict comment",
+        ];
+        if PULL_REQUESTS.iter().any(|prefix| error.contains(prefix)) {
+            return needed_by_key("pull_requests");
+        }
+        if error.contains("github refused the check runs") {
+            return needed_by_key("checks");
+        }
+    }
+    if error.contains("Permission to ") && error.contains(" denied to ") {
+        return needed_by_key("contents");
+    }
+    None
+}
+
 pub async fn installation_token_by_id(
     http: &reqwest::Client,
     jwt: &str,
@@ -1380,5 +1603,246 @@ mod scoped_token_tests {
             !status.is_success(),
             "a read-only run token pushed: {status}"
         );
+    }
+}
+
+#[cfg(test)]
+mod installation_tests {
+    use super::*;
+    use axum::{extract::State, http::HeaderMap, routing::get, Json, Router};
+    use std::sync::{Arc, Mutex};
+
+    /// What the fake answers on `/app/installations`, and the authorization
+    /// headers it was asked with.
+    struct Listing {
+        status: u16,
+        body: serde_json::Value,
+        auth: Mutex<Vec<String>>,
+    }
+
+    async fn installations(
+        State(listing): State<Arc<Listing>>,
+        headers: HeaderMap,
+    ) -> (axum::http::StatusCode, Json<serde_json::Value>) {
+        let auth = headers
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        listing.auth.lock().unwrap().push(auth);
+        (
+            axum::http::StatusCode::from_u16(listing.status).unwrap(),
+            Json(listing.body.clone()),
+        )
+    }
+
+    async fn serve_fake(status: u16, body: serde_json::Value) -> (String, Arc<Listing>) {
+        let listing = Arc::new(Listing {
+            status,
+            body,
+            auth: Mutex::new(Vec::new()),
+        });
+        let app = Router::new()
+            .route("/app/installations", get(installations))
+            .with_state(listing.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (base, listing)
+    }
+
+    fn two_installations() -> serde_json::Value {
+        serde_json::json!([
+            {
+                "id": 101,
+                "account": {"login": "acme", "type": "Organization"},
+                "repository_selection": "all",
+                "suspended_at": null,
+                "permissions": {
+                    "contents": "write", "pull_requests": "write", "workflows": "write",
+                    "checks": "read", "security_events": "read", "statuses": "read",
+                    "issues": "read", "actions": "read", "metadata": "read"
+                }
+            },
+            {
+                "id": 202,
+                "account": {"login": "rezmuh", "type": "User"},
+                "repository_selection": "selected",
+                "suspended_at": "2026-11-01T00:00:00Z",
+                "permissions": {"contents": "write", "pull_requests": "write", "metadata": "read"}
+            }
+        ])
+    }
+
+    #[tokio::test]
+    async fn the_installations_are_read_with_their_grants_and_repository_selection() {
+        let (base, listing) = serve_fake(200, two_installations()).await;
+        let found = installations_at(&reqwest::Client::new(), &base, "the-jwt")
+            .await
+            .unwrap();
+        assert_eq!(found.len(), 2);
+
+        let acme = found.iter().find(|i| i.account == "acme").unwrap();
+        assert_eq!(acme.id, "101");
+        assert_eq!(acme.account_type, "Organization");
+        assert!(acme.all_repositories);
+        assert!(!acme.suspended);
+        assert_eq!(acme.permissions.len(), NEEDED.len());
+        assert!(
+            acme.permissions.iter().all(|p| p.ok),
+            "{:?}",
+            acme.permissions
+        );
+
+        let mine = found.iter().find(|i| i.account == "rezmuh").unwrap();
+        assert_eq!(mine.id, "202");
+        assert_eq!(mine.account_type, "User");
+        assert!(!mine.all_repositories);
+        assert!(mine.suspended);
+        let workflows = mine
+            .permissions
+            .iter()
+            .find(|p| p.key == "workflows")
+            .unwrap();
+        assert!(!workflows.ok);
+        assert_eq!(workflows.granted, None);
+
+        let auth = listing.auth.lock().unwrap();
+        assert!(
+            auth.iter().all(|a| a == "Bearer the-jwt"),
+            "the listing was not signed with the app's JWT: {auth:?}"
+        );
+        assert!(!auth.is_empty());
+    }
+
+    #[test]
+    fn a_needed_permission_is_granted_missing_or_too_weak() {
+        let checked = check_permissions(&serde_json::json!({
+            "contents": "write", "pull_requests": "read", "checks": "read"
+        }));
+        let keys: Vec<&str> = checked.iter().map(|p| p.key.as_str()).collect();
+        let table: Vec<&str> = NEEDED.iter().map(|n| n.key).collect();
+        assert_eq!(keys, table, "one entry per NEEDED row, in table order");
+
+        let get = |key: &str| checked.iter().find(|p| p.key == key).unwrap();
+        let contents = get("contents");
+        assert!(contents.ok);
+        assert_eq!(contents.granted.as_deref(), Some("write"));
+        assert_eq!(contents.needed, "write");
+
+        let pulls = get("pull_requests");
+        assert!(!pulls.ok);
+        assert_eq!(pulls.granted.as_deref(), Some("read"));
+        assert_eq!(pulls.needed, "write");
+
+        let workflows = get("workflows");
+        assert!(!workflows.ok);
+        assert_eq!(workflows.granted, None);
+        assert_eq!(workflows.name, "Workflows");
+        assert!(!workflows.serves.is_empty());
+
+        let checks = get("checks");
+        assert!(checks.ok);
+        assert_eq!(checks.granted.as_deref(), Some("read"));
+
+        let scanning = get("security_events");
+        assert_eq!(scanning.name, "Code scanning alerts");
+        assert!(!scanning.ok);
+    }
+
+    #[test]
+    fn a_stronger_grant_than_needed_is_enough() {
+        let checked = check_permissions(&serde_json::json!({
+            "checks": "write", "actions": "admin"
+        }));
+        assert!(checked.iter().find(|p| p.key == "checks").unwrap().ok);
+        assert!(checked.iter().find(|p| p.key == "actions").unwrap().ok);
+    }
+
+    #[tokio::test]
+    async fn a_refused_listing_is_an_error_with_githubs_reason() {
+        let (base, _listing) = serve_fake(
+            401,
+            serde_json::json!({"message": "A JSON web token could not be decoded"}),
+        )
+        .await;
+        let error = installations_at(&reqwest::Client::new(), &base, "bad-jwt")
+            .await
+            .unwrap_err();
+        let text = format!("{error:#}");
+        assert!(
+            text.contains("A JSON web token could not be decoded"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn every_permission_the_agent_token_asks_for_is_needed() {
+        for name in AGENT_PERMISSIONS.iter().filter(|n| **n != "metadata") {
+            assert!(
+                NEEDED.iter().any(|n| n.key == *name),
+                "the agent token asks for `{name}`, which NEEDED does not list"
+            );
+        }
+        for key in [
+            "contents",
+            "pull_requests",
+            "workflows",
+            "checks",
+            "security_events",
+        ] {
+            assert!(NEEDED.iter().any(|n| n.key == key), "`{key}` is not needed");
+        }
+        assert_eq!(
+            NEEDED.iter().find(|n| n.key == "workflows").unwrap().level,
+            "write"
+        );
+    }
+
+    #[test]
+    fn a_workflows_push_refusal_names_the_permission() {
+        let error = "git could not push hulahoop/HUL-43: To github.com:rezmuh/hulahoop.git\n \
+            ! [remote rejected] hulahoop/HUL-43 -> hulahoop/HUL-43 (refusing to allow a \
+            GitHub App to create or update workflow `.github/workflows/ci.yml` without \
+            `workflows` permission)\nerror: failed to push some refs";
+        assert_eq!(missing_permission(error).map(|n| n.key), Some("workflows"));
+    }
+
+    #[test]
+    fn a_refused_api_call_names_the_permission_its_call_needs() {
+        let pull = "github refused the pull request (403 Forbidden): Resource not accessible by integration";
+        assert_eq!(
+            missing_permission(pull).map(|n| n.key),
+            Some("pull_requests")
+        );
+        let review =
+            "github refused the review (403 Forbidden): Resource not accessible by integration";
+        assert_eq!(
+            missing_permission(review).map(|n| n.key),
+            Some("pull_requests")
+        );
+        let verdict = "github refused the verdict comment (403 Forbidden): Resource not accessible by integration";
+        assert_eq!(
+            missing_permission(verdict).map(|n| n.key),
+            Some("pull_requests")
+        );
+        let checks =
+            "github refused the check runs (403 Forbidden): Resource not accessible by integration";
+        assert_eq!(missing_permission(checks).map(|n| n.key), Some("checks"));
+        let push = "git could not push hulahoop/HUL-7: remote: Permission to rezmuh/hulahoop.git \
+            denied to hulahoop[bot].\nfatal: unable to access 'https://github.com/rezmuh/hulahoop.git/': \
+            The requested URL returned error: 403";
+        assert_eq!(missing_permission(push).map(|n| n.key), Some("contents"));
+    }
+
+    #[test]
+    fn an_ordinary_failure_names_no_permission() {
+        assert!(missing_permission("main could not move forward").is_none());
+        assert!(missing_permission("the checks did not finish within 60 minutes").is_none());
+        assert!(missing_permission(
+            "refusing to allow a GitHub App to do it without `made_up` permission"
+        )
+        .is_none());
+        assert!(missing_permission("Resource not accessible by integration").is_none());
     }
 }
