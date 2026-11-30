@@ -112,11 +112,11 @@ export default function Cost({ workspaceId, agents, onOpen }: {
       .map((item) => ({ value: item.id, label: item.name })),
   ], [agents, agent, model, pairs]);
   const modelOptions = useMemo(() => {
-    const used = pairs.filter((pair) => !agent || pair.agentId === agent).map((pair) => pair.model);
-    const names = agent ? used : [...used, ...agents.map((item) => item.model)];
+    // Only models that runs reported: an agent's setting may be a short alias no run is counted under.
+    const names = pairs.filter((pair) => !agent || pair.agentId === agent).map((pair) => pair.model);
     return [{ value: "", label: "All models" },
       ...[...new Set([...names, model].filter(Boolean))].sort().map((name) => ({ value: name, label: name }))];
-  }, [agents, agent, model, pairs]);
+  }, [agent, model, pairs]);
 
   const dayModels = report?.dailyModels ?? [];
   const modelNames = [...new Set([...dayModels.map((entry) => entry.model), ...(report?.models ?? []).map((row) => row.label),

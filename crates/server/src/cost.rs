@@ -32,6 +32,19 @@ struct Totals {
     tools: i64,
 }
 
+/// The model a run is counted under: the name the run reported. A run that died
+/// before its model answered reported none, and its agent may name the model by
+/// a short alias (`sonnet`), so it takes the name other runs with the same
+/// setting reported most often. Only when none ever did does the setting stand.
+const MODEL: &str = "coalesce(r.actual_model, (select named.actual_model from runs named
+ where named.model = r.model and named.actual_model is not null
+ group by named.actual_model order by count(*) desc, named.actual_model limit 1), r.model)";
+
+/// Fills `{MODEL}` in a query that is not built with `format!`.
+fn named(sql: &str) -> String {
+    sql.replace("{MODEL}", MODEL)
+}
+
 const TOTALS: &str = "count(*) as runs,
  sum(case when r.status = 'succeeded' then 1 else 0 end) as succeeded,
  sum(case when r.status in ('failed', 'timed_out') then 1 else 0 end) as failed,
@@ -197,7 +210,7 @@ async fn totals(
     let sql = format!(
         "select {TOTALS} from runs r join issues i on i.id = r.issue_id
         where i.workspace_id = ? and unixepoch(r.finished_at) >= ? and unixepoch(r.finished_at) < ?
-        and (? is null or r.agent_id = ?) and (? is null or coalesce(r.actual_model, r.model) = ?)"
+        and (? is null or r.agent_id = ?) and (? is null or {MODEL} = ?)"
     );
     sqlx::query_as(&sql)
         .bind(workspace)
@@ -228,7 +241,7 @@ async fn breakdown(
     };
     let sql = format!("select {dimension} as label, {TOTALS} from runs r join issues i on i.id = r.issue_id left join agents a on a.id = r.agent_id
         where i.workspace_id = ? and unixepoch(r.finished_at) >= ? and unixepoch(r.finished_at) < ?
-        and (? is null or r.agent_id = ?) and (? is null or coalesce(r.actual_model, r.model) = ?) {status}
+        and (? is null or r.agent_id = ?) and (? is null or {MODEL} = ?) {status}
         group by {dimension} order by equivalent_usd desc, runs desc");
     sqlx::query_as(&sql)
         .bind(workspace)
@@ -261,7 +274,7 @@ const COHORT: &str = "count(distinct i.id) as tasks, count(r.id) as runs,
    and r.finished_at is not null and julianday(r.finished_at) <= julianday(i.merged_at)
  where i.workspace_id = ? and i.merged_at is not null
    and unixepoch(i.merged_at) >= ? and unixepoch(i.merged_at) < ?
-   and (? is null or r.agent_id = ?) and (? is null or coalesce(r.actual_model, r.model) = ?)";
+   and (? is null or r.agent_id = ?) and (? is null or {MODEL} = ?)";
 
 async fn cohort(
     db: &Db,
@@ -271,7 +284,7 @@ async fn cohort(
     agent: Option<Uuid>,
     model: Option<&str>,
 ) -> sqlx::Result<Cohort> {
-    sqlx::query_as(&format!("select {COHORT}"))
+    sqlx::query_as(&named(&format!("select {COHORT}")))
         .bind(workspace)
         .bind(start)
         .bind(end)
@@ -293,9 +306,9 @@ async fn model_cohorts(
     agent: Option<Uuid>,
     model: Option<&str>,
 ) -> sqlx::Result<Vec<ModelCohort>> {
-    sqlx::query_as(&format!(
-        "select coalesce(r.actual_model, r.model) as label, {COHORT} group by label order by label"
-    ))
+    sqlx::query_as(&named(&format!(
+        "select {MODEL} as label, {COHORT} group by label order by label"
+    )))
     .bind(workspace)
     .bind(start)
     .bind(end)
@@ -361,12 +374,12 @@ pub async fn report(
         model,
     )
     .await?;
-    let pairs: Vec<Pair> = sqlx::query_as(
-        "select distinct r.agent_id, coalesce(r.actual_model, r.model) as model
+    let pairs: Vec<Pair> = sqlx::query_as(&named(
+        "select distinct r.agent_id, {MODEL} as model
         from runs r join issues i on i.id = r.issue_id
         where i.workspace_id = ? and r.agent_id is not null and r.finished_at is not null
         order by model",
-    )
+    ))
     .bind(workspace)
     .fetch_all(&db.pool)
     .await?;
@@ -381,10 +394,10 @@ pub async fn report(
     )
     .await?;
     let daily_models: Vec<DailyModel> = sqlx::query_as(&format!(
-        "select date(r.finished_at) as day, coalesce(r.actual_model, r.model) as model, {TOTALS}
+        "select date(r.finished_at) as day, {MODEL} as model, {TOTALS}
         from runs r join issues i on i.id = r.issue_id where i.workspace_id = ?
         and unixepoch(r.finished_at) >= ? and unixepoch(r.finished_at) < ?
-        and (? is null or r.agent_id = ?) and (? is null or coalesce(r.actual_model, r.model) = ?)
+        and (? is null or r.agent_id = ?) and (? is null or {MODEL} = ?)
         group by day, model order by day, model"
     ))
     .bind(workspace)
@@ -413,7 +426,7 @@ pub async fn report(
         end.timestamp(),
         agent,
         model,
-        "coalesce(r.actual_model, r.model)",
+        MODEL,
     )
     .await?;
     let reasons = breakdown(
@@ -453,12 +466,12 @@ pub async fn report(
     }
     .single()
     .expect("valid UTC month");
-    let unsuccessful_tasks: (i64,) = sqlx::query_as(
+    let unsuccessful_tasks: (i64,) = sqlx::query_as(&named(
         "select count(distinct i.id) from issues i join runs r on r.issue_id = i.id
         where i.workspace_id = ? and i.merged_at is null and i.abandon_reason is null and r.status in ('failed', 'timed_out')
         and unixepoch(r.finished_at) >= ? and unixepoch(r.finished_at) < ?
-        and (? is null or r.agent_id = ?) and (? is null or coalesce(r.actual_model, r.model) = ?)",
-    )
+        and (? is null or r.agent_id = ?) and (? is null or {MODEL} = ?)",
+    ))
     .bind(workspace)
     .bind(start.timestamp())
     .bind(end.timestamp())
@@ -468,16 +481,16 @@ pub async fn report(
     .bind(model)
     .fetch_one(&db.pool)
     .await?;
-    let failures: Vec<Failure> = sqlx::query_as("select r.id, i.id as issue_id,
+    let failures: Vec<Failure> = sqlx::query_as(&named("select r.id, i.id as issue_id,
         i.issue_key, i.title as issue_title,
-        coalesce(a.name,'unknown') as agent, coalesce(r.actual_model, r.model) as model, coalesce(r.failure_category,'uncategorized') as reason,
+        coalesce(a.name,'unknown') as agent, {MODEL} as model, coalesce(r.failure_category,'uncategorized') as reason,
         r.finished_at, r.api_equivalent_usd
         from runs r join issues i on i.id = r.issue_id
         left join agents a on a.id = r.agent_id
         where i.workspace_id = ? and r.status in ('failed', 'timed_out')
         and unixepoch(r.finished_at) >= ? and unixepoch(r.finished_at) < ?
-        and (? is null or r.agent_id = ?) and (? is null or coalesce(r.actual_model, r.model) = ?)
-        order by r.finished_at desc limit 15")
+        and (? is null or r.agent_id = ?) and (? is null or {MODEL} = ?)
+        order by r.finished_at desc limit 15"))
         .bind(workspace).bind(start.timestamp()).bind(end.timestamp())
         .bind(agent).bind(agent).bind(model).bind(model).fetch_all(&db.pool).await?;
     let settings: Option<(Option<f64>, Option<f64>)> = sqlx::query_as(
@@ -692,6 +705,36 @@ mod tests {
         assert_eq!(observed["current"]["runs"], 1);
         assert_eq!(observed["tasks"]["runs"], 1);
         assert_eq!(observed["models"][0]["label"], "model-z");
+        // A run that died before its model answered reported no name. It is
+        // counted with the runs that share its setting, not under the setting.
+        sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, base_bookmark, prompt_revision, artifact_dir, status, model, finished_at, created_at)
+            values (?,?,?,?, 'main','prompt','/tmp','failed','model-x',?,?)")
+            .bind(Uuid::now_v7()).bind(issue).bind(repo).bind(agent)
+            .bind(now + Duration::seconds(1)).bind(now + Duration::seconds(1))
+            .execute(&db.pool).await.unwrap();
+        let folded = report(&db, workspace, "7d", None, Some("model-z"))
+            .await
+            .unwrap()
+            .0;
+        assert_eq!(folded["current"]["runs"], 2);
+        let whole = report(&db, workspace, "7d", None, None).await.unwrap().0;
+        for list in ["models", "pairs", "dailyModels"] {
+            let key = if list == "models" { "label" } else { "model" };
+            assert!(
+                whole[list]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|row| row[key] != "model-x"),
+                "{list} still names the setting"
+            );
+        }
+        // A setting no run ever reported a name for keeps its own name.
+        assert!(whole["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["label"] == "late-model"));
         let gql_db = Db {
             pool: db.pool.clone(),
             data_dir: db.data_dir.clone(),
@@ -735,7 +778,7 @@ mod tests {
             .bind(issue).execute(&db.pool).await.unwrap();
         let with_timeout = report(&db, workspace, "7d", None, None).await.unwrap().0;
         assert_eq!(with_timeout["tasks"]["failedRuns"], 1);
-        assert_eq!(with_timeout["current"]["failed"], 2); // timeout + post-merge failure
+        assert_eq!(with_timeout["current"]["failed"], 3); // timeout + the two post-merge failures
         assert_eq!(
             with_timeout["failureReasons"]
                 .as_array()

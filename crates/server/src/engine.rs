@@ -106,6 +106,9 @@ pub struct Engine {
     /// The Pi binary a sign-in and the model list run: `HULAHOOP_PI_BIN`, else
     /// `pi` on `PATH`. A field so a test can hand one engine a fake Pi.
     pub pi_bin: std::path::PathBuf,
+    /// The Claude Code binary the model list asks: `claude` on `PATH`. A field
+    /// so a test can hand one engine a fake.
+    pub claude_bin: std::path::PathBuf,
     /// OAuth sign-ins in progress, by id.
     pub signins: crate::signin::Registry,
     /// One lock per stored connector row, held while a login about to expire
@@ -153,6 +156,7 @@ impl Engine {
             pull_sync: crate::pulls::SyncSignal::default(),
             github_cache: crate::pulls::GithubCache::default(),
             pi_bin: pi_bin(),
+            claude_bin: std::path::PathBuf::from("claude"),
             signins: crate::signin::Registry::default(),
             refresh_locks: std::sync::Mutex::default(),
             runner_capacity: std::sync::Mutex::default(),
