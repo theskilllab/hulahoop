@@ -2001,7 +2001,14 @@ fn confinement_without_dev_shell(
         return Ok(None);
     }
     sandbox::check_available()?;
-    let profile = sandbox::Profile::for_paths(paths, data_dir)?;
+    let mut profile = sandbox::Profile::for_paths(paths, data_dir)?;
+    let handed: Vec<PathBuf> = spec["reference_files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|path| path.as_str().map(PathBuf::from))
+        .collect();
+    profile.with_reference_files(&handed);
     Ok(Some(Confinement::new(profile, paths.home, paths.cache)))
 }
 

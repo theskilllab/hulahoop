@@ -130,6 +130,49 @@ fn can_write(name: &str, pick: impl Fn(&World) -> PathBuf) {
 fn reading_the_vault_key_fails() {
     cannot_read("vk", |w| w.data.join("secrets/vault.key"));
 }
+/// A file the run was handed (a task's attachment, a project's artifact) can be
+/// read where the artifact store keeps it, and cannot be changed. Its
+/// neighbours in the store, which the run was not handed, stay hidden.
+#[test]
+fn reading_a_handed_file_works_and_the_rest_of_the_store_stays_hidden() {
+    let Some(mut w) = world("handed") else { return };
+    let store = w.data.join("artifacts");
+    for (dir, name) in [
+        ("mine", "prototype.zip"),
+        ("mine", "other.md"),
+        ("theirs", "spec.md"),
+    ] {
+        std::fs::create_dir_all(store.join(dir)).unwrap();
+        std::fs::write(store.join(dir).join(name), "secret").unwrap();
+    }
+    let handed = store.join("mine/prototype.zip");
+    w.profile.with_reference_files(&[
+        handed.clone(),
+        // Not in the store, or not there at all: never shown.
+        w.data.join("connection.json"),
+        store.join("mine/missing.md"),
+    ]);
+    assert!(run(
+        &w,
+        &format!("test \"$(cat '{}')\" = secret", handed.display())
+    ));
+    assert!(
+        !run(&w, &format!(": > '{}'", handed.display())),
+        "wrote a handed file"
+    );
+    assert_eq!(std::fs::read_to_string(&handed).unwrap(), "secret");
+    for hidden in [
+        store.join("mine/other.md"),
+        store.join("theirs/spec.md"),
+        w.data.join("connection.json"),
+    ] {
+        assert!(
+            !run(&w, &format!("cat '{}' >/dev/null", hidden.display())),
+            "read {hidden:?}"
+        );
+    }
+}
+
 #[test]
 fn reading_the_database_fails() {
     cannot_read("db", |w| w.data.join("hulahoop.sqlite"));
