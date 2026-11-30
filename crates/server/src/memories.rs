@@ -112,7 +112,7 @@ impl Engine {
         Ok(())
     }
 
-    async fn memory_from_line(
+    pub(crate) async fn memory_from_line(
         &self,
         run: &Run,
         issue: &Issue,

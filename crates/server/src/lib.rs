@@ -14,6 +14,7 @@ pub mod engine;
 pub mod github;
 pub mod gql;
 pub mod lumi;
+pub mod mcp;
 pub mod memories;
 pub mod memory_notes;
 pub mod mentions;
@@ -267,6 +268,16 @@ async fn announce_setup(
     Ok(())
 }
 
+/// The browser origins allowed to call the server: the desktop's Tauri origin
+/// and Vite's fixed dev port.
+pub(crate) const DESKTOP_ORIGINS: [&str; 5] = [
+    "tauri://localhost",
+    "http://tauri.localhost",
+    "https://tauri.localhost",
+    "http://localhost:5183",
+    "http://127.0.0.1:5183",
+];
+
 /// Every route the server answers. `serve` binds it; tests drive it directly.
 pub fn router(api_state: Arc<api::ApiState>) -> axum::Router {
     let schema = gql::build_schema(api_state.engine.clone());
@@ -295,6 +306,7 @@ pub fn router(api_state: Arc<api::ApiState>) -> axum::Router {
         )
         .route("/health", axum::routing::get(|| async { "ok" }))
         .merge(auth::router(api_state.clone()))
+        .merge(mcp::router(api_state.clone()))
         .merge(api::router(api_state))
         // The desktop runs from the Tauri origin (or Vite's fixed dev port).
         // Multi-user deployment also requires identity-aware GraphQL authorization.
@@ -302,13 +314,7 @@ pub fn router(api_state: Arc<api::ApiState>) -> axum::Router {
         // through the local GraphQL endpoint.
         .layer(
             tower_http::cors::CorsLayer::new()
-                .allow_origin([
-                    axum::http::HeaderValue::from_static("tauri://localhost"),
-                    axum::http::HeaderValue::from_static("http://tauri.localhost"),
-                    axum::http::HeaderValue::from_static("https://tauri.localhost"),
-                    axum::http::HeaderValue::from_static("http://localhost:5183"),
-                    axum::http::HeaderValue::from_static("http://127.0.0.1:5183"),
-                ])
+                .allow_origin(DESKTOP_ORIGINS.map(axum::http::HeaderValue::from_static))
                 .allow_methods([axum::http::Method::GET, axum::http::Method::POST])
                 .allow_headers([
                     axum::http::header::CONTENT_TYPE,

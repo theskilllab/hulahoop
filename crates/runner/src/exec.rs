@@ -578,7 +578,9 @@ impl Executor {
         .map_err(|error| anyhow!("the job's task failed: {error}"))?
     }
 
-    async fn run_run(&self, envelope: Value, watch: Arc<RunWatch>) -> Result<()> {
+    async fn run_run(&self, mut envelope: Value, watch: Arc<RunWatch>) -> Result<()> {
+        // The agent reaches MCP at the address this runner reaches the server.
+        envelope["spec"]["mcp_url"] = json!(self.client.mcp_url());
         let run = &envelope["run"];
         let spec = &envelope["spec"];
         let run_id = run["id"].as_str().context("run has no id")?.to_string();
@@ -1068,13 +1070,23 @@ impl Executor {
         // changed, so every turn on a task reads differently in the log. A turn
         // that gave none falls back to the task's title.
         if changed {
-            let subject = hulahoop_core::commit_subject(&outcome.final_text).unwrap_or_else(|| {
-                spec["issue"]["title"]
-                    .as_str()
-                    .filter(|title| !title.trim().is_empty())
-                    .unwrap_or("Work on the task")
-                    .to_string()
-            });
+            // A title the agent named through MCP wins over a marker.
+            let named = match self.client.turn_result(run_id).await {
+                Ok(result) => result.commit_title.filter(|title| !title.trim().is_empty()),
+                Err(error) => {
+                    tracing::warn!(%error, run_id, "could not ask for the turn's commit title");
+                    None
+                }
+            };
+            let subject = named
+                .or_else(|| hulahoop_core::commit_subject(&outcome.final_text))
+                .unwrap_or_else(|| {
+                    spec["issue"]["title"]
+                        .as_str()
+                        .filter(|title| !title.trim().is_empty())
+                        .unwrap_or("Work on the task")
+                        .to_string()
+                });
             vcs.describe_as(&checkout, &subject, &author_name, &author_email)
                 .with_context(|| "describing the commit")?;
         }
@@ -2186,6 +2198,14 @@ fn agent_env(
     {
         env.push(("GITHUB_TOKEN".into(), token.to_string()));
         env.push(("GH_TOKEN".into(), token.to_string()));
+    }
+    // The MCP endpoint and the run token that opens it go together: one without
+    // the other is of no use to the agent.
+    let mcp_url = spec["mcp_url"].as_str().filter(|url| !url.is_empty());
+    let mcp_token = spec["mcp_token"].as_str().filter(|token| !token.is_empty());
+    if let (Some(url), Some(token)) = (mcp_url, mcp_token) {
+        env.push(("HULAHOOP_MCP_URL".into(), url.to_string()));
+        env.push(("HULAHOOP_MCP_TOKEN".into(), token.to_string()));
     }
     if let Some(confine) = confine {
         confine.apply(&mut env);
@@ -5091,6 +5111,39 @@ mod concurrent_runs_tests {
             .collect()
     }
 
+    /// The agent finds the MCP endpoint at the runner's own server address,
+    /// and its run token beside it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_run_is_handed_the_mcp_endpoint_of_its_server() {
+        let mut test_env = TestEnv::new().await;
+        let root = temp_root("mcp-env");
+        let script = root.join("fake-agent.sh");
+        executable(
+            &script,
+            r#"#!/bin/sh
+printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"url=%s token=%s\\n\\nHULAHOOP_VERDICT: done"}]}}\n' "$HULAHOOP_MCP_URL" "${HULAHOOP_MCP_TOKEN:+set}"
+"#,
+        );
+        test_env.set("HULAHOOP_FAKE_SCRIPT", &script);
+        let run = uuid::Uuid::now_v7().to_string();
+        let mut handed = envelope(&root, &run);
+        handed["spec"]["mcp_token"] = json!("hrt_0123456789abcdef_run_token");
+        let (base, seen) = serve(vec![handed], json!({})).await;
+        let client = Client::new(&Connection::remote(&base, "token", root.clone())).unwrap();
+        let executor = Executor::new(client, root.clone());
+        let mut live: Vec<LiveRun> = Vec::new();
+        assert!(executor.tick("runner", &mut live, 4).await.unwrap());
+        until_finished(&live, 30).await;
+
+        let posts = posted_to(&seen, &format!("/internal/runs/{run}/complete"));
+        let body = posts.first().expect("the run completed");
+        let text = body["body"].as_str().unwrap_or_default();
+        assert!(text.contains(&format!("url={base}/mcp ")), "{text}");
+        assert!(text.contains("token=set"), "{text}");
+        drop(test_env);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// The runner trims a closing message before posting it: a multi-megabyte
     /// one goes out under the server's body limit, marked as trimmed.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -5526,6 +5579,153 @@ mod concurrent_runs_tests {
             String::from_utf8_lossy(&output.stderr)
         );
         String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    /// Runs one turn in a real checkout whose agent changes a file and closes
+    /// with `closing`; the server answers the run's turn-result lookup with
+    /// `turn_result`. Returns the description of the commit the turn reported.
+    async fn described_commit(tag: &str, closing: &str, turn_result: (u16, Value)) -> String {
+        let mut test_env = TestEnv::new().await;
+        let root = temp_root(tag);
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        executable(
+            &bin.join("direnv"),
+            "#!/bin/sh\ncase \"$1\" in\n  exec) shift 2; exec \"$@\" ;;\n  *) exit 0 ;;\nesac\n",
+        );
+        executable(&bin.join("just"), "#!/bin/sh\nexit 0\n");
+        let path = std::env::var("PATH").unwrap_or_default();
+        test_env.set("PATH", format!("{}:{path}", bin.display()));
+        let script = root.join("fake-agent.sh");
+        let message = json!({"type": "message_end", "message": {"role": "assistant",
+            "content": [{"type": "text", "text": closing}]}});
+        executable(
+            &script,
+            &format!("#!/bin/sh\necho two > a.txt\ncat <<'EOF'\n{message}\nEOF\n"),
+        );
+        test_env.set("HULAHOOP_FAKE_SCRIPT", &script);
+
+        let origin = root.join("origin");
+        std::fs::create_dir_all(&origin).unwrap();
+        sh(&origin, "git", &["init", "-q", "-b", "main"]);
+        std::fs::write(origin.join("a.txt"), "one\n").unwrap();
+        std::fs::write(origin.join(".envrc"), "use flake\n").unwrap();
+        std::fs::write(origin.join(".gitignore"), ".hulahoop/\n").unwrap();
+        sh(&origin, "git", &["add", "-A"]);
+        sh(
+            &origin,
+            "git",
+            &[
+                "-c",
+                "user.email=t@example.test",
+                "-c",
+                "user.name=t",
+                "commit",
+                "-qm",
+                "one",
+            ],
+        );
+
+        let data = root.join("data");
+        let mirror = data.join("mirrors").join(uuid::Uuid::now_v7().to_string());
+        let run = uuid::Uuid::now_v7().to_string();
+        let envelope = json!({
+            "run": { "id": run },
+            "spec": {
+                "adapter": "fake",
+                "model": "fake",
+                "prompt": "",
+                "run_id": run,
+                "agent_name": "Developer",
+                "timeout_minutes": 1,
+                "artifact_dir": data.join("runs").join(&run),
+                "input_path": data.join("input.json"),
+                "repo_path": mirror,
+                "clone_url": origin,
+                "checkout_project_id": uuid::Uuid::now_v7(),
+                "issue_id": uuid::Uuid::now_v7(),
+                "base_bookmark": "main",
+                "attempt": 1,
+                "issue": { "title": "Tidy" },
+            },
+            "need": { "memoryBytes": 1_000_000, "diskBytes": 1_000_000, "cpuCores": 0.5 },
+        });
+        let queue = Arc::new(Mutex::new(vec![envelope].into_iter()));
+        let (base, seen) = fake_server_with_status(move |path, _| match path {
+            "/internal/runs/claim" => (200, queue.lock().unwrap().next().unwrap_or(Value::Null)),
+            "/internal/jobs/claim" => (200, Value::Null),
+            path if path.ends_with("/turn-result") => turn_result.clone(),
+            _ => (200, json!({})),
+        })
+        .await;
+        std::fs::create_dir_all(&data).unwrap();
+        let client = Client::new(&Connection::remote(&base, "token", data.clone())).unwrap();
+        let executor = Executor::new(client, data.clone());
+        let mut live: Vec<LiveRun> = Vec::new();
+        assert!(executor.tick("runner", &mut live, 4).await.unwrap());
+        until_finished(&live, 60).await;
+        let body = posted_to(&seen, &format!("/internal/runs/{run}/complete"));
+        let body = body.first().expect("the run completed").clone();
+        assert_eq!(body["status"], "succeeded", "{body}");
+        let commit = body["commit"]
+            .as_str()
+            .expect("the turn committed")
+            .to_string();
+        let description = sh(
+            &mirror,
+            "jj",
+            &[
+                "--ignore-working-copy",
+                "log",
+                "--no-graph",
+                "-r",
+                &commit,
+                "-T",
+                "description",
+            ],
+        );
+        drop(test_env);
+        let _ = std::fs::remove_dir_all(root);
+        description
+    }
+
+    /// A commit title the agent named through MCP describes the turn's commit,
+    /// over a marker in its closing message.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_commit_title_named_by_tool_describes_the_commit() {
+        let described = described_commit(
+            "commit-tool",
+            "Changed it.\n\nHULAHOOP_COMMIT: Marker subject\nHULAHOOP_VERDICT: done",
+            (
+                200,
+                json!({"verdict": null, "question": null, "commit_title": "Tool subject"}),
+            ),
+        )
+        .await;
+        assert_eq!(described, "Tool subject");
+    }
+
+    /// A failed lookup, or a run that named nothing, falls back to the marker,
+    /// then to the task's title.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn without_a_named_title_the_marker_then_the_task_title_describe_the_commit() {
+        let marker = described_commit(
+            "commit-fallback",
+            "Changed it.\n\nHULAHOOP_COMMIT: Marker subject\nHULAHOOP_VERDICT: done",
+            (500, json!({"error": "boom"})),
+        )
+        .await;
+        assert_eq!(marker, "Marker subject");
+        let title = described_commit(
+            "commit-title",
+            "Changed it.\n\nHULAHOOP_VERDICT: done",
+            (
+                200,
+                json!({"verdict": null, "question": null, "commit_title": null}),
+            ),
+        )
+        .await;
+        assert_eq!(title, "Tidy");
     }
 
     /// A turn tidies the mirror before it reports: the server starts the
@@ -7069,6 +7269,32 @@ mod agent_github_token_tests {
             let env = env_for(&spec);
             assert_eq!(get(&env, "GITHUB_TOKEN"), None);
             assert_eq!(get(&env, "GH_TOKEN"), None);
+        }
+    }
+
+    /// A run is handed the MCP address and its run token, both or neither.
+    #[test]
+    fn the_mcp_url_and_run_token_are_both_set_or_neither() {
+        let env = env_for(&json!({
+            "agent_name": "dev",
+            "mcp_url": "http://127.0.0.1:4000/mcp",
+            "mcp_token": "hrt_run_token",
+        }));
+        assert_eq!(
+            get(&env, "HULAHOOP_MCP_URL"),
+            Some("http://127.0.0.1:4000/mcp")
+        );
+        assert_eq!(get(&env, "HULAHOOP_MCP_TOKEN"), Some("hrt_run_token"));
+        for spec in [
+            json!({ "agent_name": "dev" }),
+            json!({ "agent_name": "dev", "mcp_url": "http://127.0.0.1:4000/mcp" }),
+            json!({ "agent_name": "dev", "mcp_token": "hrt_run_token" }),
+            json!({ "agent_name": "dev", "mcp_url": "", "mcp_token": "hrt_run_token" }),
+            json!({ "agent_name": "dev", "mcp_url": "http://127.0.0.1:4000/mcp", "mcp_token": "" }),
+        ] {
+            let env = env_for(&spec);
+            assert_eq!(get(&env, "HULAHOOP_MCP_URL"), None, "{spec}");
+            assert_eq!(get(&env, "HULAHOOP_MCP_TOKEN"), None, "{spec}");
         }
     }
 

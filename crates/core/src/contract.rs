@@ -74,7 +74,7 @@ pub fn probe_command(adapter: crate::Adapter, model: &str) -> Vec<String> {
 pub const INHERITED_ENV: [&str; 6] = ["PATH", "TMPDIR", "TERM", "LANG", "LC_ALL", "USER"];
 
 /// Variables Hulahoop sets itself. Passed by name, never inherited wholesale.
-pub const HULAHOOP_ENV: [&str; 7] = [
+pub const HULAHOOP_ENV: [&str; 9] = [
     "HULAHOOP_INPUT",
     "HULAHOOP_RUN_ID",
     "HULAHOOP_AGENT",
@@ -82,6 +82,8 @@ pub const HULAHOOP_ENV: [&str; 7] = [
     "HULAHOOP_ARTIFACT_DIR",
     "HULAHOOP_BASE_BOOKMARK",
     "HULAHOOP_PROMPT",
+    "HULAHOOP_MCP_URL",
+    "HULAHOOP_MCP_TOKEN",
 ];
 
 /// Adapter credentials that must survive the clean environment.
@@ -279,6 +281,17 @@ pub fn database_file(data_dir: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every run is handed the MCP address and its run token by name.
+    #[test]
+    fn a_run_is_handed_the_mcp_variables() {
+        for name in ["HULAHOOP_MCP_URL", "HULAHOOP_MCP_TOKEN"] {
+            assert!(
+                HULAHOOP_ENV.contains(&name),
+                "{name} is not in HULAHOOP_ENV"
+            );
+        }
+    }
 
     #[test]
     fn a_task_has_one_checkout_findable_by_project_and_issue() {

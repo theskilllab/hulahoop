@@ -1,0 +1,1235 @@
+//! Acceptance tests for the MCP server (`POST /mcp`).
+//!
+//! The contract these tests fix (see the task's plan and `docs/MCP.md`):
+//! - JSON-RPC 2.0 over HTTP POST, one object in, one JSON response out, no session.
+//! - A run token is handed to a run in its spec (`GET /internal/runs/{id}/spec`,
+//!   field `mcp_token`), works only for that run's task, and dies with the run.
+//! - Any credential `Authenticator::resolve` accepts is a person, with that
+//!   person's workspace membership.
+//! - Turn-result tools only record; the run's completion applies them, and a
+//!   tool result wins over the runner's marker reading.
+//! - Every `tools/call` leaves one `mcp_calls` row.
+
+use chrono::{Duration, Utc};
+use hulahoop_server::api::ApiState;
+use hulahoop_server::db::Db;
+use hulahoop_server::engine::Engine;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use uuid::Uuid;
+
+const SERVER_TOKEN: &str = "server-token-for-tests";
+
+/// In progress belongs to the Developer and the Reviewer; a review that asks
+/// for changes sends it back, an approval sends it to review.
+const WORKFLOW: &str = "# Workflows\n\nTurns: 6\n\n## Backlog\n\nUsers: human\n\nNext: To do\n\n## To do\n\nUsers: human\n\nNext: In progress\n\n## In progress\n\nUsers: @Developer, @Reviewer\n\nNext: In progress - @Reviewer asks @Developer to work on it again\n\nNext: In review\n\n## Blocked\n\nUsers: human\n\nNext: In progress\n\n## In review\n\nUsers: human\n\nNext: Done\n\n## Done\n\nUsers: human\n\nNext: none\n";
+
+/// A change to either list breaks the contract `docs/MCP.md` publishes and the
+/// settings in `hulahoop-extensions` depend on: tools may be added, never
+/// renamed or removed.
+const RUN_TOOLS: [&str; 10] = [
+    "ask_question",
+    "list_artifacts",
+    "name_commit",
+    "read_artifact",
+    "read_comments",
+    "read_pull_request",
+    "read_task",
+    "record_verdict",
+    "save_note",
+    "search_notes",
+];
+const PERSON_TOOLS: [&str; 11] = [
+    "answer_question",
+    "archive_note",
+    "comment",
+    "create_task",
+    "list_notes",
+    "list_projects",
+    "list_runs",
+    "list_tasks",
+    "read_comments",
+    "read_task",
+    "updates",
+];
+
+struct Fixture {
+    base: String,
+    workspace: Uuid,
+    owner: Uuid,
+    /// TSK-1: in progress, a finished Developer run behind it.
+    task: Uuid,
+    /// TSK-2: another task in the same workspace.
+    other: Uuid,
+    /// The Reviewer's run on TSK-1, queued (so live).
+    run: Uuid,
+    engine: Arc<Engine>,
+    http: reqwest::Client,
+    dir: std::path::PathBuf,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+async fn fixture() -> Fixture {
+    let dir = std::env::temp_dir().join(format!("hulahoop-mcp-{}", Uuid::now_v7()));
+    let db = Db::open(&dir).await.unwrap();
+    let workspace = db.seed_local().await.unwrap();
+    let owner: Uuid = sqlx::query_scalar("select user_id from workspace_members limit 1")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    let (developer, reviewer) = (Uuid::now_v7(), Uuid::now_v7());
+    let then = Utc::now() - Duration::seconds(30);
+    for (id, name) in [(developer, "Developer"), (reviewer, "Reviewer")] {
+        sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?,?,'pi','model-x',?,?)")
+            .bind(id).bind(workspace).bind(name).bind(then).bind(then)
+            .execute(&db.pool).await.unwrap();
+    }
+    let mut tasks = Vec::new();
+    for number in [1, 2] {
+        let id = Uuid::now_v7();
+        sqlx::query("insert into issues (id, workspace_id, project_id, repo_id, issue_key, number, title, body, status, created_at, updated_at) values (?,?,null,null,?,?,?,'The body.','in_progress',?,?)")
+            .bind(id).bind(workspace).bind(format!("TSK-{number}")).bind(number)
+            .bind(format!("Task {number}")).bind(then).bind(then)
+            .execute(&db.pool).await.unwrap();
+        tasks.push(id);
+    }
+    // The Developer's finished turn is what the Reviewer judges.
+    sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, summary, created_at, finished_at) values (?,?,null,?,1,'main','prompt',?,'succeeded','model-x','Built it.',?,?)")
+        .bind(Uuid::now_v7()).bind(tasks[0]).bind(developer)
+        .bind(dir.join("runs/dev").to_string_lossy().to_string()).bind(then).bind(then)
+        .execute(&db.pool).await.unwrap();
+    let engine = Arc::new(Engine::new(db));
+    engine.set_workflow(workspace, WORKFLOW).await.unwrap();
+    let run = engine
+        .start_run(tasks[0], Some(reviewer), None)
+        .await
+        .unwrap()
+        .id;
+
+    let state = Arc::new(ApiState {
+        engine: engine.clone(),
+        token: SERVER_TOKEN.into(),
+        runner_id_default: "runner-test".into(),
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = hulahoop_server::router(state);
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    Fixture {
+        base,
+        workspace,
+        owner,
+        task: tasks[0],
+        other: tasks[1],
+        run,
+        engine,
+        http: reqwest::Client::new(),
+        dir,
+    }
+}
+
+impl Fixture {
+    /// The run token as the runner is handed it: in the run's spec.
+    async fn run_token(&self, run: Uuid) -> String {
+        let res = self
+            .http
+            .get(format!("{}/internal/runs/{run}/spec", self.base))
+            .bearer_auth(SERVER_TOKEN)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 200);
+        let spec: Value = res.json().await.unwrap();
+        spec["mcp_token"]
+            .as_str()
+            .unwrap_or_else(|| panic!("the spec carries no mcp_token: {spec}"))
+            .to_string()
+    }
+
+    /// A personal API token for the workspace's owner.
+    async fn person_token(&self) -> String {
+        hulahoop_server::auth::create_api_token(&self.engine.db, self.owner, "mcp")
+            .await
+            .unwrap()
+            .1
+    }
+
+    async fn raw(&self, bearer: Option<&str>, body: &str, origin: Option<&str>) -> (u16, Value) {
+        let mut req = self
+            .http
+            .post(format!("{}/mcp", self.base))
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream")
+            .body(body.to_string());
+        if let Some(t) = bearer {
+            req = req.bearer_auth(t);
+        }
+        if let Some(o) = origin {
+            req = req.header("origin", o);
+        }
+        let res = req.send().await.unwrap();
+        let status = res.status().as_u16();
+        let text = res.text().await.unwrap_or_default();
+        (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+    }
+
+    /// One JSON-RPC request; the HTTP status and the whole response object.
+    async fn rpc(&self, bearer: &str, method: &str, params: Value) -> (u16, Value) {
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        self.raw(Some(bearer), &body.to_string(), None).await
+    }
+
+    /// `tools/call`; the JSON-RPC `result` or `error` object, whichever came.
+    async fn call(&self, bearer: &str, tool: &str, arguments: Value) -> Value {
+        let (status, body) = self
+            .rpc(
+                bearer,
+                "tools/call",
+                json!({"name": tool, "arguments": arguments}),
+            )
+            .await;
+        assert_eq!(status, 200, "{tool}: {body}");
+        if body["error"].is_object() {
+            return json!({"rpc_error": body["error"]});
+        }
+        body["result"].clone()
+    }
+
+    /// A call that has to succeed; the JSON in its text block.
+    async fn ok(&self, bearer: &str, tool: &str, arguments: Value) -> Value {
+        let result = self.call(bearer, tool, arguments.clone()).await;
+        assert_eq!(result["isError"], false, "{tool} {arguments}: {result}");
+        let text = result["content"][0]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{tool}: no text block: {result}"));
+        assert_eq!(result["content"][0]["type"], "text");
+        serde_json::from_str(text).unwrap_or_else(|_| panic!("{tool}: text is not JSON: {text}"))
+    }
+
+    /// A call the tool refuses: `isError: true` with a sentence, or a JSON-RPC error.
+    async fn refused(&self, bearer: &str, tool: &str, arguments: Value) -> String {
+        let result = self.call(bearer, tool, arguments.clone()).await;
+        if result["rpc_error"].is_object() {
+            return result["rpc_error"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+        }
+        assert_eq!(
+            result["isError"], true,
+            "{tool} {arguments} should be refused: {result}"
+        );
+        result["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    async fn tool_names(&self, bearer: &str) -> Vec<String> {
+        let (status, body) = self.rpc(bearer, "tools/list", json!({})).await;
+        assert_eq!(status, 200, "{body}");
+        let mut names: Vec<String> = body["result"]["tools"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no tools: {body}"))
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// What the runner posts when the agent's turn ends.
+    async fn complete(&self, run: Uuid, completion: Value) {
+        let res = self
+            .http
+            .post(format!("{}/internal/runs/{run}/complete", self.base))
+            .bearer_auth(SERVER_TOKEN)
+            .json(&completion)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 200);
+    }
+
+    async fn status(&self, task: Uuid) -> String {
+        self.engine.issue(task).await.unwrap().status
+    }
+
+    async fn review(&self, run: Uuid) -> Option<(String, String)> {
+        sqlx::query_as("select verdict, body from reviews where reviewer_run_id = ?")
+            .bind(run)
+            .fetch_optional(&self.engine.db.pool)
+            .await
+            .unwrap()
+    }
+
+    async fn pinned(&self, task: Uuid) -> Option<String> {
+        let issue = self.engine.issue(task).await.unwrap();
+        let id = issue.pinned_comment_id?;
+        sqlx::query_scalar("select body from comments where id = ?")
+            .bind(id)
+            .fetch_optional(&self.engine.db.pool)
+            .await
+            .unwrap()
+    }
+
+    async fn count(&self, sql: &str, id: Uuid) -> i64 {
+        sqlx::query_scalar(sql)
+            .bind(id)
+            .fetch_one(&self.engine.db.pool)
+            .await
+            .unwrap()
+    }
+}
+
+fn finished(body: &str, verdict: Option<&str>) -> Value {
+    json!({"status": "succeeded", "body": body, "verdict": verdict})
+}
+
+// --- Protocol ---------------------------------------------------------------
+
+#[tokio::test]
+async fn the_endpoint_speaks_json_rpc_over_post() {
+    let f = fixture().await;
+    let token = f.person_token().await;
+
+    let (status, init) = f
+        .rpc(
+            &token,
+            "initialize",
+            json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}),
+        )
+        .await;
+    assert_eq!(status, 200, "{init}");
+    assert_eq!(init["jsonrpc"], "2.0");
+    assert_eq!(init["id"], 1);
+    assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
+    assert_eq!(init["result"]["serverInfo"]["name"], "hulahoop");
+    assert!(init["result"]["capabilities"]["tools"].is_object());
+    let (_, older) = f
+        .rpc(
+            &token,
+            "initialize",
+            json!({"protocolVersion": "2025-03-26"}),
+        )
+        .await;
+    assert_eq!(older["result"]["protocolVersion"], "2025-03-26");
+    let (_, unknown) = f
+        .rpc(
+            &token,
+            "initialize",
+            json!({"protocolVersion": "1999-01-01"}),
+        )
+        .await;
+    assert_eq!(unknown["result"]["protocolVersion"], "2025-06-18");
+
+    let (_, ping) = f.rpc(&token, "ping", json!({})).await;
+    assert_eq!(ping["result"], json!({}));
+
+    // A notification has no id and gets no answer.
+    let (status, _) = f
+        .raw(
+            Some(&token),
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            None,
+        )
+        .await;
+    assert_eq!(status, 202);
+
+    let (_, missing) = f.rpc(&token, "resources/list", json!({})).await;
+    assert_eq!(missing["error"]["code"], -32601, "{missing}");
+
+    let (status, garbled) = f.raw(Some(&token), "{not json", None).await;
+    assert_eq!(status, 400);
+    assert_eq!(garbled["error"]["code"], -32700, "{garbled}");
+
+    let (_, batch) = f
+        .raw(
+            Some(&token),
+            r#"[{"jsonrpc":"2.0","id":1,"method":"ping"}]"#,
+            None,
+        )
+        .await;
+    assert_eq!(batch["error"]["code"], -32600, "{batch}");
+
+    // Stateless: no stream to open, no session to end.
+    for method in [reqwest::Method::GET, reqwest::Method::DELETE] {
+        let res = f
+            .http
+            .request(method, format!("{}/mcp", f.base))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 405);
+    }
+
+    // Every tool's schema is a closed object.
+    let (_, list) = f.rpc(&token, "tools/list", json!({})).await;
+    for tool in list["result"]["tools"].as_array().unwrap() {
+        assert!(tool["description"].as_str().is_some_and(|d| !d.is_empty()));
+        assert_eq!(tool["inputSchema"]["type"], "object", "{tool}");
+        assert_eq!(tool["inputSchema"]["additionalProperties"], false, "{tool}");
+    }
+
+    // A tool the caller does not have, or arguments that fail its schema.
+    let bad_name = f
+        .call(&token, "record_verdict", json!({"verdict": "done"}))
+        .await;
+    assert_eq!(bad_name["rpc_error"]["code"], -32602, "{bad_name}");
+    let bad_args = f.call(&token, "list_tasks", json!({"colour": "red"})).await;
+    assert_eq!(bad_args["rpc_error"]["code"], -32602, "{bad_args}");
+    let missing_required = f.call(&token, "create_task", json!({})).await;
+    assert_eq!(missing_required["rpc_error"]["code"], -32602);
+}
+
+#[tokio::test]
+async fn a_request_without_a_valid_token_is_401_and_a_browser_origin_is_403() {
+    let f = fixture().await;
+    let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+    for bearer in [None, Some("garbage"), Some("hrt_nonsense")] {
+        let (status, _) = f.raw(bearer, ping, None).await;
+        assert_eq!(status, 401, "{bearer:?}");
+    }
+    // A run token whose signature was not made by this server.
+    let forged = format!("hrt_{}_{}", f.run.simple(), "0".repeat(64));
+    assert_eq!(f.raw(Some(&forged), ping, None).await.0, 401);
+    let res = f
+        .http
+        .post(format!("{}/mcp", f.base))
+        .body(ping)
+        .send()
+        .await
+        .unwrap();
+    assert!(res.headers().contains_key("www-authenticate"));
+
+    let token = f.person_token().await;
+    let (status, _) = f
+        .raw(Some(&token), ping, Some("https://evil.example"))
+        .await;
+    assert_eq!(status, 403);
+}
+
+#[tokio::test]
+async fn the_tool_names_are_pinned() {
+    let f = fixture().await;
+    let run = f.run_token(f.run).await;
+    let person = f.person_token().await;
+    assert_eq!(f.tool_names(&run).await, RUN_TOOLS);
+    assert_eq!(f.tool_names(&person).await, PERSON_TOOLS);
+    // The server token is a person too: the local owner.
+    assert_eq!(f.tool_names(SERVER_TOKEN).await, PERSON_TOOLS);
+}
+
+#[tokio::test]
+async fn the_spec_hands_the_run_its_token_and_input_json_never_does() {
+    let f = fixture().await;
+    let token = f.run_token(f.run).await;
+    assert!(token.starts_with("hrt_"), "{token}");
+    assert_eq!(
+        f.run_token(f.run).await,
+        token,
+        "a re-read gives the same token"
+    );
+    let run = f.engine.run(f.run).await.unwrap();
+    let input = std::fs::read_to_string(std::path::Path::new(&run.artifact_dir).join("input.json"))
+        .unwrap();
+    assert!(!input.contains(&token));
+}
+
+// --- Run token: turn results ------------------------------------------------
+
+#[tokio::test]
+async fn a_recorded_verdict_moves_the_task_as_the_marker_does() {
+    let marker = fixture().await;
+    marker
+        .complete(marker.run, finished("Looks right.", Some("approved")))
+        .await;
+
+    let tool = fixture().await;
+    let token = tool.run_token(tool.run).await;
+    let recorded = tool
+        .ok(&token, "record_verdict", json!({"verdict": "approved"}))
+        .await;
+    assert_eq!(recorded["recorded"], "verdict");
+    assert_eq!(recorded["verdict"], "approved");
+    // Recording does not act: the task is where it was until the turn ends.
+    assert_eq!(tool.status(tool.task).await, "in_progress");
+    tool.complete(tool.run, finished("Looks right.", None))
+        .await;
+
+    assert_ne!(marker.status(marker.task).await, "in_progress");
+    assert_eq!(
+        tool.status(tool.task).await,
+        marker.status(marker.task).await
+    );
+    assert_eq!(
+        tool.review(tool.run).await,
+        Some(("approved".into(), "Looks right.".into()))
+    );
+    assert_eq!(tool.review(tool.run).await, marker.review(marker.run).await);
+}
+
+#[tokio::test]
+async fn a_tool_result_wins_over_a_marker() {
+    let f = fixture().await;
+    let token = f.run_token(f.run).await;
+    f.ok(
+        &token,
+        "record_verdict",
+        json!({"verdict": "changes_requested"}),
+    )
+    .await;
+    f.complete(f.run, finished("Blocking: none.", Some("approved")))
+        .await;
+    assert_eq!(f.review(f.run).await.unwrap().0, "changes_requested");
+}
+
+#[tokio::test]
+async fn an_asked_question_blocks_the_task_when_the_turn_ends() {
+    let f = fixture().await;
+    let token = f.run_token(f.run).await;
+    let asked = f
+        .ok(
+            &token,
+            "ask_question",
+            json!({"question": "Argon2id or PBKDF2?"}),
+        )
+        .await;
+    assert_eq!(asked["recorded"], "question");
+    assert_eq!(f.status(f.task).await, "in_progress");
+    f.complete(f.run, finished("Need a decision.", Some("done")))
+        .await;
+    assert_eq!(f.status(f.task).await, "blocked");
+    assert_eq!(
+        f.pinned(f.task).await.as_deref(),
+        Some("Argon2id or PBKDF2?")
+    );
+    // A question that is only blanks is refused.
+    let other = fixture().await;
+    let token = other.run_token(other.run).await;
+    other
+        .refused(&token, "ask_question", json!({"question": "   "}))
+        .await;
+}
+
+#[tokio::test]
+async fn the_last_of_verdict_and_question_wins() {
+    // Question, then verdict: the verdict stands and nothing blocks.
+    let f = fixture().await;
+    let token = f.run_token(f.run).await;
+    f.ok(&token, "ask_question", json!({"question": "Which one?"}))
+        .await;
+    f.ok(&token, "record_verdict", json!({"verdict": "approved"}))
+        .await;
+    f.complete(f.run, finished("Fine.", None)).await;
+    assert_ne!(f.status(f.task).await, "blocked");
+    assert_eq!(f.review(f.run).await.unwrap().0, "approved");
+
+    // Verdict, then question: the task blocks on the question.
+    let g = fixture().await;
+    let token = g.run_token(g.run).await;
+    g.ok(&token, "record_verdict", json!({"verdict": "approved"}))
+        .await;
+    g.ok(&token, "ask_question", json!({"question": "Which one?"}))
+        .await;
+    g.complete(g.run, finished("Fine.", None)).await;
+    assert_eq!(g.status(g.task).await, "blocked");
+    assert_eq!(g.pinned(g.task).await.as_deref(), Some("Which one?"));
+    assert!(g.review(g.run).await.is_none());
+}
+
+#[tokio::test]
+async fn a_run_without_tool_results_completes_as_before() {
+    let f = fixture().await;
+    f.complete(
+        f.run,
+        finished("Blocking: the date.", Some("changes_requested")),
+    )
+    .await;
+    assert_eq!(
+        f.review(f.run).await,
+        Some(("changes_requested".into(), "Blocking: the date.".into()))
+    );
+    assert_eq!(
+        f.count(
+            "select count(*) from run_turn_results where run_id = ?",
+            f.run
+        )
+        .await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_named_commit_reaches_the_runner() {
+    let f = fixture().await;
+    let token = f.run_token(f.run).await;
+    let turn_result = || async {
+        let res = f
+            .http
+            .get(format!("{}/internal/runs/{}/turn-result", f.base, f.run))
+            .bearer_auth(SERVER_TOKEN)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 200);
+        res.json::<Value>().await.unwrap()
+    };
+    let nothing = turn_result().await;
+    assert!(nothing["commit_title"].is_null(), "{nothing}");
+    assert!(nothing["verdict"].is_null() && nothing["question"].is_null());
+
+    let named = f
+        .ok(
+            &token,
+            "name_commit",
+            json!({"title": "`Add the MCP endpoint`"}),
+        )
+        .await;
+    assert_eq!(named["recorded"], "commit");
+    assert_eq!(named["title"], "Add the MCP endpoint");
+    f.ok(&token, "record_verdict", json!({"verdict": "done"}))
+        .await;
+    let stored = turn_result().await;
+    assert_eq!(stored["commit_title"], "Add the MCP endpoint");
+    assert_eq!(stored["verdict"], "done");
+    f.refused(&token, "name_commit", json!({"title": " `` "}))
+        .await;
+    // The runner's route is the runner's: a run token cannot read it.
+    let res = f
+        .http
+        .get(format!("{}/internal/runs/{}/turn-result", f.base, f.run))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 401);
+}
+
+// --- Run token: memory ------------------------------------------------------
+
+#[tokio::test]
+async fn a_saved_note_is_stored_as_a_marker_line_would_be() {
+    let f = fixture().await;
+    let token = f.run_token(f.run).await;
+    let saved = f
+        .ok(
+            &token,
+            "save_note",
+            json!({"scope": "workspace", "kind": "gotcha", "title": "The mirror needs jj", "body": "Install jj before the first run."}),
+        )
+        .await;
+    assert_eq!(saved["saved"], "added", "{saved}");
+    let row: (
+        String,
+        String,
+        String,
+        String,
+        String,
+        Option<Uuid>,
+        Option<Uuid>,
+        String,
+    ) = sqlx::query_as(
+        "select scope, scope_ref, kind, title, body, source_issue_id, source_run_id, author
+               from memories where workspace_id = ? and title = 'The mirror needs jj'",
+    )
+    .bind(f.workspace)
+    .fetch_one(&f.engine.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        row,
+        (
+            "workspace".into(),
+            String::new(),
+            "gotcha".into(),
+            "The mirror needs jj".into(),
+            "Install jj before the first run.".into(),
+            Some(f.task),
+            Some(f.run),
+            "Reviewer".into(),
+        )
+    );
+    // `agent` with no name is the run's own agent.
+    f.ok(
+        &token,
+        "save_note",
+        json!({"scope": "agent", "kind": "preference", "title": "Short reviews", "body": "Keep every review under a page."}),
+    )
+    .await;
+    let agent_ref: String =
+        sqlx::query_scalar("select scope_ref from memories where title = 'Short reviews'")
+            .fetch_one(&f.engine.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(agent_ref, "Reviewer");
+
+    let found = f
+        .ok(&token, "search_notes", json!({"query": "mirror"}))
+        .await;
+    let titles: Vec<&str> = found["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["The mirror needs jj"]);
+
+    // A kind outside the list is refused, and saves nothing.
+    f.refused(
+        &token,
+        "save_note",
+        json!({"scope": "workspace", "kind": "rumour", "title": "x", "body": "y"}),
+    )
+    .await;
+    // Three saves per run; the fourth is refused.
+    f.ok(
+        &token,
+        "save_note",
+        json!({"scope": "workspace", "kind": "fact", "title": "Ports are random", "body": "The server picks a free port at start."}),
+    )
+    .await;
+    f.refused(
+        &token,
+        "save_note",
+        json!({"scope": "workspace", "kind": "decision", "title": "Squash merges only", "body": "Main lands each pull request as one commit."}),
+    )
+    .await;
+    let kept: i64 = sqlx::query_scalar("select count(*) from memories where workspace_id = ?")
+        .bind(f.workspace)
+        .fetch_one(&f.engine.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, 3);
+}
+
+// --- Run token: reading and scope -------------------------------------------
+
+#[tokio::test]
+async fn a_run_token_reads_its_task_and_is_refused_on_another() {
+    let f = fixture().await;
+    f.engine
+        .comment(
+            f.task,
+            hulahoop_core::AuthorType::Human,
+            None,
+            "Use the blue one.",
+            false,
+        )
+        .await
+        .unwrap();
+    f.engine
+        .comment(
+            f.other,
+            hulahoop_core::AuthorType::Human,
+            None,
+            "Secret.",
+            false,
+        )
+        .await
+        .unwrap();
+    let token = f.run_token(f.run).await;
+
+    let task = f.ok(&token, "read_task", json!({})).await;
+    assert_eq!(task["id"], f.task.to_string());
+    assert_eq!(task["key"], "TSK-1");
+    assert_eq!(task["title"], "Task 1");
+    assert_eq!(task["body"], "The body.");
+    assert_eq!(task["status"], "in_progress");
+    assert!(task["project"].is_null());
+    assert!(task["pull_request"].is_null());
+    let by_key = f.ok(&token, "read_task", json!({"task": "TSK-1"})).await;
+    assert_eq!(by_key["id"], f.task.to_string());
+
+    let comments = f.ok(&token, "read_comments", json!({})).await;
+    let bodies: Vec<&str> = comments["comments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["body"].as_str().unwrap())
+        .collect();
+    assert!(bodies.contains(&"Use the blue one."), "{comments}");
+    assert!(!bodies.contains(&"Secret."));
+
+    for other in [json!(f.other.to_string()), json!("TSK-2")] {
+        let said = f.refused(&token, "read_task", json!({"task": other})).await;
+        assert!(
+            said.contains("TSK-1"),
+            "the refusal names the token's task: {said}"
+        );
+        f.refused(&token, "read_comments", json!({"task": other}))
+            .await;
+    }
+    // Person tools are not a run's.
+    for (tool, args) in [
+        ("list_tasks", json!({})),
+        ("comment", json!({"task": "TSK-2", "body": "hi"})),
+        ("create_task", json!({"title": "Sneaky"})),
+    ] {
+        let result = f.call(&token, tool, args).await;
+        assert_eq!(result["rpc_error"]["code"], -32602, "{tool}: {result}");
+    }
+    assert_eq!(
+        f.count("select count(*) from comments where issue_id = ?", f.other)
+            .await,
+        1,
+        "nothing changed on the other task"
+    );
+    let tasks: i64 = sqlx::query_scalar("select count(*) from issues")
+        .fetch_one(&f.engine.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(tasks, 2);
+}
+
+#[tokio::test]
+async fn the_other_run_tools_answer_in_their_documented_shape() {
+    let f = fixture().await;
+    let token = f.run_token(f.run).await;
+    let artifacts = f.ok(&token, "list_artifacts", json!({})).await;
+    assert!(artifacts["artifacts"].is_array(), "{artifacts}");
+    // A repo-less task has no pull request.
+    let pull = f.ok(&token, "read_pull_request", json!({})).await;
+    assert!(pull.as_object().unwrap().contains_key("pull_request"));
+    assert!(pull["pull_request"].is_null());
+    // An id outside the task's artifacts is refused.
+    f.refused(
+        &token,
+        "read_artifact",
+        json!({"id": Uuid::now_v7().to_string()}),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_run_token_dies_with_its_run() {
+    let f = fixture().await;
+    let token = f.run_token(f.run).await;
+    assert_eq!(f.rpc(&token, "ping", json!({})).await.0, 200);
+    f.complete(f.run, finished("Fine.", Some("approved"))).await;
+    assert_eq!(f.rpc(&token, "ping", json!({})).await.0, 401);
+
+    // A cancelled run's token dies too.
+    let g = fixture().await;
+    let token = g.run_token(g.run).await;
+    sqlx::query("update runs set status = 'cancelled' where id = ?")
+        .bind(g.run)
+        .execute(&g.engine.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(g.rpc(&token, "ping", json!({})).await.0, 401);
+}
+
+#[tokio::test]
+async fn a_run_token_opens_nothing_else() {
+    let f = fixture().await;
+    let token = f.run_token(f.run).await;
+    let post = |path: &'static str, body: Value| {
+        let req = f
+            .http
+            .post(format!("{}{path}", f.base))
+            .bearer_auth(&token)
+            .json(&body);
+        async move { req.send().await.unwrap().status().as_u16() }
+    };
+    assert_eq!(
+        post("/graphql", json!({"query": "{ me { id } }"})).await,
+        401
+    );
+    assert_eq!(post("/internal/runs/claim", json!({})).await, 401);
+    let spec = f
+        .http
+        .get(format!("{}/internal/runs/{}/spec", f.base, f.run))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(spec.status(), 401);
+}
+
+// --- Person token -----------------------------------------------------------
+
+#[tokio::test]
+async fn a_person_lists_creates_and_asks_what_changed() {
+    let f = fixture().await;
+    let token = f.person_token().await;
+    let since = Utc::now().to_rfc3339();
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+    let projects = f.ok(&token, "list_projects", json!({})).await;
+    assert!(projects["projects"].is_array());
+
+    let created = f
+        .ok(
+            &token,
+            "create_task",
+            json!({"title": "Try MCP", "body": "From a tool."}),
+        )
+        .await;
+    assert_eq!(created["status"], "backlog");
+    let id: Uuid = created["id"].as_str().unwrap().parse().unwrap();
+    let key = created["key"].as_str().unwrap().to_string();
+    let stored = f.engine.issue(id).await.unwrap();
+    assert_eq!(
+        (stored.title.as_str(), stored.body.as_str()),
+        ("Try MCP", "From a tool.")
+    );
+    assert_eq!(stored.workspace_id, f.workspace);
+
+    let listed = f.ok(&token, "list_tasks", json!({})).await;
+    let keys: Vec<&str> = listed["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["key"].as_str().unwrap())
+        .collect();
+    assert!(
+        keys.contains(&key.as_str()) && keys.contains(&"TSK-1"),
+        "{listed}"
+    );
+
+    // A move and a finished run, after `since`.
+    f.engine
+        .move_to(f.other, hulahoop_core::IssueStatus::Done)
+        .await
+        .unwrap();
+    f.complete(f.run, json!({"status": "failed", "error": "boom"}))
+        .await;
+
+    let updates = f.ok(&token, "updates", json!({"since": since})).await;
+    let moved = updates["tasks_moved"].as_array().unwrap();
+    assert!(
+        moved
+            .iter()
+            .any(|m| m["key"] == "TSK-2" && m["from"] == "in_progress" && m["to"] == "done"),
+        "{updates}"
+    );
+    let runs = updates["runs_finished"].as_array().unwrap();
+    assert!(
+        runs.iter()
+            .any(|r| r["id"] == f.run.to_string() && r["status"] == "failed"),
+        "{updates}"
+    );
+    assert!(updates["questions_waiting"].is_array());
+    assert!(updates["pull_requests_ready"].is_array());
+
+    // Asked again from `now`, what already happened is not news.
+    let now = updates["now"].as_str().expect("now").to_string();
+    let later = f.ok(&token, "updates", json!({"since": now})).await;
+    assert_eq!(later["tasks_moved"], json!([]), "{later}");
+    assert_eq!(later["runs_finished"], json!([]), "{later}");
+
+    // A person reads a task's runs and comments.
+    let runs = f.ok(&token, "list_runs", json!({"task": "TSK-1"})).await;
+    assert_eq!(runs["runs"].as_array().unwrap().len(), 2, "{runs}");
+    let commented = f
+        .ok(
+            &token,
+            "comment",
+            json!({"task": key, "body": "Picked up."}),
+        )
+        .await;
+    assert!(commented["id"].is_string());
+    let read = f
+        .ok(&token, "read_comments", json!({"task": id.to_string()}))
+        .await;
+    assert!(read["comments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["body"] == "Picked up."));
+}
+
+#[tokio::test]
+async fn an_answer_resumes_a_blocked_task() {
+    let f = fixture().await;
+    let token = f.person_token().await;
+    f.engine
+        .comment(
+            f.other,
+            hulahoop_core::AuthorType::Agent,
+            None,
+            "Which database?",
+            true,
+        )
+        .await
+        .unwrap();
+    f.engine
+        .move_to(f.other, hulahoop_core::IssueStatus::Blocked)
+        .await
+        .unwrap();
+    let waiting = f
+        .ok(&token, "updates", json!({"since": Utc::now().to_rfc3339()}))
+        .await;
+    assert!(
+        waiting["questions_waiting"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|q| q["key"] == "TSK-2" && q["question"] == "Which database?"),
+        "a question asked before `since` still waits: {waiting}"
+    );
+
+    f.refused(
+        &token,
+        "answer_question",
+        json!({"task": "TSK-2", "answer": "  "}),
+    )
+    .await;
+    let answered = f
+        .ok(
+            &token,
+            "answer_question",
+            json!({"task": "tsk-2", "answer": "Postgres"}),
+        )
+        .await;
+    assert_eq!(answered["key"], "TSK-2");
+    assert_eq!(answered["status"], "in_progress");
+    assert_eq!(f.status(f.other).await, "in_progress");
+    let answers: i64 = sqlx::query_scalar(
+        "select count(*) from comments where issue_id = ? and author_type = 'human' and body like '%Postgres%'",
+    )
+    .bind(f.other)
+    .fetch_one(&f.engine.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(answers, 1);
+    // Not blocked any more: a second answer is refused.
+    f.refused(
+        &token,
+        "answer_question",
+        json!({"task": "TSK-2", "answer": "MySQL"}),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_non_member_is_refused() {
+    let f = fixture().await;
+    let token = f.person_token().await;
+    // A second workspace the owner of the first is not a member of.
+    let foreign = Uuid::now_v7();
+    sqlx::query("insert into workspaces (id, name, slug, default_prefix, created_at) values (?, 'Elsewhere', 'elsewhere', 'ELS', ?)")
+        .bind(foreign).bind(Utc::now()).execute(&f.engine.db.pool).await.unwrap();
+    let hidden = Uuid::now_v7();
+    sqlx::query("insert into issues (id, workspace_id, project_id, repo_id, issue_key, number, title, status, created_at, updated_at) values (?,?,null,null,'ELS-1',1,'Hidden','in_progress',?,?)")
+        .bind(hidden).bind(foreign).bind(Utc::now()).bind(Utc::now())
+        .execute(&f.engine.db.pool).await.unwrap();
+
+    let w = foreign.to_string();
+    f.refused(&token, "list_tasks", json!({"workspace": w}))
+        .await;
+    f.refused(
+        &token,
+        "create_task",
+        json!({"title": "In", "workspace": w}),
+    )
+    .await;
+    f.refused(
+        &token,
+        "updates",
+        json!({"since": Utc::now().to_rfc3339(), "workspace": w}),
+    )
+    .await;
+    f.refused(&token, "list_notes", json!({"workspace": w}))
+        .await;
+    for task in [json!(hidden.to_string()), json!("ELS-1")] {
+        f.refused(&token, "read_task", json!({"task": task})).await;
+        f.refused(&token, "comment", json!({"task": task, "body": "hi"}))
+            .await;
+    }
+    assert_eq!(
+        f.count(
+            "select count(*) from issues where workspace_id = ?",
+            foreign
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        f.count("select count(*) from comments where issue_id = ?", hidden)
+            .await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_person_lists_and_archives_notes() {
+    let f = fixture().await;
+    let run_token = f.run_token(f.run).await;
+    f.ok(
+        &run_token,
+        "save_note",
+        json!({"scope": "workspace", "kind": "fact", "title": "Ports are random", "body": "The server picks a free port."}),
+    )
+    .await;
+    let token = f.person_token().await;
+    let notes = f.ok(&token, "list_notes", json!({})).await;
+    let note = notes["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["title"] == "Ports are random")
+        .unwrap_or_else(|| panic!("{notes}"))
+        .clone();
+    assert_eq!(note["archived"], false);
+    let archived = f
+        .ok(&token, "archive_note", json!({"id": note["id"]}))
+        .await;
+    assert_eq!(archived["archived"], true);
+    let live = f.ok(&token, "list_notes", json!({})).await;
+    assert!(!live["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|n| n["id"] == note["id"]));
+    let all = f
+        .ok(&token, "list_notes", json!({"include_archived": true}))
+        .await;
+    assert!(all["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|n| n["id"] == note["id"]));
+}
+
+// --- The call record --------------------------------------------------------
+
+/// caller, tool, ok, run_id, issue_id, user_id
+type CallRow = (
+    String,
+    String,
+    i64,
+    Option<Uuid>,
+    Option<Uuid>,
+    Option<Uuid>,
+);
+
+#[tokio::test]
+async fn every_call_is_recorded() {
+    let f = fixture().await;
+    let run_token = f.run_token(f.run).await;
+    let person = f.person_token().await;
+    f.ok(&run_token, "read_task", json!({})).await;
+    f.refused(&run_token, "read_task", json!({"task": "TSK-2"}))
+        .await;
+    f.ok(&person, "read_task", json!({"task": "TSK-2"})).await;
+
+    let rows: Vec<CallRow> =
+        sqlx::query_as(
+            "select caller, tool, ok, run_id, issue_id, user_id from mcp_calls order by created_at, rowid",
+        )
+        .fetch_all(&f.engine.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            (
+                "run".into(),
+                "read_task".into(),
+                1,
+                Some(f.run),
+                Some(f.task),
+                None
+            ),
+            (
+                "run".into(),
+                "read_task".into(),
+                0,
+                Some(f.run),
+                Some(f.task),
+                None
+            ),
+            (
+                "person".into(),
+                "read_task".into(),
+                1,
+                None,
+                Some(f.other),
+                Some(f.owner)
+            ),
+        ]
+    );
+    let error: Option<String> = sqlx::query_scalar("select error from mcp_calls where ok = 0")
+        .fetch_one(&f.engine.db.pool)
+        .await
+        .unwrap();
+    assert!(error.is_some_and(|e| !e.is_empty()));
+
+    // A person reads the record through GraphQL.
+    let query = format!(
+        r#"{{ mcpCalls(issueId: "{}") {{ caller tool ok runId }} }}"#,
+        f.task
+    );
+    let res: Value = f
+        .http
+        .post(format!("{}/graphql", f.base))
+        .bearer_auth(SERVER_TOKEN)
+        .json(&json!({ "query": query }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(res["errors"].is_null(), "{res}");
+    let calls = res["data"]["mcpCalls"].as_array().unwrap();
+    assert_eq!(calls.len(), 2, "{res}");
+    assert!(calls
+        .iter()
+        .all(|c| c["runId"] == f.run.to_string() && c["caller"] == "run"));
+    // Newest first.
+    assert_eq!(calls[0]["ok"], false);
+}
+
+// --- Documentation ----------------------------------------------------------
+
+#[tokio::test]
+async fn the_docs_name_every_tool() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/MCP.md");
+    let doc = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("{} is missing: {e}", path.display()));
+    for needle in [
+        "/mcp",
+        "HULAHOOP_MCP_URL",
+        "HULAHOOP_MCP_TOKEN",
+        "hrt_",
+        "hat_",
+        "mcpCalls",
+    ] {
+        assert!(
+            doc.contains(needle),
+            "docs/MCP.md does not mention {needle}"
+        );
+    }
+    // Every tool either token lists, with every argument its schema names.
+    let f = fixture().await;
+    for bearer in [f.run_token(f.run).await, f.person_token().await] {
+        let (_, list) = f.rpc(&bearer, "tools/list", json!({})).await;
+        for tool in list["result"]["tools"].as_array().unwrap() {
+            let name = tool["name"].as_str().unwrap();
+            assert!(
+                doc.contains(&format!("`{name}`")),
+                "docs/MCP.md misses `{name}`"
+            );
+            for arg in tool["inputSchema"]["properties"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(arg, _)| arg)
+            {
+                assert!(
+                    doc.contains(&format!("`{arg}`")),
+                    "docs/MCP.md misses the argument `{arg}` of `{name}`"
+                );
+            }
+        }
+    }
+}

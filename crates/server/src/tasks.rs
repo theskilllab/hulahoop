@@ -28,6 +28,23 @@ pub struct IssueStats {
     pub active_minutes: i64,
 }
 
+/// A task a person files: from the desktop's `createIssue` or MCP's `create_task`.
+#[derive(Debug, Clone, Default)]
+pub struct NewIssue {
+    /// Optional when a project or a repository names the workspace.
+    pub workspace_id: Option<Uuid>,
+    pub project_id: Option<Uuid>,
+    pub repo_id: Option<Uuid>,
+    pub title: String,
+    pub body: String,
+    pub priority: Option<String>,
+    pub due_date: Option<String>,
+    pub assignee_type: Option<String>,
+    pub assignee_id: Option<String>,
+    /// Has to be a milestone of the same workspace.
+    pub milestone_id: Option<Uuid>,
+}
+
 /// Who a task is assigned to, as a person reads it.
 #[derive(Debug, Clone, PartialEq, async_graphql::SimpleObject)]
 pub struct Assignee {
@@ -47,6 +64,86 @@ const FINISHED: [IssueStatus; 2] = [IssueStatus::Done, IssueStatus::Cancelled];
 pub const LOCAL_HUMAN: &str = "me";
 
 impl Engine {
+    /// Files a task in the backlog and returns it.
+    pub async fn create_issue(&self, new: NewIssue) -> Result<Issue> {
+        let priority = crate::engine::priority(new.priority.as_deref())?;
+        let due_date = crate::engine::due_date(new.due_date.as_deref().unwrap_or_default())?;
+        // The repository follows the project: a caller may name one, a project
+        // supplies its first, and a task with no project (or a project with no
+        // repository) has none. Its runs work in an empty scratch directory.
+        let repo_id = match (new.repo_id, new.project_id) {
+            (Some(id), _) => Some(id),
+            (None, Some(project)) => crate::gql::first_repo_of(&self.db.pool, project).await?,
+            (None, None) => None,
+        };
+        let workspace_id = match new.workspace_id {
+            Some(id) => id,
+            None => self.derived_workspace(new.project_id, repo_id).await?,
+        };
+        if let Some(milestone_id) = new.milestone_id {
+            if self.milestone(milestone_id).await?.workspace_id != workspace_id {
+                bail!("that milestone belongs to another workspace");
+            }
+        }
+        let (number, issue_key) = self.next_issue_key(workspace_id, new.project_id).await?;
+        let id = Uuid::now_v7();
+        let now = crate::db::now_rfc3339();
+        sqlx::query(
+            "insert into issues (id, workspace_id, project_id, repo_id, milestone_id, number, issue_key, title, body, status, priority, due_date, created_at, updated_at)
+             values (?, ?, ?, ?, ?, ?, ?, ?, ?, 'backlog', ?, ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(workspace_id)
+        .bind(new.project_id)
+        .bind(repo_id)
+        .bind(new.milestone_id)
+        .bind(number)
+        .bind(&issue_key)
+        .bind(&new.title)
+        .bind(&new.body)
+        .bind(priority)
+        .bind(due_date)
+        .bind(&now)
+        .bind(&now)
+        .execute(&self.db.pool)
+        .await?;
+        if new.assignee_type.is_some() {
+            self.assign_issue(id, new.assignee_type.as_deref(), new.assignee_id.as_deref())
+                .await?;
+        }
+        self.issue(id).await
+    }
+
+    /// The workspace a project, or else a repository, belongs to.
+    async fn derived_workspace(
+        &self,
+        project_id: Option<Uuid>,
+        repo_id: Option<Uuid>,
+    ) -> Result<Uuid> {
+        let derived: Option<Uuid> = match (project_id, repo_id) {
+            (Some(project), _) => {
+                sqlx::query_scalar("select workspace_id from projects where id = ?")
+                    .bind(project)
+                    .fetch_optional(&self.db.pool)
+                    .await?
+            }
+            (None, Some(repo_id)) => {
+                sqlx::query_scalar(
+                    "select p.workspace_id from repos r join projects p on p.id = r.project_id where r.id = ?",
+                )
+                .bind(repo_id)
+                .fetch_optional(&self.db.pool)
+                .await?
+            }
+            (None, None) => None,
+        };
+        derived.ok_or_else(|| {
+            anyhow::anyhow!(
+                "the issue needs a workspace: pass workspaceId, or file it under a project"
+            )
+        })
+    }
+
     /// A workspace's tasks, newest first, optionally within one project and one
     /// status. Finished tasks are left out unless asked for, because a board
     /// that keeps every finished task forever buries the work in flight.

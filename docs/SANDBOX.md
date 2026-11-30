@@ -74,8 +74,10 @@ and `pnpm_config_store_dir`, which is the one pnpm reads, all under
 `cache/<repo id>/`), and when set on the runner: `NIX_REMOTE`,
 `NIX_SSL_CERT_FILE`, `SSL_CERT_FILE`, `DIRENV_CONFIG`, `HTTP(S)_PROXY`,
 `NO_PROXY` and their lowercase forms, `LANG`, `TERM`. The agent also gets its
-credential, `GITHUB_TOKEN` and the `HULAHOOP_*` task variables; setup, fmt and
-the dev-shell evaluation get none of those.
+credential, `GITHUB_TOKEN`, `HULAHOOP_MCP_URL` and `HULAHOOP_MCP_TOKEN` (the
+[MCP](MCP.md) address and the run's token, redacted from transcripts) and the
+`HULAHOOP_*` task variables; setup, fmt and the dev-shell evaluation get none of
+those.
 
 `HULAHOOP_SANDBOX_READ` is a colon-separated list of absolute paths on the
 runner that are shown read-only. There is no write escape hatch.

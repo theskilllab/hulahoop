@@ -497,6 +497,33 @@ impl Query {
         Ok(engine(ctx).skills(workspace_id).await?)
     }
 
+    /// What agents and people did through MCP tools on a task or a run,
+    /// newest first. At least one of the two ids is required.
+    async fn mcp_calls(
+        &self,
+        ctx: &Context<'_>,
+        issue_id: Option<Uuid>,
+        run_id: Option<Uuid>,
+        #[graphql(default = 100)] limit: i64,
+    ) -> async_graphql::Result<Vec<McpCall>> {
+        if issue_id.is_none() && run_id.is_none() {
+            return Err(async_graphql::Error::new("pass issueId or runId"));
+        }
+        Ok(sqlx::query_as(
+            "select id, run_id, issue_id, user_id, caller, tool, arguments, ok, error, created_at
+               from mcp_calls
+              where (? is null or issue_id = ?) and (? is null or run_id = ?)
+              order by created_at desc, rowid desc limit ?",
+        )
+        .bind(issue_id)
+        .bind(issue_id)
+        .bind(run_id)
+        .bind(run_id)
+        .bind(limit.clamp(1, 1000))
+        .fetch_all(&engine(ctx).db.pool)
+        .await?)
+    }
+
     /// What the workspace's agents remember, newest change first. `scope` and
     /// `query` narrow the list; archived notes show only on request.
     async fn memories(
@@ -1769,89 +1796,21 @@ impl Mutation {
         // Optional; it has to be a milestone of the same workspace.
         milestone_id: Option<Uuid>,
     ) -> async_graphql::Result<Issue> {
-        let engine = engine(ctx);
-        let priority = crate::engine::priority(priority.as_deref())
-            .map_err(|e| async_graphql::Error::new(e.to_string()))?;
-        let due_date = crate::engine::due_date(due_date.as_deref().unwrap_or_default())
-            .map_err(|e| async_graphql::Error::new(e.to_string()))?;
-        // The repository follows the project: a caller may name one, a project
-        // supplies its first, and a task with no project (or a project with no
-        // repository) has none. Its runs work in an empty scratch directory.
-        let repo_id = match (repo_id, project_id) {
-            (Some(id), _) => Some(id),
-            (None, Some(project)) => first_repo_of(&engine.db.pool, project).await?,
-            (None, None) => None,
-        };
-        let workspace_id = match workspace_id {
-            Some(id) => id,
-            None => {
-                let derived: Option<(Uuid,)> = match project_id {
-                    Some(project) => {
-                        sqlx::query_as("select workspace_id from projects where id = ?")
-                            .bind(project)
-                            .fetch_optional(&engine.db.pool)
-                            .await?
-                    }
-                    None => match repo_id {
-                        Some(repo_id) => {
-                            sqlx::query_as(
-                                "select p.workspace_id from repos r join projects p on p.id = r.project_id where r.id = ?",
-                            )
-                            .bind(repo_id)
-                            .fetch_optional(&engine.db.pool)
-                            .await?
-                        }
-                        None => None,
-                    },
-                };
-                match derived.map(|(id,)| id) {
-                    Some(id) => id,
-                    None => return Err(async_graphql::Error::new(
-                        "the issue needs a workspace: pass workspaceId, or file it under a project",
-                    )),
-                }
-            }
-        };
-        if let Some(milestone_id) = milestone_id {
-            let milestone = engine.milestone(milestone_id).await?;
-            if milestone.workspace_id != workspace_id {
-                return Err(async_graphql::Error::new(
-                    "that milestone belongs to another workspace",
-                ));
-            }
-        }
-        let (number, issue_key) = engine
-            .next_issue_key(workspace_id, project_id)
+        engine(ctx)
+            .create_issue(crate::tasks::NewIssue {
+                workspace_id,
+                project_id,
+                repo_id,
+                title,
+                body,
+                priority,
+                due_date,
+                assignee_type,
+                assignee_id,
+                milestone_id,
+            })
             .await
-            .map_err(|e| async_graphql::Error::new(e.to_string()))?;
-        let id = Uuid::now_v7();
-        let now = crate::db::now_rfc3339();
-        sqlx::query(
-            "insert into issues (id, workspace_id, project_id, repo_id, milestone_id, number, issue_key, title, body, status, priority, due_date, created_at, updated_at)
-             values (?, ?, ?, ?, ?, ?, ?, ?, ?, 'backlog', ?, ?, ?, ?)",
-        )
-        .bind(id)
-        .bind(workspace_id)
-        .bind(project_id)
-        .bind(repo_id)
-        .bind(milestone_id)
-        .bind(number)
-        .bind(&issue_key)
-        .bind(&title)
-        .bind(&body)
-        .bind(priority)
-        .bind(due_date)
-        .bind(&now)
-        .bind(&now)
-        .execute(&engine.db.pool)
-        .await?;
-        if assignee_type.is_some() {
-            engine
-                .assign_issue(id, assignee_type.as_deref(), assignee_id.as_deref())
-                .await
-                .map_err(|e| async_graphql::Error::new(e.to_string()))?;
-        }
-        Ok(engine.issue(id).await?)
+            .map_err(|e| async_graphql::Error::new(e.to_string()))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2546,7 +2505,10 @@ impl Approval {
 
 /// The repository a task in this project works in: the project's first, or
 /// none when the project has no repository yet.
-async fn first_repo_of(pool: &sqlx::SqlitePool, project_id: Uuid) -> sqlx::Result<Option<Uuid>> {
+pub(crate) async fn first_repo_of(
+    pool: &sqlx::SqlitePool,
+    project_id: Uuid,
+) -> sqlx::Result<Option<Uuid>> {
     sqlx::query_scalar("select id from repos where project_id = ? order by created_at limit 1")
         .bind(project_id)
         .fetch_optional(pool)

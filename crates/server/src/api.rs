@@ -69,6 +69,10 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/internal/runner/capacity", post(report_capacity))
         .route("/internal/runs/{id}/spec", axum::routing::get(get_spec))
         .route("/internal/runs/{id}/heartbeat", post(heartbeat))
+        .route(
+            "/internal/runs/{id}/turn-result",
+            axum::routing::get(turn_result),
+        )
         .route("/internal/runs/{id}/events", post(append_event))
         // A live diff is capped by the runner at a byte limit; the body limit is
         // said here so the two cannot drift apart into a silent 413.
@@ -255,6 +259,22 @@ async fn heartbeat(
         .await
         .map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(json!({ "ok": true, "status": status })))
+}
+
+/// What the run recorded through MCP's turn-result tools, read by the runner
+/// when it names the turn's commit. All null when it recorded nothing.
+async fn turn_result(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> ApiResult<crate::engine::TurnResult> {
+    authorize(&state, &headers).map_err(|s| fail(s, "bad token"))?;
+    let result = state
+        .engine
+        .turn_result(id)
+        .await
+        .map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(result.unwrap_or_default()))
 }
 
 #[derive(Deserialize)]
@@ -866,6 +886,10 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
         "timeout_minutes": hulahoop_core::AGENT_WALL_CLOCK_MINUTES,
         "diff_line_limit": hulahoop_core::DIFF_LINE_LIMIT,
         "prompt_revision": engine.prompt_revision(&prompt),
+        // The run's only credential for the MCP endpoint. Not part of `RunSpec`,
+        // so it never reaches `input.json`; the runner hands it to the agent
+        // as `HULAHOOP_MCP_TOKEN`.
+        "mcp_token": crate::mcp::run_token(engine, run.id).await?,
     });
     Ok((envelope, memory))
 }
@@ -1017,7 +1041,7 @@ async fn run_project_files(
 
 /// The task's plan artifact, read at claim time so a person's edit is what the
 /// next turn gets.
-async fn run_plan(engine: &Engine, issue_id: Uuid) -> anyhow::Result<Option<PlanInput>> {
+pub(crate) async fn run_plan(engine: &Engine, issue_id: Uuid) -> anyhow::Result<Option<PlanInput>> {
     let plan = engine.issue_plan(issue_id).await?;
     // A plan a person cleared is no plan: it would be binding and say nothing.
     Ok(plan

@@ -2408,7 +2408,18 @@ impl Engine {
     }
 
     /// Records what a run reported and moves its task on from there.
-    pub async fn complete_run(&self, run_id: Uuid, payload: RunCompletion) -> Result<Run> {
+    /// What a run recorded through MCP's turn-result tools; `None` when it
+    /// recorded nothing.
+    pub async fn turn_result(&self, run_id: Uuid) -> Result<Option<TurnResult>> {
+        Ok(sqlx::query_as(
+            "select verdict, question, commit_title from run_turn_results where run_id = ?",
+        )
+        .bind(run_id)
+        .fetch_optional(&self.db.pool)
+        .await?)
+    }
+
+    pub async fn complete_run(&self, run_id: Uuid, mut payload: RunCompletion) -> Result<Run> {
         let run = self.run(run_id).await?;
         // What the run used is kept whatever happens below: a completion the
         // server then fails to process still measured the host.
@@ -2432,6 +2443,17 @@ impl Engine {
         // and its last output) must not turn the cancel into a failure.
         if run.status_enum() == RunStatus::Cancelled {
             return Ok(run);
+        }
+        // What the agent said through MCP tools wins over the markers the
+        // runner read; from here on the turn ends as a marker would end it.
+        if let Some(result) = self.turn_result(run_id).await? {
+            if result.question.is_some() {
+                payload.question = result.question;
+                payload.verdict = None;
+            } else if result.verdict.is_some() {
+                payload.verdict = result.verdict;
+                payload.question = None;
+            }
         }
         let issue = self.issue(run.issue_id).await?;
         let status = RunStatus::parse(&payload.status)
@@ -3875,6 +3897,14 @@ async fn persist_run_metrics(
         .bind(cost).bind(cash).bind(source).bind(failure).bind(run.id)
         .execute(&db.pool).await?;
     Ok(())
+}
+
+/// A run's turn results recorded through MCP, read when the turn ends.
+#[derive(Debug, Clone, Default, serde::Serialize, sqlx::FromRow)]
+pub struct TurnResult {
+    pub verdict: Option<String>,
+    pub question: Option<String>,
+    pub commit_title: Option<String>,
 }
 
 /// The completion payload a runner posts. `diff` is the unified diff the runner

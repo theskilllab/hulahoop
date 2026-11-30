@@ -263,10 +263,16 @@ pub const COMMIT_SUBJECT_MAX: usize = 72;
 pub fn commit_subject(text: &str) -> Option<String> {
     const MARKER: &str = "hulahoop_commit:";
     let index = text.to_lowercase().rfind(MARKER)?;
-    let line = text[index + MARKER.len()..].lines().next()?;
+    clean_commit_subject(text[index + MARKER.len()..].lines().next()?)
+}
+
+/// A commit subject as an agent gave it, cleaned: wrapping backticks, quotes
+/// and asterisks dropped, and anything past [`COMMIT_SUBJECT_MAX`] characters
+/// cut at the last whole word. `None` when nothing is left.
+pub fn clean_commit_subject(raw: &str) -> Option<String> {
     // Agents write markdown; a subject wrapped in backticks or quotes is still
     // the subject.
-    let subject = line
+    let subject = raw
         .trim()
         .trim_matches(|c| matches!(c, '`' | '"' | '\'' | '*'))
         .trim();
@@ -478,6 +484,29 @@ mod tests {
         assert!(subject.chars().count() <= COMMIT_SUBJECT_MAX);
         let rest = long.split_once(subject.as_str()).unwrap().1;
         assert!(rest.starts_with(' '), "cut mid-word: {subject}");
+    }
+
+    /// `name_commit` stores a title cleaned as a marker's subject is.
+    #[test]
+    fn a_named_commit_title_is_cleaned_as_a_marker_subject_is() {
+        assert_eq!(
+            clean_commit_subject("  `Add project colours and the settings dialog` ").as_deref(),
+            Some("Add project colours and the settings dialog")
+        );
+        assert_eq!(
+            clean_commit_subject("**\"Quoted\"**").as_deref(),
+            Some("Quoted")
+        );
+        assert_eq!(clean_commit_subject("   "), None);
+        assert_eq!(clean_commit_subject(" `` "), None);
+        let long = "Refuse to unlink a repository that has run history ".repeat(3);
+        let subject = clean_commit_subject(&long).unwrap();
+        assert!(subject.chars().count() <= COMMIT_SUBJECT_MAX);
+        assert_eq!(
+            Some(subject),
+            commit_subject(&format!("HULAHOOP_COMMIT: {long}")),
+            "the marker and the tool cut alike"
+        );
     }
 
     #[test]
