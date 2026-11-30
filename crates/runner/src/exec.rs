@@ -4929,15 +4929,12 @@ impl Drop for TestEnv {
 
 #[cfg(test)]
 mod concurrent_runs_tests {
-    use super::{
-        checkout_lock, confinement, kill_group, mirror_lock, run_command, Executor, LiveRun,
-        TestEnv,
-    };
+    use super::{checkout_lock, confinement, mirror_lock, run_command, Executor, LiveRun, TestEnv};
     use crate::client::{Client, Connection};
     use serde_json::{json, Value};
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     type Seen = Arc<Mutex<Vec<(String, Value)>>>;
@@ -5767,7 +5764,7 @@ mod concurrent_runs_tests {
                     (program.ends_with(b"sleep") && words.next() == Some(b"3141")).then_some(pid)
                 })
         };
-        let started = Instant::now();
+        let started = std::time::Instant::now();
         let host_pid = loop {
             if let Some(pid) = sleeper() {
                 break pid;
@@ -5775,9 +5772,9 @@ mod concurrent_runs_tests {
             assert!(started.elapsed() < Duration::from_secs(10), "no sleeper");
             std::thread::sleep(Duration::from_millis(50));
         };
-        kill_group(child.id() as i64);
+        super::kill_group(child.id() as i64);
         let _ = child.wait();
-        let gone = Instant::now();
+        let gone = std::time::Instant::now();
         while std::path::Path::new(&format!("/proc/{host_pid}")).exists() {
             assert!(gone.elapsed() < Duration::from_secs(10), "{host_pid} lives");
             std::thread::sleep(Duration::from_millis(50));
