@@ -631,13 +631,14 @@ export async function loadBoard(workspaceId: string, includeDone = false): Promi
 }
 
 /** How many done tasks the Active view leaves out. `projectFilter` is "all", "none" (no project) or a project id. */
-export async function loadDoneIssueCount(workspaceId: string, projectFilter: string): Promise<number> {
+/** `filter` is the Tasks project filter: project ids and/or "none"; [] = all. */
+export async function loadDoneIssueCount(workspaceId: string, filter: string[]): Promise<number> {
   const data = await gql<{ doneIssueCount: number }>(
     `query ($workspaceId: UUID!, $projectIds: [UUID!], $noProject: Boolean!) { doneIssueCount(workspaceId: $workspaceId, projectIds: $projectIds, noProject: $noProject) }`,
     {
       workspaceId,
-      projectIds: projectFilter === "all" || projectFilter === "none" ? [] : [projectFilter],
-      noProject: projectFilter === "none",
+      projectIds: filter.filter((id) => id !== "none"),
+      noProject: filter.includes("none"),
     },
   );
   return data.doneIssueCount;

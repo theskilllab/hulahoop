@@ -83,9 +83,9 @@ Each theme is either light or dark. Theme choice is personal (Settings, Personal
 Search the file for the class name. Reuse before you create.
 
 - **Buttons**: `.btn`, `.btn.primary`, `.btn.danger`, `.icon-btn`, `.linkbtn`. 28px tall. Primary is the accent colour.
-- **Pill family.** The app has four pill-shaped patterns. They differ on purpose, so pick by job and do not invent a fifth:
+- **Pill family.** The app has three pill-shaped patterns and one rounded dropdown. They differ on purpose, so pick by job and do not invent a fifth:
   - **Status chip** `.chip` (+ `.ok`, `.warn`, `.bad`, `.info`, `.dashed`): 20px, filled, not clickable. Shows a state: Ready (`.ok`), Unplanned (`.dashed`, an outline with no fill), agent, Connected. The planning label on task cards and in the drawer is this chip, not a toggle.
-  - **Property pill** `.pill`: 28px, outlined, wraps a `<select>` with an icon. Used for Project, Priority and Assigned to in New task.
+  - **Dropdown** `.sel-btn` (`components/Select.tsx`): 28px, outlined, with `--r-sm` corners: a rounded field, not a pill. Used for every property choice (New task, task detail, Artifacts, Cost control). A single choice has no search row unless the list is long and the screen asks for one with `searchable`; typing a letter jumps instead. The Tasks project filter is the multi-select form (`MultiSelect`): an "All projects" row first, rows that toggle, and always a search row.
   - **Filter pill** `.tabbar button` and Lumi's suggestion `.as-chip`: 28px, outlined. Single choice. The selected tab fills with the text colour (inverted).
   - **Toggle chip** `.tgl`, grouped in `.tgl-group`: 28px, outlined, **multi-select**. Pressed (`aria-pressed="true"`) fills with `--accent-soft`, an accent border and `--accent-text`. Used wherever you attach several things to one item: handlers in the workflow panel, skills on an agent, agents on a skill, agents on a new skill. Always give the group a visible label and `role="group"`.
 - **Fields**: `.input`, `.select`, `.textarea`, `.field-label`, `.err` (inline error, hidden by default).

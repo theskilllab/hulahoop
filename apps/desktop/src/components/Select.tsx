@@ -12,15 +12,14 @@ export interface SelectOption {
   detail?: string;
 }
 
-const SEARCH_ABOVE = 4;
 const MIN_WIDTH = 200;
 const GAP = 4;
 
 /**
- * The shared dropdown: a pill that opens a `.sel-pop` listbox under it. Above four
- * options it gains a search row; without one, typing a letter jumps to the next
- * option starting with it. Inside a `<dialog>` the list renders inside that dialog,
- * so it stays above the modal backdrop.
+ * The shared dropdown: a rounded field that opens a `.sel-pop` listbox under it. It
+ * has a search row only when `searchable` is set; without one, typing a letter jumps
+ * to the next option starting with it. Inside a `<dialog>` the list renders inside
+ * that dialog, so it stays above the modal backdrop.
  */
 export default function Select({
   label,
@@ -37,18 +36,116 @@ export default function Select({
   value: string;
   options: SelectOption[];
   onChange: (value: string) => void;
-  /** Shown before the current choice on the pill, e.g. a colour dot. */
+  /** Shown before the current choice on the trigger, e.g. a colour dot. */
   prefix?: ReactNode;
   id?: string;
-  /** A disabled pill cannot open; `title` says why. */
+  /** A disabled dropdown cannot open; `title` says why. */
   disabled?: boolean;
   title?: string;
-  /** Force the search row on or off; by default it shows above four options. */
+  /** Show a search row; off by default, for long lists a screen opts in. */
   searchable?: boolean;
+}) {
+  const current = options.find((option) => option.value === value);
+  return (
+    <Dropdown label={label} id={id} disabled={disabled} title={title} prefix={prefix} text={current?.label ?? ""}>
+      {(trigger, close) => (
+        <Popover
+          trigger={trigger}
+          label={label}
+          selected={[value]}
+          options={options}
+          searchable={searchable ?? false}
+          multi={false}
+          onChoose={(next) => {
+            if (next !== value) onChange(next);
+            close(true);
+          }}
+          onClose={close}
+        />
+      )}
+    </Dropdown>
+  );
+}
+
+/**
+ * The multi-choice form of the dropdown: same trigger, a listbox that always has a
+ * search row, an `allLabel` row that clears the choice, and rows that toggle while
+ * the list stays open. An empty `values` means everything.
+ */
+export function MultiSelect({
+  label,
+  values,
+  options,
+  onChange,
+  allLabel,
+  noun,
+  id,
+}: {
+  label: string;
+  values: string[];
+  options: SelectOption[];
+  onChange: (values: string[]) => void;
+  /** Trigger text when nothing is chosen, and the first row of the list. */
+  allLabel: string;
+  /** Plural shown with the count when several are chosen, e.g. "projects". */
+  noun: string;
+  id?: string;
+}) {
+  const text =
+    values.length === 0
+      ? allLabel
+      : values.length === 1
+        ? (options.find((option) => option.value === values[0])?.label ?? "")
+        : `${values.length} ${noun}`;
+
+  const toggle = (value: string) => {
+    if (value === ALL) return onChange([]);
+    const next = values.includes(value) ? values.filter((entry) => entry !== value) : [...values, value];
+    onChange(options.map((option) => option.value).filter((entry) => next.includes(entry)));
+  };
+
+  return (
+    <Dropdown label={label} id={id} text={text}>
+      {(trigger, close) => (
+        <Popover
+          trigger={trigger}
+          label={label}
+          selected={values}
+          options={options}
+          searchable
+          multi
+          allLabel={allLabel}
+          onChoose={toggle}
+          onClose={close}
+        />
+      )}
+    </Dropdown>
+  );
+}
+
+/** The value of the synthetic "All" row a multi-select list starts with. */
+const ALL = "";
+
+/** The trigger button shared by both forms; `children` renders the open popover. */
+function Dropdown({
+  label,
+  id,
+  disabled,
+  title,
+  prefix,
+  text,
+  children,
+}: {
+  label: string;
+  id?: string;
+  disabled?: boolean;
+  title?: string;
+  prefix?: ReactNode;
+  text: string;
+  children: (trigger: HTMLButtonElement, close: (refocus: boolean) => void) => ReactNode;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
-  const current = options.find((option) => option.value === value);
 
   const close = (refocus: boolean) => {
     setOpen(false);
@@ -70,23 +167,10 @@ export default function Select({
         onClick={() => setOpen((was) => !was)}
       >
         {prefix}
-        <span className="sel-value">{current?.label ?? ""}</span>
+        <span className="sel-value">{text}</span>
         <Icon name="chevdown" size={12} />
       </button>
-      {open ? (
-        <Popover
-          trigger={trigger.current as HTMLButtonElement}
-          label={label}
-          value={value}
-          options={options}
-          searchable={searchable ?? options.length > SEARCH_ABOVE}
-          onChoose={(next) => {
-            if (next !== value) onChange(next);
-            close(true);
-          }}
-          onClose={close}
-        />
-      ) : null}
+      {open ? children(trigger.current as HTMLButtonElement, close) : null}
     </span>
   );
 }
@@ -100,17 +184,22 @@ function openOnArrow(event: KeyboardEvent, open: () => void) {
 function Popover({
   trigger,
   label,
-  value,
+  selected,
   options,
   searchable,
+  multi,
+  allLabel,
   onChoose,
   onClose,
 }: {
   trigger: HTMLButtonElement;
   label: string;
-  value: string;
+  selected: string[];
   options: SelectOption[];
   searchable: boolean;
+  /** Rows toggle and the list stays open; an `allLabel` row comes first. */
+  multi: boolean;
+  allLabel?: string;
   onChoose: (value: string) => void;
   onClose: (refocus: boolean) => void;
 }) {
@@ -119,9 +208,11 @@ function Popover({
   const [query, setQuery] = useState("");
   const shown = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    return needle ? options.filter((option) => `${option.label} ${option.group ?? ""}`.toLowerCase().includes(needle)) : options;
-  }, [options, query]);
-  const [active, setActive] = useState(() => Math.max(0, options.findIndex((option) => option.value === value && !option.disabled)));
+    if (needle) return options.filter((option) => `${option.label} ${option.group ?? ""}`.toLowerCase().includes(needle));
+    return multi && allLabel !== undefined ? [{ value: ALL, label: allLabel }, ...options] : options;
+  }, [options, query, multi, allLabel]);
+  const isSelected = (value: string) => (multi && value === ALL ? selected.length === 0 : selected.includes(value));
+  const [active, setActive] = useState(() => (multi ? 0 : Math.max(0, options.findIndex((option) => isSelected(option.value) && !option.disabled))));
   const [place, setPlace] = useState<{ left: number; top: number; minWidth: number }>(() => anchor(trigger));
   const host = trigger.closest("dialog") ?? document.body;
 
@@ -160,6 +251,7 @@ function Popover({
 
   function onKeyDown(event: KeyboardEvent) {
     const handled = ["ArrowDown", "ArrowUp", "Enter", "Escape"].includes(event.key);
+    const spaceToggles = multi && event.key === " " && event.target !== searchBox.current;
     const typeAhead = !searchable && event.key.length === 1 && event.key !== " " && !event.metaKey && !event.ctrlKey;
     if (event.key === "Tab") return onClose(false);
     if (event.key === "ArrowDown") step(1);
@@ -167,15 +259,16 @@ function Popover({
     else if (event.key === "Escape") {
       event.stopPropagation();
       onClose(true);
-    } else if (event.key === "Enter") {
+    } else if (event.key === "Enter" || spaceToggles) {
       const option = shown[active];
       if (option && !option.disabled) onChoose(option.value);
     } else if (typeAhead) jumpTo(event.key);
-    if (handled || typeAhead || (event.key === " " && !searchable)) event.preventDefault();
+    if (handled || typeAhead || spaceToggles || (event.key === " " && !searchable)) event.preventDefault();
   }
 
   let lastGroup: string | undefined;
   const rows = shown.map((option, index) => {
+    const chosen = isSelected(option.value);
     const heading = option.group && option.group !== lastGroup ? <div className="sp-group" key={`g-${option.group}`}>{option.group}</div> : null;
     lastGroup = option.group;
     return [
@@ -183,15 +276,15 @@ function Popover({
       <div
         key={option.value}
         role="option"
-        aria-selected={option.value === value}
+        aria-selected={chosen}
         aria-disabled={option.disabled || undefined}
-        className={`sp-opt${index === active ? " active" : ""}${option.value === value ? " cur" : ""}${option.disabled ? " dis" : ""}`}
+        className={`sp-opt${index === active ? " active" : ""}${chosen ? " cur" : ""}${option.disabled ? " dis" : ""}`}
         onMouseMove={() => !option.disabled && setActive(index)}
         onClick={() => !option.disabled && onChoose(option.value)}
       >
         <span className="sp-label">{option.label}</span>
         {option.detail ? <span className="sp-detail">{option.detail}</span> : null}
-        {option.value === value ? <Icon name="check" size={14} /> : null}
+        {chosen ? <Icon name="check" size={14} /> : null}
       </div>,
     ];
   });
@@ -213,7 +306,7 @@ function Popover({
           />
         </div>
       ) : null}
-      <div role="listbox" aria-label={label} className="sp-list">
+      <div role="listbox" aria-label={label} aria-multiselectable={multi || undefined} className="sp-list">
         {rows}
         {shown.length === 0 ? <div className="sp-empty">No matches</div> : null}
       </div>

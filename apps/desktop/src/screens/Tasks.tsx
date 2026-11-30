@@ -13,7 +13,7 @@ import {
   type RunnerCapacity,
 } from "../api";
 import ContextMenu, { type MenuItem } from "../components/ContextMenu";
-import Select from "../components/Select";
+import { MultiSelect } from "../components/Select";
 import Seg from "../components/Seg";
 import SidePanel from "../components/SidePanel";
 import TaskBoard, { FALLBACK_COLUMNS, isDoneStatus, type Column } from "../components/TaskBoard";
@@ -46,10 +46,9 @@ export function capacityLine(capacity: RunnerCapacity): string {
   return parts.join(" · ");
 }
 
-/** The header filter is "all", "none" (tasks without a project) or a project id. */
-function matchesProjectFilter(projectId: string | null, filter: string): boolean {
-  if (filter === "all") return true;
-  return filter === "none" ? projectId === null : projectId === filter;
+/** The header filter holds project ids and "none" (tasks without a project); [] means all. */
+function matchesProjectFilter(projectId: string | null, filter: string[]): boolean {
+  return filter.length === 0 || filter.includes(projectId ?? "none");
 }
 
 type Props = {
@@ -59,8 +58,8 @@ type Props = {
   agents: Agent[];
   milestones: Milestone[];
   columns?: Column[];
-  projectFilter: string;
-  onProjectFilter: (id: string) => void;
+  projectFilter: string[];
+  onProjectFilter: (filter: string[]) => void;
   /** Whether done tasks are loaded (All) or left on the server (Active). */
   showDone: boolean;
   onShowDone: (show: boolean) => void;
@@ -206,12 +205,13 @@ export default function Tasks({
         subtitleHint={capacity && capacity.waiting > 0 ? (capacity.shortReason ?? undefined) : undefined}
         actions={
           <>
-            <Select
+            <MultiSelect
               label="Project"
-              value={projectFilter}
+              allLabel="All projects"
+              noun="projects"
+              values={projectFilter}
               onChange={onProjectFilter}
               options={[
-                { value: "all", label: "All projects" },
                 { value: "none", label: "No project" },
                 ...projects.map((entry) => ({ value: entry.id, label: entry.prefix ? `${entry.prefix} · ${entry.name}` : entry.name })),
               ]}
@@ -262,7 +262,14 @@ export default function Tasks({
             onShowDone={() => onShowDone(true)}
           />
         ) : (
-          <TaskList issues={shown} columns={columns} selectedId={openId} onOpen={(id) => onOpen(id)} onMenu={openMenu} />
+          <TaskList
+            issues={shown}
+            columns={columns}
+            milestones={milestones}
+            selectedId={openId}
+            onOpen={(id) => onOpen(id)}
+            onMenu={openMenu}
+          />
         )}
 
         {openId ? (
