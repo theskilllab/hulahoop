@@ -513,3 +513,20 @@ pub struct SkillUsage {
     pub agent_ids: Vec<Uuid>,
     pub agent_names: Vec<String>,
 }
+
+/// One MCP `tools/call`, as `mcpCalls` shows it.
+#[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]
+pub struct McpCall {
+    pub id: Uuid,
+    pub run_id: Option<Uuid>,
+    pub issue_id: Option<Uuid>,
+    pub user_id: Option<Uuid>,
+    /// `run` or `person`.
+    pub caller: String,
+    pub tool: String,
+    /// The call's arguments as JSON, cut to 4096 bytes.
+    pub arguments: String,
+    pub ok: bool,
+    pub error: Option<String>,
+    pub created_at: DateTime<Utc>,
+}

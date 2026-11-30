@@ -9,7 +9,8 @@ Every request resolves to a user in one place, `Authenticator::resolve`
 | --- | --- | --- |
 | The server token (`connection.json`) | the oldest user, the *machine account* | runners, the local desktop |
 | A session token (`hs_…`) | the person who signed in | desktop or browser over the network |
-| A personal API token (`hat_…`) | its owner | scripts, a future MCP server |
+| A personal API token (`hat_…`) | its owner | scripts, [MCP](MCP.md) clients |
+| A run token (`hrt_…`) | one live run and its task, only on `/mcp` | the agent in that run ([MCP](MCP.md)) |
 
 Sessions and API tokens are stored as SHA-256 hashes; passwords as Argon2id PHC
 strings (`password-auth` 1.0, hashed and verified on `spawn_blocking`). A person who is no longer in the workspace has no access,

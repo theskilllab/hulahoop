@@ -47,7 +47,11 @@ impl Redactor {
         for (name, value) in env {
             let host_secret = contract::CREDENTIAL_ENV.contains(&name.as_str())
                 && (name.contains("KEY") || name.contains("TOKEN"));
-            if host_secret || name == "GITHUB_TOKEN" || name == "GH_TOKEN" {
+            if host_secret
+                || name == "GITHUB_TOKEN"
+                || name == "GH_TOKEN"
+                || name == "HULAHOOP_MCP_TOKEN"
+            {
                 found.push(value.clone());
             }
         }
@@ -98,6 +102,24 @@ fn strings_in(value: &Value, found: &mut Vec<String>) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// The MCP run token is the one credential a sandboxed run holds; it never
+    /// reaches a transcript line.
+    #[test]
+    fn the_mcp_run_token_is_redacted() {
+        let token = "hrt_0192f0c8a1b27c3d9e4f5a6b7c8d9e0f_3f7a9c2e1b0d4f6a8c9e2b1d0f3a5c7e9b2d4f6a8c0e1f3a5b7c9d2e4f6a8b0c";
+        let env = vec![
+            (
+                "HULAHOOP_MCP_URL".to_string(),
+                "http://127.0.0.1:4000/mcp".to_string(),
+            ),
+            ("HULAHOOP_MCP_TOKEN".to_string(), token.to_string()),
+        ];
+        let redactor = Redactor::new(&json!({}), &env);
+        let clean = redactor.redact(&format!("curl -H 'Authorization: Bearer {token}'"));
+        assert!(!clean.contains(token), "the run token leaked: {clean}");
+        assert!(!clean.contains("3f7a9c2e1b0d4f6a8c9e2b1d0f3a5c7e"));
+    }
 
     #[test]
     fn credential_env_and_file_values_are_redacted() {

@@ -1,6 +1,7 @@
 //! The runner's only channel to the outside: HTTP against the server.
 
 use anyhow::{Context, Result};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
@@ -76,6 +77,13 @@ pub enum CompletionSent {
     TooLarge,
 }
 
+/// What a run's agent told the server through its MCP tools during the turn.
+#[derive(Debug, Deserialize)]
+pub struct TurnResult {
+    /// The commit subject the agent named, already cleaned by the server.
+    pub commit_title: Option<String>,
+}
+
 impl Client {
     pub fn new(connection: &Connection) -> Result<Self> {
         Ok(Client {
@@ -97,6 +105,11 @@ impl Client {
             .await
             .with_context(|| format!("POST {path}"))?;
         self.decode(path, response).await
+    }
+
+    /// Where a run's agent reaches the server's MCP endpoint.
+    pub fn mcp_url(&self) -> String {
+        format!("{}/mcp", self.base)
     }
 
     async fn decode(&self, path: &str, response: reqwest::Response) -> Result<Value> {
@@ -170,6 +183,19 @@ impl Client {
         }
         self.decode(&path, response).await?;
         Ok(LiveDiffSent::Sent)
+    }
+
+    /// What the run's agent named through MCP this turn.
+    pub async fn turn_result(&self, run_id: &str) -> Result<TurnResult> {
+        let path = format!("/internal/runs/{run_id}/turn-result");
+        let response = self
+            .http
+            .get(format!("{}{}", self.base, path))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .with_context(|| format!("GET {path}"))?;
+        Ok(serde_json::from_value(self.decode(&path, response).await?)?)
     }
 
     pub async fn event(&self, run_id: &str, kind: &str, payload: Value) -> Result<()> {

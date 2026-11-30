@@ -1,0 +1,264 @@
+# The MCP server
+
+Hulahoop serves the [Model Context Protocol](https://modelcontextprotocol.io) so
+a client works with tasks through tools instead of text. This page is the
+contract the harness settings and guidance in `hulahoop-extensions` depend on:
+**contract version 1**. The code is `crates/server/src/mcp.rs` and
+`crates/server/src/mcp/`.
+
+## Address and transport
+
+- `POST <server>/mcp` on the server's own address and port (the one in
+  `connection.json`). Only `POST`: `GET` and `DELETE` answer `405` with
+  `Allow: POST`.
+- Streamable HTTP in its simplest form: one JSON-RPC 2.0 object in, one
+  `application/json` response out. No `Mcp-Session-Id`, no SSE stream, no
+  batches.
+- `Authorization: Bearer <token>` on every request.
+
+| Situation | HTTP status | Body |
+| --- | --- | --- |
+| No token, an unknown one, or a run token whose run has ended | `401`, `WWW-Authenticate: Bearer` | `{"error":"unauthorized"}` |
+| An `Origin` header that is not the desktop's | `403` | `{"error":"forbidden"}` |
+| Body is not JSON | `400` | JSON-RPC error `-32700` |
+| Body is an array (a batch) or not an object | `400` | JSON-RPC error `-32600` |
+| A notification (no `id`), e.g. `notifications/initialized` | `202` | empty |
+| Any request | `200` | a JSON-RPC `result` or `error` |
+
+Agents' HTTP clients send no `Origin`; a browser page does, and only the
+desktop's origins are let through.
+
+The server listens on loopback unless started with `--listen <ip>`. To reach it
+from another machine, start it with `--listen` and put it behind HTTPS or on a
+private network (WireGuard, Tailscale): tokens travel in the header, in clear
+text over plain HTTP. Nothing else is needed on the server.
+
+## Tokens
+
+| Token | Looks like | Who it is | Lifetime |
+| --- | --- | --- | --- |
+| Run token | `hrt_<run id, 32 hex>_<64 hex>` | one run and its task | while the run is `queued` or `running` |
+| Personal API token | `hat_…` | its owner, with that person's workspace membership | until revoked |
+| Session token or the server token | `hs_…`, `connection.json`'s `token` | the signed-in person, or the machine account | as for GraphQL |
+
+- A **run token** is minted by the server for one run (an HMAC of the run id
+  under a key kept in the database) and handed to the runner in the run's spec,
+  never in `input.json`. It sees only the run tools below, only for its own
+  task, and is refused everywhere else: `/graphql`, `/internal/*` and
+  `/artifacts/*` answer `401`. The moment its run finishes, fails, times out or
+  is cancelled, it is unknown (`401`).
+- A **person** is any credential `/graphql` accepts (see [AUTH.md](AUTH.md)). It
+  sees the person tools below, limited to the workspaces it is a member of.
+
+## What a run is handed
+
+The runner sets both or neither of these on every agent it starts:
+
+| Variable | Value |
+| --- | --- |
+| `HULAHOOP_MCP_URL` | the runner's own server address plus `/mcp`, e.g. `http://127.0.0.1:4317/mcp` |
+| `HULAHOOP_MCP_TOKEN` | the run token; redacted from transcripts like `GITHUB_TOKEN` |
+
+Nothing else about how a harness starts changes. The sandbox leaves the network
+open, so a sandboxed agent reaches the address.
+
+## Protocol methods
+
+| Method | Answer |
+| --- | --- |
+| `initialize` | `protocolVersion` (the client's when it is `2025-06-18` or `2025-03-26`, else `2025-06-18`), `capabilities: {"tools": {}}`, `serverInfo: {"name": "hulahoop", "version": …}`, `instructions` |
+| `ping` | `{}` |
+| `tools/list` | `{"tools": [{"name", "description", "inputSchema"}]}`: only the caller's tools. Every `inputSchema` is a closed object (`additionalProperties: false`). |
+| `tools/call` | `{"content": [{"type": "text", "text": <JSON>}], "isError": false}` |
+| anything else | JSON-RPC error `-32601` |
+
+A tool's result is one text block holding JSON (no `structuredContent`). A tool
+that refuses or fails answers `isError: true` with a plain sentence as the text.
+A tool name the caller does not have, or arguments that fail the schema (a
+missing required argument, a wrong type, an unknown key) is JSON-RPC error
+`-32602`. A `null` optional argument counts as left out.
+
+## Run tools
+
+All act on the token's own run and task. Where `task` is accepted it is
+optional; when given it must be the task's own id or key, otherwise the call is
+refused with "this token is limited to <KEY>".
+
+### `record_verdict`
+
+| Argument | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `verdict` | `done` \| `approved` \| `changes_requested` | yes | how the turn ends, as the verdict line |
+
+Result: `{"recorded": "verdict", "verdict": …, "takes_effect": "when the turn ends"}`.
+Clears an earlier `ask_question`. The findings stay in the final message, which
+remains the review body.
+
+### `ask_question`
+
+| Argument | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `question` | string | yes | one question for a person, at most 4096 bytes |
+
+Result: `{"recorded": "question", "takes_effect": "when the turn ends"}`.
+Clears an earlier `record_verdict`. Refused when blank or too long.
+
+### `name_commit`
+
+| Argument | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `title` | string | yes | the turn's commit title |
+
+Result: `{"recorded": "commit", "title": <as stored>}`. Cleaned as the commit
+line is (wrapping backticks, quotes and asterisks stripped, cut to 72
+characters at a word); refused when nothing is left.
+
+### `save_note`
+
+| Argument | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `scope` | string | yes | `workspace`, `project`, `agent`, `agent:<name>` or `person:<name>`; `agent` alone is the run's own agent |
+| `kind` | `decision` \| `convention` \| `preference` \| `fact` \| `gotcha` | yes | what kind of note |
+| `title` | string | yes | at most 120 characters |
+| `body` | string | yes | at most 600 characters |
+
+Result: `{"saved": "added" | "updated" | "replaced" | "unchanged", "id": <note id | null>}`.
+Saved at once, through the same path as a memory line, with the same
+near-duplicate rule. At most 3 saves per run; the fourth is refused. Unlike a
+memory line, a note saved here stays even when the run later fails.
+
+### `search_notes`
+
+| Argument | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `query` | string | yes | words to match |
+| `limit` | integer | no | how many, 10 by default, at most 50 |
+
+Result: `{"notes": [{"id", "scope", "kind", "title", "body", "updated_at"}]}`,
+only notes in the run's reach: the workspace's, the people's, its project's and
+its own agent's.
+
+### `read_task`
+
+| Argument | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `task` | string | no | the run's own task |
+
+Result: `{"id", "key", "title", "body", "status", "priority", "project": {"id", "name"} | null, "pull_request": {"number", "url"} | null, "plan": {"title", "author", "updated_at", "content"} | null}`.
+
+### `read_comments`
+
+| Argument | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `task` | string | no | the run's own task |
+| `since` | string (RFC 3339) | no | only comments after this time |
+
+Result: `{"comments": [{"id", "author", "author_type", "body", "pinned", "created_at"}]}`,
+every comment on the task, oldest first, each body cut to 4096 bytes.
+
+### `list_artifacts`
+
+No arguments. Result: `{"artifacts": [{"id", "title", "filename", "mime", "size", "from": "task" | "plan" | "project"}]}`:
+the task's files, its plan, and its project's artifacts with their files.
+
+### `read_artifact`
+
+| Argument | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `id` | string | yes | an id from `list_artifacts`; any other is refused |
+
+Result: `{"id", "filename", "mime", "text"}` for a document or a text file up to
+256 KiB, otherwise `{"id", "filename", "mime", "size", "path"}`, where `path` is
+the file in the artifact store, which the sandbox shows read-only.
+
+### `read_pull_request`
+
+No arguments. Result: `{"pull_request": <the same object as `pull_request` in
+`input.json`> | null}`: the failing checks and unresolved review comments.
+`null` when the task has no repository or no pull request; a GitHub error is
+`isError: true`.
+
+## Person tools
+
+`workspace` (a workspace id) defaults to the server's primary workspace, and the
+caller must be a member of it. `task` is a task id or a key such as `HUL-4`
+(any case); a task in a workspace the caller is not a member of is "no such
+task", and a key that matches tasks in two of the caller's workspaces is refused
+with a request for the id.
+
+| Tool | Arguments (required in **bold**) | Result |
+| --- | --- | --- |
+| `list_projects` | `workspace` | `{"projects": [{"id", "name", "prefix"}]}` |
+| `list_tasks` | `workspace`, `project` (id), `status`, `include_done` (bool, default false) | `{"tasks": [{"id", "key", "title", "status", "priority", "project", "updated_at"}]}`, newest first |
+| `read_task` | **`task`** | as the run tool |
+| `read_comments` | **`task`**, `since` | as the run tool |
+| `list_runs` | **`task`** | `{"runs": [{"id", "agent", "status", "attempt", "started_at", "finished_at", "summary", "error"}]}`, newest first |
+| `create_task` | **`title`**, `body`, `project` (id), `workspace`, `priority` (`urgent`, `high`, `medium` or `low`; default `medium`) | `{"id", "key", "status": "backlog"}`; without a project, a task with no repository |
+| `comment` | **`task`**, **`body`** | `{"id", "created_at"}`; mentions act as in the desktop |
+| `answer_question` | **`task`**, **`answer`** | `{"key", "status"}`; refused when blank or when the task is not blocked |
+| `list_notes` | `workspace`, `scope`, `query`, `include_archived` (bool) | `{"notes": [{"id", "scope", "scope_ref", "kind", "title", "body", "archived", "updated_at"}]}` |
+| `archive_note` | **`id`**, `archived` (bool, default true; false brings it back) | `{"id", "archived"}` |
+| `updates` | **`since`** (RFC 3339), `workspace` | below |
+
+### `updates`
+
+```json
+{
+  "now": "<server time; pass it as the next since>",
+  "tasks_moved":         [{"key", "id", "title", "from", "to", "actor", "at"}],
+  "runs_finished":       [{"id", "task", "agent", "status", "error", "finished_at"}],
+  "questions_waiting":   [{"key", "id", "title", "question", "asked_at", "new"}],
+  "pull_requests_ready": [{"key", "id", "title", "number", "url", "since", "new"}]
+}
+```
+
+- `tasks_moved`: status changes after `since`, oldest first; `actor` is the
+  person's name, or null for the loop.
+- `runs_finished`: runs that ended (`succeeded`, `failed`, `timed_out`,
+  `cancelled`) after `since`.
+- `questions_waiting`: every task blocked **now**, with its pinned question
+  (null when a person blocked it without one). State, not a delta: `new` says
+  whether it became blocked after `since`.
+- `pull_requests_ready`: every task in review now with a pull request and no
+  queued or running run; `since` is when it moved to review.
+- Each list holds at most 100 rows.
+
+## Turn results and markers
+
+- The text markers keep working. A run that uses neither tools nor markers ends
+  as before.
+- `record_verdict`, `ask_question` and `name_commit` only record. They take
+  effect when the turn ends, through the same code a marker goes through, so
+  the task moves exactly as it would with the marker.
+- When a run gives both, the tool result wins over the marker.
+- Between `record_verdict` and `ask_question`, the last call wins.
+- The final message is unchanged: it stays prose for people, and a reviewer's
+  final message is still the review body.
+
+## The call record
+
+Every `tools/call` to a tool the caller has leaves one row in `mcp_calls`,
+success or not: the caller kind (`run` or `person`), the tool, its arguments
+(JSON, cut to 4096 bytes), whether it succeeded and why not, and the run, task,
+workspace and user it touched. A person reads them through GraphQL:
+
+```graphql
+mcpCalls(issueId: UUID, runId: UUID, limit: Int = 100): [McpCall!]!
+# McpCall: id runId issueId userId caller tool arguments ok error createdAt
+```
+
+Newest first; at least one of `issueId` and `runId` is required.
+
+## Versioning
+
+This is contract version 1. Later changes add tools or optional arguments;
+tool names, required arguments and result fields are not renamed or removed.
+
+## Differences from the draft `CONTRACT.md`
+
+- `record_verdict` takes only the verdict. The findings stay in the final
+  message, which remains the review body.
+- `list_runs` and `list_projects` are added: the task asks to read a task's
+  runs, and `create_task` needs a way to name a project.
+- `read_task` and `read_comments` exist for both token kinds under the same
+  name.
