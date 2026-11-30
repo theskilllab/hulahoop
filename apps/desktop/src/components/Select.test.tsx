@@ -2,7 +2,8 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
-import Select, { type SelectOption } from "./Select";
+import css from "../styles.css?raw";
+import Select, { MultiSelect, type SelectOption } from "./Select";
 
 // Contract for the shared searchable dropdown: `<Select label value options onChange />`.
 // The trigger is a button with aria-haspopup="listbox"; the popover is `.sel-pop`
@@ -21,9 +22,9 @@ const many: SelectOption[] = [
   { value: "e", label: "Echo", group: "Milestones" },
 ];
 
-function setup(options: SelectOption[], value = options[0].value) {
+function setup(options: SelectOption[], value = options[0].value, searchable?: boolean) {
   const onChange = vi.fn();
-  const view = render(<Select label="Type" value={value} options={options} onChange={onChange} />);
+  const view = render(<Select label="Type" value={value} options={options} onChange={onChange} searchable={searchable} />);
   const trigger = screen.getByRole("button", { name: /Type/ });
   return { onChange, trigger, view };
 }
@@ -100,8 +101,8 @@ describe("Select", () => {
     expect(onChange).toHaveBeenCalledWith("spec");
   });
 
-  it("with more than 4 options shows group headings and a search that filters", async () => {
-    const { trigger, onChange } = setup(many);
+  it("with more than 4 options shows group headings and, when asked, a search that filters", async () => {
+    const { trigger, onChange } = setup(many, "a", true);
     await userEvent.click(trigger);
     const pop = document.querySelector(".sel-pop") as HTMLElement;
     expect(within(pop).getByText("Tasks")).toBeTruthy();
@@ -114,17 +115,28 @@ describe("Select", () => {
   });
 
   it("says No matches when the search finds nothing", async () => {
-    const { trigger } = setup(many);
+    const { trigger } = setup(many, "a", true);
     await userEvent.click(trigger);
     await userEvent.type(screen.getByPlaceholderText("Search…"), "zzz");
     expect(screen.queryAllByRole("option")).toHaveLength(0);
     expect(screen.getByText("No matches")).toBeTruthy();
   });
 
-  it("does not show a search row for 4 options or fewer", async () => {
-    const { trigger } = setup(many.slice(0, 4));
+  it("shows no search row unless asked, whatever the number of options", async () => {
+    for (const options of [many.slice(0, 4), many]) {
+      const { trigger, view } = setup(options);
+      await userEvent.click(trigger);
+      expect(document.querySelector(".sel-pop"), `${options.length} options`).not.toBeNull();
+      expect(screen.queryByPlaceholderText("Search…"), `${options.length} options`).toBeNull();
+      view.unmount();
+    }
+  });
+
+  it("a long list without search still jumps by typing a letter", async () => {
+    const { trigger, onChange } = setup(many);
     await userEvent.click(trigger);
-    expect(screen.queryByPlaceholderText("Search…")).toBeNull();
+    await userEvent.keyboard("d{Enter}");
+    expect(onChange).toHaveBeenCalledWith("d");
   });
 });
 
@@ -158,9 +170,166 @@ describe("Select extensions", () => {
   });
 
   it("search matches the group name", async () => {
-    const { trigger } = setup(many);
+    const { trigger } = setup(many, "a", true);
     await userEvent.click(trigger);
     await userEvent.type(screen.getByPlaceholderText("Search…"), "milestones");
     expect(screen.getAllByRole("option")).toHaveLength(3);
+  });
+});
+
+/** The declarations of every rule whose selector list is exactly `selector`. */
+function rulesFor(selector: string): string[] {
+  const found: string[] = [];
+  const plain = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  for (const match of plain.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (match[1].trim() === selector) found.push(match[2]);
+  }
+  return found;
+}
+
+describe("Select shape", () => {
+  it("the shared dropdown has --r-sm corners in its base rule, not only on Cost control", () => {
+    const base = rulesFor(".sel-btn");
+    expect(base.length).toBeGreaterThan(0);
+    expect(base.some((body) => /border-radius:\s*var\(--r-sm\)/.test(body))).toBe(true);
+    // Equal specificity: the rounded rule must come after the one that makes `.pill` a pill.
+    const plain = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    const rounded = [...plain.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(
+      (match) => match[1].trim() === ".sel-btn" && /border-radius:\s*var\(--r-sm\)/.test(match[2]),
+    );
+    const pill = [...plain.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(
+      (match) => /(^|,)\s*\.pill\s*(,|$)/.test(match[1].trim()) && /border-radius/.test(match[2]),
+    );
+    expect(rounded.length && pill.length).toBeTruthy();
+    expect(rounded[rounded.length - 1].index!).toBeGreaterThan(pill[pill.length - 1].index!);
+  });
+
+  it("no rule makes the dropdown a pill", () => {
+    const plain = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    for (const match of plain.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      if (!/\.sel-btn\b/.test(match[1])) continue;
+      expect(match[2], match[1].trim()).not.toMatch(/border-radius:\s*(999|9999|50%|var\(--r-pill\)|var\(--r-full\))/);
+    }
+  });
+
+  it("Cost control's override no longer carries its own radius", () => {
+    const cost = rulesFor(".cost-control .page-tools .sel-btn");
+    expect(cost.length).toBeGreaterThan(0);
+    for (const body of cost) expect(body).not.toMatch(/border-radius/);
+  });
+});
+
+// Contract for the multi-select form: `<MultiSelect label values options onChange allLabel noun />`.
+// [] means everything; the first row is `allLabel`; toggling keeps the popover open.
+
+const projectOptions: SelectOption[] = [
+  { value: "none", label: "No project" },
+  { value: "p1", label: "HUL · Hulahoop" },
+  { value: "p2", label: "BAL · Balance" },
+];
+
+function setupMulti(values: string[], options = projectOptions) {
+  const onChange = vi.fn();
+  const view = render(
+    <MultiSelect label="Project" allLabel="All projects" noun="projects" values={values} options={options} onChange={onChange} />,
+  );
+  const trigger = screen.getByRole("button", { name: "Project" });
+  return { onChange, trigger, view };
+}
+
+describe("MultiSelect", () => {
+  it("uses the same trigger as Select", () => {
+    const { trigger } = setupMulti([]);
+    expect(trigger.getAttribute("aria-haspopup")).toBe("listbox");
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(trigger.classList.contains("sel-btn")).toBe(true);
+    expect(trigger.closest(".sel")).not.toBeNull();
+  });
+
+  it("names the selection on the trigger: all, the one label, or a count", () => {
+    const none = setupMulti([]);
+    expect(none.trigger.textContent).toContain("All projects");
+    none.view.unmount();
+    const one = setupMulti(["p2"]);
+    expect(one.trigger.textContent).toContain("BAL · Balance");
+    one.view.unmount();
+    const two = setupMulti(["p1", "none"]);
+    expect(two.trigger.textContent).toContain("2 projects");
+  });
+
+  it("opens a multiselectable listbox with a search row, even for a short list", async () => {
+    const { trigger } = setupMulti([]);
+    await userEvent.click(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("listbox", { name: "Project" }).getAttribute("aria-multiselectable")).toBe("true");
+    expect(screen.getByRole("textbox", { name: "Search Project" })).toBeTruthy();
+  });
+
+  it("lists All first, selected when nothing is chosen", async () => {
+    const { trigger } = setupMulti([]);
+    await userEvent.click(trigger);
+    const rows = screen.getAllByRole("option");
+    expect(rows[0].textContent).toContain("All projects");
+    expect(rows[0].getAttribute("aria-selected")).toBe("true");
+    expect(rows.slice(1).map((row) => row.getAttribute("aria-selected"))).toEqual(["false", "false", "false"]);
+  });
+
+  it("marks every chosen row with aria-selected and a check", async () => {
+    const { trigger } = setupMulti(["none", "p2"]);
+    await userEvent.click(trigger);
+    expect(screen.getByRole("option", { name: /All projects/ }).getAttribute("aria-selected")).toBe("false");
+    for (const name of [/No project/, /BAL · Balance/]) {
+      const row = screen.getByRole("option", { name });
+      expect(row.getAttribute("aria-selected")).toBe("true");
+      expect(row.querySelector("svg")).toBeTruthy();
+    }
+    expect(screen.getByRole("option", { name: /HUL · Hulahoop/ }).getAttribute("aria-selected")).toBe("false");
+  });
+
+  it("toggling a row adds it, in option order, and keeps the popover open", async () => {
+    const { trigger, onChange } = setupMulti(["p2"]);
+    await userEvent.click(trigger);
+    await userEvent.click(screen.getByRole("option", { name: /HUL · Hulahoop/ }));
+    expect(onChange).toHaveBeenLastCalledWith(["p1", "p2"]);
+    expect(document.querySelector(".sel-pop")).not.toBeNull();
+  });
+
+  it("toggling a chosen row removes it", async () => {
+    const { trigger, onChange } = setupMulti(["p1", "p2"]);
+    await userEvent.click(trigger);
+    await userEvent.click(screen.getByRole("option", { name: /HUL · Hulahoop/ }));
+    expect(onChange).toHaveBeenLastCalledWith(["p2"]);
+    expect(document.querySelector(".sel-pop")).not.toBeNull();
+  });
+
+  it("the All row clears the selection", async () => {
+    const { trigger, onChange } = setupMulti(["p1", "none"]);
+    await userEvent.click(trigger);
+    await userEvent.click(screen.getByRole("option", { name: /All projects/ }));
+    expect(onChange).toHaveBeenLastCalledWith([]);
+  });
+
+  it("the search hides the All row and filters; Enter toggles the active row and keeps the query", async () => {
+    const { trigger, onChange } = setupMulti([]);
+    await userEvent.click(trigger);
+    const search = screen.getByRole("textbox", { name: "Search Project" });
+    await userEvent.type(search, "bal");
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    expect(screen.queryByRole("option", { name: /All projects/ })).toBeNull();
+    await userEvent.keyboard("{Enter}");
+    expect(onChange).toHaveBeenLastCalledWith(["p2"]);
+    expect(document.querySelector(".sel-pop")).not.toBeNull();
+    expect((screen.getByRole("textbox", { name: "Search Project" }) as HTMLInputElement).value).toBe("bal");
+  });
+
+  it("Escape closes and returns focus; an outside click closes", async () => {
+    const { trigger } = setupMulti([]);
+    await userEvent.click(trigger);
+    await userEvent.keyboard("{Escape}");
+    expect(document.querySelector(".sel-pop")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    await userEvent.click(trigger);
+    fireEvent.mouseDown(document.body);
+    expect(document.querySelector(".sel-pop")).toBeNull();
   });
 });

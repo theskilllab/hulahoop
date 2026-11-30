@@ -1,13 +1,13 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Agent, Project } from "../api";
+import type { Agent, IssueSummary, Milestone, Project } from "../api";
 
 const api = vi.hoisted(() => ({ createIssue: vi.fn(), uploadArtifact: vi.fn() }));
 
 vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), ...api }));
 
-import NewTaskDialog from "./NewTaskDialog";
+import NewTaskDialog, { type NewTaskDraft } from "./NewTaskDialog";
 
 // jsdom has <dialog> but not its modal methods.
 beforeAll(() => {
@@ -25,21 +25,40 @@ beforeAll(() => {
   document.elementFromPoint = () => null;
 });
 
-const projects: Project[] = [{ id: "p1", name: "Balance", prefix: "BAL", color: "#2f7ad8", repos: [] }];
+const projects: Project[] = [
+  { id: "p1", name: "Balance", prefix: "BAL", color: "#2f7ad8", repos: [] },
+  { id: "p2", name: "Hulahoop", prefix: "HUL", color: "#2f7ad8", repos: [] },
+] as unknown as Project[];
+const milestones = [{ id: "m1", projectId: "p2", title: "0.2.0", status: "open" }] as unknown as Milestone[];
 const agents = ["Ada", "Bea", "Cyd", "Dov", "Eli"].map((name) => ({ id: `a-${name}`, name }) as unknown as Agent);
 
-function setup() {
+function setup(draft: NewTaskDraft | null = null) {
   const onCreated = vi.fn();
   const onClose = vi.fn();
-  render(
-    <NewTaskDialog workspaceId="w1" projects={projects} agents={agents} milestones={[]} defaultProjectId="p1" onCreated={onCreated} onClose={onClose} />,
+  const onDraft = vi.fn();
+  const view = render(
+    <NewTaskDialog
+      workspaceId="w1"
+      projects={projects}
+      agents={agents}
+      milestones={milestones}
+      defaultProjectId="p1"
+      draft={draft}
+      onDraft={onDraft}
+      onCreated={onCreated}
+      onClose={onClose}
+    />,
   );
-  return { onCreated, onClose };
+  return { onCreated, onClose, onDraft, view };
 }
+
+const editor = () => document.querySelector("[contenteditable]") as HTMLElement;
 
 beforeEach(() => {
   api.createIssue.mockReset();
   api.createIssue.mockResolvedValue({ id: "i1", key: "BAL-1", projectId: "p1" });
+  api.uploadArtifact.mockReset();
+  api.uploadArtifact.mockResolvedValue({});
 });
 
 describe("NewTaskDialog dropdowns", () => {
@@ -60,12 +79,11 @@ describe("NewTaskDialog dropdowns", () => {
     expect(current[0].textContent).toMatch(/medium/i);
   });
 
-  it("filters Assign to by typing, picks with the keyboard and creates with that assignee", async () => {
+  it("Assign to has no search row; typing a letter jumps, Enter picks, and Create sends that assignee", async () => {
     const { onCreated } = setup();
     await userEvent.click(screen.getByRole("button", { name: "Assign to" }));
-    await userEvent.type(screen.getByRole("textbox", { name: "Search Assign to" }), "cy");
-    expect(screen.getAllByRole("option")).toHaveLength(1);
-    await userEvent.keyboard("{Enter}");
+    expect(screen.queryByRole("textbox", { name: "Search Assign to" })).toBeNull();
+    await userEvent.keyboard("c{Enter}");
     expect(document.querySelector(".sel-pop")).toBeNull();
     expect(screen.getByRole("button", { name: "Assign to" }).textContent).toContain("Cyd");
 
@@ -86,5 +104,148 @@ describe("NewTaskDialog dropdowns", () => {
     expect(document.activeElement).toBe(trigger);
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.getByRole("dialog")).toBeTruthy();
+  });
+});
+
+/** Fill the sheet: text, one file, project HUL, priority High, milestone 0.2.0, assignee Cyd. */
+async function fill() {
+  await userEvent.type(editor(), "Keep me");
+  const file = new File(["x"], "notes.txt", { type: "text/plain" });
+  await userEvent.upload(document.querySelector('input[type="file"]') as HTMLInputElement, file);
+  await userEvent.click(screen.getByRole("button", { name: "Project" }));
+  await userEvent.click(screen.getByRole("option", { name: /HUL · Hulahoop/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Priority" }));
+  await userEvent.click(screen.getByRole("option", { name: /High/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Milestone" }));
+  await userEvent.click(screen.getByRole("option", { name: /0\.2\.0/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Assign to" }));
+  await userEvent.click(screen.getByRole("option", { name: /Cyd/ }));
+  return file;
+}
+
+const filledDraft = (file: File) =>
+  expect.objectContaining({
+    text: expect.stringContaining("Keep me"),
+    files: [file],
+    projectId: "p2",
+    priority: "high",
+    milestoneId: "m1",
+    assignee: "agent:a-Cyd",
+    pending: null,
+  });
+
+const dismissals: [string, () => Promise<void> | void][] = [
+  ["Escape", () => void fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }))],
+  ["Cancel", () => userEvent.click(screen.getByRole("button", { name: "Cancel" }))],
+  ["the Close button", () => userEvent.click(screen.getByRole("button", { name: "Close" }))],
+  [
+    "a backdrop click",
+    () => {
+      const dialog = screen.getByRole("dialog");
+      fireEvent.mouseDown(dialog);
+      fireEvent.mouseUp(dialog);
+      fireEvent.click(dialog);
+    },
+  ],
+];
+
+describe("NewTaskDialog draft", () => {
+  for (const [how, dismiss] of dismissals) {
+    it(`${how} closes a sheet with text without asking, and keeps the draft`, async () => {
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      const { onClose, onDraft } = setup();
+      const file = await fill();
+      await dismiss();
+      expect(confirm).not.toHaveBeenCalled();
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(onDraft).toHaveBeenLastCalledWith(filledDraft(file));
+    });
+  }
+
+  it("an empty sheet dismissed drops the draft", async () => {
+    const { onClose, onDraft } = setup();
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onDraft).toHaveBeenLastCalledWith(null);
+  });
+
+  it("reopened with a draft, shows its text, files and choices again", async () => {
+    const file = new File(["x"], "notes.txt", { type: "text/plain" });
+    const { onCreated } = setup({ text: "Keep me", files: [file], projectId: "p2", priority: "high", assignee: "agent:a-Cyd", milestoneId: "m1", pending: null });
+    await vi.waitFor(() => expect(editor().textContent).toContain("Keep me"));
+    expect(screen.getByRole("list", { name: "Files to attach" }).textContent).toContain("notes.txt");
+    expect(screen.getByRole("button", { name: "Project" }).textContent).toContain("HUL · Hulahoop");
+    expect(screen.getByRole("button", { name: "Priority" }).textContent).toMatch(/High/);
+    expect(screen.getByRole("button", { name: "Milestone" }).textContent).toContain("0.2.0");
+    expect(screen.getByRole("button", { name: "Assign to" }).textContent).toContain("Cyd");
+
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
+    await vi.waitFor(() => expect(onCreated).toHaveBeenCalled());
+    expect(api.createIssue).toHaveBeenCalledWith(
+      expect.objectContaining({ projectId: "p2", priority: "high", milestoneId: "m1", assigneeType: "agent", assigneeId: "a-Cyd", title: "Keep me" }),
+    );
+    expect(api.uploadArtifact).toHaveBeenCalledWith(expect.objectContaining({ file }));
+  });
+
+  it("a draft whose project is gone falls back to the default project", () => {
+    setup({ text: "x", files: [], projectId: "deleted", priority: "medium", assignee: "", milestoneId: "", pending: null });
+    expect(screen.getByRole("button", { name: "Project" }).textContent).toContain("BAL · Balance");
+  });
+
+  it("a draft with a pending task resumes it instead of filing the task twice", async () => {
+    const pending = { id: "i9", key: "BAL-9", projectId: "p1" } as unknown as IssueSummary;
+    const file = new File(["x"], "left.txt", { type: "text/plain" });
+    const { onCreated } = setup({ text: "Again", files: [file], projectId: "p1", priority: "medium", assignee: "", milestoneId: "", pending });
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
+    await vi.waitFor(() => expect(onCreated).toHaveBeenCalledWith(pending));
+    expect(api.createIssue).not.toHaveBeenCalled();
+    expect(api.uploadArtifact).toHaveBeenCalledWith(expect.objectContaining({ issueId: "i9", file }));
+  });
+
+  it("dismissing after a failed upload keeps the created task in the draft", async () => {
+    api.uploadArtifact.mockRejectedValueOnce(new Error("disk full"));
+    const { onDraft } = setup();
+    await userEvent.type(editor(), "Upload me");
+    await userEvent.upload(document.querySelector('input[type="file"]') as HTMLInputElement, new File(["x"], "a.txt"));
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
+    await screen.findByRole("alert");
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onDraft).toHaveBeenLastCalledWith(expect.objectContaining({ pending: expect.objectContaining({ id: "i1" }) }));
+  });
+
+  it("a successful Create drops the draft", async () => {
+    const { onCreated, onDraft, onClose } = setup();
+    await userEvent.type(editor(), "Ship it");
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(onCreated).toHaveBeenCalled();
+    expect(onDraft).toHaveBeenLastCalledWith(null);
+  });
+
+  it("Create and add another drops the draft", async () => {
+    const { onCreated, onDraft, onClose } = setup();
+    await userEvent.type(editor(), "One of many");
+    await userEvent.click(screen.getByRole("button", { name: "Create and add another" }));
+    await vi.waitFor(() => expect(onCreated).toHaveBeenCalled());
+    await vi.waitFor(() => expect(onDraft).toHaveBeenLastCalledWith(null));
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("refuses to close while a create is in flight", async () => {
+    let finish: (value: unknown) => void = () => {};
+    api.createIssue.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    const { onClose, onDraft } = setup();
+    await userEvent.type(editor(), "Slow");
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
+    await screen.findByText("Creating…");
+    fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.mouseDown(dialog);
+    fireEvent.mouseUp(dialog);
+    fireEvent.click(dialog);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onDraft).not.toHaveBeenCalled();
+    finish({ id: "i1", key: "BAL-1", projectId: "p1" });
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalled());
   });
 });
