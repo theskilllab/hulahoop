@@ -5217,8 +5217,10 @@ mod concurrent_runs_tests {
     async fn a_run_is_handed_the_mcp_endpoint_of_its_server() {
         let mut test_env = TestEnv::new().await;
         let root = temp_root("mcp-env");
-        let seen_dir = root.join("seen");
-        std::fs::create_dir_all(&seen_dir).unwrap();
+        let run = uuid::Uuid::now_v7().to_string();
+        // The run's artifact directory is writable inside the sandbox, so the
+        // agent leaves what it found there.
+        let seen_dir = root.join("runs").join(&run);
         let script = root.join("fake-agent.sh");
         executable(
             &script,
@@ -5235,9 +5237,7 @@ printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"
             ),
         );
         test_env.set("HULAHOOP_FAKE_SCRIPT", &script);
-        let run = uuid::Uuid::now_v7().to_string();
         let mut handed = envelope(&root, &run);
-        handed["spec"]["sandbox"] = json!("off");
         handed["spec"]["mcp_token"] = json!(RUN_TOKEN);
         handed["spec"]["tools_skill"] = json!(TOOLS_SKILL);
         let (base, seen) =
