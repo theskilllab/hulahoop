@@ -198,6 +198,10 @@ with a request for the id.
 | `answer_question` | **`task`**, **`answer`** | `{"key", "status"}`; refused when blank or when the task is not blocked |
 | `list_notes` | `workspace`, `scope`, `query`, `include_archived` (bool) | `{"notes": [{"id", "scope", "scope_ref", "kind", "title", "body", "archived", "updated_at"}]}` |
 | `archive_note` | **`id`**, `archived` (bool, default true; false brings it back) | `{"id", "archived"}` |
+| `move_task` | **`task`**, **`status`** (`backlog`, `todo`, `in_progress`, `in_review`, `blocked` or `done`) | `{"key", "status", "started": {"run", "agent"} \| null}`; as dragging the card: only a move the workflow allows from where the task is, with the caller recorded on it. `started` names the run the move set off, when the new status belongs to an agent |
+| `cancel_run` | **`task`**, `run` (id; the task's live run when left out) | `{"key", "cancelled": <run id>, "agent", "status"}`; refused when the task has no queued or running run, or `run` is not one of them. The task stays where it is |
+| `retry_run` | **`task`** | `{"key", "run", "agent", "status"}`; starts the task's newest run again with the same agent. Refused while a run is live, and unless the newest run `failed`, `timed_out` or was `cancelled` |
+| `set_priority` | **`task`**, **`priority`** (`urgent`, `high`, `medium` or `low`) | `{"key", "priority"}` |
 | `updates` | **`since`** (RFC 3339), `workspace` | below |
 
 ### `updates`
@@ -249,9 +253,22 @@ mcpCalls(issueId: UUID, runId: UUID, limit: Int = 100): [McpCall!]!
 
 Newest first; at least one of `issueId` and `runId` is required.
 
+## What a person token may change
+
+`move_task`, `cancel_run`, `retry_run` and `set_priority` act only on a task in
+a workspace the caller is a member of, the same rule as every other person
+tool: a task anywhere else is "no such task". A project has no members of its
+own; membership is of the workspace that holds it. A run token has none of
+these tools, even for its own task: a run ends its turn through its verdict and
+cannot move its task, stop a run or start one.
+
+`move_task` cannot abandon a task (`cancelled` is not a status it accepts);
+that needs a reason and is done in the desktop.
+
 ## Versioning
 
-This is contract version 1. Later changes add tools or optional arguments;
+This is contract version 1. Later changes add tools or optional arguments
+(`move_task`, `cancel_run`, `retry_run` and `set_priority` were added this way);
 tool names, required arguments and result fields are not renamed or removed.
 
 ## Differences from the draft `CONTRACT.md`

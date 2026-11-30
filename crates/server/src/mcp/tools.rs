@@ -70,6 +70,17 @@ const SINCE: Param = optional(
 );
 
 pub(crate) const VERDICTS: [&str; 3] = ["done", "approved", "changes_requested"];
+/// The statuses a person may move a task to. `cancelled` is not a move: a task
+/// is abandoned with a reason, in the app.
+const STATUSES: [&str; 6] = [
+    "backlog",
+    "todo",
+    "in_progress",
+    "in_review",
+    "blocked",
+    "done",
+];
+const PRIORITIES: [&str; 4] = ["urgent", "high", "medium", "low"];
 
 static TOOLS: &[Tool] = &[
     // --- run token -----------------------------------------------------------
@@ -219,6 +230,39 @@ static TOOLS: &[Tool] = &[
         params: &[
             required("id", Type::Text, "The note's id."),
             optional("archived", Type::Flag, "false brings it back; true by default."),
+        ],
+    },
+    Tool {
+        name: "move_task",
+        kind: Kind::Person,
+        about: "Move a task to another status, as dragging its card does. Only a move the workflow allows from where the task is. Moving into a status an agent owns starts a run.",
+        params: &[
+            TASK,
+            required("status", Type::OneOf(&STATUSES), "backlog, todo, in_progress, in_review, blocked or done."),
+        ],
+    },
+    Tool {
+        name: "cancel_run",
+        kind: Kind::Person,
+        about: "Cancel a task's queued or running run, as the Cancel button does. The task stays where it is.",
+        params: &[
+            TASK,
+            optional("run", Type::Text, "The run's id; the task's live run when left out."),
+        ],
+    },
+    Tool {
+        name: "retry_run",
+        kind: Kind::Person,
+        about: "Start the task's last run again, with the same agent, after it failed, timed out or was cancelled.",
+        params: &[TASK],
+    },
+    Tool {
+        name: "set_priority",
+        kind: Kind::Person,
+        about: "Change a task's priority.",
+        params: &[
+            TASK,
+            required("priority", Type::OneOf(&PRIORITIES), "urgent, high, medium or low."),
         ],
     },
     Tool {
