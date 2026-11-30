@@ -268,6 +268,8 @@ fn read_only_over_binds_come_after_the_writable_ones() {
     assert_eq!(argv[ro - 1], "--ro-bind", "{:?}", at("--ro-bind", 0));
 }
 
+// On macOS `check_tool` ignores its argument and probes `sandbox-exec`.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn a_missing_tool_gives_a_clear_error() {
     if skip() {
