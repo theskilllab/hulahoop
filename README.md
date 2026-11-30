@@ -1484,7 +1484,7 @@ your subscription.
 | `github` | `github_app` | app id + private key | `GITHUB_TOKEN` and `GH_TOKEN` (an installation token for the run's repository only, read-only: metadata, contents, pull requests, checks, statuses, issues, code scanning, actions), the bot commit identity, the pull request |
 | `claude_code` | `subscription` or `api_key` | `.claude/.credentials.json` or `ANTHROPIC_API_KEY` | a copy of that file in the run's scratch home, or the variable |
 | `pi` | `subscription` or `api_key` | `.pi/agent/auth.json` or `PI_API_KEY` | the same |
-| `decision` | `api_key` | an OpenRouter key, and the model chosen (Jev or Clef) | nothing: the server asks the model itself |
+| `decision` | `api_key` | an OpenRouter key, and the model chosen (Jev or Clef); not needed when OpenCode Go serves the model | nothing: the server asks the model itself |
 
 The decision model is optional. When one is connected, the server asks it two things
 and acts only on an answer at or above 0.8: how a turn ended, when its closing message
@@ -1492,6 +1492,13 @@ carries no verdict or question line, and why a run failed. A question asked in p
 then reaches a person; a review's verdict is never taken from the model. Every answer is
 kept in `decisions` with its probability, used or not. Without a connector, or when the
 model is slow (10 s), wrong or unsure, Hulahoop reads turns and failures as it always has.
+
+The model is served from one of two places, chosen on its card. A connected OpenCode Go
+key can serve it with no key of its own: Hulahoop offers the models OpenCode Go's listing
+marks as decision models, asks one test question before keeping the choice, and the
+calls count against the Go plan. Connecting OpenCode Go for agents does not turn this on.
+An OpenRouter key serves Jev or Clef, billed to that account. Choosing one keeps the
+other's key and model, and Hulahoop never falls back from one to the other.
 
 Codex is not a harness of its own: pi runs those providers with its own sign-in, so the `codex` connector was removed rather than maintained twice.
 

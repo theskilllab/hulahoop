@@ -95,6 +95,11 @@ pub struct Engine {
     pub opencode_models_url: String,
     /// The peak hours read from there, by model id, and when they were read.
     opencode_peaks: tokio::sync::Mutex<PeakHours>,
+    /// Where OpenCode Go answers decision requests.
+    pub opencode_decision_api: String,
+    /// OpenCode Go's decision models as last listed, and when.
+    pub(crate) opencode_decisions:
+        tokio::sync::Mutex<Option<(std::time::Instant, Vec<crate::decision::Listed>)>>,
     /// The id of every run whose diff changed or that ended, for whoever is
     /// watching a run live; they read the diff itself from disk.
     pub(crate) diffs: tokio::sync::broadcast::Sender<Uuid>,
@@ -152,6 +157,8 @@ impl Engine {
             decision_timeout: crate::decision::TIMEOUT,
             opencode_models_url: opencode_models_url(),
             opencode_peaks: tokio::sync::Mutex::default(),
+            opencode_decision_api: crate::decision::opencode_api_base(),
+            opencode_decisions: tokio::sync::Mutex::default(),
             diffs,
             pull_sync: crate::pulls::SyncSignal::default(),
             github_cache: crate::pulls::GithubCache::default(),
@@ -1534,10 +1541,12 @@ impl Engine {
                     .await?
                     .flatten();
             crate::decision::Model {
+                source: crate::decision::Source::OpenRouter,
                 base: self.decision_api.clone(),
                 key: key.to_string(),
                 model: chosen.unwrap_or_else(|| crate::decision::DEFAULT_MODEL.to_string()),
                 timeout: self.decision_timeout,
+                input_price: None,
             }
             .check()
             .await?;

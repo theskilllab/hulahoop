@@ -7,6 +7,8 @@ const api = vi.hoisted(() => ({
   gql: vi.fn(),
   loadConnections: vi.fn(),
   setConnectorPlan: vi.fn(),
+  loadDecisionSetup: vi.fn(),
+  setDecisionSource: vi.fn(),
   startSignIn: vi.fn(),
   loadSignIn: vi.fn(),
   submitSignInCode: vi.fn(),
@@ -67,6 +69,7 @@ const signIn = (over: Partial<SignIn> = {}): SignIn => ({
 
 beforeEach(() => {
   api.loadConnections.mockResolvedValue(entries());
+  api.loadDecisionSetup.mockRejectedValue(new Error("not asked"));
   api.cancelSignIn.mockResolvedValue(true);
   api.loadSignIn.mockImplementation(() => new Promise(() => {}));
 });
@@ -132,6 +135,100 @@ describe("Connectors", () => {
     expect(within(connected).getByRole("option", { name: "Jev 1.14 (default)" })).toBeTruthy();
     await userEvent.selectOptions(model, "cloudflare/clef");
     expect(api.setConnectorPlan).toHaveBeenCalledWith("decision", "cloudflare/clef");
+  });
+
+  it("serves the decision model from a connected OpenCode Go key in one click, and lists its models", async () => {
+    const decision = row({
+      id: "decision",
+      provider: "decision",
+      kind: "api_key",
+      group: "Decision model",
+      name: "Decision model",
+      harnesses: [],
+    });
+    const setup = (source: string, active: boolean, model: string | null) => ({
+      source,
+      active,
+      sources: [
+        {
+          id: "opencode-go",
+          name: "OpenCode Go",
+          connected: true,
+          model,
+          models: [
+            { id: "jev-1.14", name: "Jev 1.14" },
+            { id: "gemini-decision-1", name: "Gemini Decision 1" },
+          ],
+        },
+        { id: "openrouter", name: "OpenRouter", connected: false, model: "typesafe/jev-1.14", models: [] },
+      ],
+    });
+    api.loadConnections.mockResolvedValue([...entries(), decision]);
+    api.loadDecisionSetup.mockResolvedValue(setup("openrouter", false, null));
+    api.setDecisionSource.mockResolvedValue(setup("opencode-go", true, "jev-1.14"));
+    render(<Connectors />);
+    const entry = (await screen.findByText("Decision model", { selector: "strong" })).closest(".cn-row") as HTMLElement;
+
+    // Not on until chosen; the pasted key is still on offer.
+    expect(within(entry).getByText("Not connected")).toBeTruthy();
+    expect(within(entry).getByRole("button", { name: "Use an OpenRouter key" })).toBeTruthy();
+    await userEvent.click(await within(entry).findByRole("button", { name: "Use OpenCode Go" }));
+    expect(api.setDecisionSource).toHaveBeenCalledWith("opencode-go", null);
+
+    expect(await within(entry).findByText(/Served by your OpenCode Go key/)).toBeTruthy();
+    expect(within(entry).getByText("Connected")).toBeTruthy();
+    const model = within(entry).getByLabelText("Model") as HTMLSelectElement;
+    expect(model.value).toBe("jev-1.14");
+    expect([...model.options].map((option) => option.text)).toEqual(["Jev 1.14", "Gemini Decision 1"]);
+    await userEvent.selectOptions(model, "gemini-decision-1");
+    expect(api.setDecisionSource).toHaveBeenLastCalledWith("opencode-go", "gemini-decision-1");
+
+    // One key stored, so there is nothing to choose between.
+    expect(within(entry).queryByLabelText("Served by")).toBeNull();
+
+    // No OpenRouter key to fall back to: stopping is a button.
+    api.setDecisionSource.mockResolvedValue(setup("openrouter", false, "jev-1.14"));
+    await userEvent.click(within(entry).getByRole("button", { name: "Stop using" }));
+    expect(api.setDecisionSource).toHaveBeenLastCalledWith("openrouter", null);
+    expect(await within(entry).findByText("Not connected")).toBeTruthy();
+  });
+
+  it("lets a person with both keys choose who serves the decision model", async () => {
+    const decision = row({
+      id: "decision",
+      provider: "decision",
+      kind: "api_key",
+      group: "Decision model",
+      name: "Decision model",
+      harnesses: [],
+      connected: true,
+      plans: [{ id: "typesafe/jev-1.14", name: "Jev 1.14 (TypeSafe)" }],
+    });
+    const setup = (source: string) => ({
+      source,
+      active: true,
+      sources: [
+        { id: "opencode-go", name: "OpenCode Go", connected: true, model: "jev-1.14", models: [{ id: "jev-1.14", name: "Jev 1.14" }] },
+        { id: "openrouter", name: "OpenRouter", connected: true, model: "typesafe/jev-1.14", models: [] },
+      ],
+    });
+    api.loadConnections.mockResolvedValue([...entries(), decision]);
+    api.loadDecisionSetup.mockResolvedValue(setup("openrouter"));
+    api.setDecisionSource.mockResolvedValue(setup("opencode-go"));
+    render(<Connectors />);
+    const entry = (await screen.findByText("Decision model", { selector: "strong" })).closest(".cn-row") as HTMLElement;
+    const served = (await within(entry).findByLabelText("Served by")) as HTMLSelectElement;
+    expect(served.value).toBe("openrouter");
+    // On OpenRouter the card is as before: its own models, and Disconnect removes its key.
+    expect(within(entry).getByRole("option", { name: "Jev 1.14 (default)" })).toBeTruthy();
+    expect(within(entry).getByRole("button", { name: "Disconnect" })).toBeTruthy();
+
+    await userEvent.selectOptions(served, "opencode-go");
+    expect(api.setDecisionSource).toHaveBeenCalledWith("opencode-go", null);
+    expect(await within(entry).findByText(/Served by your OpenCode Go key/)).toBeTruthy();
+    // The OpenRouter key is kept, so nothing here removes it.
+    expect(within(entry).queryByRole("button", { name: "Disconnect" })).toBeNull();
+    expect(within(entry).queryByRole("button", { name: "Stop using" })).toBeNull();
   });
 
   it("offers plan names for a connected entry and saves the choice", async () => {
