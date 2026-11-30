@@ -6,7 +6,7 @@ use crate::engine::Engine;
 use crate::model::{Skill, SkillUsage};
 
 /// The contract every turn has to read: what the server hands over, the
-/// markers it parses, and how a turn ends. It is the server's own text and part
+/// tools a turn ends through, and how a turn ends. It is the server's own text and part
 /// of every prompt; it is not a skill, and nobody attaches or edits it.
 pub const CONTRACT: &str = include_str!("../skills/run-contract.md");
 /// What the contract was called while it was stored as a built-in skill.
@@ -18,6 +18,12 @@ const OLD_CONTRACT_SKILL: &str = "run-contract";
 /// it again.
 pub const HOUSE_RULES: &str = include_str!("../skills/house-rules.md");
 pub const HOUSE_RULES_NAME: &str = "house-rules";
+
+/// Hulahoop's guidance for using its MCP tools inside a run: a word-for-word
+/// copy of `skills/hulahoop/SKILL.md` in `theskilllab/hulahoop-extensions`.
+/// The runner hands it to every Pi and Claude Code run; it is not a skill row,
+/// so nobody edits or detaches it.
+pub const TOOLS_SKILL: &str = include_str!("../skills/hulahoop.md");
 
 /// Told to every agent whose task has no repository. The run contract covers the
 /// same case; this says it for the turn at hand, so nothing hinges on the agent
@@ -32,8 +38,7 @@ Your result is your final message: put the answer, the findings or the \
 deliverable in it. If you produce a file a person needs, copy it into \
 `$HULAHOOP_ARTIFACT_DIR` (kept with the run) or attach it to the task if your \
 tools allow it, name it in the summary, and include its content when it is \
-short. End with the \
-usual `HULAHOOP_VERDICT:` or `HULAHOOP_QUESTION:` line.";
+short. End the turn through the tools, as for any turn.";
 
 impl Engine {
     /// Give a workspace the house rules it starts with, once. Runs at startup

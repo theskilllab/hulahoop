@@ -77,7 +77,9 @@ and `pnpm_config_store_dir`, which is the one pnpm reads, all under
 credential, `GITHUB_TOKEN`, `HULAHOOP_MCP_URL` and `HULAHOOP_MCP_TOKEN` (the
 [MCP](MCP.md) address and the run's token, redacted from transcripts) and the
 `HULAHOOP_*` task variables; setup, fmt and the dev-shell evaluation get none of
-those.
+those. A Pi or Claude Code run's home also holds `.hulahoop-tools/`, the MCP
+settings and the `hulahoop` skill (see [MCP](MCP.md)); no file there holds a
+token.
 
 `HULAHOOP_SANDBOX_READ` is a colon-separated list of absolute paths on the
 runner that are shown read-only. There is no write escape hatch.

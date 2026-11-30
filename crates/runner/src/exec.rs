@@ -5,6 +5,7 @@ use crate::client::{Client, CompletionSent};
 use crate::redact::Redactor;
 use crate::resources::{dir_size, LiveUse, Meter, Need};
 use crate::sandbox::{self, Confinement, Mode, TurnPaths};
+use crate::tools::{self, RunTools};
 use crate::vcs::{output_within, Kind, Vcs, NETWORK_TIMEOUT};
 use anyhow::{anyhow, bail, Context, Result};
 use hulahoop_core::credential::{Refresh, CLAUDE_CREDENTIALS_FILE, PI_AUTH_FILE};
@@ -432,6 +433,56 @@ impl Executor {
         }
     }
 
+    /// Hulahoop's tools for a run: the endpoint checked with the run token,
+    /// then the settings and the skill written into `home`, which must be
+    /// seeded already. `Ok(None)` for a fake run the server handed no token:
+    /// it runs as it always has. The inner `Err` is the run's error text when
+    /// the tools cannot be reached; the agent must then not be started.
+    async fn prepare_tools(
+        &self,
+        spec: &Value,
+        adapter: Adapter,
+        home: &Path,
+    ) -> Result<std::result::Result<Option<RunTools>, String>> {
+        let given = |key: &str| spec[key].as_str().filter(|value| !value.is_empty());
+        let (url, token, skill) = (given("mcp_url"), given("mcp_token"), given("tools_skill"));
+        if adapter == Adapter::Fake && token.is_none() {
+            return Ok(Ok(None));
+        }
+        let (Some(url), Some(token)) = (url, token) else {
+            return Ok(Err(tools::unreachable_error(
+                "the server handed this run no address or token for them",
+            )));
+        };
+        if let Err(reason) = tools::check(self.client.http(), url, token).await {
+            return Ok(Err(tools::unreachable_error(&reason)));
+        }
+        let Some(skill) = skill else {
+            return Ok(Err(tools::unreachable_error(
+                "the server sent no guidance for them",
+            )));
+        };
+        Ok(Ok(Some(tools::write(home, adapter, url, skill)?)))
+    }
+
+    /// Ends a run whose tools cannot be reached, before its agent started:
+    /// the reason goes on the run's events and in its failed completion,
+    /// which the server files as a failure of the host.
+    async fn stop_without_tools(&self, run_id: &str, watch: &RunWatch, error: &str) -> Result<()> {
+        tracing::warn!(run_id, error, "the run's tools cannot be reached");
+        self.client
+            .event(run_id, "stderr", json!({ "line": error }))
+            .await
+            .ok();
+        self.post_completion(
+            run_id,
+            watch
+                .meter
+                .attach(json!({ "status": "failed", "error": error })),
+        )
+        .await
+    }
+
     /// A second runner lane answers questions while a long agent run is active.
     /// Lumi never edits a checkout, so it can share the data directory safely.
     pub async fn tick_lumi(&self) -> Result<bool> {
@@ -704,13 +755,18 @@ impl Executor {
             &login_cache(spec, &self.data_dir),
             host_home().as_deref(),
         );
+        let run_tools = match self.prepare_tools(spec, adapter, &home).await? {
+            Ok(run_tools) => run_tools,
+            Err(error) => return self.stop_without_tools(run_id, watch, &error).await,
+        };
         let redactor = Redactor::new(spec, &env);
         self.write_skills(spec, &scratch)?;
         write_memories(spec, &scratch)?;
         let agent_name = spec["agent_name"].as_str().unwrap_or_default();
         let message = adapter::scratch_message_for(agent_name, &input_path, &scratch);
         let prompt_file = adapter::write_system_prompt(&artifact_dir, &system_prompt)?;
-        let invocation = adapter::invocation(adapter, &model, &prompt_file, &message)?;
+        let invocation =
+            adapter::invocation(adapter, &model, &prompt_file, &message, run_tools.as_ref())?;
         let (invocation, confine) = confine_invocation(invocation, confine)?;
         let outcome = self
             .spawn_and_stream(
@@ -958,6 +1014,18 @@ impl Executor {
             &login_cache(spec, &self.data_dir),
             host_home().as_deref(),
         );
+        let run_tools = match self.prepare_tools(spec, adapter, &home).await? {
+            Ok(run_tools) => run_tools,
+            Err(error) => {
+                // As for a failed setup: the scaffolding goes before the
+                // server hears, since it starts the task's next turn at once.
+                if let Some(merge) = scaffold.take() {
+                    let _turn = mirror_turn.lock().await;
+                    let _ = mirror.abandon(&merge);
+                }
+                return self.stop_without_tools(run_id, watch, &error).await;
+            }
+        };
         let redactor = Redactor::new(spec, &env);
         self.write_skills(spec, &checkout)?;
         write_memories(spec, &checkout)?;
@@ -981,7 +1049,8 @@ impl Executor {
             adapter::repo_instructions(adapter, &checkout)
         );
         let prompt_file = adapter::write_system_prompt(&artifact_dir, &system_prompt)?;
-        let invocation = adapter::invocation(adapter, &model, &prompt_file, &message)?;
+        let invocation =
+            adapter::invocation(adapter, &model, &prompt_file, &message, run_tools.as_ref())?;
         let (invocation, confine) = confine_invocation(invocation, confine)?;
         // The base is resolved once, before the agent starts: from here on the
         // live diff only reads the checkout with git, never with jj.
@@ -1449,7 +1518,7 @@ impl Executor {
         apply_credential(&mut env, spec, &home)?;
         let redactor = Redactor::new(spec, &env);
         let prompt_file = adapter::write_system_prompt(&home, system_prompt)?;
-        let invocation = adapter::invocation(adapter, model, &prompt_file, &message)?;
+        let invocation = adapter::invocation(adapter, model, &prompt_file, &message, None)?;
         // Lumi reads a snapshot and writes a reply: its question's directory and
         // its own home are all it may write.
         let raw_path = env
@@ -2630,7 +2699,7 @@ fn read_home_file(home: &Path, relative: &str) -> Result<String> {
 
 /// A credentials file the CLI will read. Owner-only and created exclusively,
 /// so a stale hardlink or symlink cannot redirect a host login into the checkout.
-fn write_private_file(path: &Path, contents: &str) -> Result<()> {
+pub(crate) fn write_private_file(path: &Path, contents: &str) -> Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let mut file = std::fs::OpenOptions::new()

@@ -12,6 +12,7 @@ mod sandbox;
 #[cfg(test)]
 mod sandbox_tests;
 mod shares;
+pub mod tools;
 #[cfg(test)]
 mod tools_tests;
 mod vcs;

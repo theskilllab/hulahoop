@@ -890,6 +890,9 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
         // so it never reaches `input.json`; the runner hands it to the agent
         // as `HULAHOOP_MCP_TOKEN`.
         "mcp_token": crate::mcp::run_token(engine, run.id).await?,
+        // The `hulahoop` skill the runner hands Pi and Claude Code beside the
+        // token. Like the token, it stays out of `input.json`.
+        "tools_skill": crate::skills::TOOLS_SKILL,
     });
     Ok((envelope, memory))
 }

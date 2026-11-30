@@ -3872,7 +3872,12 @@ async fn persist_run_metrics(
         // Only the reason itself: the agent's last output follows it, and a word
         // like "artifact" or "model" in there says nothing about why it stopped.
         let reason = error.lines().next().unwrap_or_default();
-        if reason.contains("timed out") {
+        // First: the runner's reason may itself say the endpoint timed out,
+        // and a run stopped before its agent started is the host's failure.
+        // The phrase is `hulahoop_runner::tools::UNREACHABLE`.
+        if reason.contains("could not reach Hulahoop's tools") {
+            "runner"
+        } else if reason.contains("timed out") {
             "timeout"
         } else if reason.contains("heartbeating")
             || reason.contains("host ran out of memory")

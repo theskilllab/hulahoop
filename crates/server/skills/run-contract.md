@@ -61,8 +61,8 @@ nothing to commit, no pull request, and no suite to run; rules about the suite
 do not apply. Work in the current directory as scratch space. Your final message is
 the result: put the answer, findings or deliverable in it. A file a person needs
 goes into `$HULAHOOP_ARTIFACT_DIR` (kept with the run) or is attached to the task
-if your tools allow it; name it in the summary. End with the same last line as
-any turn.
+if your tools allow it; name it in the summary. End the turn through the tools,
+as any turn does.
 
 ## The plan
 
@@ -72,8 +72,8 @@ its author; a later plan replaces it. Your closing message then stays short: a
 summary of what was decided, not the plan itself.
 
 The plan is binding. If you must deviate from a decision in it, do not leave a
-note in the code and carry on: stop and ask with `HULAHOOP_QUESTION`. A reviewer
-who finds an unapproved deviation asks a person with `HULAHOOP_QUESTION` too,
+note in the code and carry on: stop and ask a person with `ask_question`. A
+reviewer who finds an unapproved deviation asks a person with `ask_question` too,
 rather than repeating it as a finding.
 
 ## Reviewing
@@ -104,20 +104,17 @@ check or defect), "Previous findings" (from the second round on) and
 
 Hulahoop keeps short notes across turns and tasks. When you learn something
 that will still be true next week and would save a later turn from learning it
-again, add one line to your closing message:
-
-```
-HULAHOOP_MEMORY: <scope> <kind> <title> — <body>
-```
+again, call `save_note` with its scope, kind, title and body:
 
 - `scope`: `workspace`, `project`, `agent` (you), `agent:<name>` or `person:<name>`.
 - `kind`: `decision`, `convention`, `preference`, `fact` or `gotcha`.
-- `title` at most 120 characters, `body` at most 600, separated by ` — `.
+- `title` at most 120 characters, `body` at most 600.
 
 Save lasting lessons only: how this project behaves, how a person likes to work,
 a decision already made. Never save task details or progress. At most three
-lines count per turn, and a note that repeats an existing one updates it. A
-reviewer who sends work back saves the general lesson behind it.
+notes count per run, and a note that repeats an existing one updates it. A
+reviewer who sends work back saves the general lesson behind it. Before you
+spend time on something that may have come up before, call `search_notes`.
 
 ## How a turn ends
 
@@ -125,54 +122,38 @@ Your final message is the handover: the next agent, and the person reading the
 task, see it as the turn's summary. Say what you did and why, name the files, and
 quote the final result of the checks you ran.
 
-If you changed files, name the commit on its own line before the last one:
+If you changed files, call `name_commit` with the commit's title. Make it say
+what *this turn* changed: an imperative sentence of at most 72 characters,
+specific enough to tell this turn from the others on the task, such as "Refuse
+to unlink a repository that has run history". Skip the task key, prefixes like
+`implement:` or `fix:`, and a trailing period. A turn that changed nothing does
+not call it.
 
-```
-HULAHOOP_COMMIT: Refuse to unlink a repository that has run history
-```
+Then end the turn with one call:
 
-That line is the commit's title, so make it say what *this turn* changed: an
-imperative sentence of at most 72 characters, specific enough to tell this turn
-from the others on the task. Skip the task key, prefixes like `implement:` or
-`fix:`, and a trailing period. A turn that changed nothing leaves it out.
+- `record_verdict` with `done` when the work is complete, or, if your
+  instructions ask you to judge the work before you rather than add to it, with
+  the judgement: `approved` hands the task on and `changes_requested` leaves it
+  where it is for a rework.
+- `ask_question` with one sentence a person can answer, when a decision only a
+  person can make is blocking you. A question blocks the task until a person
+  answers.
 
-Then print exactly one of these as the last line:
+Between the two, the last call wins, so make one only when you mean it.
 
-```
-HULAHOOP_VERDICT: done
-```
-
-when the work is complete — or, if your instructions ask you to judge the work
-before you rather than add to it, name the judgement:
-
-```
-HULAHOOP_VERDICT: approved
-HULAHOOP_VERDICT: changes_requested
-```
-
-`approved` hands the task on and `changes_requested` leaves it where it is for a
-rework; that line is the review. Or:
-
-```
-HULAHOOP_QUESTION: <one sentence a person can answer>
-```
-
-when a decision only a person can make is blocking you.
-
-These lines are read by a program, so write one only when you mean it, on a line
-of its own that starts with it. When a plan, a review or a summary has to talk
-about them, call them "the verdict line" and "the question line" rather than
-writing them out; a message whose last such line asks a question blocks the task
-until a person answers.
+Hulahoop's tools come from the MCP server named `hulahoop`; the `hulahoop`
+skill says when to use which. If the tools are missing or a call keeps failing,
+say so plainly in your final message and stop. Do not write a verdict in prose:
+Hulahoop reads turn results only from tool calls.
 
 ## When you cannot settle it
 
 A finding raised in the previous review that is still open, and that the other
 agent says it cannot or will not resolve, is not raised a second time as a
-finding. Ask a person with the question line: name the finding, say what each
+finding. Ask a person with `ask_question`: name the finding, say what each
 side holds, and offer the choices. Reviewer or developer, whoever sees the repeat
 first asks.
 
-An agent that cannot complete part of the task asks with the question line too.
+An agent that cannot complete part of the task asks with `ask_question` too.
 It does not end with a handover marked `done` that says the rest is "not built"
 or "out of reach": a `done` handover claims the whole task.
