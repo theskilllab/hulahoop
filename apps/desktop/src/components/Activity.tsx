@@ -202,6 +202,7 @@ export function RunCard({
           <RunStatusChip status={run.status} />
         </div>
         {waiting ? <p className="run-wait">{waiting}</p> : null}
+        {run.sandbox === "off" ? <p className="run-wait">Ran without the agent sandbox</p> : null}
         {showSummary && run.summary ? <ClampedMarkdown value={run.summary} mentions={[]} /> : null}
         {run.error && (run.status === "failed" || run.status === "timed_out") ? (
           <p className="run-why">

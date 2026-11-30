@@ -31,6 +31,13 @@ jobs:
       - uses: pnpm/action-setup@v4
         with:
           version: 12.9.0
+      # The agent sandbox is bubblewrap, which Ubuntu 24.04 restricts through
+      # AppArmor unless told otherwise.
+      - name: bubblewrap for the sandbox tests
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: ci
         run: nix develop --command just ci
       - name: nix build

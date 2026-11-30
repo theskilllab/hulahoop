@@ -113,6 +113,10 @@ pub struct Engine {
     refresh_locks: std::sync::Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>,
     /// The capacity a runner sent with its last claim, for the Tasks page.
     pub(crate) runner_capacity: std::sync::Mutex<Option<crate::capacity::Report>>,
+    /// Whether agents run inside the runner's sandbox. Process-level on purpose:
+    /// it is set by `--agent-sandbox` / `HULAHOOP_AGENT_SANDBOX`, never over
+    /// GraphQL, because the owner token is what a breakout would steal.
+    pub agent_sandbox: bool,
 }
 
 /// A stored OAuth login closer than this to expiring is refreshed before a run
@@ -152,6 +156,16 @@ impl Engine {
             signins: crate::signin::Registry::default(),
             refresh_locks: std::sync::Mutex::default(),
             runner_capacity: std::sync::Mutex::default(),
+            agent_sandbox: true,
+        }
+    }
+
+    /// What a spec tells the runner about the sandbox: `"on"` or `"off"`.
+    pub fn sandbox_mode(&self) -> &'static str {
+        if self.agent_sandbox {
+            "on"
+        } else {
+            "off"
         }
     }
 
@@ -1780,6 +1794,30 @@ impl Engine {
         Ok((Some(app.app_id.clone()), slug))
     }
 
+    /// An installation token limited to `repo` and to `scope`'s permissions, or
+    /// `None` when the repository is not on GitHub, no usable app is stored, or
+    /// GitHub would not mint it. Never the app's JWT, which reaches every
+    /// installation.
+    pub async fn repo_token(
+        &self,
+        repo: &Repo,
+        scope: &crate::github::TokenScope,
+    ) -> Option<String> {
+        let (owner, name) = crate::github::split_remote(repo.remote_url.as_deref()?)?;
+        let jwt = self.github_token().await.ok().flatten()?;
+        crate::github::installation_token_at(
+            &crate::github::http_client(),
+            &self.github_api,
+            &jwt,
+            &owner,
+            &name,
+            scope,
+        )
+        .await
+        .map_err(|error| tracing::warn!(%error, "no repository token for this run"))
+        .ok()
+    }
+
     /// The app's JWT, for job payloads and minting installation tokens. `None` when no app is stored or the
     /// stored key cannot sign, because handing out a token nobody can verify is
     /// worse than handing out nothing.
@@ -2315,6 +2353,13 @@ impl Engine {
             (payload.peak_process_bytes, payload.cores_allowed),
         )
         .await?;
+        if let Some(sandbox) = payload.sandbox.as_deref() {
+            sqlx::query("update runs set sandbox = ? where id = ?")
+                .bind(sandbox)
+                .bind(run_id)
+                .execute(&self.db.pool)
+                .await?;
+        }
         // A person cancelled it: the runner's report of the killed agent (exit 143
         // and its last output) must not turn the cancel into a failure.
         if run.status_enum() == RunStatus::Cancelled {
@@ -3797,6 +3842,9 @@ pub struct RunCompletion {
     pub peak_process_bytes: Option<i64>,
     #[serde(default, rename = "coresAllowed")]
     pub cores_allowed: Option<f64>,
+    /// The sandbox the runner ran the turn in: its fingerprint, or `off`.
+    #[serde(default)]
+    pub sandbox: Option<String>,
 }
 
 /// Twelve characters of a revision, which is what a human reads in a comment.
@@ -4047,6 +4095,7 @@ mod adapter_failure_tests {
             resource_scope: None,
             peak_process_bytes: None,
             cores_allowed: None,
+            sandbox: None,
             cpu_cores: None,
             disk_growth_bytes: None,
         }
@@ -4312,13 +4361,15 @@ mod rework_tests {
         sqlx::query("insert into issues (id, workspace_id, project_id, repo_id, issue_key, number, title, status, turn_queue, turn_served, turns_used, created_at, updated_at) values (?,?,?,?, 'STL-1',1,'Task','in_progress','[\"Developer\",\"Reviewer\"]','[]',3,?,?)")
             .bind(issue).bind(workspace).bind(project).bind(repo)
             .bind(now).bind(now).execute(&db.pool).await.unwrap();
+        // `complete_run` writes the diff into the artifact dir.
+        let artifacts = std::env::temp_dir().join(format!("hulahoop-rework-{}", Uuid::now_v7()));
         for (id, agent, status, bookmark) in [
             (head, developer, "succeeded", Some("issue/x/head/1")),
             (review_run, reviewer, "succeeded", None),
             (rework, developer, "running", None),
         ] {
-            sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, head_bookmark, created_at) values (?,?,?,?,1,'main','prompt','/tmp',?,'model-x',?,?)")
-                .bind(id).bind(issue).bind(repo).bind(agent).bind(status).bind(bookmark).bind(now)
+            sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, head_bookmark, created_at) values (?,?,?,?,1,'main','prompt',?,?,'model-x',?,?)")
+                .bind(id).bind(issue).bind(repo).bind(agent).bind(artifacts.to_str().unwrap()).bind(status).bind(bookmark).bind(now)
                 .execute(&db.pool).await.unwrap();
         }
         sqlx::query("insert into reviews (id, issue_id, reviewed_run_id, reviewer_run_id, verdict, body, created_at) values (?,?,?,?,'changes_requested','Fix the date field.',?)")

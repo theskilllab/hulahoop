@@ -1205,6 +1205,7 @@ impl Engine {
             &jwt,
             owner,
             name,
+            &crate::github::TokenScope::repository(),
         )
         .await?;
         self.github_cache.keep_app_token(owner, name, &token);

@@ -79,6 +79,9 @@ export interface Run {
   /** What the run signed in with: a connector name such as `Claude subscription`,
    *  or `host login`. Null for runs from before it was recorded. */
   credentialSource?: string | null;
+  /** What the turn ran under: the sandbox's fingerprint, `on` before the runner
+   *  reported it, or `off` when the server ran agents without the sandbox. */
+  sandbox?: string | null;
   /** Why a queued run has not started yet: `Waiting for memory: needs ~2.4 GB,
    *  1.1 GB free`. Null once it runs. */
   waitReason?: string | null;
@@ -558,7 +561,7 @@ export async function gql<T>(query: string, variables?: Record<string, unknown>)
   }
 }
 
-const RUN_FIELDS = `id agentId status attempt adapter flags headBookmark headRevision diffSha commitName commitEmail prUrl prNumber error tokensIn tokensOut startedAt finishedAt credentialSource waitReason peakMemoryBytes cpuCores diskGrowthBytes`;
+const RUN_FIELDS = `id agentId status attempt adapter flags headBookmark headRevision diffSha commitName commitEmail prUrl prNumber error tokensIn tokensOut startedAt finishedAt credentialSource sandbox waitReason peakMemoryBytes cpuCores diskGrowthBytes`;
 
 /** The light shape every list of tasks asks for, every few seconds: no body,
  *  no turn queue, no nested runs or comments. */

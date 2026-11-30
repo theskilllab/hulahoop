@@ -9,6 +9,7 @@
 //! files; `GIT_OPTIONAL_LOCKS=0` keeps git off the index lock the agent may need.
 
 use crate::client::{Client, LiveDiffSent};
+use crate::sandbox::Confinement;
 use anyhow::{bail, Context, Result};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -20,16 +21,23 @@ use tokio::process::Command;
 pub(crate) struct LiveDiffSource {
     checkout: PathBuf,
     base: String,
+    /// The sandbox git runs in: the checkout is what the agent is writing.
+    confine: Option<Confinement>,
 }
 
 impl LiveDiffSource {
     /// The source for a checkout, or `None` when git cannot read it (a checkout
     /// that is not colocated) or does not know the base commit. Called once,
     /// before the agent starts; `base` is a commit id.
-    pub(crate) async fn new(checkout: &Path, base: &str) -> Option<Self> {
+    pub(crate) async fn new(
+        checkout: &Path,
+        base: &str,
+        confine: Option<Confinement>,
+    ) -> Option<Self> {
         let source = LiveDiffSource {
             checkout: checkout.to_path_buf(),
             base: base.trim().to_string(),
+            confine,
         };
         if source.base.is_empty() {
             return None;
@@ -58,10 +66,27 @@ impl LiveDiffSource {
     }
 
     async fn git_raw(&self, args: &[&str]) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>)> {
-        let output = Command::new("git")
-            .arg("-C")
-            .arg(&self.checkout)
-            .args(args)
+        // What the agent can write in the checkout must not make git run code:
+        // no fsmonitor, no hooks, no external diff.
+        let mut full = vec![
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-C",
+        ];
+        let checkout = self.checkout.to_string_lossy().to_string();
+        full.push(&checkout);
+        full.extend_from_slice(args);
+        let mut command = match &self.confine {
+            Some(confine) => Command::from(confine.command(&self.checkout, "git", &full)?),
+            None => {
+                let mut command = Command::new("git");
+                command.args(&full);
+                command
+            }
+        };
+        let output = command
             .env("GIT_OPTIONAL_LOCKS", "0")
             .env("GIT_TERMINAL_PROMPT", "0")
             // A timed-out tick drops this future; the git process goes with it.
@@ -316,7 +341,7 @@ mod tests {
 
         // The runner's checkout is colocated: git can read it.
         run(&checkout, "git", &["rev-parse", "--show-toplevel"]);
-        let source = LiveDiffSource::new(&checkout, &base)
+        let source = LiveDiffSource::new(&checkout, &base, None)
             .await
             .expect("git reads the checkout");
         assert_eq!(source.take().await.unwrap(), "");
@@ -357,7 +382,7 @@ mod tests {
     async fn a_checkout_git_cannot_read_has_no_live_diff() {
         let root = std::env::temp_dir().join(format!("hh-live-none-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&root).unwrap();
-        assert!(LiveDiffSource::new(&root, "0123456789abcdef")
+        assert!(LiveDiffSource::new(&root, "0123456789abcdef", None)
             .await
             .is_none());
         let _ = std::fs::remove_dir_all(&root);
@@ -385,7 +410,7 @@ mod tests {
         run(&root, "git", &["commit", "-qm", "init"]);
         let base = run(&root, "git", &["rev-parse", "HEAD"]);
         std::fs::write(root.join("a.txt"), "b\n").unwrap();
-        let source = LiveDiffSource::new(&root, &base).await.unwrap();
+        let source = LiveDiffSource::new(&root, &base, None).await.unwrap();
         let connection =
             crate::client::Connection::remote(&format!("http://{address}"), "token", root.clone());
         let client = Client::new(&connection).unwrap();

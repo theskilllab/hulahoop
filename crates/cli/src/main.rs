@@ -33,6 +33,7 @@ async fn main() -> Result<()> {
                  usage:\n  \
                  hulahoop up [--listen ADDR] [--port N] [--data-dir DIR]   server and runner\n  \
                  \x20                [--registration closed|invite|open]      (or HULAHOOP_REGISTRATION)\n  \
+                 \x20                [--agent-sandbox on|off]                 (or HULAHOOP_AGENT_SANDBOX)\n  \
                  hulahoop serve [--data-dir DIR] [--port N]                just the server\n  \
                  hulahoop user create --owner --name N --email E           first owner, headless\n  \
                  hulahoop user setup-link                                  a fresh setup link\n  \
@@ -56,6 +57,7 @@ async fn up(args: &[String]) -> Result<()> {
     let mut listen: Option<String> = None;
     let mut port: Option<String> = None;
     let mut registration: Option<String> = None;
+    let mut agent_sandbox: Option<String> = None;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -85,6 +87,14 @@ async fn up(args: &[String]) -> Result<()> {
                         .clone(),
                 );
             }
+            "--agent-sandbox" => {
+                index += 1;
+                agent_sandbox = Some(
+                    args.get(index)
+                        .context("--agent-sandbox needs on or off")?
+                        .clone(),
+                );
+            }
             other => bail!("unknown argument {other}"),
         }
         index += 1;
@@ -109,6 +119,11 @@ async fn up(args: &[String]) -> Result<()> {
     if let Some(registration) = &registration {
         server_args.push("--registration".into());
         server_args.push(registration.clone());
+    }
+
+    if let Some(agent_sandbox) = &agent_sandbox {
+        server_args.push("--agent-sandbox".into());
+        server_args.push(agent_sandbox.clone());
     }
 
     let connection_path = data_dir.join("connection.json");

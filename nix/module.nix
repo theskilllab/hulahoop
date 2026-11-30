@@ -69,6 +69,12 @@ in
       description = "Agent CLIs put on the runner's PATH. Add `pkgs.just` too if a repository's dev shell does not provide it.";
     };
 
+    agentSandbox = mkOption {
+      type = types.bool;
+      default = true;
+      description = "Run agents inside the sandbox (HULAHOOP_AGENT_SANDBOX). Turn it off only to debug: every run card then warns.";
+    };
+
     piPackage = mkOption {
       type = types.nullOr types.package;
       default = null;
@@ -123,14 +129,17 @@ in
           # The unit's control group is delegated below, so the runner may
           # give each run a group of its own with its own memory limit.
           HULAHOOP_CGROUPS = "1";
+          HULAHOOP_AGENT_SANDBOX = if cfg.agentSandbox then "on" else "off";
         }
         // lib.optionalAttrs (cfg.maxRuns != null) { HULAHOOP_MAX_RUNS = toString cfg.maxRuns; }
         // lib.optionalAttrs (cfg.piPackage != null) {
           HULAHOOP_PI_BIN = lib.getExe cfg.piPackage;
         }
         // cfg.environment;
-        # Deliberately unhardened: agents need the nix daemon and write access outside
-        # dataDir until HUL-46 (sandboxed agents) lands.
+        # The unit itself stays unhardened on purpose: the runner needs the nix daemon
+        # and the whole dataDir. Agents are confined by the runner's own sandbox
+        # (bubblewrap, see docs/SANDBOX.md), which needs unprivileged user
+        # namespaces, so the unit must not forbid them.
         serviceConfig = {
           ExecStart = "${lib.getExe cfg.package} up --listen ${lib.escapeShellArg cfg.listen} --port ${toString cfg.port} --data-dir ${lib.escapeShellArg cfg.dataDir}";
           User = cfg.user;

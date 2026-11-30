@@ -8,6 +8,9 @@ mod live;
 mod reclaim;
 mod redact;
 mod resources;
+mod sandbox;
+#[cfg(test)]
+mod sandbox_tests;
 mod shares;
 mod vcs;
 

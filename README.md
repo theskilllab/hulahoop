@@ -56,7 +56,7 @@ The first version exists to answer one question:
 - Three agents: Pi Test Author, Pi Implementer on a different model, Claude Code Reviewer. The human approves and merges.
 - One frozen test suite per issue, authored before any implementation and replayed at the base revision.
 - One repo contract: `flake.nix` and `justfile` with `setup` and `test` recipes, plus the `.envrc` the runner generates. No per-repo command settings.
-- A per-run sandbox: a scratch `HOME` and a clean environment in v0, extended to a read-only host outside the checkout in M1.
+- A per-run sandbox: a scratch `HOME`, a clean environment, and bubblewrap / Seatbelt confinement to the run's own paths (`docs/SANDBOX.md`).
 - Local notifications when an issue needs a human: `in_review`, `blocked`, and `merging`.
 - Lumi, the workspace's assistant: a pill in the corner of every screen (⌘J). It answers
   with the harness and model picked in Settings, reads a snapshot of the board, and
@@ -275,7 +275,7 @@ POST /internal/repos/:id/unlock
 
 `verdict` is how a Reviewer reports `approved` or `changes_requested` with its body; the server writes the `reviews` row and fires the transition. An agent that asks a question posts it as a `question` event on the same stream, which the server turns into a pinned comment. `ancestry` is how a landing replay reports that the approved head is contained in the rebased revision, so `recordMerge` never inspects a repository. `preflight` is a runner job with a checkout and no run: the runner probes the adapter in that repo's dev shell and posts the outcome, which lands in `agent_preflight`.
 
-Every internal route and the log socket require `Authorization: Bearer <token>`, compared in constant time against the per-launch token in the connection file. The token is never passed to an agent, so a run that reads its own environment cannot claim work. v0 keeps the connection file under `$DATA` with mode `0600`, which an agent could still read from disk; that gap closes when M1 confinement lands, and §14 records it as an accepted risk rather than an oversight.
+Every internal route and the log socket require `Authorization: Bearer <token>`, compared in constant time against the per-launch token in the connection file. The token is never passed to an agent, so a run that reads its own environment cannot claim work. The connection file lives under `$DATA` with mode `0600`, and the agent sandbox (see Run sandbox) keeps `$DATA` out of an agent's reach.
 
 Run logs stream over a dedicated WebSocket/SSE endpoint. GraphQL subscriptions carry structured invalidation, not every token.
 
@@ -605,23 +605,15 @@ Agents get `VCS=jj` and a `jj` skill. In colocated repos, Git commands keep work
 
 ### Run sandbox
 
-The checkout isolates the change; the sandbox isolates the agent from the host. Every run gets:
+The checkout isolates the change; the sandbox isolates the agent from the host. The runner puts every command that runs code from a task inside one per-run sandbox: the harness, `just setup` and `just fmt`, the dev-shell evaluation, the runner's own jj and git calls in the checkout, the live diff, Lumi and the preflight probe. On Linux that is bubblewrap, on macOS Seatbelt (`sandbox-exec`) with a generated profile.
 
-- a scratch `HOME` at `$DATA/home/<adapter>`, one per adapter, so the adapter's login and caches survive cleanup instead of dying with the checkout, and nothing lands in the user's real home
-- a clean environment: `env_clear()` on spawn, then an allowlist of `PATH` (from the direnv export), `HOME`, `TMPDIR`, `VCS`, `NO_COLOR`, the named `HULAHOOP_*` variables the run needs, and that adapter's own model credentials. The launching shell contributes nothing else, and the server token is never on the list
-- read-write access to the checkout, the scratch `HOME`, the nix store, and the per-repo build cache
-- no inherited access to `~/.ssh`, `~/.aws`, `~/.config`, `~/.git-credentials`, or the rest of `$DATA`
-- no remote credentials, so a `git push` or `jj git push` inside a run fails at the network layer
+A turn may write its checkout, its run home (with a per-run `TMPDIR`), its artifact directory, the repository's jj store, and that repository's build cache. It may read those and the toolchain (`/nix/store`, system libraries). It cannot see `secrets/`, `hulahoop.sqlite`, `connection.json`, other tasks' checkouts, other runs' homes, or the person's home. The network is open for now.
 
-The scratch `HOME` is seeded with the adapter's own credential file, `~/.claude/.credentials.json` for Claude Code or `~/.pi` for Pi, and `ANTHROPIC_API_KEY` is passed when the user exports one. Nothing else from the user's home is copied. Because the scratch home outlives the checkout, a Reviewer logs in once and every later run of that adapter reuses it.
+The sandbox fails closed: when the tool is missing or refused, the run fails with the reason. `hulahoop up --agent-sandbox off` (or `HULAHOOP_AGENT_SANDBOX=off`) runs agents unsandboxed for debugging, and every run card then says so.
 
-In v0 that environment and the scratch `HOME` are the boundary: an agent inherits nothing from the shell, and every credential it could use had to be put there on purpose. Process-level confinement arrives in M1 — Linux under `bwrap`, macOS under `sandbox-exec` with a generated profile — where the same allowlist becomes a filesystem policy: read-write on the checkout, the scratch home, the nix store, and the build cache, read-only on the host, and nothing else visible at all. The profiles ship with the app rather than living in the repo they are meant to contain, and a machine missing the platform tool refuses to start the run instead of running unbounded.
+The agent's `GITHUB_TOKEN` is an installation token for the task's one repository with read-only permissions, never the app's own key.
 
-Both versions resolve the dev-shell environment once per repo, before the sandbox exists: the runner runs `direnv export json` in the checkout, takes `PATH` and the `HULAHOOP_*` names it needs, and then starts `env -i <that allowlist> direnv exec . bwrap …`. No direnv runs inside the confined tree, so there is no order to get wrong.
-
-The sandbox record is prepared at checkout creation: `HOME=<scratch> direnv allow` writes the allow record into the scratch home, and the flake entry passes `--extra-experimental-features 'nix-command flakes'` so a user-level `nix.conf` is not required.
-
-The run stores the profile hash as `runs.sandbox` and the passed variable names as `runs.env_keys`.
+[docs/SANDBOX.md](docs/SANDBOX.md) lists exactly what an agent can read and write, the environment it gets, and the known limits. The run stores the sandbox's fingerprint as `runs.sandbox` (or `off`).
 
 ---
 
@@ -1223,7 +1215,7 @@ The upgrade path is a paid Apple Developer account ($99/year) for Developer ID s
 | Unsigned macOS builds | Ad-hoc signed, install notes with right-click-open and `xattr -dr com.apple.quarantine`; Developer ID signing and notarization arrive with a $99/year account and two extra workflow steps |
 | Desktop packaging | Tauri builds are small, but WebView differences need testing on macOS and Linux; Windows arrives in M3 with a Job Object path for process-tree kill |
 | Open-source support load | Keep adapters optional and document the local-only path |
-| v0 has no filesystem confinement | An agent can read `$DATA`, including the connection file and the SQLite database, so a hostile run could claim work or write an approval; the token is only kept out of the environment. Accepted until M1 `bwrap`/`sandbox-exec` profiles land, and the project screen says so in one line |
+| Agent sandbox gaps | The sandbox hides `$DATA` and the person's home from agents, but the network is open, abstract unix sockets (Linux) and mach services (macOS) stay reachable, and `agent_sandbox = off` removes it. See `docs/SANDBOX.md` for the known limits |
 | Scope creep | The out-of-scope list is a contract |
 
 ---
@@ -1232,7 +1224,7 @@ The upgrade path is a paid Apple Developer account ($99/year) for Developer ID s
 
 1. Suite scope: criteria-only acceptance tests, or also regression tests around the touched code? Proposal: criteria-only in v0.
 2. Thaw policy: a thaw happens only from `tests_ready`, so no run is in flight. Earlier attempts stay as history and `current_run_id` is cleared, so a stale head cannot be approved; whether the old attempts belong in the review screen is still open.
-3. Sandbox depth: `bwrap` and `sandbox-exec` profiles land in M1. Does the Reviewer run confined too, given it only reads? Proposal: yes, same profile with a read-only checkout mount.
+3. Sandbox depth: every run, the Reviewer's included, is confined (see `docs/SANDBOX.md`). Open: a read-only checkout mount for reviewers, and an egress allow-list.
 4. Remote runner protocol: reuse the internal HTTP/WS API or add a queue? Proposal: reuse it.
 5. jj colocated and pure repos: support both, but test pure jj first.
 6. Contract evolution: does M2 add a second contract (devcontainer, plain `justfile` without nix) or stay nix-only? `contract_version` makes either additive.
@@ -1477,8 +1469,9 @@ nixpkgs 26.11 dropped it, so on an Intel Mac use the release tarball.
   free plan caps a request body at 100 MB, which limits artifact uploads.
   The hostname is public, so the bearer token is the only gate; add Cloudflare Access
   if you want a second one.
-- Agents run as the service user and can read `dataDir`, including the vault key and
-  the database, until HUL-46 (sandbox agents) lands.
+- Agents run as the service user but, since HUL-46, inside the runner's sandbox, which hides
+  `dataDir` (the vault key, the database, the connection file) from them; see
+  `docs/SANDBOX.md`. The sandbox needs unprivileged user namespaces.
 
 ### Connectors
 
@@ -1667,7 +1660,7 @@ above when the loop has run for a while.
 - Merging a pull request from inside Hulahoop: the human merges on GitHub and
   Hulahoop reads it. A project without pull requests is merged by Hulahoop itself,
   which pushes the reviewed head to the base branch.
-- `bwrap` and `sandbox-exec` profiles (M1). The v0 boundary is the environment
+- Network egress limits for the sandbox (bwrap and Seatbelt confinement exist). The boundary otherwise is the environment
   allowlist plus a scratch `HOME`; `~/.ssh`, `~/.aws` and the rest are never passed.
 - Linux desktop builds and Windows. The flake builds and tests on Linux, the bundle
   path targets macOS.
