@@ -56,6 +56,8 @@ export default function AgentDialog({
   // `null` until the list arrives, so a stored choice is not flagged before it can be checked.
   const [connectors, setConnectors] = useState<ConnectorRow[] | null>(null);
   const [models, setModels] = useState<ModelOption[]>([]);
+  // Which harness the list on screen was asked of; an empty list only means something once it has answered.
+  const [listedFor, setListedFor] = useState<string | null>(null);
   const [md, setMd] = useState(agent?.agentsMd ?? "");
   const [picked, setPicked] = useState<string[]>(agent?.skills.map((skill) => skill.id) ?? []);
   const [busy, setBusy] = useState(false);
@@ -80,16 +82,21 @@ export default function AgentDialog({
   };
 
   // The list comes from the harness, not from us: pi reports the providers it is
-  // signed in to, Claude Code reports its aliases.
+  // signed in to, Claude Code is asked for the models it offers.
   useEffect(() => {
     let live = true;
     loadModels(adapter)
       .then((next) => {
         if (!live) return;
         setModels(next);
+        setListedFor(adapter);
         if (next.length && !next.some((entry) => entry.id === model)) chooseModel(next[0].id);
       })
-      .catch(() => live && setModels([]));
+      .catch(() => {
+        if (!live) return;
+        setModels([]);
+        setListedFor(adapter);
+      });
     return () => {
       live = false;
     };
@@ -253,13 +260,16 @@ export default function AgentDialog({
                 <input
                   aria-label="Model"
                   value={model}
-                  placeholder="provider/model"
+                  placeholder={adapter === "pi" ? "provider/model" : "model name"}
                   disabled={!usable}
                   onChange={(event) => chooseModel(event.target.value)}
                 />
               )}
             </div>
           </div>
+          {usable && adapter === "claude_code" && listedFor === adapter && models.length === 0 ? (
+            <p className="dim small">Claude Code did not list its models. Type the name of one it accepts.</p>
+          ) : null}
           {usable ? (
             <p className="dim small">Runs on your {signsInWith}.</p>
           ) : (

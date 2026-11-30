@@ -308,6 +308,14 @@ describe("Pi agent connector", () => {
     });
   });
 
+  it("says so when Claude Code lists no models, and takes a typed name", async () => {
+    open([agent({ adapter: "claude_code", model: "sonnet", connector: "" })]);
+    api.loadModels.mockImplementation(async () => []);
+    const dialog = await editAgent();
+    expect(await within(dialog).findByText(/Claude Code did not list its models/)).toBeTruthy();
+    expect((within(dialog).getByRole("textbox", { name: "Model" }) as HTMLInputElement).value).toBe("sonnet");
+  });
+
   it("groups models by provider and lists unconnected harnesses as disabled", async () => {
     open();
     const dialog = await editAgent();

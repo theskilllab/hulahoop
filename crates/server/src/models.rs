@@ -7,8 +7,9 @@
 //! about appears in the app without a release, and a price that changes is read
 //! fresh instead of being frozen into a constant.
 //!
-//! Claude Code is different: it ships aliases (`sonnet`, `opus`, `haiku`) that the
-//! CLI resolves itself, so those are the honest options, not a model list.
+//! Claude Code keeps no such file, but it lists its models when a program
+//! starts it, so that list is asked of Claude Code itself ([`claude_catalogue`]).
+//! No model name is written into Hulahoop.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -35,11 +36,11 @@ fn pi_home() -> Option<PathBuf> {
     Some(PathBuf::from(home).join(".pi").join("agent"))
 }
 
-/// Every model a harness offers, in the order its owner lists them.
+/// Every model a harness offers that can be read without starting it, in the
+/// order its owner lists them. Claude Code's come from [`claude_catalogue`].
 pub fn catalogue(harness: &str) -> Vec<ModelOption> {
     match harness {
         "pi" => pi_models(),
-        "claude_code" => claude_models(),
         "fake" => vec![ModelOption {
             id: "fake".into(),
             label: "Fake (development)".into(),
@@ -265,20 +266,134 @@ fn signed_in_providers(home: &Path) -> Vec<String> {
     }
 }
 
-fn claude_models() -> Vec<ModelOption> {
-    ["sonnet", "opus", "haiku"]
-        .into_iter()
-        .map(|alias| ModelOption {
-            id: alias.into(),
-            label: match alias {
-                "sonnet" => "Sonnet".to_string(),
-                "opus" => "Opus".to_string(),
-                _ => "Haiku".to_string(),
-            },
-            provider: "claude_code".into(),
-            cost_in: None,
-            cost_out: None,
-            context_window: None,
+/// How long Claude Code's list is reused. It changes with a Claude Code
+/// release or a change of plan, not between two opens of a model dropdown.
+const CLAUDE_TTL: Duration = Duration::from_secs(10 * 60);
+
+type ClaudeLists = HashMap<(PathBuf, bool), (Instant, Vec<ModelOption>)>;
+
+/// Listings by Claude Code binary and whether a login was handed over. The
+/// lock is held while Claude Code runs, so screens asking at once share one
+/// start of it.
+static CLAUDE_CACHE: LazyLock<tokio::sync::Mutex<ClaudeLists>> = LazyLock::new(Default::default);
+
+/// The models Claude Code offers, asked of Claude Code itself. `env` is the
+/// login a run would get (a key or a setup token), so the list is the one that
+/// account may use; without one Claude Code still lists what it ships with.
+/// Empty when Claude Code cannot be started or does not answer. A listing that
+/// came back empty is not kept, so the next open asks again.
+pub async fn claude_catalogue(claude: &Path, env: &[(String, String)]) -> Vec<ModelOption> {
+    let key = (claude.to_path_buf(), !env.is_empty());
+    let mut cache = CLAUDE_CACHE.lock().await;
+    if let Some((at, models)) = cache.get(&key) {
+        if at.elapsed() < CLAUDE_TTL {
+            return models.clone();
+        }
+    }
+    let models = parse_claude_models(&ask_claude(claude, env).await.unwrap_or_default());
+    cache.retain(|_, (at, _)| at.elapsed() < CLAUDE_TTL);
+    if !models.is_empty() {
+        cache.insert(key, (Instant::now(), models.clone()));
+    }
+    models
+}
+
+const CLAUDE_REQUEST: &str = "hulahoop-models";
+
+/// Starts Claude Code the way an embedding program does and reads its reply to
+/// the opening request, which lists its models. No prompt is sent, so no model
+/// runs. It starts in an empty home: the host's own Claude files are not read,
+/// and a login is only ever passed through the environment, never as a session
+/// file Claude Code might refresh behind the stored one.
+async fn ask_claude(claude: &Path, env: &[(String, String)]) -> Option<String> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let home =
+        std::env::temp_dir().join(format!("hulahoop-claude-models-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(&home).ok()?;
+    let reply = async {
+        let mut child = tokio::process::Command::new(claude)
+            .args([
+                "-p",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+            ])
+            .current_dir(&home)
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("NO_COLOR", "1")
+            .envs(crate::signin::pass_through_env())
+            .envs(env.iter().map(|(name, value)| (name, value)))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .ok()?;
+        // Stdin stays open until the reply is read: closing it ends the session.
+        let mut stdin = child.stdin.take()?;
+        let request = serde_json::json!({
+            "type": "control_request",
+            "request_id": CLAUDE_REQUEST,
+            "request": {"subtype": "initialize"},
+        });
+        stdin
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .ok()?;
+        stdin.flush().await.ok()?;
+        let mut lines = tokio::io::BufReader::new(child.stdout.take()?).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            if line.contains(CLAUDE_REQUEST) {
+                return Some(line);
+            }
+        }
+        None
+    };
+    let reply = tokio::time::timeout(Duration::from_secs(20), reply)
+        .await
+        .ok()
+        .flatten();
+    let _ = std::fs::remove_dir_all(&home);
+    reply
+}
+
+/// The `models` of Claude Code's reply, in its order and under its own names.
+/// `default` is left out: it is whichever model Claude Code picks that day, so
+/// an agent set to it would change models without anybody choosing to.
+fn parse_claude_models(reply: &str) -> Vec<ModelOption> {
+    let Ok(reply) = serde_json::from_str::<serde_json::Value>(reply) else {
+        return Vec::new();
+    };
+    let Some(models) = reply
+        .pointer("/response/response/models")
+        .and_then(|value| value.as_array())
+    else {
+        return Vec::new();
+    };
+    models
+        .iter()
+        .filter_map(|model| {
+            let id = model.get("value")?.as_str()?;
+            if id.is_empty() || id == "default" {
+                return None;
+            }
+            let label = model
+                .get("displayName")
+                .and_then(|value| value.as_str())
+                .filter(|name| !name.is_empty())
+                .unwrap_or(id);
+            Some(ModelOption {
+                id: id.to_string(),
+                label: label.to_string(),
+                provider: "claude_code".into(),
+                cost_in: None,
+                cost_out: None,
+                context_window: None,
+            })
         })
         .collect()
 }
@@ -322,12 +437,11 @@ fn list_price_in(home: &Path, model: &str) -> Option<ListPrice> {
 
 /// Dollars per token for a model, when the catalogue publishes a price.
 pub fn price_per_token(model: &str) -> Option<(f64, f64)> {
-    let harness = if model.contains('/') {
-        "pi"
-    } else {
-        "claude_code"
-    };
-    catalogue(harness)
+    // Only Pi's store publishes prices; a Claude Code name has no `/`.
+    if !model.contains('/') {
+        return None;
+    }
+    catalogue("pi")
         .into_iter()
         .find(|entry| entry.id == model)
         .and_then(|entry| entry.cost_in.zip(entry.cost_out))
@@ -337,6 +451,70 @@ pub fn price_per_token(model: &str) -> Option<(f64, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const CLAUDE_REPLY: &str = r#"{"type":"control_response","response":{"subtype":"success","request_id":"hulahoop-models","response":{"commands":[],"models":[
+        {"value":"default","resolvedModel":"claude-new-9","displayName":"Default (recommended)","description":"New 9"},
+        {"value":"new","resolvedModel":"claude-new-9","displayName":"New 9","description":"For hard work"},
+        {"value":"claude-old-1","resolvedModel":"claude-old-1","displayName":""}]}}}"#;
+
+    #[test]
+    fn claude_codes_reply_becomes_the_choices_under_its_own_names() {
+        let models = parse_claude_models(&CLAUDE_REPLY.replace('\n', ""));
+        let listed: Vec<(&str, &str)> = models
+            .iter()
+            .map(|model| (model.id.as_str(), model.label.as_str()))
+            .collect();
+        // `default` is not a model; a model without a name shows its id.
+        assert_eq!(listed, [("new", "New 9"), ("claude-old-1", "claude-old-1")]);
+        assert!(parse_claude_models("").is_empty());
+        assert!(parse_claude_models(r#"{"response":{"response":{}}}"#).is_empty());
+    }
+
+    /// The list is whatever the binary answers, asked without a prompt, in an
+    /// empty home, with the login in the environment.
+    #[tokio::test]
+    async fn the_claude_code_list_is_asked_of_claude_code() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = std::env::temp_dir().join(format!("hh-claude-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let seen = directory.join("seen");
+        let reply = directory.join("reply.json");
+        std::fs::write(&reply, CLAUDE_REPLY.replace('\n', "")).unwrap();
+        let claude = directory.join("claude");
+        std::fs::write(
+            &claude,
+            format!(
+                "#!/bin/sh\nread request\nprintf '%s %s %s\\n' \"$HOME\" \"$CLAUDE_CODE_OAUTH_TOKEN\" \"$request\" > {}\necho '{{\"type\":\"system\"}}'\ncat {}\necho\nsleep 30\n",
+                seen.display(),
+                reply.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let env = vec![(
+            "CLAUDE_CODE_OAUTH_TOKEN".to_string(),
+            "the-token".to_string(),
+        )];
+
+        let models = claude_catalogue(&claude, &env).await;
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].id, "new");
+        let seen_text = std::fs::read_to_string(&seen).unwrap();
+        assert!(seen_text.contains("hulahoop-claude-models-"), "{seen_text}");
+        assert!(seen_text.contains(" the-token "), "{seen_text}");
+        assert!(
+            seen_text.contains("\"subtype\":\"initialize\""),
+            "{seen_text}"
+        );
+
+        // Reused: a binary that has since gone still answers from the cache.
+        std::fs::remove_file(&claude).unwrap();
+        assert_eq!(claude_catalogue(&claude, &env).await.len(), 2);
+        // A binary that cannot be started gives an empty list, and it is not kept.
+        let missing = directory.join("no-claude");
+        assert!(claude_catalogue(&missing, &[]).await.is_empty());
+        let _ = std::fs::remove_dir_all(&directory);
+    }
 
     #[test]
     fn a_list_price_carries_the_cache_rates_the_store_publishes() {

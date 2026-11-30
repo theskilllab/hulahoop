@@ -336,17 +336,24 @@ impl Query {
     }
 
     /// What a harness can run, read from the harness's own catalogue: pi reports the
-    /// providers this machine is signed in to, Claude Code reports its aliases.
+    /// providers this machine is signed in to, Claude Code is asked for its list.
     /// Pi also lists the models of every connected connector.
     async fn models(
         &self,
         ctx: &Context<'_>,
         harness: String,
     ) -> async_graphql::Result<Vec<crate::models::ModelOption>> {
+        let engine = engine(ctx);
+        if harness == "claude_code" {
+            // The login a run would get, when it is one the environment carries.
+            let credential = engine
+                .agent_credential(hulahoop_core::Adapter::ClaudeCode, None, None)
+                .await?;
+            return Ok(crate::models::claude_catalogue(&engine.claude_bin, &credential.env).await);
+        }
         if harness != "pi" {
             return Ok(crate::models::catalogue(&harness));
         }
-        let engine = engine(ctx);
         let connected = engine.connected_pi_providers().await?;
         Ok(crate::models::pi_catalogue(&engine.pi_bin, &connected).await)
     }
