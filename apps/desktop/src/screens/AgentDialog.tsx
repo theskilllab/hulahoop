@@ -221,6 +221,7 @@ export default function AgentDialog({
               Name <span aria-hidden="true">*</span>
             </label>
             <input
+              type="text"
               id={ids.name}
               ref={nameBox}
               value={name}
@@ -245,6 +246,7 @@ export default function AgentDialog({
                 label="Harness"
                 value={adapter}
                 options={harnessOptions}
+                searchable
                 onChange={(next) => {
                   setAdapter(next);
                   setModel("");
@@ -258,6 +260,7 @@ export default function AgentDialog({
                 <Select label="Model" value={model} options={modelOptions} onChange={chooseModel} disabled={!usable} searchable />
               ) : (
                 <input
+                  type="text"
                   aria-label="Model"
                   value={model}
                   placeholder={adapter === "pi" ? "provider/model" : "model name"}

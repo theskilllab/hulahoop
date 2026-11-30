@@ -192,10 +192,10 @@ export default function Agents({
                   <strong className="fill truncate">{entry.name}</strong>
                   <StateChip state={agentState(entry.id, runs, issues)} />
                 </span>
-                <span className="truncate small dim">
+                <span className="skill-desc truncate">
                   {entryIssue ? `${entryIssue.key} · ${entryIssue.title}` : "No task assigned"}
                 </span>
-                <span className={entryLost ? "truncate tiny warn-text" : "truncate tiny dim"}>
+                <span className={entryLost ? "skill-meta truncate warn-text" : "skill-meta truncate"}>
                   {entryLost
                     ? `${harnessName} · not connected`
                     : `${harnessName} · ${entry.model || "default model"} · ${plural(entry.skills.length, "skill")}`}
@@ -287,11 +287,12 @@ export default function Agents({
                     Connect {link?.name ?? agent.adapter}
                   </button>
                 ) : null}
-                <button onClick={() => setEditing(agent.id)}>
+                <button className="btn" onClick={() => setEditing(agent.id)}>
                   <Icon name="gear" size={14} /> Edit agent
                 </button>
                 {repoId && projectId ? (
                   <button
+                    className="btn"
                     onClick={async () => {
                       await gql(
                         `mutation ($agentId: UUID!, $repoId: UUID!) { runPreflight(agentId: $agentId, repoId: $repoId) }`,

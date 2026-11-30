@@ -1890,34 +1890,36 @@ label > select {
 
 .roster {
   overflow-y: auto;
-  padding: var(--s2);
+  padding: var(--s3);
   display: grid;
   align-content: start;
-  gap: 2px;
+  gap: var(--s2);
   border-right: 1px solid var(--line);
-  background: var(--bg-2);
+  /* no background: the column is the page colour, as on Skills */
 }
 
-/* A roster card is a row, not a tile: name, status, harness, and what it is on. */
+/* The same card as a skill on the Skills page, with one selected state. */
 .acard {
   display: grid;
-  gap: 3px;
+  gap: var(--s2);
   width: 100%;
-  padding: var(--s2);
-  border-radius: var(--r-md);
-  border: 1px solid transparent;
   text-align: left;
-  transition: background var(--t-fast);
+  padding: var(--s3);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
 }
 
-.acard:hover {
-  background: var(--bg-3);
+@media (hover: hover) {
+  .acard:hover { border-color: var(--muted); }
 }
 
 .acard[aria-selected="true"] {
-  background: var(--bg);
-  border-color: var(--line-strong);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
 }
+
+.acard strong { font-size: var(--fs-md); font-weight: 600; }
 
 .avatar {
   display: grid;
@@ -5038,6 +5040,8 @@ button.chip.info { cursor: pointer; }
 .ag-two { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s3); }
 .ag-two .sel, .ag-two .sel-btn { width: 100%; }
 .ag-two .sel-btn { justify-content: space-between; }
+/* The dialog's dropdowns are fields, with the corners cost control gives its filters. */
+.agent-dialog .sel-btn { border-radius: var(--r-sm); }
 .agent-dialog textarea { font-family: var(--font-mono); font-size: var(--fs-sm); }
 .dlg-f .dlg-del { margin-right: auto; }
 .dlg-confirm { margin-right: auto; font-size: var(--fs-sm); }
