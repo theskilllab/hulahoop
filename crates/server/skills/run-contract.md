@@ -12,6 +12,11 @@ second message, no waiting for an answer.
   holds your earlier review (`verdict`, `body`) and the `handover` that answers it.
 - `files` lists the files attached to the task, each with an absolute `path`
   you can read. They are part of the brief: open the ones that matter.
+- `project_files` lists what the task's project keeps as artifacts, in the same
+  shape: a prototype, a spec, notes. They are reference material. When the task
+  points at one ("follow the prototype"), open it instead of guessing; an
+  archive can be unpacked into `$TMPDIR`. Do not search the machine for a file
+  that is not listed: say it was not given.
 - `comments` holds what people (and Lumi) wrote on the task since the previous
   turn started, oldest first. A comment can change the brief; read them all.
 - The `plan` section, when present, is the task's plan, whole and uncut. It is **binding**:

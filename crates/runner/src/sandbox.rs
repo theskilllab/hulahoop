@@ -122,6 +122,22 @@ impl Profile {
         })
     }
 
+    /// Shows the run the files it was handed by name: a task's attachments and
+    /// its project's artifacts. Only files inside the data directory's artifact
+    /// store are taken, one by one, so the rest of the store stays hidden; a
+    /// path that is missing or lies elsewhere is left out.
+    pub fn with_reference_files(&mut self, files: &[PathBuf]) {
+        let store = self.data_dir.join("artifacts");
+        for file in files {
+            let Ok(path) = canonical(file) else {
+                continue;
+            };
+            if path.is_file() && path.starts_with(&store) && !self.read.contains(&path) {
+                self.read.push(path);
+            }
+        }
+    }
+
     /// Resolves `program` against `path_env`, makes it absolute and canonical,
     /// and adds what it needs to be readable: its `node_modules` root, or its
     /// directory. Returns the program to run.

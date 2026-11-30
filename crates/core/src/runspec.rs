@@ -55,6 +55,11 @@ pub struct RunSpec {
     /// Files attached to the task, as absolute paths the agent can read.
     #[serde(default)]
     pub files: Vec<FileInput>,
+    /// The artifacts of the task's project: reference material (a prototype,
+    /// a spec, notes) a task may point at without attaching it. Same shape as
+    /// `files`; a document's text is written to a file for the run.
+    #[serde(default)]
+    pub project_files: Vec<FileInput>,
     /// What people (and Lumi) said on the task since the previous run started,
     /// oldest first, so a nudge or a clarification reaches the next turn.
     #[serde(default)]
@@ -128,8 +133,9 @@ pub struct PlanInput {
     pub content: String,
 }
 
-/// One file attached to the task. `path` points into the server's artifact
-/// store, so it is readable from a runner on the same machine.
+/// One file attached to the task, or held by one of its project's artifacts.
+/// `path` points into the server's artifact store or the run's own directory,
+/// and the runner shows exactly these paths to a sandboxed agent.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FileInput {
     pub id: Uuid,
@@ -336,6 +342,7 @@ mod tests {
                 filename: "spec.md".into(),
                 path: "/tmp/artifacts/spec.md".into(),
             }],
+            project_files: vec![],
             comments: vec![CommentInput {
                 author: "you".into(),
                 body: "Please keep the API stable.".into(),

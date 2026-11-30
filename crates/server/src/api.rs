@@ -768,11 +768,24 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
         skills,
         memories: memory.notes.clone(),
         files: run_files(engine, issue.id).await?,
+        project_files: run_project_files(engine, &issue, std::path::Path::new(&run.artifact_dir))
+            .await?,
         comments: run_comments(engine, issue.id, run.id).await?,
         plan: run_plan(engine, issue.id).await?,
         pull_request: run_pull_request(engine, &issue, run).await,
     }
     .truncate_text();
+    // The run's own directory is already the run's to read; the artifact
+    // store is not, so its files are named one by one.
+    let store = engine.db.data_dir.join("artifacts");
+    let reference_files: Vec<&std::path::PathBuf> = spec
+        .files
+        .iter()
+        .chain(&spec.project_files)
+        .map(|file| &file.path)
+        .filter(|path| path.starts_with(&store))
+        .collect();
+    let reference_files = serde_json::to_value(&reference_files)?;
 
     let input_path = std::path::Path::new(&run.artifact_dir).join("input.json");
     spec.write(&input_path)?;
@@ -833,6 +846,9 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
         // falls back to whatever the machine's own login gives it.
         "credential": credential,
         "artifact_dir": run.artifact_dir,
+        // What the sandbox shows read-only beyond the run's own trees: the
+        // task's files and its project's, which live in the artifact store.
+        "reference_files": reference_files,
         "data_dir": engine.db.data_dir,
         "skills": skill_files,
         "memories": memory.notes.clone(),
@@ -940,6 +956,63 @@ async fn run_files(engine: &Engine, issue_id: Uuid) -> anyhow::Result<Vec<FileIn
             path: engine.artifact_path(artifact),
         })
         .collect())
+}
+
+/// The artifacts of the task's project, as paths the run can read: each file
+/// an artifact holds, where the artifact store keeps it, and each document's
+/// text written into the run's own directory. A task's own files and plan are
+/// not repeated here. A task without a project has none.
+async fn run_project_files(
+    engine: &Engine,
+    issue: &crate::model::Issue,
+    run_dir: &std::path::Path,
+) -> anyhow::Result<Vec<FileInput>> {
+    let Some(project) = issue.project_id else {
+        return Ok(Vec::new());
+    };
+    let artifacts: Vec<crate::model::Artifact> = sqlx::query_as(
+        "select * from artifacts where project_id = ? and issue_id is null order by created_at, id",
+    )
+    .bind(project)
+    .fetch_all(&engine.db.pool)
+    .await?;
+    let mut out = Vec::new();
+    for artifact in artifacts {
+        if !artifact.content.trim().is_empty() {
+            let directory = run_dir.join("project");
+            let path = directory.join(format!("{}.md", artifact.id));
+            // Best effort: a document that cannot be written is left out, and
+            // the run goes on with the rest.
+            if std::fs::create_dir_all(&directory).is_ok()
+                && std::fs::write(&path, &artifact.content).is_ok()
+            {
+                out.push(FileInput {
+                    id: artifact.id,
+                    title: artifact.title.clone(),
+                    filename: format!("{}.md", artifact.title),
+                    path,
+                });
+            }
+        }
+        let files = engine.artifact_files(artifact.id).await?;
+        if files.is_empty() && !artifact.filename.is_empty() {
+            out.push(FileInput {
+                id: artifact.id,
+                title: artifact.title.clone(),
+                filename: artifact.filename.clone(),
+                path: engine.artifact_path(&artifact),
+            });
+        }
+        for file in files {
+            out.push(FileInput {
+                id: file.id,
+                title: artifact.title.clone(),
+                path: engine.artifact_file_path(&file),
+                filename: file.filename,
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// The task's plan artifact, read at claim time so a person's edit is what the
@@ -1348,12 +1421,57 @@ mod claim_spec_tests {
             )
             .await
             .unwrap();
+        // What the project keeps: a file, and a document with text of its own.
+        // Another project's artifact is nobody's business here.
+        let prototype = engine
+            .store_artifact(
+                workspace,
+                Some(project),
+                None,
+                None,
+                "Prototype".into(),
+                None,
+                "prototype.zip".into(),
+                None,
+                b"zip bytes",
+            )
+            .await
+            .unwrap();
+        // A document is text on its row and holds no file.
+        sqlx::query("insert into artifacts (id, workspace_id, project_id, title, kind, filename, artifact_type, content, created_at, updated_at) values (?,?,?, 'Notes','document','','notes','# Notes',?,?)")
+            .bind(Uuid::now_v7()).bind(workspace).bind(project)
+            .bind(now + Duration::minutes(30)).bind(now + Duration::minutes(30))
+            .execute(&engine.db.pool).await.unwrap();
+        let elsewhere = Uuid::now_v7();
+        sqlx::query(
+            "insert into projects (id, workspace_id, name, created_at) values (?,?, 'Elsewhere',?)",
+        )
+        .bind(elsewhere)
+        .bind(workspace)
+        .bind(now)
+        .execute(&engine.db.pool)
+        .await
+        .unwrap();
+        let foreign = engine
+            .store_artifact(
+                workspace,
+                Some(elsewhere),
+                None,
+                None,
+                "Theirs".into(),
+                None,
+                "theirs.md".into(),
+                None,
+                b"theirs",
+            )
+            .await
+            .unwrap();
         let run: Run = sqlx::query_as("select * from runs where id = ?")
             .bind(run_id)
             .fetch_one(&engine.db.pool)
             .await
             .unwrap();
-        build_run_spec(&engine, &run).await.unwrap();
+        let claim = build_run_spec(&engine, &run).await.unwrap();
         let input: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(artifacts.join("input.json")).unwrap())
                 .unwrap();
@@ -1363,7 +1481,39 @@ mod claim_spec_tests {
         assert_eq!(files[0]["filename"], "spec.md");
         let path = std::path::PathBuf::from(files[0]["path"].as_str().unwrap());
         assert_eq!(path, engine.artifact_path(&file));
-        assert_eq!(std::fs::read_to_string(path).unwrap(), "# Spec");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "# Spec");
+
+        // The project's artifacts come beside the task's files, and not the
+        // task's own file a second time.
+        let project_files = input["project_files"].as_array().unwrap();
+        let named: Vec<&str> = project_files
+            .iter()
+            .map(|file| file["title"].as_str().unwrap())
+            .collect();
+        assert_eq!(named, ["Prototype", "Notes"]);
+        let prototype_path = engine.artifact_path(&prototype);
+        assert_eq!(
+            project_files[0]["path"].as_str().unwrap(),
+            prototype_path.to_str().unwrap()
+        );
+        // The document's text is a file in the run's own directory.
+        let notes_path = std::path::PathBuf::from(project_files[1]["path"].as_str().unwrap());
+        assert!(notes_path.starts_with(&artifacts), "{notes_path:?}");
+        assert_eq!(std::fs::read_to_string(&notes_path).unwrap(), "# Notes");
+
+        // The runner is told which files in the artifact store to show the
+        // sandbox: the task's and its project's, by name, and no others.
+        let shown: Vec<&str> = claim["reference_files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|path| path.as_str().unwrap())
+            .collect();
+        assert_eq!(
+            shown,
+            [path.to_str().unwrap(), prototype_path.to_str().unwrap()]
+        );
+        assert!(!shown.contains(&engine.artifact_path(&foreign).to_str().unwrap()));
 
         let comments: Vec<(String, String)> = input["comments"]
             .as_array()

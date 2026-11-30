@@ -27,6 +27,12 @@ timeout still kill the whole tree.
 | **Read-only** | the above, plus the system set and the harness set | same | same | same, plus the mirror's working tree |
 | **Read-only inside a writable tree** | `<mirror>/.git/config`, `<mirror>/.git/hooks/`, `<mirror>/.jj/repo/config.toml` | — | — | — |
 
+A turn also reads, one file at a time, what it was handed from the artifact
+store (`artifacts/<id>/<file>`): the files attached to its task and the files of
+its project's artifacts, as `files` and `project_files` list them in the run's
+input. The rest of the store stays hidden. Only a path inside the store that
+exists is taken; anything else in the list is ignored.
+
 The last row is what the runner's own git and jj read from the shared
 repository. An agent that could write them would run code as the runner
 (`core.fsmonitor`, a `pre-push` hook), so they are bound read-only over the
