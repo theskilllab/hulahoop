@@ -12,6 +12,10 @@
 //! without knowing which harness produced it. Deltas are ignored on purpose:
 //! a finished message is the unit people read, and repeating the same text at
 //! every keystroke would make a live view jitter.
+//!
+//! The task message Hulahoop sent can be handed to the parser with
+//! [`Parser::sent`]. It then opens the transcript as the `prompt` entry, and a
+//! harness that echoes it back (pi does) is not shown saying it a second time.
 
 use std::collections::{HashMap, HashSet};
 
@@ -56,6 +60,10 @@ impl Entry {
 pub struct Parser {
     seen: HashSet<String>,
     tool_names: HashMap<String, String>,
+    /// The recorded task message, trimmed and clipped as its entry shows it.
+    sent: Option<String>,
+    /// Whether the stream has produced anything other than a prompt.
+    spoke: bool,
 }
 
 impl Parser {
@@ -63,10 +71,45 @@ impl Parser {
         Self::default()
     }
 
+    /// The task message Hulahoop sent, recorded by the runner. Returns the
+    /// `prompt` entry for it. A blank message records nothing, and a second
+    /// call returns nothing.
+    pub fn sent(&mut self, message: &str) -> Vec<Entry> {
+        if self.sent.is_some() || message.trim().is_empty() {
+            return Vec::new();
+        }
+        let entry = Entry::new("prompt", message);
+        self.sent = Some(clip(message.trim()).trim().to_owned());
+        vec![entry]
+    }
+
     /// The entries one stdout line contributes. Blank lines contribute
     /// nothing; a line that is not JSON is plain output from the harness and
-    /// is shown as text so nothing the agent printed disappears.
+    /// is shown as text so nothing the agent printed disappears. Once a task
+    /// message was recorded, the harness's echo of it is left out.
     pub fn push(&mut self, line: &str) -> Vec<Entry> {
+        let entries = self.entries(line);
+        if self.sent.is_none() {
+            return entries;
+        }
+        entries
+            .into_iter()
+            .filter(|entry| self.keep(entry))
+            .collect()
+    }
+
+    /// Whether an entry stays once a task message was recorded: a prompt
+    /// before anything else the stream said, or one repeating the recorded
+    /// message, is the harness's echo of it.
+    fn keep(&mut self, entry: &Entry) -> bool {
+        if entry.kind != "prompt" {
+            self.spoke = true;
+            return true;
+        }
+        self.spoke && self.sent.as_deref() != Some(entry.text.trim())
+    }
+
+    fn entries(&mut self, line: &str) -> Vec<Entry> {
         let line = line.trim();
         if line.is_empty() {
             return Vec::new();
@@ -407,5 +450,148 @@ mod tests {
         .to_string();
         let entries = parser.push(&line);
         assert!(entries[0].output.as_ref().unwrap().ends_with("[truncated]"));
+    }
+
+    const SENT: &str = "You are Architect for one task.\n\nRead /runs/r1/input.json first.";
+
+    fn claude_stream() -> Vec<&'static str> {
+        vec![
+            r#"{"type":"system","subtype":"init","session_id":"fixture"}"#,
+            r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"calc.py"}}]}}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"def add(a, b): ..."}]}}"#,
+            r#"{"type":"result","subtype":"success","is_error":false,"result":"Added mul."}"#,
+        ]
+    }
+
+    fn pi_echo(text: &str) -> String {
+        serde_json::json!({
+            "type": "message_end",
+            "message": {"role": "user", "content": [{"type": "text", "text": text}]},
+        })
+        .to_string()
+    }
+
+    fn pi_answer(text: &str) -> String {
+        serde_json::json!({
+            "type": "message_end",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": text}]},
+        })
+        .to_string()
+    }
+
+    fn prompts(entries: &[Entry]) -> usize {
+        entries
+            .iter()
+            .filter(|entry| entry.kind == "prompt")
+            .count()
+    }
+
+    #[test]
+    fn a_claude_run_with_a_recorded_message_begins_with_the_task_prompt() {
+        let mut parser = Parser::new();
+        let mut entries = parser.sent(SENT);
+        for line in claude_stream() {
+            entries.extend(parser.push(line));
+        }
+        assert_eq!(
+            kinds(&entries),
+            vec!["prompt", "tool_call", "tool_result", "done"]
+        );
+        assert_eq!(entries[0].text, SENT);
+        // The rest is what the stream alone gives today.
+        assert_eq!(entries[1..].to_vec(), parse(&claude_stream().join("\n")));
+    }
+
+    #[test]
+    fn a_pi_run_that_echoes_the_recorded_message_shows_it_once() {
+        let mut parser = Parser::new();
+        let mut entries = parser.sent(SENT);
+        for line in [
+            r#"{"type":"agent_start"}"#.to_string(),
+            pi_echo(SENT),
+            pi_answer("Reading the input."),
+            r#"{"type":"agent_end"}"#.to_string(),
+        ] {
+            entries.extend(parser.push(&line));
+        }
+        assert_eq!(kinds(&entries), vec!["prompt", "text", "done"]);
+        assert_eq!(entries[0].text, SENT);
+    }
+
+    #[test]
+    fn a_pi_echo_after_stray_startup_output_is_still_shown_once() {
+        let mut parser = Parser::new();
+        let mut entries = parser.sent(SENT);
+        for line in [
+            "warming up".to_string(),
+            pi_echo(SENT),
+            pi_answer("Reading the input."),
+        ] {
+            entries.extend(parser.push(&line));
+        }
+        assert_eq!(prompts(&entries), 1, "{entries:?}");
+        assert_eq!(kinds(&entries), vec!["prompt", "text", "text"]);
+        assert_eq!(entries[0].text, SENT);
+        assert_eq!(entries[1].text, "warming up");
+    }
+
+    #[test]
+    fn the_echo_is_dropped_even_when_the_recorded_message_has_surrounding_whitespace() {
+        let mut parser = Parser::new();
+        let recorded = format!("  {SENT}\n\n");
+        let mut entries = parser.sent(&recorded);
+        // Stray output first, so only the text comparison can drop the echo.
+        entries.extend(parser.push("warming up"));
+        entries.extend(parser.push(&pi_echo(SENT)));
+        entries.extend(parser.push(&pi_answer("ok")));
+        assert_eq!(kinds(&entries), vec!["prompt", "text", "text"]);
+    }
+
+    #[test]
+    fn a_later_different_prompt_from_the_stream_is_kept() {
+        let mut parser = Parser::new();
+        let mut entries = parser.sent(SENT);
+        for line in [
+            pi_echo(SENT),
+            pi_answer("Done with the first part."),
+            pi_echo("Now also update the docs."),
+        ] {
+            entries.extend(parser.push(&line));
+        }
+        assert_eq!(kinds(&entries), vec!["prompt", "text", "prompt"]);
+        assert_eq!(entries[0].text, SENT);
+        assert_eq!(entries[2].text, "Now also update the docs.");
+    }
+
+    #[test]
+    fn without_a_recorded_message_the_stream_is_read_as_before() {
+        // An older run: no `sent`, so Claude shows no prompt and Pi shows its echo.
+        let mut parser = Parser::new();
+        let claude: Vec<Entry> = claude_stream()
+            .into_iter()
+            .flat_map(|line| parser.push(line))
+            .collect();
+        assert_eq!(prompts(&claude), 0);
+        assert_eq!(kinds(&claude), vec!["tool_call", "tool_result", "done"]);
+
+        let mut parser = Parser::new();
+        let mut pi = parser.push(&pi_echo(SENT));
+        pi.extend(parser.push(&pi_answer("ok")));
+        assert_eq!(kinds(&pi), vec!["prompt", "text"]);
+        assert_eq!(pi[0].text, SENT);
+    }
+
+    #[test]
+    fn a_blank_message_records_nothing_and_a_second_one_is_ignored() {
+        let mut parser = Parser::new();
+        assert!(parser.sent("").is_empty());
+        assert!(parser.sent("   \n").is_empty());
+        // Nothing was recorded, so the echo is still the prompt.
+        assert_eq!(kinds(&parser.push(&pi_echo(SENT))), vec!["prompt"]);
+
+        let mut parser = Parser::new();
+        assert_eq!(kinds(&parser.sent(SENT)), vec!["prompt"]);
+        assert!(parser.sent(SENT).is_empty());
+        assert!(parser.sent("something else").is_empty());
     }
 }
