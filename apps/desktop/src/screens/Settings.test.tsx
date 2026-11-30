@@ -1,6 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => ({
   loadGithubAccount: vi.fn(),
@@ -9,11 +9,26 @@ const api = vi.hoisted(() => ({
   loadModels: vi.fn(),
   setWorkspaceLumi: vi.fn(),
   updateWorkspace: vi.fn(),
+  // What Members and ApiTokens load, so the whole sheet renders.
+  loadMe: vi.fn(),
+  loadMembers: vi.fn(),
+  loadRegistration: vi.fn(),
+  setRegistration: vi.fn(),
+  setMemberRole: vi.fn(),
+  removeMember: vi.fn(),
+  createInvite: vi.fn(),
+  loadApiTokens: vi.fn(),
+  createApiToken: vi.fn(),
+  revokeApiToken: vi.fn(),
+  // A signed-in remote: if a Sign out block were still in Personal, it would show.
+  savedRemote: vi.fn(),
+  signOut: vi.fn(),
 }));
 
 vi.mock("../api", () => api);
 
-import { GithubAccountBlock } from "./Settings";
+import css from "../styles.css?raw";
+import Settings, { GithubAccountBlock } from "./Settings";
 
 const account = {
   login: "rez",
@@ -88,5 +103,113 @@ describe("GithubAccountBlock", () => {
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("Rez Muh")).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
+const workspace = {
+  id: "w1",
+  name: "Northwind",
+  slug: "northwind",
+  defaultPrefix: "NW",
+  lumiHarness: "pi",
+  lumiModel: "m1",
+};
+
+function renderSettings(initialTab: "personal" | "workspace") {
+  return render(
+    <Settings workspace={workspace} initialTab={initialTab} onChanged={async () => undefined} onClose={() => undefined} />,
+  );
+}
+
+describe("Settings", () => {
+  beforeAll(() => {
+    HTMLDialogElement.prototype.showModal = function showModal(this: HTMLDialogElement) {
+      this.setAttribute("open", "");
+    };
+    HTMLDialogElement.prototype.close = function close(this: HTMLDialogElement) {
+      this.removeAttribute("open");
+    };
+  });
+
+  beforeEach(() => {
+    api.loadModels.mockResolvedValue([{ id: "m1", label: "Model one" }]);
+    api.loadMe.mockResolvedValue({ id: "u1", userId: "u1", name: "Ada", email: "ada@example.com", role: "owner" });
+    api.loadMembers.mockResolvedValue([
+      { userId: "u1", name: "Ada", email: "ada@example.com", role: "owner" },
+      { userId: "u2", name: "Grace", email: "grace@example.com", role: "member" },
+    ]);
+    api.loadRegistration.mockResolvedValue("closed");
+    api.loadApiTokens.mockResolvedValue([]);
+    api.savedRemote.mockReturnValue({ url: "https://hulahoop.example", label: "hulahoop.example" });
+    api.signOut.mockResolvedValue(undefined);
+  });
+
+  it("has exactly two tabs, Personal and Workspace", () => {
+    renderSettings("personal");
+    const tabs = screen.getAllByRole("tab").map((tab) => tab.textContent);
+    expect(tabs).toEqual(["Personal", "Workspace"]);
+    expect(screen.queryByRole("tab", { name: "Members" })).toBeNull();
+  });
+
+  it("moves between the two tabs with the arrow keys, Home and End", async () => {
+    renderSettings("personal");
+    const personal = screen.getByRole("tab", { name: "Personal" });
+    const workspaceTab = screen.getByRole("tab", { name: "Workspace" });
+    personal.focus();
+    await userEvent.keyboard("{ArrowRight}");
+    expect(workspaceTab.getAttribute("aria-selected")).toBe("true");
+    await userEvent.keyboard("{ArrowRight}");
+    expect(personal.getAttribute("aria-selected")).toBe("true");
+    await userEvent.keyboard("{End}");
+    expect(workspaceTab.getAttribute("aria-selected")).toBe("true");
+    await userEvent.keyboard("{Home}");
+    expect(personal.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("orders the Workspace tab: Workspace name, Members, Registration, Lumi", async () => {
+    renderSettings("workspace");
+    const name = screen.getByLabelText("Workspace name");
+    const members = await screen.findByRole("list", { name: "Members" });
+    const registration = screen.getByRole("radiogroup", { name: "Registration" });
+    const lumi = screen.getByText("Lumi", { selector: ".field-label" });
+    const follows = (a: Node, b: Node) =>
+      Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(follows(name, members)).toBe(true);
+    expect(follows(members, registration)).toBe(true);
+    expect(follows(registration, lumi)).toBe(true);
+    // The old "Workspace" heading is gone; the field carries the name.
+    expect(screen.queryByText("Workspace", { selector: "strong" })).toBeNull();
+  });
+
+  it("puts Lumi's hint under its Harness and Model dropdowns", () => {
+    renderSettings("workspace");
+    const hint = screen.getByText(/Choose the harness and model for Ask Lumi/);
+    const harness = screen.getByLabelText("Harness");
+    expect(Boolean(harness.compareDocumentPosition(hint) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+  });
+
+  it("has no Session or Sign out block on the Personal tab, even when signed in", async () => {
+    renderSettings("personal");
+    await screen.findByText("Theme", { selector: ".field-label" });
+    expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
+    expect(screen.queryByText("Session")).toBeNull();
+  });
+});
+
+/** The declarations of every rule whose selector list is exactly `selector`. */
+function rulesFor(selector: string): string[] {
+  const found: string[] = [];
+  const plain = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  for (const match of plain.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (match[1].trim() === selector) found.push(match[2]);
+  }
+  return found;
+}
+
+describe("Settings styles", () => {
+  it("draws the sheet's sections flat, without card borders", () => {
+    const block = rulesFor(".settings-content .settings-block").join(";");
+    expect(block).toMatch(/border:\s*0/);
+    expect(block).toMatch(/padding:\s*0/);
   });
 });

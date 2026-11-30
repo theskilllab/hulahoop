@@ -40,7 +40,7 @@ Other files in the project: `app-icon/` (the final Mac icon as `.icns`, a 1024 P
                                               Ask Lumi pill / panel, bottom right
 ```
 
-- Sidebar items, in order: Inbox, Tasks, Projects, Milestones, Artifacts, Agents, Skills, Workflow, Connectors, Cost control, Pull requests, Activity. The footer is the workspace selector (no background, no border), which opens a menu with Settings.
+- Sidebar items, in order: Inbox, Tasks, Projects, Milestones, Artifacts, Agents, Skills, Workflow, Connectors, Cost control, Pull requests, Activity. The footer is the workspace selector (no background, no border), which opens a menu with the workspaces, Settings, Create workspace and Log out.
 - The sidebar collapses to an icon rail. Counts sit inside the row with right padding so they never touch the edge.
 - Toolbar is `--toolbar-h` 44px and must line up with the top bar of the task drawer. `bar(title, sub, controls)` builds it, and always appends the global Search button.
 - The task drawer `#detail` floats at about 80% width over the page, with a maximize button and a dock-beside-page toggle. Esc closes it.
@@ -141,7 +141,7 @@ Each `##` heading is a status, `Owner:` or `Agent:` says who handles it, each `N
 - **Workflow**: markdown on the left, state diagram on the right, checks and a transitions table below the diagram.
 - **Connectors**: grouped list with Connect and Disconnect. Disconnecting removes harness availability and shows warnings on agents and the PR page.
 - **Cost control**: tokens and cost over time, per agent, per model, failed runs, cost per task, subscription budgets versus API spend. Built to the dataviz rules: validated categorical palette, stacked columns, ranked bars, meters, and a table twin for every chart.
-- **Settings** (one item in the workspace menu): Personal tab (theme) and Workspace tab (name, members, runner, Lumi harness and model).
+- **Settings** (one item in the workspace menu): Personal tab (theme) and Workspace tab (name, members, registration, Lumi harness and model).
 - **Welcome / connect screen**: connect to this Mac or to a server. Simulated errors for hosts containing "offline" or "down", password `wrong`, token `invalid`.
 
 ## 8. How to edit and check your work

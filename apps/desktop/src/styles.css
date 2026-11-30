@@ -1481,6 +1481,11 @@ label > select {
   text-transform: uppercase;
 }
 
+/* A menu item's avatar draws its initial from CSS, so the item reads as the name alone. */
+.ws-av[data-initial]::before {
+  content: attr(data-initial);
+}
+
 .ws-name {
   flex: 1;
   text-align: left;
@@ -1507,10 +1512,9 @@ label > select {
 
 .ws-head {
   font-size: var(--fs-xs);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  font-weight: 600;
   color: var(--muted);
-  padding: var(--s1) var(--s2);
+  padding: 6px var(--s2) 4px;
 }
 
 .ws-item {
@@ -1530,16 +1534,14 @@ label > select {
   background: var(--bg-2);
 }
 
+.ws-item[aria-checked="true"] {
+  font-weight: 600;
+}
+
 .ws-sep {
   height: 1px;
   background: var(--line);
   margin: var(--s1) 0;
-}
-
-.ws-conn {
-  padding: var(--s1) var(--s2) var(--s2);
-  font-size: var(--fs-xs);
-  color: var(--muted);
 }
 
 .ws-item kbd {
@@ -2789,6 +2791,14 @@ table.transitions td {
   bottom: 0;
 }
 
+/* The rail's backdrop-filter makes it a stacking context that traps the menu's
+   z-index, so the rail itself sits above the page (sticky headers, task rows),
+   as the prototype's sidebar does. Sheets, Lumi and popovers stay above 20. */
+.rail {
+  position: relative;
+  z-index: 20;
+}
+
 /* --- board columns, drawn the way the prototype draws them ---------------- */
 
 /* --- sidebar: the prototype's flat colour, and no rule under the mark ------ */
@@ -3869,12 +3879,12 @@ table.transitions td {
 .settings-tabs { flex: none; }
 .settings-content {
   display: grid;
-  gap: var(--s3);
+  gap: var(--s4);
   overflow-y: auto;
   min-height: 0;
   padding: var(--s3) var(--s4);
 }
-.settings-content .settings-block { gap: var(--s3); }
+.settings-content .settings-block { border: 0; border-radius: 0; padding: 0; gap: 6px; }
 .settings-actions {
   justify-content: flex-end;
   border-top: 1px solid var(--line);
@@ -3898,7 +3908,7 @@ table.transitions td {
   display: flex;
   align-items: center;
   gap: var(--s3);
-  padding: 6px var(--s3);
+  padding: 6px 4px 6px var(--s3);
   min-height: var(--h-row);
   border-bottom: 0.5px solid var(--line);
   font-size: var(--fs-md);
@@ -3909,17 +3919,48 @@ table.transitions td {
 }
 
 .mem .av {
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  background: var(--bg-3);
-  color: var(--text-2);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   font-size: var(--fs-xs);
-  font-weight: 600;
-  flex: none;
+  border: 1px solid var(--line);
+}
+
+.mem .icon-btn {
+  width: var(--h-control);
+  height: var(--h-control);
+}
+
+.mem-count {
+  font-size: var(--fs-xs);
+}
+
+.mem-who {
+  min-width: 0;
+  display: grid;
+}
+
+.mem-who > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mem-sub {
+  font-size: var(--fs-xs);
+}
+
+.mem-role {
+  width: 104px;
+  height: var(--h-control);
+  font-size: var(--fs-sm);
+}
+
+.mem-ro {
+  font-size: var(--fs-sm);
+  padding-right: 8px;
+}
+
+.mem-inv {
+  display: flex;
+  gap: var(--s2);
 }
 
 /* Cost control: compact ledger cards and chart/table twins from the prototype. */

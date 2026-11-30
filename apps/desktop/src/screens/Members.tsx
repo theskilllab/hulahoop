@@ -12,12 +12,18 @@ import {
   type RegistrationMode,
   type Role,
 } from "../api";
+import { Avatar } from "../components/TaskBits";
+import Icon from "../Icon";
 
 const MODES: { id: RegistrationMode; label: string; blurb: string }[] = [
   { id: "closed", label: "Closed", blurb: "Nobody can sign up. Owners can still invite people." },
   { id: "invite", label: "Invite only", blurb: "Sign-up needs an invite code from an owner." },
   { id: "open", label: "Open", blurb: "Anyone who can reach the server can sign up as a member." },
 ];
+
+const ROLE_LABELS: Record<Role, string> = { owner: "Owner", member: "Member" };
+
+const countOf = (n: number) => `${n} ${n === 1 ? "member" : "members"}`;
 
 const messageOf = (cause: unknown) => String(cause instanceof Error ? cause.message : cause);
 
@@ -99,19 +105,26 @@ export default function Members({ workspaceId }: { workspaceId: string }) {
 
   return (
     <>
-      <RegistrationBlock isOwner={isOwner} />
       <div className="settings-block">
-        <span className="field-label">Members</span>
-        <ul className="stack" aria-label="Members">
+        <div className="row">
+          <span className="field-label fill" id="members-label">Members</span>
+          <span className="dim mem-count">{countOf(members.length)}</span>
+        </div>
+        <ul className="mem-list" aria-labelledby="members-label">
           {members.map((member) => (
-            <li className="row" key={member.userId}>
-              <span className="stack fill">
-                <strong>{member.name}</strong>
-                <span className="dim small">{member.email ?? "no email"}</span>
+            <li className="mem" key={member.userId}>
+              <Avatar name={member.name} />
+              <span className="fill mem-who">
+                <span>
+                  {member.name}
+                  {member.userId === me?.id && <span className="dim"> (you)</span>}
+                </span>
+                {member.email && <span className="dim mem-sub">{member.email}</span>}
               </span>
               {isOwner ? (
                 <>
                   <select
+                    className="mem-role"
                     aria-label={`Role of ${member.name}`}
                     value={member.role}
                     onChange={(event) =>
@@ -123,23 +136,29 @@ export default function Members({ workspaceId }: { workspaceId: string }) {
                   </select>
                   <button
                     type="button"
-                    className="danger"
+                    className="icon-btn"
                     aria-label={`Remove ${member.name}`}
+                    title="Remove"
                     onClick={() => void act(() => removeMember(workspaceId, member.userId))}
                   >
-                    Remove
+                    <Icon name="close" size={14} />
                   </button>
                 </>
               ) : (
-                <span className="chip">{member.role}</span>
+                <span className="dim mem-ro">{ROLE_LABELS[member.role]}</span>
               )}
             </li>
           ))}
         </ul>
         {isOwner && (
-          <div className="stack">
-            <div className="row">
-              <select aria-label="Role for the invite" value={inviteRole} onChange={(event) => setInviteRole(event.target.value as Role)}>
+          <>
+            <div className="mem-inv">
+              <select
+                className="mem-role"
+                aria-label="Role for the invite"
+                value={inviteRole}
+                onChange={(event) => setInviteRole(event.target.value as Role)}
+              >
                 <option value="member">Member</option>
                 <option value="owner">Owner</option>
               </select>
@@ -156,10 +175,11 @@ export default function Members({ workspaceId }: { workspaceId: string }) {
                 Invite code (shown once, works once, expires in 7 days): <code className="mono">{invite}</code>
               </p>
             )}
-          </div>
+          </>
         )}
         {error && <p className="error" role="alert">{error}</p>}
       </div>
+      <RegistrationBlock isOwner={isOwner} />
     </>
   );
 }
