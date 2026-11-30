@@ -108,12 +108,14 @@ export default function Artifacts({ workspaceId, projects, milestones, issues, a
             <input type="search" placeholder="Search artifacts" aria-label="Search artifacts" value={query} onChange={(event) => setQuery(event.target.value)} />
             <Select
               label="Project"
+              searchable
               value={projectFilter}
               options={[{ value: "", label: "All projects" }, ...projects.map((project) => ({ value: project.id, label: project.prefix ? `${project.prefix} · ${project.name}` : project.name }))]}
               onChange={setProjectFilter}
             />
             <Select
               label="Type"
+              searchable
               value={typeFilter}
               options={[{ value: "", label: "All types" }, ...ARTIFACT_TYPES.map((entry) => ({ value: entry.value, label: entry.plural }))]}
               onChange={setTypeFilter}
