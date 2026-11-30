@@ -3,11 +3,14 @@ import {
   cancelSignIn,
   gql,
   loadConnections,
+  loadDecisionSetup,
   loadSignIn,
   setConnectorPlan,
+  setDecisionSource,
   startSignIn,
   submitSignInCode,
   type ConnectorRow,
+  type DecisionSetup,
   type SignIn,
 } from "../api";
 import { useToast } from "../components/Toast";
@@ -24,6 +27,9 @@ const HARNESSES: { adapter: string; name: string }[] = [
 const GROUPS = ["Source control", "Agent access", "Decision model"] as const;
 /** The entry whose "plan" is the model it asks. */
 const DECISION = "decision";
+/** The decision model's source that needs no key of its own. */
+const GO = "opencode-go";
+const OPENROUTER = "openrouter";
 
 /** Entries that sign in on the provider's own page, and the name the toast uses. */
 const SIGN_IN: Record<string, string> = { "claude-sub": "Claude", "codex-sub": "Codex" };
@@ -54,14 +60,33 @@ export function Connectors({ onOpenSettings }: { onOpenSettings?: () => void } =
   const [open, setOpen] = useState<ConnectorRow | null>(null);
   const [signingIn, setSigningIn] = useState<ConnectorRow | null>(null);
   const [toast, showToast] = useToast();
+  // Who serves the decision model. Null until read, or on a server too old to say: the card is then as it was.
+  const [decision, setDecision] = useState<DecisionSetup | null>(null);
+  const [choosing, setChoosing] = useState(false);
 
-  const load = () =>
-    loadConnections()
+  const load = () => {
+    void loadDecisionSetup()
+      .then(setDecision)
+      .catch(() => setDecision(null));
+    return loadConnections()
       .then((connections) => {
         setRows(connections);
         setError(null);
       })
       .catch((problem) => setError(message(problem)));
+  };
+
+  // OpenCode Go is asked one question before the choice is kept, so this takes a moment.
+  const chooseSource = (source: string, model: string | null = null) => {
+    setChoosing(true);
+    setDecisionSource(source, model)
+      .then((saved) => {
+        setDecision(saved);
+        setError(null);
+      })
+      .catch((problem) => setError(message(problem)))
+      .finally(() => setChoosing(false));
+  };
 
   useEffect(() => {
     void load();
@@ -95,7 +120,12 @@ export function Connectors({ onOpenSettings }: { onOpenSettings?: () => void } =
       });
   };
 
-  const connected = rows.filter((row) => row.connected).length;
+  const go = decision?.sources.find((source) => source.id === GO) ?? null;
+  // The decision model is served by the OpenCode Go key: no key of its own.
+  const servedByGo = Boolean(decision?.active && decision.source === GO);
+  const isOn = (row: ConnectorRow) => (row.id === DECISION && decision ? decision.active : row.connected);
+
+  const connected = rows.filter(isOn).length;
 
   return (
     <section className="screen fill">
@@ -136,19 +166,58 @@ export function Connectors({ onOpenSettings }: { onOpenSettings?: () => void } =
               {rows
                 .filter((row) => row.group === group)
                 .map((row) => (
-                  <div key={row.id} className={row.connected ? "cn-row on" : "cn-row"}>
+                  <div key={row.id} className={isOn(row) ? "cn-row on" : "cn-row"}>
                     <span className="cn-ic">
                       <Icon name={row.icon} size={16} />
                     </span>
                     <div className="cn-main">
                       <strong>{row.name}</strong>
                       <span className="dim small">
-                        {row.connected
-                          ? `${row.label ?? "stored"} · ${row.kind.replaceAll("_", " ")}`
-                          : row.desc}
+                        {row.id === DECISION && servedByGo
+                          ? "Served by your OpenCode Go key · counts against your Go plan"
+                          : row.connected
+                            ? `${row.label ?? "stored"} · ${row.kind.replaceAll("_", " ")}`
+                            : row.desc}
                       </span>
                       <small>{row.enables}</small>
-                      {row.connected && row.plans?.length ? (
+                      {/* A choice only when both keys are stored; with one, the buttons say it. */}
+                      {row.id === DECISION && go?.connected && row.connected ? (
+                        <label className="cn-plan">
+                          <span className="dim small">Served by</span>
+                          <select
+                            className="input small"
+                            value={decision?.source ?? OPENROUTER}
+                            disabled={choosing}
+                            onChange={(event) => chooseSource(event.target.value)}
+                          >
+                            {decision?.sources.map((source) => (
+                              <option key={source.id} value={source.id}>
+                                {source.name}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      ) : null}
+                      {row.id === DECISION && servedByGo && go ? (
+                        <label className="cn-plan">
+                          <span className="dim small">Model</span>
+                          <select
+                            className="input small"
+                            value={go.model ?? ""}
+                            disabled={choosing}
+                            onChange={(event) => chooseSource(GO, event.target.value)}
+                          >
+                            {go.model && !go.models.some((model) => model.id === go.model) ? (
+                              <option value={go.model}>{go.model}</option>
+                            ) : null}
+                            {go.models.map((model) => (
+                              <option key={model.id} value={model.id}>
+                                {model.name}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      ) : row.connected && row.plans?.length ? (
                         <label className="cn-plan">
                           <span className="dim small">{row.id === DECISION ? "Model" : "Plan"}</span>
                           <select
@@ -166,8 +235,8 @@ export function Connectors({ onOpenSettings }: { onOpenSettings?: () => void } =
                         </label>
                       ) : null}
                     </div>
-                    <span className={row.connected ? "chip ok" : "chip"}>
-                      {row.connected ? (
+                    <span className={isOn(row) ? "chip ok" : "chip"}>
+                      {isOn(row) ? (
                         <>
                           <Icon name="check" size={12} /> Connected
                         </>
@@ -176,7 +245,23 @@ export function Connectors({ onOpenSettings }: { onOpenSettings?: () => void } =
                       )}
                     </span>
                     <div className="cn-actions">
-                      {row.connected ? (
+                      {row.id === DECISION && servedByGo ? (
+                        // The OpenRouter key, if there is one, is kept for switching back.
+                        row.connected ? null : (
+                          <button type="button" className="btn" disabled={choosing} onClick={() => chooseSource(OPENROUTER)}>
+                            Stop using
+                          </button>
+                        )
+                      ) : row.id === DECISION && !row.connected && go?.connected ? (
+                        <>
+                          <button type="button" className="btn" onClick={() => setOpen(row)}>
+                            Use an OpenRouter key
+                          </button>
+                          <button type="button" className="btn primary" disabled={choosing} onClick={() => chooseSource(GO)}>
+                            {choosing ? "Checking…" : "Use OpenCode Go"}
+                          </button>
+                        </>
+                      ) : row.connected ? (
                         <button
                           type="button"
                           className="btn"

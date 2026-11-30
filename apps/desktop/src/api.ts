@@ -1438,6 +1438,42 @@ export async function setConnectorPlan(id: string, plan: string | null): Promise
   return data.setConnectorPlan;
 }
 
+/** One place the decision model can be served from. */
+export interface DecisionSource {
+  /** "opencode-go" or "openrouter". */
+  id: string;
+  name: string;
+  /** Whether the key this source needs is stored. */
+  connected: boolean;
+  /** The model this source would ask; null when none was chosen yet. */
+  model: string | null;
+  models: { id: string; name: string }[];
+}
+
+/** Who serves the decision model, and what each source offers. */
+export interface DecisionSetup {
+  source: string;
+  /** Whether a decision model is in use: the chosen source is connected. */
+  active: boolean;
+  sources: DecisionSource[];
+}
+
+const DECISION_SETUP_FIELDS = `source active sources { id name connected model models { id name } }`;
+
+export async function loadDecisionSetup(): Promise<DecisionSetup> {
+  const data = await gql<{ decisionSetup: DecisionSetup }>(`query { decisionSetup { ${DECISION_SETUP_FIELDS} } }`);
+  return data.decisionSetup;
+}
+
+/** Chooses who serves the decision model and, optionally, which model. The server tests OpenCode Go first. */
+export async function setDecisionSource(source: string, model: string | null = null): Promise<DecisionSetup> {
+  const data = await gql<{ setDecisionSource: DecisionSetup }>(
+    `mutation ($source: String!, $model: String) { setDecisionSource(source: $source, model: $model) { ${DECISION_SETUP_FIELDS} } }`,
+    { source, model },
+  );
+  return data.setDecisionSource;
+}
+
 export type SignInState = "starting" | "waiting" | "done" | "failed" | "cancelled";
 
 /** One OAuth sign-in the server drives through the harness's own login. */

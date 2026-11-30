@@ -9,7 +9,7 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::decision::{self, Asked, Model, Reading};
+use crate::decision::{self, Asked, Model, Reading, Source};
 use crate::engine::Engine;
 use crate::model::Run;
 
@@ -41,6 +41,36 @@ impl Decision {
     async fn reader(&self) -> &'static str {
         decision::short_name(&self.model)
     }
+}
+
+/// One model a source offers.
+#[derive(Debug, Clone, async_graphql::SimpleObject)]
+pub struct DecisionChoice {
+    pub id: String,
+    pub name: String,
+}
+
+/// One place the decision model can be served from.
+#[derive(Debug, Clone, async_graphql::SimpleObject)]
+pub struct DecisionSource {
+    /// `opencode-go` or `openrouter`.
+    pub id: String,
+    pub name: String,
+    /// Whether the key this source needs is stored.
+    pub connected: bool,
+    /// The model this source would ask; null when none was chosen yet.
+    pub model: Option<String>,
+    pub models: Vec<DecisionChoice>,
+}
+
+/// The Decision model card.
+#[derive(Debug, Clone, async_graphql::SimpleObject)]
+pub struct DecisionSetup {
+    /// The chosen source's id.
+    pub source: String,
+    /// Whether a decision model is in use: the chosen source is connected.
+    pub active: bool,
+    pub sources: Vec<DecisionSource>,
 }
 
 /// How a decision model read a closing message.
@@ -88,30 +118,230 @@ impl TurnReading {
 }
 
 impl Engine {
-    /// The decision model a person connected, if any, with its key opened.
-    pub async fn decision_model(&self) -> Result<Option<Model>> {
-        let row: Option<(String, Option<String>)> = sqlx::query_as(
-            "select secret_ciphertext, plan from connectors where provider = ? and kind = ?",
+    /// Who serves the decision model: what a person chose, OpenRouter until
+    /// they choose.
+    pub async fn decision_source(&self) -> Result<Source> {
+        let stored: Option<String> =
+            sqlx::query_scalar("select value from meta where key = 'decision_source'")
+                .fetch_optional(&self.db.pool)
+                .await?;
+        Ok(stored
+            .as_deref()
+            .and_then(Source::parse)
+            .unwrap_or(Source::OpenRouter))
+    }
+
+    async fn set_meta(&self, key: &str, value: &str) -> Result<()> {
+        sqlx::query("insert into meta (key, value) values (?, ?) on conflict(key) do update set value = excluded.value")
+            .bind(key)
+            .bind(value)
+            .execute(&self.db.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// The stored key of one source, opened; `None` when it is not connected.
+    async fn decision_key(&self, source: Source) -> Result<Option<String>> {
+        let provider = match source {
+            Source::OpenRouter => decision::PROVIDER,
+            Source::OpenCodeGo => crate::connectors::OPENCODE_GO,
+        };
+        let payload: Option<String> = sqlx::query_scalar(
+            "select secret_ciphertext from connectors where provider = ? and kind = ?",
         )
-        .bind(decision::PROVIDER)
+        .bind(provider)
         .bind(crate::connectors::KIND_API_KEY)
         .fetch_optional(&self.db.pool)
         .await?;
-        let Some((payload, model)) = row else {
+        let Some(payload) = payload else {
             return Ok(None);
         };
-        let vault = self.vault()?;
-        let Some(key) = Self::open_field(&vault, &payload, "secret") else {
+        Ok(Self::open_field(&self.vault()?, &payload, "secret"))
+    }
+
+    /// The model chosen for a source, if one was.
+    async fn decision_choice(&self, source: Source) -> Result<Option<String>> {
+        let chosen: Option<String> = match source {
+            Source::OpenRouter => {
+                sqlx::query_scalar("select plan from connectors where provider = ? and kind = ?")
+                    .bind(decision::PROVIDER)
+                    .bind(crate::connectors::KIND_API_KEY)
+                    .fetch_optional(&self.db.pool)
+                    .await?
+                    .flatten()
+            }
+            Source::OpenCodeGo => {
+                sqlx::query_scalar("select value from meta where key = 'decision_go_model'")
+                    .fetch_optional(&self.db.pool)
+                    .await?
+            }
+        };
+        Ok(chosen.filter(|model| !model.trim().is_empty()))
+    }
+
+    /// OpenCode Go's decision models, from its public listing. Read at most
+    /// every ten minutes; a read that fails leaves the last answer standing.
+    pub async fn go_decision_models(&self) -> Vec<decision::Listed> {
+        const FRESH_FOR: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+        if self.opencode_models_url.is_empty() {
+            return Vec::new();
+        }
+        let mut listed = self.opencode_decisions.lock().await;
+        let stale = listed
+            .as_ref()
+            .is_none_or(|(at, models)| models.is_empty() || at.elapsed() >= FRESH_FOR);
+        if stale {
+            match decision::listed_models(&self.opencode_models_url).await {
+                Ok(models) => *listed = Some((std::time::Instant::now(), models)),
+                Err(error) => {
+                    tracing::warn!(%error, "could not read OpenCode Go's decision models");
+                }
+            }
+        }
+        listed
+            .as_ref()
+            .map(|(_, models)| models.clone())
+            .unwrap_or_default()
+    }
+
+    /// The decision model in use, if any, with its key opened: the chosen
+    /// source's, when that source is connected. There is no falling back to
+    /// the other source; Hulahoop's own reading is the fallback.
+    pub async fn decision_model(&self) -> Result<Option<Model>> {
+        let source = self.decision_source().await?;
+        let Some(key) = self.decision_key(source).await? else {
             return Ok(None);
+        };
+        let chosen = self.decision_choice(source).await?;
+        let (base, model, input_price) = match source {
+            Source::OpenRouter => (
+                self.decision_api.clone(),
+                chosen.unwrap_or_else(|| decision::DEFAULT_MODEL.to_string()),
+                None,
+            ),
+            Source::OpenCodeGo => {
+                // Chosen when the source was, so a missing one means it never was.
+                let Some(model) = chosen else {
+                    return Ok(None);
+                };
+                let price = self
+                    .go_decision_models()
+                    .await
+                    .into_iter()
+                    .find(|listed| listed.id == model)
+                    .and_then(|listed| listed.input_price);
+                (self.opencode_decision_api.clone(), model, price)
+            }
         };
         Ok(Some(Model {
-            base: self.decision_api.clone(),
+            source,
+            base,
             key,
-            model: model
-                .filter(|model| !model.trim().is_empty())
-                .unwrap_or_else(|| decision::DEFAULT_MODEL.to_string()),
+            model,
             timeout: self.decision_timeout,
+            input_price,
         }))
+    }
+
+    /// The Decision model card: who serves it, which model, and what each
+    /// source offers.
+    pub async fn decision_setup(&self) -> Result<DecisionSetup> {
+        let source = self.decision_source().await?;
+        let mut sources = Vec::new();
+        for offered in Source::ALL {
+            let models = match offered {
+                Source::OpenRouter => crate::connectors::plans(decision::ENTRY)
+                    .iter()
+                    .map(|plan| DecisionChoice {
+                        id: plan.id.to_string(),
+                        name: plan.name.to_string(),
+                    })
+                    .collect(),
+                Source::OpenCodeGo => self
+                    .go_decision_models()
+                    .await
+                    .into_iter()
+                    .map(|listed| DecisionChoice {
+                        id: listed.id,
+                        name: listed.name,
+                    })
+                    .collect(),
+            };
+            let model = match (offered, self.decision_choice(offered).await?) {
+                (_, Some(model)) => Some(model),
+                (Source::OpenRouter, None) => Some(decision::DEFAULT_MODEL.to_string()),
+                (Source::OpenCodeGo, None) => None,
+            };
+            sources.push(DecisionSource {
+                id: offered.id().to_string(),
+                name: offered.name().to_string(),
+                connected: self.decision_key(offered).await?.is_some(),
+                model,
+                models,
+            });
+        }
+        let active = self.decision_model().await?.is_some();
+        Ok(DecisionSetup {
+            source: source.id().to_string(),
+            active,
+            sources,
+        })
+    }
+
+    /// Choose who serves the decision model, and which model. OpenCode Go is
+    /// asked one small question first, with the Go key already stored: a model
+    /// that does not answer is not chosen. The other source's key and choice
+    /// are kept, so switching back is one step.
+    pub async fn set_decision_source(
+        &self,
+        source: &str,
+        model: Option<&str>,
+    ) -> Result<DecisionSetup> {
+        let source = Source::parse(source.trim())
+            .ok_or_else(|| anyhow::anyhow!("unknown decision model source `{source}`"))?;
+        let model = model.map(str::trim).filter(|model| !model.is_empty());
+        match source {
+            Source::OpenCodeGo => {
+                let Some(key) = self.decision_key(source).await? else {
+                    anyhow::bail!("connect OpenCode Go before using its decision models");
+                };
+                let listed = self.go_decision_models().await;
+                let model = match (model, self.decision_choice(source).await?) {
+                    (Some(model), _) => model.to_string(),
+                    (None, Some(chosen)) => chosen,
+                    (None, None) => listed
+                        .first()
+                        .map(|listed| listed.id.clone())
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "OpenCode Go's model list could not be read, so there is no decision model to choose; try again shortly"
+                            )
+                        })?,
+                };
+                if !listed.is_empty() && !listed.iter().any(|listed| listed.id == model) {
+                    anyhow::bail!("OpenCode Go lists no decision model `{model}`");
+                }
+                Model {
+                    source,
+                    base: self.opencode_decision_api.clone(),
+                    key,
+                    model: model.clone(),
+                    timeout: self.decision_timeout,
+                    input_price: None,
+                }
+                .check()
+                .await?;
+                self.set_meta("decision_go_model", &model).await?;
+            }
+            Source::OpenRouter => {
+                if let Some(model) = model {
+                    self.set_connector_plan(decision::ENTRY, Some(model))
+                        .await?;
+                }
+            }
+        }
+        self.set_meta("decision_source", source.id()).await?;
+        self.decision_setup().await
     }
 
     /// Asks the connected model about a run. `None` when there is no model or
@@ -576,6 +806,180 @@ mod tests {
             .await
             .unwrap();
         assert!(stage.engine.decision_model().await.unwrap().is_none());
+    }
+
+    const GO_KEY: &str = "ocg-good-key";
+
+    /// OpenCode Go as the decision model needs it: its public model listing
+    /// and its decisions address, which answers the listed decision models for
+    /// the Go key. Returns the
+    /// listing's URL, the decisions base, and the requests it was sent.
+    async fn opencode_go() -> (String, String, Arc<Mutex<Vec<Value>>>) {
+        use axum::extract::State;
+        use axum::http::{HeaderMap, StatusCode};
+        async fn decide(
+            State(asked): State<Arc<Mutex<Vec<Value>>>>,
+            headers: HeaderMap,
+            axum::Json(body): axum::Json<Value>,
+        ) -> (StatusCode, axum::Json<Value>) {
+            let authorized = headers
+                .get("authorization")
+                .and_then(|value| value.to_str().ok())
+                == Some(&format!("Bearer {GO_KEY}"));
+            if !authorized {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    axum::Json(json!({ "error": { "message": "bad key" } })),
+                );
+            }
+            asked.lock().unwrap().push(body.clone());
+            if body["model"] == "mute-decision-1" {
+                return (
+                    StatusCode::OK,
+                    axum::Json(json!({ "model": body["model"], "answers": {} })),
+                );
+            }
+            let mut answers = serde_json::Map::new();
+            for key in body["questions"].as_object().unwrap().keys() {
+                answers.insert(key.clone(), json!({ "type": "noul", "noul": 0.97 }));
+            }
+            (
+                StatusCode::OK,
+                axum::Json(json!({
+                    "model": body["model"],
+                    "answers": answers,
+                    // As OpenCode Go answers: nothing charged, the list price beside it.
+                    "usage": if body["state"] == "unpriced" {
+                        json!({ "input_tokens": 1000, "output_tokens": 12 })
+                    } else {
+                        json!({ "input_tokens": 339, "output_tokens": 51, "cost": 0,
+                            "opencode": { "billing_source": "go-plus", "list_cost": 0.00001424, "allowance": 0.00008543 } })
+                    }
+                })),
+            )
+        }
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let app = axum::Router::new()
+            .route(
+                "/v1/models",
+                axum::routing::get(|| async {
+                    axum::Json(json!({ "object": "list", "data": [
+                        { "id": "deepseek-v4.1-flash", "type": "chat", "name": "DeepSeek" },
+                        { "id": "jev-1.14", "type": "decision", "name": "Jev 1.14",
+                          "cost": { "text": { "input": { "price": 0.042 }, "output": { "price": 0 } } } },
+                        { "id": "mute-decision-1", "type": "decision", "name": "Mute Decision 1" }
+                    ] }))
+                }),
+            )
+            .route("/systemone/v1/systemone", axum::routing::post(decide))
+            .with_state(asked.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (
+            format!("http://{address}/v1/models"),
+            format!("http://{address}/systemone/v1"),
+            asked,
+        )
+    }
+
+    /// A person with a Go key needs no other: the decision model is served by
+    /// OpenCode Go once they choose it, from the models its listing marks as
+    /// decision models, and the OpenRouter key stays for switching back.
+    #[tokio::test]
+    async fn opencode_go_serves_the_decision_model_once_chosen() {
+        let mut stage = stage("go").await;
+        let (listing, base, asked) = opencode_go().await;
+        stage.engine.opencode_models_url = listing;
+        stage.engine.opencode_decision_api = base;
+        let engine = &stage.engine;
+        engine.set_agent_key("decision", KEY).await.unwrap();
+
+        // Not before OpenCode Go is connected.
+        let refused = engine
+            .set_decision_source("opencode-go", None)
+            .await
+            .unwrap_err();
+        assert!(
+            refused.to_string().contains("connect OpenCode Go"),
+            "{refused}"
+        );
+        engine.set_agent_key("opencode-go", GO_KEY).await.unwrap();
+
+        // Connecting the key for agents does not turn this on.
+        let before = engine.decision_setup().await.unwrap();
+        assert_eq!(before.source, "openrouter");
+        assert_eq!(
+            engine.decision_model().await.unwrap().unwrap().source,
+            Source::OpenRouter
+        );
+        let go = &before.sources[0];
+        assert_eq!((go.id.as_str(), go.connected), ("opencode-go", true));
+        assert_eq!(go.model, None);
+        // Only what the listing marks as a decision model, under its names.
+        let offered: Vec<&str> = go.models.iter().map(|model| model.name.as_str()).collect();
+        assert_eq!(offered, ["Jev 1.14", "Mute Decision 1"]);
+        assert!(asked.lock().unwrap().is_empty());
+
+        // A model that is not listed, or does not answer, is not chosen.
+        for wrong in ["deepseek-v4.1-flash", "mute-decision-1"] {
+            assert!(engine
+                .set_decision_source("opencode-go", Some(wrong))
+                .await
+                .is_err());
+        }
+        assert_eq!(engine.decision_setup().await.unwrap().source, "openrouter");
+
+        // Chosen without naming a model: the first one listed, asked once.
+        let chosen = engine
+            .set_decision_source("opencode-go", None)
+            .await
+            .unwrap();
+        assert!(chosen.active);
+        assert_eq!(chosen.source, "opencode-go");
+        assert_eq!(chosen.sources[0].model.as_deref(), Some("jev-1.14"));
+        let last = asked.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(last["model"], "jev-1.14");
+        assert!(last["questions"]["greeting"].is_object());
+
+        // Asked at Go's address with the Go key, and priced from the listing.
+        let model = engine.decision_model().await.unwrap().unwrap();
+        assert_eq!(model.source, Source::OpenCodeGo);
+        let answer = model
+            .ask(
+                "state",
+                json!({ "q": { "type": "noul", "instructions": "?" } }),
+            )
+            .await
+            .unwrap();
+        assert!(answer.answers["q"].is("yes"));
+        // The plan covered the call, so it is counted at the list price it reports.
+        assert_eq!(answer.cost_usd, Some(0.00001424));
+        // An answer with token counts alone is priced from the listing's rate.
+        let unpriced = model
+            .ask(
+                "unpriced",
+                json!({ "q": { "type": "noul", "instructions": "?" } }),
+            )
+            .await
+            .unwrap();
+        assert!((unpriced.cost_usd.unwrap() - 0.000042).abs() < 1e-12);
+
+        // Switching back is one step: the OpenRouter key was kept.
+        let back = engine
+            .set_decision_source("openrouter", None)
+            .await
+            .unwrap();
+        assert!(back.active);
+        assert_eq!(
+            engine.decision_model().await.unwrap().unwrap().source,
+            Source::OpenRouter
+        );
+        // And Go remembers its model for the next switch.
+        assert_eq!(back.sources[0].model.as_deref(), Some("jev-1.14"));
+        assert!(engine.set_decision_source("somewhere", None).await.is_err());
     }
 
     #[tokio::test]

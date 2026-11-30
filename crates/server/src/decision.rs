@@ -7,7 +7,9 @@
 //! The model is reached through OpenRouter's Decisions API, which serves
 //! TypeSafe's Jev and Cloudflare's Clef behind one request shape: some text
 //! (`state`) and a map of typed `questions` go in, a map of typed `answers`
-//! comes out.
+//! comes out. OpenCode Go serves decision models behind the same shape at its
+//! own address, paid from the Go plan, so a person who has a Go key needs no
+//! other ([`Source`]).
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -30,6 +32,94 @@ pub const TIMEOUT: Duration = Duration::from_secs(10);
 /// about 64,000 tokens and truncates beyond that; the end of a message is
 /// where it says how it ended.
 const STATE_CHARS: usize = 24_000;
+
+/// Who serves the decision model. Both take the same request and give the
+/// same answers; they differ in address, key and the models on offer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// A pasted OpenRouter key, billed to that account.
+    OpenRouter,
+    /// The OpenCode Go key already connected for agents, counted against the
+    /// Go plan.
+    OpenCodeGo,
+}
+
+impl Source {
+    pub const ALL: [Source; 2] = [Source::OpenCodeGo, Source::OpenRouter];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Source::OpenRouter => "openrouter",
+            Source::OpenCodeGo => "opencode-go",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Source::OpenRouter => "OpenRouter",
+            Source::OpenCodeGo => "OpenCode Go",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<Source> {
+        Source::ALL.into_iter().find(|source| source.id() == id)
+    }
+
+    fn endpoint(self, base: &str) -> String {
+        match self {
+            Source::OpenRouter => format!("{base}/api/alpha/decisions"),
+            Source::OpenCodeGo => format!("{base}/systemone"),
+        }
+    }
+}
+
+/// Where OpenCode Go answers decision requests. `HULAHOOP_OPENCODE_DECISION_API`
+/// points a test somewhere else.
+pub fn opencode_api_base() -> String {
+    std::env::var("HULAHOOP_OPENCODE_DECISION_API")
+        .ok()
+        .map(|base| base.trim().trim_end_matches('/').to_string())
+        .filter(|base| !base.is_empty())
+        .unwrap_or_else(|| "https://opencode.ai/inference/go/systemone/v1".to_string())
+}
+
+/// A decision model in OpenCode Go's public listing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Listed {
+    pub id: String,
+    pub name: String,
+    /// Dollars per million input tokens, when the listing says.
+    pub input_price: Option<f64>,
+}
+
+/// The decision models in OpenCode Go's model listing: the entries it marks
+/// `"type": "decision"`, in its order. The listing is public and needs no key.
+pub async fn listed_models(url: &str) -> Result<Vec<Listed>> {
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()?;
+    let listing: Value = http
+        .get(url)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    Ok(listing["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|model| model["type"] == "decision")
+        .filter_map(|model| {
+            let id = model["id"].as_str()?;
+            Some(Listed {
+                id: id.to_string(),
+                name: model["name"].as_str().unwrap_or(id).to_string(),
+                input_price: model["cost"]["text"]["input"]["price"].as_f64(),
+            })
+        })
+        .collect())
+}
 
 /// Where the Decisions API lives. `HULAHOOP_DECISION_API` points a test, or a
 /// compatible gateway, somewhere else.
@@ -58,11 +148,15 @@ pub fn short_name(model: &str) -> &'static str {
 /// A connected decision model.
 #[derive(Debug, Clone)]
 pub struct Model {
+    pub source: Source,
     pub base: String,
     pub key: String,
     pub model: String,
     /// How long it has to answer; [`TIMEOUT`] outside tests.
     pub timeout: Duration,
+    /// Dollars per million input tokens, for a source whose answer carries
+    /// token counts but no cost.
+    pub input_price: Option<f64>,
 }
 
 /// One answer: what the model chose and how sure it is of that.
@@ -115,7 +209,7 @@ impl Model {
             .build()
             .context("building the decision model's HTTP client")?;
         let response = http
-            .post(format!("{}/api/alpha/decisions", self.base))
+            .post(self.source.endpoint(&self.base))
             .bearer_auth(&self.key)
             .json(&json!({
                 "model": self.model,
@@ -145,7 +239,11 @@ impl Model {
             if status == reqwest::StatusCode::UNAUTHORIZED
                 || status == reqwest::StatusCode::FORBIDDEN
             {
-                bail!("OpenRouter refused the key ({status}){}", reason(said));
+                bail!(
+                    "{} refused the key ({status}){}",
+                    self.source.name(),
+                    reason(said)
+                );
             }
             bail!("the decision model answered {status}{}", reason(said));
         }
@@ -159,7 +257,16 @@ impl Model {
             answers,
             model: body["model"].as_str().unwrap_or(&self.model).to_string(),
             latency_ms: started.elapsed().as_millis() as i64,
-            cost_usd: body["usage"]["cost"].as_f64(),
+            // OpenCode Go reports `cost: 0` for a call its plan covered and
+            // the list price beside it; costs are counted at list price.
+            cost_usd: body["usage"]["opencode"]["list_cost"]
+                .as_f64()
+                .or_else(|| body["usage"]["cost"].as_f64())
+                .or_else(|| {
+                    // Output is free on every decision model priced this way.
+                    let tokens = body["usage"]["input_tokens"].as_f64()?;
+                    Some(tokens * self.input_price? / 1_000_000.0)
+                }),
         })
     }
 

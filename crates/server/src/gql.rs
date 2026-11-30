@@ -290,6 +290,14 @@ impl Query {
         Ok(engine(ctx).connections().await?)
     }
 
+    /// Who serves the decision model, which model, and what each source offers.
+    async fn decision_setup(
+        &self,
+        ctx: &Context<'_>,
+    ) -> async_graphql::Result<crate::decisions::DecisionSetup> {
+        Ok(engine(ctx).decision_setup().await?)
+    }
+
     /// One OAuth sign-in as it stands; the Connectors screen polls this while
     /// the person signs in. `null` once it is forgotten.
     async fn sign_in(
@@ -1455,6 +1463,21 @@ impl Mutation {
     ) -> async_graphql::Result<bool> {
         owner_only(ctx).await?;
         Ok(crate::signin::cancel(engine(ctx), &sign_in_id)?)
+    }
+
+    /// Choose who serves the decision model (`opencode-go` or `openrouter`)
+    /// and, optionally, which model. OpenCode Go is asked one small question
+    /// before the choice is kept.
+    async fn set_decision_source(
+        &self,
+        ctx: &Context<'_>,
+        source: String,
+        model: Option<String>,
+    ) -> async_graphql::Result<crate::decisions::DecisionSetup> {
+        owner_only(ctx).await?;
+        Ok(engine(ctx)
+            .set_decision_source(&source, model.as_deref())
+            .await?)
     }
 
     /// Say which plan a connected subscription is on; `null` clears it. A plan

@@ -129,7 +129,7 @@ pub const ENTRIES: [Entry; 7] = [
         group: GROUP_DECISION,
         name: "Decision model",
         icon: "spark",
-        desc: "Optional. Paste an OpenRouter key and pick Jev or Clef: a small model that reads how a turn ended and why a run failed.",
+        desc: "Optional. A small model that reads how a turn ended and why a run failed. Use your OpenCode Go key, or paste an OpenRouter key.",
         enables: "Turns that end without a verdict line, and sharper failure reasons",
         pi_provider: None,
     },
