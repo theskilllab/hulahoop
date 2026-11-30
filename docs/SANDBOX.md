@@ -69,8 +69,9 @@ mirror's own working tree (turns), `/run/user`, and the person's home.
 `env_clear`, then: `PATH`, `HOME` (the run home), `TMPDIR` (`<run home>/tmp`),
 `XDG_DATA_HOME` (`<run home>/.local/share`, where `direnv allow` is recorded,
 by the runner, before the first command), the per-repo cache variables
-(`CARGO_HOME`, `XDG_CACHE_HOME`, `npm_config_cache`, `npm_config_store_dir`,
-all under `cache/<repo id>/`), and when set on the runner: `NIX_REMOTE`,
+(`CARGO_HOME`, `XDG_CACHE_HOME`, `npm_config_cache`, `npm_config_store_dir`
+and `pnpm_config_store_dir`, which is the one pnpm reads, all under
+`cache/<repo id>/`), and when set on the runner: `NIX_REMOTE`,
 `NIX_SSL_CERT_FILE`, `SSL_CERT_FILE`, `DIRENV_CONFIG`, `HTTP(S)_PROXY`,
 `NO_PROXY` and their lowercase forms, `LANG`, `TERM`. The agent also gets its
 credential, `GITHUB_TOKEN` and the `HULAHOOP_*` task variables; setup, fmt and

@@ -337,3 +337,19 @@ fn the_fingerprint_names_the_tool() {
     assert_eq!(hex.len(), 16, "{fp}");
     let _ = &w.root;
 }
+
+/// pnpm reads `pnpm_config_store_dir`, not npm's name for it. Without a store it
+/// may write, it makes one in the checkout, and a turn's commit carries it into
+/// the pull request. Both names point at the repository's cache.
+#[test]
+fn pnpm_keeps_its_store_in_the_repositorys_cache_not_the_checkout() {
+    let Some(w) = world("pnpm") else { return };
+    let confine = crate::sandbox::Confinement::new(w.profile.clone(), &w.home, Some(&w.cache));
+    let env = confine.env();
+    let store = w.cache.join("pnpm-store").to_string_lossy().to_string();
+    for key in ["pnpm_config_store_dir", "npm_config_store_dir"] {
+        let value = env.iter().find(|(name, _)| name == key).map(|(_, v)| v);
+        assert_eq!(value, Some(&store), "{key}");
+    }
+    assert!(!Path::new(&store).starts_with(&w.checkout));
+}

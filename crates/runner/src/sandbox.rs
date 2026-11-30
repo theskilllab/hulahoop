@@ -569,7 +569,11 @@ impl Confinement {
             set("CARGO_HOME", text(&cache.join("cargo")));
             set("XDG_CACHE_HOME", text(&cache.join("xdg")));
             set("npm_config_cache", text(&cache.join("npm")));
+            // pnpm reads its own prefix and ignores npm's. Without a store it
+            // can write, it makes one in the checkout (`.pnpm-store`), where a
+            // turn's commit picks it up: thousands of files in a pull request.
             set("npm_config_store_dir", text(&cache.join("pnpm-store")));
+            set("pnpm_config_store_dir", text(&cache.join("pnpm-store")));
         }
         for key in PASS_THROUGH {
             if let Ok(value) = std::env::var(key) {
