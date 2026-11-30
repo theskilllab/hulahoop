@@ -1781,6 +1781,17 @@ impl Executor {
         let pgid_slot = Arc::new(AtomicI64::new(0));
         let (line_tx, mut line_rx) = mpsc::unbounded_channel::<(String, String)>();
 
+        // The transcript shows the task message from here, whichever harness
+        // runs: not every one echoes it. Best-effort, like the stdout lines.
+        let _ = self
+            .client
+            .event(
+                run_id,
+                "prompt",
+                json!({ "text": redactor.redact(message) }),
+            )
+            .await;
+
         let mut child = adapter::spawn(invocation, checkout, env, confine)?;
         let pid = child.id() as i64;
         pid_slot.store(pid, Ordering::SeqCst);
@@ -5284,6 +5295,61 @@ mod concurrent_runs_tests {
             !cached.contains("connector-A"),
             "a connector login is never cached"
         );
+        drop(test_env);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The runner records the task message it sends as a `prompt` run event,
+    /// once, before anything the agent prints: the transcript shows it from
+    /// there, whichever harness ran.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_task_message_is_posted_as_a_prompt_event_before_any_output() {
+        let mut test_env = TestEnv::new().await;
+        let root = temp_root("prompt-event");
+        let script = root.join("fake-agent.sh");
+        executable(&script, "#!/bin/sh\necho 'one line of output'\n");
+        test_env.set("HULAHOOP_FAKE_SCRIPT", &script);
+        let run = uuid::Uuid::now_v7().to_string();
+        let mut spec = envelope(&root, &run);
+        spec["spec"]["sandbox"] = json!("off");
+        let (base, seen) = serve(vec![spec], json!({})).await;
+        let client = Client::new(&Connection::remote(&base, "token", root.clone())).unwrap();
+        let executor = Executor::new(client, root.clone());
+        let mut live: Vec<LiveRun> = Vec::new();
+        assert!(executor.tick("runner", &mut live, 4).await.unwrap());
+        until_finished(&live, 30).await;
+
+        let completed = posted_to(&seen, &format!("/internal/runs/{run}/complete"));
+        let body = completed.first().expect("the run completed");
+        assert_eq!(body["status"], "succeeded", "{}", body["error"]);
+
+        let events = posted_to(&seen, &format!("/internal/runs/{run}/events"));
+        let prompts: Vec<&Value> = events
+            .iter()
+            .filter(|event| event["kind"] == "prompt")
+            .collect();
+        assert_eq!(
+            prompts.len(),
+            1,
+            "exactly one prompt event per run: {events:?}"
+        );
+        let text = prompts[0]["payload"]["text"]
+            .as_str()
+            .expect("the prompt event carries the message as text");
+        assert!(text.starts_with("You are "), "{text}");
+        let input = root.join("input.json");
+        assert!(
+            text.contains(&input.display().to_string()),
+            "the message names the input file: {text}"
+        );
+        // The run's own `checkout` event may come first; the prompt precedes
+        // everything the agent printed.
+        let prompt_at = events.iter().position(|event| event["kind"] == "prompt");
+        let output_at = events
+            .iter()
+            .position(|event| event["kind"] == "stdout" || event["kind"] == "stderr")
+            .expect("the agent's line was forwarded");
+        assert!(prompt_at < Some(output_at), "{events:?}");
         drop(test_env);
         let _ = std::fs::remove_dir_all(root);
     }
