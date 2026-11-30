@@ -305,6 +305,7 @@ fn bwrap_program() -> String {
 /// Bubblewrap's flags: a new root that holds only what is bound into it. The
 /// order matters: a bind over a bind wins, so the read-only files come after the
 /// trees they sit in, and the root is made read-only last.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn bwrap_args(profile: &Profile, cwd: &Path) -> Vec<String> {
     fn bind(args: &mut Vec<String>, flag: &str, path: &Path) {
         args.extend([flag.to_string(), text(path), text(path)]);
