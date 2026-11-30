@@ -244,6 +244,229 @@ pub async fn installation_ids(http: &reqwest::Client, jwt: &str) -> Result<Vec<i
     Ok(ids)
 }
 
+/// One permission Hulahoop needs from the app, and why.
+#[derive(Debug)]
+pub struct Needed {
+    /// GitHub's key in an installation's `permissions`.
+    pub key: &'static str,
+    /// As GitHub's settings page names it.
+    pub name: &'static str,
+    /// `read` or `write`.
+    pub level: &'static str,
+    /// The feature it serves, one short phrase.
+    pub serves: &'static str,
+}
+
+const fn needed(
+    key: &'static str,
+    name: &'static str,
+    level: &'static str,
+    serves: &'static str,
+) -> Needed {
+    Needed {
+        key,
+        name,
+        level,
+        serves,
+    }
+}
+
+/// Everything Hulahoop needs from the app. The agent token asks for the read
+/// permissions at the bottom, and GitHub refuses the whole token without them.
+pub const NEEDED: [Needed; 8] = [
+    needed(
+        "contents",
+        "Contents",
+        "write",
+        "Pushing a task's branch and landing a merge",
+    ),
+    needed(
+        "pull_requests",
+        "Pull requests",
+        "write",
+        "Opening and updating pull requests, and posting the reviewer's verdict",
+    ),
+    needed(
+        "workflows",
+        "Workflows",
+        "write",
+        "Pushing a branch that changes a file under .github/workflows",
+    ),
+    needed(
+        "checks",
+        "Checks",
+        "read",
+        "Watching a pull request's checks",
+    ),
+    needed(
+        "security_events",
+        "Code scanning alerts",
+        "read",
+        "Agents reading code scanning alerts",
+    ),
+    needed(
+        "statuses",
+        "Commit statuses",
+        "read",
+        "Agents reading commit statuses",
+    ),
+    needed(
+        "issues",
+        "Issues",
+        "read",
+        "Agents reading issues and pull request comments",
+    ),
+    needed(
+        "actions",
+        "Actions",
+        "read",
+        "Agents reading workflow runs and their logs",
+    ),
+];
+
+/// One needed permission against what an installation grants.
+#[derive(Debug, Clone, serde::Serialize, async_graphql::SimpleObject)]
+pub struct GithubPermission {
+    pub key: String,
+    pub name: String,
+    pub needed: String,
+    pub granted: Option<String>,
+    pub ok: bool,
+    pub serves: String,
+}
+
+/// One installation of the app, with what it grants against [`NEEDED`].
+#[derive(Debug, Clone, serde::Serialize, async_graphql::SimpleObject)]
+pub struct GithubInstallation {
+    /// GitHub's numeric id as a string: it can outgrow GraphQL's `Int`.
+    pub id: String,
+    pub account: String,
+    pub account_type: String,
+    pub all_repositories: bool,
+    pub suspended: bool,
+    pub permissions: Vec<GithubPermission>,
+}
+
+/// How much a permission level allows: none < read < write < admin.
+fn level_rank(level: &str) -> u8 {
+    match level {
+        "read" => 1,
+        "write" => 2,
+        "admin" => 3,
+        _ => 0,
+    }
+}
+
+/// One installation's grants against [`NEEDED`], in table order.
+pub fn check_permissions(granted: &serde_json::Value) -> Vec<GithubPermission> {
+    NEEDED
+        .iter()
+        .map(|need| {
+            let level = granted[need.key].as_str().map(str::to_string);
+            let ok = level_rank(level.as_deref().unwrap_or("")) >= level_rank(need.level);
+            GithubPermission {
+                key: need.key.to_string(),
+                name: need.name.to_string(),
+                needed: need.level.to_string(),
+                granted: level,
+                ok,
+                serves: need.serves.to_string(),
+            }
+        })
+        .collect()
+}
+
+fn installation_from(entry: &serde_json::Value) -> GithubInstallation {
+    let id = match &entry["id"] {
+        serde_json::Value::Number(n) => n.to_string(),
+        other => other.as_str().unwrap_or_default().to_string(),
+    };
+    GithubInstallation {
+        id,
+        account: entry["account"]["login"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+        account_type: entry["account"]["type"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+        all_repositories: entry["repository_selection"].as_str() == Some("all"),
+        suspended: !entry["suspended_at"].is_null(),
+        permissions: check_permissions(&entry["permissions"]),
+    }
+}
+
+/// The app's installations with their grants, from `GET {base}/app/installations`.
+pub async fn installations_at(
+    http: &reqwest::Client,
+    base: &str,
+    jwt: &str,
+) -> Result<Vec<GithubInstallation>> {
+    let mut out = Vec::new();
+    for page in 1..=10 {
+        let response = http
+            .get(format!("{base}/app/installations"))
+            .query(&[("per_page", "100"), ("page", &page.to_string())])
+            .header("accept", "application/vnd.github+json")
+            .header("user-agent", "hulahoop")
+            .bearer_auth(jwt)
+            .send()
+            .await
+            .context("asking github where this app is installed")?;
+        let status = response.status();
+        let body: serde_json::Value = response.json().await.unwrap_or(serde_json::Value::Null);
+        if !status.is_success() {
+            bail!(
+                "github would not list the app's installations ({status}): {}",
+                body["message"].as_str().unwrap_or("no reason given")
+            );
+        }
+        let batch = body.as_array().cloned().unwrap_or_default();
+        out.extend(batch.iter().map(installation_from));
+        if batch.len() < 100 {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+fn needed_by_key(key: &str) -> Option<&'static Needed> {
+    NEEDED.iter().find(|n| n.key == key)
+}
+
+/// The word between the last two backticks before `` ` permission``, as in
+/// GitHub's ``without `workflows` permission``.
+fn backticked_permission(error: &str) -> Option<&str> {
+    let end = error.find("` permission")?;
+    let start = error[..end].rfind('`')? + 1;
+    Some(&error[start..end])
+}
+
+/// The needed permission a job's error text says is missing, if any.
+pub fn missing_permission(error: &str) -> Option<&'static Needed> {
+    if let Some(word) = backticked_permission(error) {
+        return needed_by_key(word);
+    }
+    if error.contains("Resource not accessible by integration") {
+        const PULL_REQUESTS: [&str; 3] = [
+            "github refused the pull request",
+            "github refused the review",
+            "github refused the verdict comment",
+        ];
+        if PULL_REQUESTS.iter().any(|prefix| error.contains(prefix)) {
+            return needed_by_key("pull_requests");
+        }
+        if error.contains("github refused the check runs") {
+            return needed_by_key("checks");
+        }
+    }
+    if error.contains("Permission to ") && error.contains(" denied to ") {
+        return needed_by_key("contents");
+    }
+    None
+}
+
 pub async fn installation_token_by_id(
     http: &reqwest::Client,
     jwt: &str,

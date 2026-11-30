@@ -219,6 +219,18 @@ impl Query {
             .map_err(|e| async_graphql::Error::new(e.to_string()))
     }
 
+    /// Where the GitHub app is installed, and which needed permissions each
+    /// installation grants. Empty until an app is stored.
+    async fn github_installations(
+        &self,
+        ctx: &Context<'_>,
+    ) -> async_graphql::Result<Vec<crate::github::GithubInstallation>> {
+        engine(ctx)
+            .github_installations()
+            .await
+            .map_err(|e| async_graphql::Error::new(e.to_string()))
+    }
+
     /// The signed-in user and their role in the server's workspace.
     async fn me(&self, ctx: &Context<'_>) -> async_graphql::Result<Me> {
         let id = signed_in(ctx)?;

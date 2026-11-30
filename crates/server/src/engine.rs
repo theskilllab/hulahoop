@@ -31,6 +31,42 @@ fn adapter_failure(payload: &RunCompletion) -> Option<String> {
     Some(reason.to_string())
 }
 
+/// The sentence that names the GitHub app permission a job's error says is
+/// missing, and what Hulahoop needs it for. `None` when the error names none.
+fn missing_permission_note(error: &str) -> Option<String> {
+    let needed = crate::github::missing_permission(error)?;
+    let mut serves = needed.serves.chars();
+    let serves = match serves.next() {
+        Some(first) => first.to_lowercase().chain(serves).collect::<String>(),
+        None => String::new(),
+    };
+    Some(format!(
+        "the GitHub app is missing the `{}` permission ({}: {}), which Hulahoop needs for {serves}. \
+         Grant it in the app's settings on GitHub and accept the request on the installation.",
+        needed.key, needed.name, needed.level
+    ))
+}
+
+/// What a task says when a GitHub job of its failed. A failed pull request
+/// always says why; a review or a check watch only when a permission is missing,
+/// since a check timeout is not news.
+fn failed_github_job_comment(kind: &str, error: &str) -> Option<String> {
+    let note = missing_permission_note(error);
+    match (kind, note) {
+        ("open_pr", Some(note)) => Some(format!(
+            "The pull request could not be opened: {note} The next approval or move into In review tries again.\n\nGitHub said: {error}"
+        )),
+        ("open_pr", None) => Some(format!("The pull request could not be opened: {error}")),
+        ("review_pr", Some(note)) => Some(format!(
+            "The review could not be posted: {note}\n\nGitHub said: {error}"
+        )),
+        ("watch_checks", Some(note)) => Some(format!(
+            "The checks could not be read: {note}\n\nGitHub said: {error}"
+        )),
+        _ => None,
+    }
+}
+
 /// A cleanup of a task that takes no more turns: merged, closed or cancelled.
 pub const CLEANUP_FINISHED: &str = "finished";
 /// A cleanup of the checkout a task left behind when it changed project.
@@ -3268,6 +3304,24 @@ impl Engine {
                     }
                 }
             }
+            "open_pr" | "review_pr" | "watch_checks" if error.is_some() => {
+                let error = error.as_deref().unwrap_or_default();
+                if let (Some(issue_id), Some(body)) =
+                    (job.issue_id, failed_github_job_comment(&job.kind, error))
+                {
+                    self.comment(
+                        issue_id,
+                        hulahoop_core::AuthorType::Server,
+                        None,
+                        &body,
+                        false,
+                    )
+                    .await?;
+                }
+                if job.kind == "open_pr" {
+                    self.request_pull_sync(job.repo_id);
+                }
+            }
             "open_pr" => {
                 // The pull request exists on GitHub's side, so its number comes back
                 // from the runner: without it the task cannot link the pull request a
@@ -3337,10 +3391,14 @@ impl Engine {
             _ => {
                 if let Some(issue_id) = job.issue_id {
                     let reason = error.unwrap_or("the runner reported no landed revision");
-                    let body = format!(
+                    let mut body = format!(
                         "The merge could not be pushed to the repository: {reason}. \
                          The base branch there is unchanged; land the work by hand or rework the task."
                     );
+                    if let Some(note) = error.and_then(missing_permission_note) {
+                        body.push(' ');
+                        body.push_str(&note);
+                    }
                     self.comment(
                         issue_id,
                         hulahoop_core::AuthorType::Server,
