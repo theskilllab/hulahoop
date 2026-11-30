@@ -3,9 +3,7 @@ import {
   clearGithubToken,
   loadGithubAccount,
   loadModels,
-  savedRemote,
   setGithubToken,
-  signOut,
   setWorkspaceLumi,
   updateWorkspace,
   type GithubAccount,
@@ -17,8 +15,8 @@ import ApiTokens from "./ApiTokens";
 import Members from "./Members";
 import { applyTheme, resolvedTheme, savedPalette, THEME_GROUPS, THEMES } from "../theme";
 
-type Tab = "personal" | "workspace" | "members";
-const TABS: Tab[] = ["personal", "workspace", "members"];
+type Tab = "personal" | "workspace";
+const TABS: Tab[] = ["personal", "workspace"];
 
 function Themes() {
   const [palette, setPalette] = useState(savedPalette());
@@ -196,21 +194,6 @@ export function GithubAccountBlock() {
   );
 }
 
-/** Only a connection made by signing in has a session to end; the local one has none. */
-function SignOutBlock() {
-  if (!savedRemote()) return null;
-  return (
-    <div className="settings-block">
-      <span className="field-label">Session</span>
-      <div className="row">
-        <button type="button" className="secondary" onClick={() => void signOut().then(() => window.location.reload())}>
-          Sign out
-        </button>
-      </div>
-    </div>
-  );
-}
-
 export default function Settings({ workspace, initialTab, onChanged, onClose }: {
   workspace: Workspace;
   initialTab: Tab;
@@ -220,7 +203,6 @@ export default function Settings({ workspace, initialTab, onChanged, onClose }: 
   const dialog = useRef<HTMLDialogElement>(null);
   const firstTab = useRef<HTMLButtonElement>(null);
   const workspaceTab = useRef<HTMLButtonElement>(null);
-  const membersTab = useRef<HTMLButtonElement>(null);
   const [tab, setTab] = useState<Tab>(initialTab);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -253,7 +235,7 @@ export default function Settings({ workspace, initialTab, onChanged, onClose }: 
   }, [lumiHarness]);
 
   function tabButton(name: Tab) {
-    return name === "members" ? membersTab : name === "workspace" ? workspaceTab : firstTab;
+    return name === "workspace" ? workspaceTab : firstTab;
   }
 
   function switchTab(next: Tab) {
@@ -307,9 +289,6 @@ export default function Settings({ workspace, initialTab, onChanged, onClose }: 
           <button ref={workspaceTab} id="settings-workspace-tab" role="tab" aria-controls="settings-panel"
             aria-selected={tab === "workspace"} tabIndex={tab === "workspace" ? 0 : -1}
             onClick={() => switchTab("workspace")}>Workspace</button>
-          <button ref={membersTab} id="settings-members-tab" role="tab" aria-controls="settings-panel"
-            aria-selected={tab === "members"} tabIndex={tab === "members" ? 0 : -1}
-            onClick={() => switchTab("members")}>Members</button>
         </div>
       </div>
       <div id="settings-panel" className="settings-content" role="tabpanel" aria-labelledby={`settings-${tab}-tab`}>
@@ -317,17 +296,13 @@ export default function Settings({ workspace, initialTab, onChanged, onClose }: 
           <>
             <GithubAccountBlock />
             <ApiTokens />
-            <SignOutBlock />
             <Themes />
           </>
-        ) : tab === "members" ? (
-          <Members workspaceId={workspace.id} />
         ) : (
           <>
             <div className="settings-block">
-              <strong>Workspace</strong>
               <div className="row">
-                <label className="field fill"><span className="field-label">Name</span>
+                <label className="field fill"><span className="field-label">Workspace name</span>
                   <input type="text" value={wsName} onChange={(event) => setWsName(event.target.value)} /></label>
                 <label className="field"><span className="field-label">Issue prefix</span>
                   <input type="text" className="narrow-input" maxLength={5} value={wsPrefix}
@@ -335,9 +310,9 @@ export default function Settings({ workspace, initialTab, onChanged, onClose }: 
               </div>
               <p className="dim small">Tasks without a project use {workspace.defaultPrefix}-1, {workspace.defaultPrefix}-2…</p>
             </div>
+            <Members workspaceId={workspace.id} />
             <div className="settings-block">
-              <strong>Lumi</strong>
-              <p className="dim small">Choose the harness and model for Ask Lumi. Changes to tasks still require your approval.</p>
+              <span className="field-label">Lumi</span>
               <div className="grid-2">
                 <label><span>Harness</span><select value={lumiHarness} onChange={(event) => {
                   const next = event.target.value;
@@ -356,6 +331,7 @@ export default function Settings({ workspace, initialTab, onChanged, onClose }: 
                   </select>
                 ) : <input type="text" value={lumiModel} placeholder="model id" onChange={(event) => setLumiModel(event.target.value)} />}</label>
               </div>
+              <p className="dim small">Choose the harness and model for Ask Lumi. Changes to tasks still require your approval.</p>
             </div>
           </>
         )}

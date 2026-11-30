@@ -62,3 +62,72 @@ describe("Members", () => {
     expect((await screen.findByRole("alert")).textContent).toBe("a workspace needs at least one owner");
   });
 });
+
+describe("Members list, as the prototype draws it", () => {
+  it("heads the list with a Members label and a count", async () => {
+    api.loadMe.mockResolvedValue({ ...ada, id: "u1" });
+    render(<Members workspaceId="w1" />);
+    const list = await screen.findByRole("list", { name: "Members" });
+    expect(list.classList.contains("mem-list")).toBe(true);
+    expect(await screen.findByText("2 members")).toBeTruthy();
+  });
+
+  it("counts one member in the singular", async () => {
+    api.loadMe.mockResolvedValue({ ...ada, id: "u1" });
+    api.loadMembers.mockResolvedValue([ada]);
+    render(<Members workspaceId="w1" />);
+    expect(await screen.findByText("1 member")).toBeTruthy();
+  });
+
+  it("draws each row with an avatar, the name, (you) on your own row, and the email", async () => {
+    api.loadMe.mockResolvedValue({ ...ada, id: "u1" });
+    render(<Members workspaceId="w1" />);
+    const list = await screen.findByRole("list", { name: "Members" });
+    await screen.findByLabelText("Role of Grace");
+    const rows = Array.from(list.querySelectorAll("li"));
+    expect(rows).toHaveLength(2);
+    for (const row of rows) expect(row.classList.contains("mem")).toBe(true);
+    expect(rows.map((row) => row.querySelector(".av")?.textContent)).toEqual(["A", "G"]);
+    expect(rows[0].textContent).toMatch(/Ada\s*\(you\)/);
+    expect(rows[1].textContent).not.toMatch(/\(you\)/);
+    expect(rows[0].textContent).toContain("ada@example.com");
+  });
+
+  it("leaves out the email line when there is none", async () => {
+    api.loadMe.mockResolvedValue({ ...ada, id: "u1" });
+    api.loadMembers.mockResolvedValue([ada, { ...grace, email: null }]);
+    render(<Members workspaceId="w1" />);
+    await screen.findByLabelText("Role of Grace");
+    expect(screen.queryByText("no email")).toBeNull();
+  });
+
+  it("gives an owner a role select and a × remove button on each row", async () => {
+    api.loadMe.mockResolvedValue({ ...ada, id: "u1" });
+    render(<Members workspaceId="w1" />);
+    const select = await screen.findByLabelText("Role of Grace");
+    expect(select.classList.contains("mem-role")).toBe(true);
+    const remove = screen.getByRole("button", { name: "Remove Grace" });
+    expect(remove.classList.contains("icon-btn")).toBe(true);
+    expect(remove.getAttribute("title")).toBe("Remove");
+    expect(remove.textContent).not.toMatch(/Remove/);
+  });
+
+  it("shows a member each role as text, with no select", async () => {
+    api.loadMe.mockResolvedValue({ ...grace, id: "u2" });
+    render(<Members workspaceId="w1" />);
+    const list = await screen.findByRole("list", { name: "Members" });
+    await screen.findByText("Only an owner can change this.");
+    const rows = Array.from(list.querySelectorAll("li"));
+    expect(list.querySelector("select")).toBeNull();
+    expect(rows[0].querySelector(".mem-ro")?.textContent).toBe("Owner");
+    expect(rows[1].querySelector(".mem-ro")?.textContent).toBe("Member");
+  });
+
+  it("renders the member list before Registration", async () => {
+    api.loadMe.mockResolvedValue({ ...ada, id: "u1" });
+    render(<Members workspaceId="w1" />);
+    const list = await screen.findByRole("list", { name: "Members" });
+    const registration = screen.getByRole("radiogroup", { name: "Registration" });
+    expect(Boolean(list.compareDocumentPosition(registration) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+  });
+});

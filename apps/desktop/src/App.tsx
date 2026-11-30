@@ -11,10 +11,9 @@ import {
   loadWorkspace,
   loadWorkspaceIssues,
   savedRemote,
-  useLocalServer,
+  signOut,
   type Agent,
   type Artifact,
-  type Connection,
   type IssueSummary,
   type Milestone,
   type Project,
@@ -24,7 +23,6 @@ import {
   type WorkflowDoc,
 } from "./api";
 import { invoke, WORKSPACE_KEY } from "./api";
-import { applyTheme, resolvedTheme, savedPalette, themeOf, THEMES } from "./theme";
 import Artifacts from "./screens/Artifacts";
 import NewArtifactDialog from "./components/NewArtifactDialog";
 import { useToast } from "./components/Toast";
@@ -41,6 +39,7 @@ import WorkflowScreen from "./screens/Workflow";
 import Lumi from "./screens/Lumi";
 import Settings from "./screens/Settings";
 import CreateWorkspace from "./screens/CreateWorkspace";
+import WorkspaceMenu from "./components/WorkspaceMenu";
 import { Connectors } from "./screens/Connectors";
 import { Activity, Inbox, Projects } from "./screens/Misc";
 import PullRequests from "./screens/PullRequests";
@@ -98,7 +97,6 @@ function Logo() {
 }
 
 export default function App() {
-  const [connection, setConnection] = useState<Connection | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
@@ -213,8 +211,7 @@ export default function App() {
   const openConnectors = useCallback(() => setView({ name: "connectors" }), []);
 
   const load = useCallback(async (preferred?: string | null) => {
-    const info = await connect();
-    setConnection(info);
+    await connect();
     const remembered = preferred ?? localStorage.getItem(WORKSPACE_KEY);
     const loaded = await loadWorkspace(remembered);
     setWorkspaces(loaded.workspaces);
@@ -237,6 +234,14 @@ export default function App() {
     },
     [load],
   );
+
+  /** Forget a remote server's session, then show the connect screen. */
+  const logOut = useCallback(async () => {
+    setWsMenu(false);
+    if (savedRemote()) await signOut();
+    setConnected(false);
+    setView({ name: "connect" });
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -471,89 +476,21 @@ export default function App() {
           </button>
 
           {wsMenu ? (
-            <div className="ws-menu" role="menu">
-              <div className="ws-head">Workspaces</div>
-              {workspaces.map((entry) => (
-                <button
-                  key={entry.id}
-                  className="ws-item"
-                  role="menuitemradio"
-                  aria-checked={entry.id === workspace.id}
-                  onClick={() => void switchWorkspace(entry.id)}
-                >
-                  <span className="ws-av">{entry.name[0]}</span>
-                  <span className="fill">{entry.name}</span>
-                  {entry.id === workspace.id ? <Icon name="check" size={13} /> : null}
-                </button>
-              ))}
-              <div className="ws-sep" />
-              <button
-                className="ws-item"
-                role="menuitem"
-                onClick={() => {
-                  setWsMenu(false);
-                  openSettings();
-                }}
-              >
-                <Icon name="gear" size={14} />
-                <span className="fill">Settings</span>
-                <kbd>⌘,</kbd>
-              </button>
-              <button
-                className="ws-item"
-                role="menuitem"
-                onClick={() => {
-                  setWsMenu(false);
-                  setPalette(false);
-                  setCreatingWorkspace(true);
-                }}
-              >
-                <Icon name="plus" size={14} />
-                <span className="fill">Create workspace</span>
-              </button>
-              <div className="ws-sep" />
-              <div className="ws-conn">
-                {connection?.label ?? "this Mac"}
-                <br />
-                <span className="dim">{workspace.defaultPrefix} · issues without a project</span>
-              </div>
-              <button
-                className="ws-item"
-                role="menuitem"
-                onClick={() => {
-                  setWsMenu(false);
-                  if (savedRemote()) {
-                    useLocalServer();
-                    setConnection(null);
-                    setConnected(false);
-                  }
-                  setView({ name: "connect" });
-                }}
-              >
-                <span className="fill">{savedRemote() ? "Use this Mac" : "Connect to a server…"}</span>
-              </button>
-              <div className="ws-sep" />
-              <button
-                className="ws-item"
-                role="menuitem"
-                onClick={() => {
-                  setWsMenu(false);
-                  // Hop to the other side of the current theme's family; the
-                  // full choice of themes lives under Settings → Personal.
-                  const current = themeOf(savedPalette());
-                  const wantDark = resolvedTheme() === "light";
-                  const next =
-                    THEMES.find(
-                      (theme) =>
-                        theme.group === current.group &&
-                        theme.kind === (wantDark ? "dark" : "light"),
-                    ) ?? themeOf(wantDark ? "default-dark" : "default-light");
-                  applyTheme(next.id);
-                }}
-              >
-                <span className="fill">Switch appearance</span>
-              </button>
-            </div>
+            <WorkspaceMenu
+              workspaces={workspaces}
+              currentId={workspace.id}
+              onSwitch={(id) => void switchWorkspace(id)}
+              onSettings={() => {
+                setWsMenu(false);
+                openSettings();
+              }}
+              onCreate={() => {
+                setWsMenu(false);
+                setPalette(false);
+                setCreatingWorkspace(true);
+              }}
+              onLogOut={() => void logOut()}
+            />
           ) : null}
         </footer>
       </aside>
