@@ -189,6 +189,21 @@ describe("roster", () => {
     expect(screen.getByText("Create one, then give it a harness that has a connection.")).toBeTruthy();
   });
 
+  it("sets each card's text lines like a skill card on the Skills list", async () => {
+    // Only Pi is signed in, so a Claude Code agent's harness line warns.
+    api.loadConnections.mockImplementation(async () => [entry("pi", "Pi login", ["pi"])]);
+    open([agent(), agent({ id: "a2", name: "Lost", adapter: "claude_code" })], { issues: [issue()], runs: [run()] });
+    await screen.findByText("Claude Code · not connected");
+    const task = screen.getByText("HUL-1 · First task");
+    expect(task.closest(".acard")).toBeTruthy();
+    expect(task.classList.contains("skill-desc")).toBe(true);
+    const cards = Array.from(document.querySelectorAll(".acard")) as HTMLElement[];
+    const harnessLines = cards.map((card) => card.querySelector(".skill-meta") as HTMLElement | null);
+    expect(harnessLines.every(Boolean)).toBe(true);
+    const lost = harnessLines.find((line) => line?.textContent?.includes("not connected"));
+    expect(lost?.classList.contains("warn-text")).toBe(true);
+  });
+
   it("subtitle counts running agents", async () => {
     open([agent()], { runs: [run({ status: "running" })], issues: [issue()] });
     expect(await screen.findByText("1 running · Local runner")).toBeTruthy();
@@ -209,6 +224,12 @@ describe("agent pane", () => {
     expect(screen.getByText("No active session")).toBeTruthy();
   });
 
+  it("renders Edit agent as the standard bordered button", async () => {
+    open();
+    const edit = await screen.findByRole("button", { name: /Edit agent/ });
+    expect(edit.classList.contains("btn")).toBe(true);
+  });
+
   it("asks before stopping a running run", async () => {
     open([agent()], { runs: [run({ status: "running" })], issues: [issue()] });
     await userEvent.click(await screen.findByRole("button", { name: "Stop" }));
@@ -225,6 +246,23 @@ describe("agent dialog", () => {
     expect(dialog.tagName).toBe("DIALOG");
     expect(within(dialog).getByRole("heading", { name: "Edit agent" })).toBeTruthy();
     expect(document.querySelector("select")).toBeNull();
+  });
+
+  it("gives the Name field the themed text type", async () => {
+    open();
+    const dialog = await editAgent();
+    expect(within(dialog).getByRole("textbox", { name: /Name/ }).getAttribute("type")).toBe("text");
+  });
+
+  it("opens Harness with a search row that filters the harnesses", async () => {
+    open();
+    const dialog = await editAgent();
+    const pop = await openSelect(dialog, "Harness");
+    const search = within(pop).getByPlaceholderText("Search…");
+    await userEvent.type(search, "claude");
+    const options = within(pop).getAllByRole("option");
+    expect(options).toHaveLength(1);
+    expect(options[0].textContent).toContain("Claude Code");
   });
 
   it("rejects an empty name inline", async () => {
@@ -314,6 +352,7 @@ describe("Pi agent connector", () => {
     const dialog = await editAgent();
     expect(await within(dialog).findByText(/Claude Code did not list its models/)).toBeTruthy();
     expect((within(dialog).getByRole("textbox", { name: "Model" }) as HTMLInputElement).value).toBe("sonnet");
+    expect(within(dialog).getByRole("textbox", { name: "Model" }).getAttribute("type")).toBe("text");
   });
 
   it("groups models by provider and lists unconnected harnesses as disabled", async () => {
