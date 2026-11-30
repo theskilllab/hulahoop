@@ -45,7 +45,7 @@ export function Inbox({ issues, onOpen }: { issues: Issue[]; onOpen: (id: string
     <section className="screen inbox">
       <PageHeader
         title="Inbox"
-        subtitle={`${blocked.length} waiting on an answer · ${review.length} waiting on a merge`}
+        subtitle={`${blocked.length} blocked · ${review.length} waiting on a merge`}
       />
 
       {rows.length === 0 ? (
@@ -62,7 +62,7 @@ export function Inbox({ issues, onOpen }: { issues: Issue[]; onOpen: (id: string
                 <span className="mono key">{issue.key}</span>
                 <span className="title">{issue.title}</span>
                 <span className={`chip ${issue.status}`}>
-                  {issue.status === "blocked" ? "needs an answer" : "waiting for you"}
+                  {issue.status === "blocked" ? "blocked" : "waiting for you"}
                 </span>
                 <Icon name="chevron" size={14} />
               </button>

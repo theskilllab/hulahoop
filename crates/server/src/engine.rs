@@ -642,7 +642,9 @@ impl Engine {
                         issue.status_enum().title(),
                         used = issue.turns_used
                     ),
-                    false,
+                    // Pinned, so the blocked task shows why it stopped instead
+                    // of waiting on a question nobody asked.
+                    true,
                 )
                 .await;
             self.move_to(issue.id, IssueStatus::Blocked).await?;
@@ -2186,17 +2188,24 @@ impl Engine {
         if issue.status_enum() != IssueStatus::Blocked {
             bail!("the issue is {}, not blocked", issue.status_enum());
         }
-        let question = match issue.pinned_comment_id {
+        let pinned: Option<(String, String)> = match issue.pinned_comment_id {
             Some(id) => {
-                let row: Option<(String,)> =
-                    sqlx::query_as("select body from comments where id = ?")
-                        .bind(id)
-                        .fetch_optional(&self.db.pool)
-                        .await?;
-                row.map(|(body,)| body).unwrap_or_default()
+                sqlx::query_as("select body, author_type from comments where id = ?")
+                    .bind(id)
+                    .fetch_optional(&self.db.pool)
+                    .await?
             }
-            None => String::new(),
+            None => None,
         };
+        // Only an agent asks a question. What the server pins is its reason for
+        // stopping the task, and a person can block a task with no word at all:
+        // neither has anything to answer, so resuming needs no answer either.
+        let asked = pinned.as_ref().is_some_and(|(_, author)| author == "agent");
+        let answer = answer.trim();
+        if answer.is_empty() && asked {
+            bail!("the agent asked a question; answer it to resume the task");
+        }
+        let question = pinned.map(|(body, _)| body).unwrap_or_default();
         // Where the answer sends the task is settled before anything is written:
         // an answer that cannot move the task must not leave a comment behind.
         let restored = hulahoop_core::resume_to(
@@ -2208,27 +2217,37 @@ impl Engine {
         .ok_or_else(|| {
             anyhow!("this task has no status to return to; move it where it should go instead")
         })?;
-        let body = if question.is_empty() {
-            format!("Answer: {answer}")
+        if answer.is_empty() {
+            // Nothing was asked and nothing was said, so there is no pair for the
+            // next turn to read. The pin goes now: left in place, the next run
+            // would be handed the server's reason beside some older comment.
+            sqlx::query("update issues set pinned_comment_id = null where id = ?")
+                .bind(issue_id)
+                .execute(&self.db.pool)
+                .await?;
         } else {
-            format!("Answer to \"{question}\":\n\n{answer}")
-        };
-        let comment = self
-            .comment(
-                issue_id,
-                hulahoop_core::AuthorType::Human,
-                actor.map(|id| id.to_string()).as_deref(),
-                &body,
-                false,
-            )
-            .await?;
-        if !question.is_empty() {
-            // Saving a memory never blocks the answer: the task must move.
-            if let Err(error) = self
-                .remember_answer(&issue, comment, &question, answer)
-                .await
-            {
-                tracing::warn!(%issue_id, "saving the answer as a memory: {error:#}");
+            let body = if question.is_empty() {
+                format!("Answer: {answer}")
+            } else {
+                format!("Answer to \"{question}\":\n\n{answer}")
+            };
+            let comment = self
+                .comment(
+                    issue_id,
+                    hulahoop_core::AuthorType::Human,
+                    actor.map(|id| id.to_string()).as_deref(),
+                    &body,
+                    false,
+                )
+                .await?;
+            if asked {
+                // Saving a memory never blocks the answer: the task must move.
+                if let Err(error) = self
+                    .remember_answer(&issue, comment, &question, answer)
+                    .await
+                {
+                    tracing::warn!(%issue_id, "saving the answer as a memory: {error:#}");
+                }
             }
         }
         // The question stays pinned until a turn carries it: the pin is what puts
@@ -4126,6 +4145,103 @@ mod rework_tests {
     use uuid::Uuid;
 
     const DOC: &str = "# Workflows\n\nTurns: 6\n\n## Backlog\n\nUsers: human\n\nNext: To do\n\n## To do\n\nUsers: human\n\nNext: In progress\n\n## In progress\n\nUsers: @Developer, @Reviewer\n\nNext: In progress - @Reviewer asks @Developer to work on it again\n\nNext: In review\n\n## Blocked\n\nUsers: human\n\nNext: In progress\n\n## In review\n\nUsers: human\n\nNext: Done\n\n## Done\n\nUsers: human\n\nNext: none\n";
+
+    /// The turn limit blocks the task with its reason pinned, so the task says why
+    /// it stopped. Resuming it needs no answer, sends it back where it was with a
+    /// fresh count of turns for the same agents, and leaves no pin for the next
+    /// run to read as a question.
+    #[tokio::test]
+    async fn a_task_stopped_at_the_turn_limit_resumes_with_a_fresh_count() {
+        let directory = std::env::temp_dir().join(format!("hulahoop-limit-{}", Uuid::now_v7()));
+        let db = Db::open(&directory).await.unwrap();
+        let workspace = db.seed_local().await.unwrap();
+        let (project, repo, issue) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+        let now = Utc::now() - Duration::seconds(30);
+        sqlx::query(
+            "insert into projects (id, workspace_id, name, created_at) values (?,?, 'Limit',?)",
+        )
+        .bind(project)
+        .bind(workspace)
+        .bind(now)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query("insert into repos (id, project_id, name, remote_url, contract_version, created_at) values (?,?, 'repo','/tmp/repo','1',?)")
+            .bind(repo).bind(project).bind(now).execute(&db.pool).await.unwrap();
+        for name in ["Developer", "Reviewer"] {
+            sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?,?,'pi','model-x',?,?)")
+                .bind(Uuid::now_v7()).bind(workspace).bind(name).bind(now).bind(now).execute(&db.pool).await.unwrap();
+        }
+        sqlx::query("insert into issues (id, workspace_id, project_id, repo_id, issue_key, number, title, status, turn_queue, turn_served, turns_used, created_at, updated_at) values (?,?,?,?, 'LIM-1',1,'Task','in_progress','[\"Developer\",\"Reviewer\"]','[]',6,?,?)")
+            .bind(issue).bind(workspace).bind(project).bind(repo).bind(now).bind(now)
+            .execute(&db.pool).await.unwrap();
+        let engine = Engine::new(db);
+        engine.set_workflow(workspace, DOC).await.unwrap();
+
+        let task = engine.issue(issue).await.unwrap();
+        engine.dispatch_if_agent_owns(&task).await.unwrap();
+        let blocked = engine.issue(issue).await.unwrap();
+        assert_eq!(blocked.status, "blocked");
+        let reason: String = sqlx::query_scalar("select body from comments where id = ?")
+            .bind(blocked.pinned_comment_id.expect("the reason is pinned"))
+            .fetch_one(&engine.db.pool)
+            .await
+            .unwrap();
+        assert!(reason.contains("`Turns: 6`"), "{reason}");
+
+        let comments = |engine: &Engine| {
+            let pool = engine.db.pool.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>("select count(*) from comments where issue_id = ?")
+                    .bind(issue)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap()
+            }
+        };
+        let before = comments(&engine).await;
+        // No preflight is seeded, so the turn the resume starts is refused and
+        // said in a comment; the task is back in its status all the same.
+        let resumed = engine.resume_issue(issue, "  ").await.unwrap();
+        assert_eq!(resumed.status, "in_progress");
+        assert_eq!(resumed.turns_used, 0);
+        assert_eq!(resumed.turn_queue, r#"["Developer","Reviewer"]"#);
+        assert!(resumed.pinned_comment_id.is_none());
+        let answers: i64 = sqlx::query_scalar(
+            "select count(*) from comments where issue_id = ? and author_type = 'human'",
+        )
+        .bind(issue)
+        .fetch_one(&engine.db.pool)
+        .await
+        .unwrap();
+        assert_eq!(answers, 0, "an empty resume writes no answer");
+        assert!(comments(&engine).await >= before);
+
+        // An agent's question is different: it has to be answered.
+        engine
+            .comment(
+                issue,
+                hulahoop_core::AuthorType::Agent,
+                None,
+                "Which database?",
+                true,
+            )
+            .await
+            .unwrap();
+        engine
+            .move_to(issue, hulahoop_core::IssueStatus::Blocked)
+            .await
+            .unwrap();
+        let refused = engine.resume_issue(issue, "").await.unwrap_err();
+        assert!(refused.to_string().contains("answer it"), "{refused}");
+        assert_eq!(engine.issue(issue).await.unwrap().status, "blocked");
+        let answered = engine.resume_issue(issue, "Postgres").await.unwrap();
+        assert_eq!(answered.status, "in_progress");
+        assert!(
+            answered.pinned_comment_id.is_some(),
+            "kept for the next run"
+        );
+    }
 
     /// A status that has passed between the same two agents for the configured
     /// number of rounds is said out loud, once, before the turn limit blocks it.
