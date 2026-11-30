@@ -2964,4 +2964,28 @@ mod repo_url_tests {
 
         let _ = std::fs::remove_dir_all(directory);
     }
+
+    /// With no GitHub app stored, the installations list is empty and asks
+    /// GitHub nothing.
+    #[tokio::test]
+    async fn github_installations_is_empty_without_an_app() {
+        let directory = std::env::temp_dir().join(format!("hulahoop-gql-{}", Uuid::now_v7()));
+        let db = Db::open(&directory).await.unwrap();
+        db.seed_local().await.unwrap();
+        let engine = Arc::new(Engine::new(db));
+        let owner = engine.db.local_user_id().await.unwrap();
+        let schema = build_schema(engine);
+        let response = schema
+            .execute(as_owner(
+                owner,
+                "query { githubInstallations { id account accountType allRepositories suspended permissions { key name needed granted ok serves } } }".to_string(),
+            ))
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        assert_eq!(
+            response.data.into_json().unwrap()["githubInstallations"],
+            serde_json::json!([])
+        );
+        let _ = std::fs::remove_dir_all(directory);
+    }
 }

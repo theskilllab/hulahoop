@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ConnectorRow, SignIn } from "../api";
+import type { ConnectorRow, GithubInstallation, GithubPermission, SignIn } from "../api";
 
 const api = vi.hoisted(() => ({
   gql: vi.fn(),
@@ -13,6 +13,7 @@ const api = vi.hoisted(() => ({
   loadSignIn: vi.fn(),
   submitSignInCode: vi.fn(),
   cancelSignIn: vi.fn(),
+  loadGithubInstallations: vi.fn(),
 }));
 
 vi.mock("../api", () => api);
@@ -72,6 +73,8 @@ beforeEach(() => {
   api.loadDecisionSetup.mockRejectedValue(new Error("not asked"));
   api.cancelSignIn.mockResolvedValue(true);
   api.loadSignIn.mockImplementation(() => new Promise(() => {}));
+  api.loadGithubInstallations.mockReset();
+  api.loadGithubInstallations.mockResolvedValue([]);
 });
 
 describe("Connectors", () => {
@@ -423,5 +426,161 @@ describe("SignInDialog", () => {
     await screen.findByRole("link");
     unmount();
     expect(api.cancelSignIn).toHaveBeenCalledWith("s1");
+  });
+});
+
+const github = (connected: boolean): ConnectorRow =>
+  row({
+    id: "github",
+    provider: "github",
+    kind: "github_app",
+    group: "Source control",
+    name: "GitHub",
+    icon: "pr",
+    desc: "Connect with a GitHub App or a personal access token.",
+    enables: "Pull requests and repositories",
+    connected,
+    label: connected ? "hulahoop-app" : null,
+    appId: connected ? "1042517" : null,
+    harnesses: [],
+  });
+
+const permission = (over: Partial<GithubPermission>): GithubPermission => ({
+  key: "contents",
+  name: "Contents",
+  needed: "write",
+  granted: "write",
+  ok: true,
+  serves: "Pushing a task's branch and landing a merge",
+  ...over,
+});
+
+const installation = (over: Partial<GithubInstallation>): GithubInstallation => ({
+  id: "101",
+  account: "acme",
+  accountType: "Organization",
+  allRepositories: true,
+  suspended: false,
+  permissions: [
+    permission({}),
+    permission({
+      key: "workflows",
+      name: "Workflows",
+      granted: null,
+      ok: false,
+      serves: "Pushing a branch that changes a file under .github/workflows",
+    }),
+  ],
+  ...over,
+});
+
+const githubRow = async () =>
+  (await screen.findByText("GitHub")).closest(".cn-row") as HTMLElement;
+
+describe("GitHub app permissions", () => {
+  it("lists each needed permission as granted or missing, with what it serves", async () => {
+    api.loadConnections.mockResolvedValue([github(true), ...entries()]);
+    api.loadGithubInstallations.mockResolvedValue([installation({})]);
+    render(<Connectors />);
+    const gh = await githubRow();
+    const items = await within(gh).findAllByRole("listitem");
+    expect(items).toHaveLength(2);
+    const contents = items.find((item) => item.textContent?.includes("Contents")) as HTMLElement;
+    expect(contents).toBeTruthy();
+    expect(within(contents).getByText("Granted")).toBeTruthy();
+    expect(contents.textContent).toContain("Contents · write");
+    expect(contents.textContent).toContain("Pushing a task's branch and landing a merge");
+    const workflows = items.find((item) => item.textContent?.includes("Workflows")) as HTMLElement;
+    expect(workflows).toBeTruthy();
+    expect(within(workflows).getByText("Missing")).toBeTruthy();
+    expect(workflows.textContent).toContain("Workflows · write");
+    expect(workflows.textContent).toContain("Pushing a branch that changes a file under .github/workflows");
+    expect(within(gh).getByText("1 missing")).toBeTruthy();
+    expect(
+      within(gh).getByText(
+        "Grant the missing permissions in the app's settings on GitHub, then accept the request on each installation.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("says a too-weak grant has one level and needs another", async () => {
+    api.loadConnections.mockResolvedValue([github(true), ...entries()]);
+    api.loadGithubInstallations.mockResolvedValue([
+      installation({
+        permissions: [
+          permission({
+            key: "pull_requests",
+            name: "Pull requests",
+            granted: "read",
+            ok: false,
+            serves: "Opening and updating pull requests",
+          }),
+        ],
+      }),
+    ]);
+    render(<Connectors />);
+    const gh = await githubRow();
+    expect(await within(gh).findByText("Has read, needs write")).toBeTruthy();
+  });
+
+  it("shows whether each installation covers all repositories or a chosen list", async () => {
+    api.loadConnections.mockResolvedValue([github(true), ...entries()]);
+    api.loadGithubInstallations.mockResolvedValue([
+      installation({ id: "101", account: "acme", allRepositories: true }),
+      installation({ id: "202", account: "rezmuh", accountType: "User", allRepositories: false, suspended: true }),
+    ]);
+    render(<Connectors />);
+    const gh = await githubRow();
+    const acme = (await within(gh).findByText("acme")).closest(".cn-perm-head") as HTMLElement;
+    expect(acme).toBeTruthy();
+    expect(within(acme).getByText(/All repositories/)).toBeTruthy();
+    const mine = within(gh).getByText("rezmuh").closest(".cn-perm-head") as HTMLElement;
+    expect(mine).toBeTruthy();
+    expect(within(mine).getByText(/Selected repositories/)).toBeTruthy();
+    expect(within(mine).getByText("Suspended")).toBeTruthy();
+    expect(within(acme).queryByText("Suspended")).toBeNull();
+  });
+
+  it("shows a load error and keeps the row connected", async () => {
+    api.loadConnections.mockResolvedValue([github(true), ...entries()]);
+    api.loadGithubInstallations.mockRejectedValue(new Error("github would not list the app's installations"));
+    render(<Connectors />);
+    const gh = await githubRow();
+    const alert = await within(gh).findByRole("alert");
+    expect(alert.textContent).toBe(
+      "Could not read the app's permissions: github would not list the app's installations",
+    );
+    expect(within(gh).getByText(/Connected/)).toBeTruthy();
+  });
+
+  it("says the app is not installed anywhere when the list is empty", async () => {
+    api.loadConnections.mockResolvedValue([github(true), ...entries()]);
+    render(<Connectors />);
+    const gh = await githubRow();
+    expect(
+      await within(gh).findByText(
+        "The app is not installed on any account yet. Install it on GitHub, then check again.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("never asks for permissions while the GitHub row is not connected", async () => {
+    api.loadConnections.mockResolvedValue([github(false), ...entries()]);
+    render(<Connectors />);
+    await githubRow();
+    await screen.findByText("Claude subscription");
+    expect(api.loadGithubInstallations).not.toHaveBeenCalled();
+    expect(screen.queryByText("Check again")).toBeNull();
+  });
+
+  it("checks again on request", async () => {
+    api.loadConnections.mockResolvedValue([github(true), ...entries()]);
+    api.loadGithubInstallations.mockResolvedValue([installation({})]);
+    render(<Connectors />);
+    const gh = await githubRow();
+    await within(gh).findAllByRole("listitem");
+    expect(api.loadGithubInstallations).toHaveBeenCalledTimes(1);
+    await userEvent.click(within(gh).getByRole("button", { name: "Check again" }));
+    await waitFor(() => expect(api.loadGithubInstallations).toHaveBeenCalledTimes(2));
   });
 });
