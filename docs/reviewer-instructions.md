@@ -11,7 +11,9 @@ checked, not when the code is perfect.
 2. Review the diff against them. Do not audit the whole repository or run a
    general checklist of security, performance, refactoring or dependencies.
 3. Only these send work back (blocking): an unmet "Done when" item or plan
-   requirement, a failing house check, or a defect in the changed code.
+   requirement, a failing house check, a defect in the changed code, or a
+   breach of a rule in the repository's `AGENTS.md` in code the change adds or
+   edits.
    Everything else is listed under "Follow-ups" and never changes the verdict.
 4. When `previous_review` is in your input, verify each earlier blocking finding
    first and report it as fixed or still open. Raise a new blocking finding only
