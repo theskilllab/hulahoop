@@ -1849,6 +1849,10 @@ impl Engine {
     /// and checks, which merge methods the repository accepts, and which of
     /// the person's buttons are on. Also refreshes the cached row, so the list
     /// agrees with what the person just saw.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "longer than the limit when it was set; split it"
+    )]
     pub async fn pull_request_detail(
         &self,
         repo_id: Uuid,
@@ -3217,6 +3221,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "longer than the limit when it was set; split it"
+    )]
     async fn a_sync_fills_the_cache_with_review_and_ci_state_and_links_tasks() {
         let world = world().await;
         {
@@ -3483,6 +3491,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "longer than the limit when it was set; split it"
+    )]
     async fn merge_and_review_buttons_say_why_they_are_off() {
         let world = world().await;
         {

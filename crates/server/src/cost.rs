@@ -320,6 +320,10 @@ async fn model_cohorts(
     .await
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "longer than the limit when it was set; split it"
+)]
 pub async fn report(
     db: &Db,
     workspace: Uuid,
@@ -591,6 +595,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "longer than the limit when it was set; split it"
+    )]
     async fn task_cohort_includes_failed_attempts_and_period_report_is_uncapped() {
         let directory = std::env::temp_dir().join(format!("hulahoop-cost-{}", Uuid::now_v7()));
         let db = Db::open(&directory).await.unwrap();
