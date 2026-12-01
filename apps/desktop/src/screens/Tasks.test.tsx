@@ -20,7 +20,7 @@ const projects = [
   { id: "p3", name: "Other", prefix: "OTH" },
 ] as never[];
 
-function setup(projectFilter: string[], onProjectFilter = vi.fn()) {
+function setup(projectFilter: string[], onProjectFilter = vi.fn(), openId: string | null = null) {
   localStorage.setItem("hulahoop.tasks.layout", "list");
   render(
     <Tasks
@@ -37,7 +37,7 @@ function setup(projectFilter: string[], onProjectFilter = vi.fn()) {
       showDone={false}
       onShowDone={() => {}}
       doneCount={0}
-      openId={null}
+      openId={openId}
       onOpen={() => {}}
       onNew={() => {}}
       onChanged={() => {}}
@@ -119,5 +119,30 @@ describe("Tasks list columns", () => {
     const head = document.querySelector(".task-list-head") as HTMLElement;
     expect(head.textContent).toContain("Milestone");
     expect(head.textContent).not.toContain("Due");
+  });
+});
+
+describe("Tasks panel docking", () => {
+  const panel = () => screen.getByRole("dialog", { name: "Task HUL-1" });
+
+  it("opens the panel floating when nothing is stored", () => {
+    setup([], vi.fn(), "HUL-1");
+    expect(panel().classList.contains("docked")).toBe(false);
+  });
+
+  it("opens the panel docked when docked is stored", () => {
+    localStorage.setItem("hulahoop.tasks.panel", "docked");
+    setup([], vi.fn(), "HUL-1");
+    expect(panel().classList.contains("docked")).toBe(true);
+  });
+
+  it("stores the choice each time the dock button is pressed", async () => {
+    setup([], vi.fn(), "HUL-1");
+    await userEvent.click(screen.getByRole("button", { name: "Dock the panel beside the page" }));
+    expect(localStorage.getItem("hulahoop.tasks.panel")).toBe("docked");
+    expect(panel().classList.contains("docked")).toBe(true);
+    await userEvent.click(screen.getByRole("button", { name: "Float the panel over the page" }));
+    expect(localStorage.getItem("hulahoop.tasks.panel")).toBe("floating");
+    expect(panel().classList.contains("docked")).toBe(false);
   });
 });

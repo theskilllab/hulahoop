@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import Icon from "../Icon";
+import "./SidePanel.css";
 
 /** Whether a press landed on its target's own scrollbar, outside its content box. */
 function onScrollbar(event: MouseEvent): boolean {
@@ -15,7 +16,9 @@ function onScrollbar(event: MouseEvent): boolean {
 /**
  * A slide-over from the right edge of the work area: 80% wide, or the whole
  * area when maximized. It sits over the screen without a backdrop, so the list
- * behind stays visible and clickable.
+ * behind stays visible and clickable. When the parent passes `onDockChange`, a
+ * header button docks the panel instead: a narrow column beside the screen,
+ * never maximized, which the parent lays out next to its other content.
  *
  * Escape peels one layer at a time: `onEscape` gets the first chance (a nested
  * view such as a transcript returns `true` to keep the panel), then a maximized
@@ -27,9 +30,11 @@ function onScrollbar(event: MouseEvent): boolean {
  * a click that was pressed and released on the same element counts, and a
  * press on a scrollbar never does. Closed this way, focus stays where the
  * click put it. A click on another task (`[data-panel-opener]`) opens that
- * task instead.
+ * task instead. A docked panel sits beside the screen rather than over it, so
+ * an outside click leaves it open.
  *
- * The parent must be `position: relative`; the panel covers it.
+ * The parent must be `position: relative`, and a flex container when docking
+ * is offered; the floating panel covers it.
  */
 export default function SidePanel({
   label,
@@ -38,26 +43,33 @@ export default function SidePanel({
   onClose,
   onEscape,
   returnFocus,
+  docked,
+  onDockChange,
   children,
 }: {
   /** The panel's accessible name. */
   label: string;
   /** Left of the header, e.g. a task key. */
   title: ReactNode;
-  /** Extra header buttons, left of maximize and close. */
+  /** Extra header buttons, left of the dock, maximize and close buttons. */
   actions?: ReactNode;
   onClose: () => void;
   /** Return `true` when Escape was handled by an inner layer. */
   onEscape?: () => boolean;
   /** Where focus goes back on close; defaults to the element focused at open. */
   returnFocus?: () => HTMLElement | null;
+  /** The panel sits beside the screen instead of over it. */
+  docked?: boolean;
+  /** Called with the new docked value; when absent there is no dock button. */
+  onDockChange?: (docked: boolean) => void;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLElement>(null);
   const [maximized, setMaximized] = useState(false);
   const opener = useRef<Element | null>(null);
-  const escape = useRef({ onEscape, onClose, maximized });
-  escape.current = { onEscape, onClose, maximized };
+  const isDocked = Boolean(docked && onDockChange);
+  const escape = useRef({ onEscape, onClose, maximized, docked: isDocked });
+  escape.current = { onEscape, onClose, maximized, docked: isDocked };
   const restore = useRef(returnFocus);
   restore.current = returnFocus;
 
@@ -107,6 +119,8 @@ export default function SidePanel({
     const onClick = (event: MouseEvent) => {
       const start = pressed;
       pressed = null;
+      // A docked panel covers nothing, so there is no backdrop to click.
+      if (escape.current.docked) return;
       if (event.button !== 0 || event.target !== start) return;
       const panel = ref.current;
       const target = event.target;
@@ -132,7 +146,7 @@ export default function SidePanel({
   return (
     <aside
       ref={ref}
-      className={maximized ? "side-panel max" : "side-panel"}
+      className={isDocked ? "side-panel docked" : maximized ? "side-panel max" : "side-panel"}
       aria-label={label}
       role="dialog"
       aria-modal="false"
@@ -141,16 +155,33 @@ export default function SidePanel({
       <header className="side-panel-head">
         <div className="side-panel-title">{title}</div>
         {actions}
-        <button
-          type="button"
-          className="icon-btn"
-          aria-label={maximized ? "Restore panel size" : "Maximize panel"}
-          aria-pressed={maximized}
-          title={maximized ? "Restore" : "Maximize"}
-          onClick={() => setMaximized((value) => !value)}
-        >
-          <Icon name={maximized ? "shrink" : "expand"} size={14} />
-        </button>
+        {onDockChange && (
+          <button
+            type="button"
+            className="icon-btn side-panel-dock"
+            aria-label={isDocked ? "Float the panel over the page" : "Dock the panel beside the page"}
+            aria-pressed={isDocked}
+            title={isDocked ? "Float over the page" : "Dock beside the page"}
+            onClick={() => {
+              if (!isDocked) setMaximized(false);
+              onDockChange(!isDocked);
+            }}
+          >
+            <Icon name="dock" size={14} />
+          </button>
+        )}
+        {!isDocked && (
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label={maximized ? "Restore panel size" : "Maximize panel"}
+            aria-pressed={maximized}
+            title={maximized ? "Restore" : "Maximize"}
+            onClick={() => setMaximized((value) => !value)}
+          >
+            <Icon name={maximized ? "shrink" : "expand"} size={14} />
+          </button>
+        )}
         <button
           type="button"
           className="icon-btn"

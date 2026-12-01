@@ -27,6 +27,7 @@ import IssueDetail, { useIssueDetail, type DraftUpdate, type TaskDraft } from ".
 
 type Layout = "board" | "list";
 const LAYOUT_KEY = "hulahoop.tasks.layout";
+const PANEL_KEY = "hulahoop.tasks.panel";
 /** `1 of 8 running · 2 queued · 3.1 GB short`: the host at a glance. The
  *  running count is out of the runner's cap when it has one. Queued runs are
  *  named only while there are some, with how much more memory (or `disk`) the
@@ -100,6 +101,7 @@ export default function Tasks({
   onDetail,
 }: Props) {
   const [layout, setLayout] = useState<Layout>(() => (localStorage.getItem(LAYOUT_KEY) === "list" ? "list" : "board"));
+  const [docked, setDocked] = useState(() => localStorage.getItem(PANEL_KEY) === "docked");
   const [menu, setMenu] = useState<{ x: number; y: number; issue: IssueSummary } | null>(null);
   const [transcript, setTranscript] = useState<Run | null>(null);
   const [toast, showToast] = useToast();
@@ -123,6 +125,7 @@ export default function Tasks({
   }, []);
 
   useEffect(() => localStorage.setItem(LAYOUT_KEY, layout), [layout]);
+  useEffect(() => localStorage.setItem(PANEL_KEY, docked ? "docked" : "floating"), [docked]);
   useEffect(() => setTranscript(null), [openId]);
 
   const columns = declared?.length ? declared : FALLBACK_COLUMNS;
@@ -292,6 +295,8 @@ export default function Tasks({
               return true;
             }}
             returnFocus={opener}
+            docked={docked}
+            onDockChange={setDocked}
           >
             {issue ? (
               <>
