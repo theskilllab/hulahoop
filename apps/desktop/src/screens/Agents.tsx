@@ -75,6 +75,8 @@ export default function Agents({
   onOpenSkills,
   onOpenIssue,
   onOpenConnectors,
+  focusAgentId,
+  onFocusHandled,
 }: {
   workspaceId: string;
   agents: Agent[];
@@ -88,6 +90,9 @@ export default function Agents({
   onOpenSkills: () => void;
   onOpenIssue: (issueId: string) => void;
   onOpenConnectors: () => void;
+  /** The menu bar asks for this agent's transcript; it is shown once. */
+  focusAgentId?: string | null;
+  onFocusHandled?: () => void;
 }) {
   const [selected, setSelected] = useState<string | null>(agents[0]?.id ?? null);
   const [connections, setConnections] = useState<ConnectorRow[]>([]);
@@ -127,6 +132,13 @@ export default function Agents({
     if (!selected && agents.length) setSelected(agents[0].id);
     if (selected && !agents.some((agent) => agent.id === selected)) setSelected(agents[0]?.id ?? null);
   }, [agents, selected]);
+
+  useEffect(() => {
+    if (!focusAgentId || !agents.some((entry) => entry.id === focusAgentId)) return;
+    select(focusAgentId);
+    setTab("tx");
+    onFocusHandled?.();
+  }, [focusAgentId, agents, onFocusHandled]);
 
   function select(id: string) {
     setSelected(id);

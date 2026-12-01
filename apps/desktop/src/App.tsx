@@ -48,6 +48,8 @@ import Cost from "./screens/Cost";
 import { touches, useReloadOnChange, watchWorkspace } from "./changes";
 import { commandForKey, GO_VIEWS, hasShell, syncThemeMenu, type MenuCommand } from "./menu";
 import { inboxItems } from "./inbox";
+import { statusTarget } from "./statusMenu";
+import { useStatusMenu } from "./useStatusMenu";
 import { applyTheme, THEMES } from "./theme";
 
 /** The tables behind what the rail and the board draw: tasks, runs, shelves and counts. */
@@ -154,6 +156,8 @@ export default function App() {
   const [artifactToast, showArtifactToast] = useToast();
   const [openArtifactId, setOpenArtifactId] = useState<string | null>(null);
   const [lumi, setLumi] = useState(false);
+  /** An agent whose transcript the menu bar asked for; Agents clears it once shown. */
+  const [agentFocus, setAgentFocus] = useState<string | null>(null);
   const [settingsTab, setSettingsTab] = useState<"personal" | "workspace" | null>(null);
   const [creatingWorkspace, setCreatingWorkspace] = useState(false);
   const settingsReturnFocus = useRef<HTMLElement | null>(null);
@@ -225,6 +229,7 @@ export default function App() {
     if (view.name !== "artifacts") setOpenArtifactId(null);
   }, [view.name]);
   const openConnectors = useCallback(() => setView({ name: "connectors" }), []);
+  const clearAgentFocus = useCallback(() => setAgentFocus(null), []);
 
   const load = useCallback(async (preferred?: string | null) => {
     await connect();
@@ -286,6 +291,13 @@ export default function App() {
     void refresh();
   }, [refresh]);
   useReloadOnChange(refresh, (change) => touches(change, SHELL_TABLES));
+  useStatusMenu({
+    workspaceId: connected && view.name !== "connect" ? workspaceId : null,
+    issues,
+    runs: runners,
+    agents,
+    milestones,
+  });
 
   /**
    * Every menu command, from the native menu or its shortcut in a browser tab.
@@ -305,8 +317,17 @@ export default function App() {
     if (id === "view.sidebar") return toggleRail();
     if (id === "view.search") return setPalette((was) => !was);
     if (id === "view.lumi") return setLumi((was) => !was);
+    const status = statusTarget(id);
+    // The menu bar's Ask Lumi always opens, where the View menu's item toggles.
+    if (status?.kind === "lumi") return setLumi(true);
     if (document.querySelector("dialog[open]")) return;
-    if (id === "new.task") return setCreatingTask(true);
+    if (id === "new.task" || status?.kind === "new_task") return setCreatingTask(true);
+    if (status) {
+      setPalette(false);
+      if (status.kind === "agent") setAgentFocus(status.id);
+      if (status.kind === "issue") return setView({ name: "issue", id: status.id });
+      return setView(status.kind === "view" ? ({ name: status.name } as View) : { name: "agents" });
+    }
     if (id === "new.artifact") return setNewArtifact({});
     if (id === "new.project") {
       setView({ name: "projects" });
@@ -637,6 +658,8 @@ export default function App() {
             onOpenSkills={() => setView({ name: "skills" })}
             onOpenIssue={(id) => setView({ name: "issue", id })}
             onOpenConnectors={() => setView({ name: "connectors" })}
+            focusAgentId={agentFocus}
+            onFocusHandled={clearAgentFocus}
           />
         )}
 

@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 use tauri::{Manager, State};
 
 mod menu;
+mod tray;
+mod window;
 
 struct Shell {
     server: Mutex<Option<Child>>,
@@ -172,6 +174,7 @@ fn main() {
             set_traffic_lights,
             open_url,
             menu::set_theme_menu,
+            tray::set_status,
         ])
         .menu(menu::build)
         .on_menu_event(menu::on_event)
@@ -193,19 +196,39 @@ fn main() {
             }
             let runner = spawn(&["runner"], &dir)?;
             *shell.runner.lock().unwrap() = Some(runner);
+            // Creating a tray elsewhere needs libappindicator, and a hidden window would have no way back.
+            if cfg!(target_os = "macos") {
+                tray::install(app.handle())?;
+            }
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            // The window hides instead, so the page keeps the status item up to date.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if cfg!(target_os = "macos") {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
         })
         .build(tauri::generate_context!())
         .expect("error while building the Hulahoop window")
-        .run(|app, event| {
-            if let tauri::RunEvent::ExitRequested { .. } = event {
-                let shell: State<Shell> = app.state();
-                for slot in [&shell.runner, &shell.server] {
-                    if let Some(mut child) = slot.lock().unwrap().take() {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                    }
-                }
-            }
+        .run(|app, event| match event {
+            // ⌘Q's predefined Quit ends in `Exit` without `ExitRequested`; the tray's Quit goes through both.
+            tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit => stop_children(app),
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => window::show_main(app),
+            _ => {}
         });
+}
+
+/// Stops the server and runner this shell started. Safe to call twice.
+fn stop_children(app: &tauri::AppHandle) {
+    let shell: State<Shell> = app.state();
+    for slot in [&shell.runner, &shell.server] {
+        if let Some(mut child) = slot.lock().unwrap().take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
 }
