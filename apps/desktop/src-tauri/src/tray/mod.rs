@@ -135,7 +135,8 @@ fn set_accessibility_label(tray: &TrayIcon<Wry>, label: &str) {
             return;
         };
         // tray-icon speaks objc2 0.6 and the shell 0.5, so the item crosses as a raw pointer.
-        let item = &*item as *const _ as *mut AnyObject;
+        // `item` is `&Retained<NSStatusItem>`; one `*` alone would give the wrapper's address.
+        let item = &**item as *const _ as *mut AnyObject;
         let button: *mut AnyObject = msg_send![item, button];
         if button.is_null() {
             return;
