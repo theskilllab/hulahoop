@@ -251,3 +251,32 @@ describe("NewTaskDialog draft", () => {
     await vi.waitFor(() => expect(onClose).toHaveBeenCalled());
   });
 });
+
+// HUL: a task's first turn chooses its repository, so the dialog sends none.
+describe("NewTaskDialog sends no repository", () => {
+  it("files a task in a project with two repositories without naming one", async () => {
+    const withRepos = [
+      { id: "p1", name: "Balance", prefix: "BAL", color: "#2f7ad8", repos: [{ id: "r-api", name: "api" }, { id: "r-web", name: "web" }] },
+    ] as unknown as Project[];
+    const onCreated = vi.fn();
+    render(
+      <NewTaskDialog
+        workspaceId="w1"
+        projects={withRepos}
+        agents={agents}
+        milestones={milestones}
+        defaultProjectId="p1"
+        draft={null}
+        onDraft={vi.fn()}
+        onCreated={onCreated}
+        onClose={vi.fn()}
+      />,
+    );
+    await userEvent.type(editor(), "Fix the web login page");
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
+    await vi.waitFor(() => expect(onCreated).toHaveBeenCalled());
+    expect(api.createIssue).toHaveBeenCalledWith(expect.objectContaining({ projectId: "p1" }));
+    const sent = api.createIssue.mock.calls[0][0] as Record<string, unknown>;
+    expect(sent).not.toHaveProperty("repoId");
+  });
+});

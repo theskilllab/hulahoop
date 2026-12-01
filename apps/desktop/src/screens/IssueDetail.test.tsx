@@ -150,3 +150,48 @@ describe("IssueDetail properties use the shared dropdown", () => {
     }
   });
 });
+
+// HUL: a task's first turn chooses its repository. The task shows which one,
+// and that an agent chose it; nobody picks one here.
+describe("IssueDetail shows the task's repository", () => {
+  const term = (name: string) => Array.from(document.querySelectorAll("dt")).find((dt) => dt.textContent?.trim() === name);
+  const detail = (name: string) => term(name)?.nextElementSibling as HTMLElement | null | undefined;
+
+  it("shows the repository an agent chose, who chose it and why, with no control", () => {
+    setup(
+      issue({
+        repoName: "web",
+        repoOpen: false,
+        repoChoice: { agent: "Architect", reason: "The login page lives in web.", createdAt: "2026-12-01T10:00:00Z" },
+      } as never),
+    );
+    const row = detail("Repository");
+    expect(row, "a Repository row").toBeTruthy();
+    expect(row!.textContent).toContain("web");
+    expect(row!.textContent).toContain("chosen by Architect");
+    expect(row!.textContent).toContain("The login page lives in web.");
+    expect(row!.querySelector("button, select, input")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Repository" })).toBeNull();
+  });
+
+  it("says the first turn chooses while the repository is open", () => {
+    setup(issue({ repoName: null, repoChoice: null, repoOpen: true } as never));
+    const row = detail("Repository");
+    expect(row, "a Repository row").toBeTruthy();
+    expect(row!.textContent).toMatch(/Not chosen yet/);
+    expect(row!.querySelector("button, select, input")).toBeNull();
+  });
+
+  it("shows a repository the project supplied without saying an agent chose it", () => {
+    setup(issue({ repoName: "api", repoChoice: null, repoOpen: false } as never));
+    const row = detail("Repository");
+    expect(row, "a Repository row").toBeTruthy();
+    expect(row!.textContent).toContain("api");
+    expect(row!.textContent).not.toMatch(/chosen by/);
+  });
+
+  it("has no Repository row when there is neither a repository nor a choice to make", () => {
+    setup(issue({ repoName: null, repoChoice: null, repoOpen: false } as never));
+    expect(term("Repository")).toBeUndefined();
+  });
+});
