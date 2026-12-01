@@ -278,6 +278,16 @@ impl Engine {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
+        // A project left with one repository keeps no reference copy: a fetch
+        // of the last one tells the runner to drop it.
+        let left: Vec<Uuid> = sqlx::query_scalar("select id from repos where project_id = ?")
+            .bind(project_id)
+            .fetch_all(&self.db.pool)
+            .await?;
+        if let [last] = left.as_slice() {
+            self.queue_job(*last, None, "fetch", serde_json::json!({}))
+                .await?;
+        }
         Ok(
             sqlx::query_as::<_, Project>("select * from projects where id = ?")
                 .bind(project_id)

@@ -66,6 +66,9 @@ pub fn output_within(command: &mut Command, limit: Duration) -> Result<Output> {
     })
 }
 
+/// The name of a mirror's reference-copy workspace.
+const REFERENCE: &str = "reference";
+
 pub struct Vcs {
     pub root: PathBuf,
     /// The sandbox every command runs in, for a checkout an agent has written.
@@ -259,6 +262,96 @@ impl Vcs {
         if checkout.exists() {
             std::fs::remove_dir_all(checkout)
                 .with_context(|| format!("removing {}", checkout.display()))?;
+        }
+        Ok(())
+    }
+
+    /// Puts the repository's reference copy at `dir` on `revision`: a workspace
+    /// named `reference` that runs of the project read and never write. An
+    /// existing copy is moved in place, so a sandbox bind of it never goes
+    /// stale; whatever was written into it is abandoned with its working-copy
+    /// commit. A copy that cannot be brought back clean is rebuilt.
+    pub fn refresh_reference(&self, dir: &Path, revision: &str) -> Result<()> {
+        let revision = self.resolve(revision)?;
+        match self.move_reference(dir, &revision) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(%error, dir = %dir.display(), "rebuilding a reference copy");
+            }
+        }
+        let _ = self.run(&self.root, "jj", &["workspace", "forget", REFERENCE]);
+        if dir.exists() {
+            std::fs::remove_dir_all(dir).with_context(|| format!("removing {}", dir.display()))?;
+        }
+        if let Some(parent) = dir.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        self.run(
+            &self.root,
+            "jj",
+            &[
+                "workspace",
+                "add",
+                &dir.to_string_lossy(),
+                "--name",
+                REFERENCE,
+                "-r",
+                &revision,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Moves an existing reference copy onto `revision` and drops whatever it
+    /// held. `false` when there is no copy to move.
+    fn move_reference(&self, dir: &Path, revision: &str) -> Result<bool> {
+        if !dir.join(".jj").exists() || !self.has_workspace(REFERENCE)? {
+            return Ok(false);
+        }
+        let _ = self.run(dir, "jj", &["workspace", "update-stale"]);
+        // Reading `@` snapshots a stray file into it, so abandoning `@` drops it.
+        let previous = self.working_copy_revision(dir)?;
+        let parent = self.run(
+            dir,
+            "jj",
+            &["log", "-r", "@-", "--no-graph", "-T", "commit_id"],
+        )?;
+        if parent.trim() == revision && self.working_copy_diff(dir)?.is_empty() {
+            return Ok(true);
+        }
+        self.run(dir, "jj", &["new", revision])?;
+        let _ = self.abandon(&previous);
+        if !self.working_copy_diff(dir)?.is_empty() {
+            self.run(dir, "jj", &["restore", "--from", revision])?;
+            let left = self.working_copy_diff(dir)?;
+            if !left.is_empty() {
+                bail!(
+                    "the reference copy still differs from its base: {}",
+                    left.trim()
+                );
+            }
+        }
+        Ok(true)
+    }
+
+    /// The text of `path` at `revision`, read from the repository's store;
+    /// empty when the revision has no such file.
+    pub fn file_at(&self, revision: &str, path: &str) -> Result<String> {
+        let fileset = format!("root-file:{}", jj_string(path));
+        self.run(
+            &self.root,
+            "jj",
+            &["file", "show", "-r", revision, &fileset],
+        )
+    }
+
+    /// Forgets the reference workspace and deletes its directory, once the
+    /// repository's project is down to one repository.
+    pub fn remove_reference(&self, dir: &Path) -> Result<()> {
+        let _ = self.run(&self.root, "jj", &["workspace", "forget", REFERENCE]);
+        if dir.exists() {
+            std::fs::remove_dir_all(dir).with_context(|| format!("removing {}", dir.display()))?;
         }
         Ok(())
     }
@@ -942,5 +1035,122 @@ mod carry_tests {
             Some("src/v2.rs")
         );
         assert_eq!(conflict_path("   "), None);
+    }
+
+    /// A mirror with one commit on `main`, and where its reference copy goes.
+    fn reference_fixture(tag: &str) -> (std::path::PathBuf, Vcs, std::path::PathBuf) {
+        let root = std::env::temp_dir().join(format!("hh-{tag}-{}", uuid::Uuid::now_v7()));
+        let mirror = root.join("mirror");
+        std::fs::create_dir_all(&mirror).unwrap();
+        jj(&mirror, &["git", "init"]);
+        commit(&mirror, "a.txt", "one\n", "base");
+        jj(&mirror, &["bookmark", "create", "main", "-r", "@-"]);
+        let vcs = Vcs::detect(&mirror).unwrap();
+        let dir = root
+            .join("reference")
+            .join(uuid::Uuid::now_v7().to_string());
+        (root, vcs, dir)
+    }
+
+    /// Moves `main` on by one commit that adds `file`, from the mirror root.
+    fn advance_main(vcs: &Vcs, file: &str, text: &str) -> String {
+        let mirror = vcs.root.clone();
+        jj(&mirror, &["new", "main"]);
+        commit(&mirror, file, text, "base moves on");
+        jj(&mirror, &["bookmark", "set", "main", "-r", "@-"]);
+        vcs.resolve("main").unwrap()
+    }
+
+    /// One reference copy per repository: the first refresh creates it on the
+    /// base, and a later one moves that same directory to the newer base in
+    /// place, so a sandbox bind of it never goes stale.
+    #[test]
+    fn a_reference_copy_is_made_on_the_base_and_refreshed_in_place() {
+        let (root, vcs, dir) = reference_fixture("ref-refresh");
+        let main = vcs.resolve("main").unwrap();
+        vcs.refresh_reference(&dir, &main).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "one\n");
+        assert_eq!(parent_of_working_copy(&dir), main);
+        let listed = jj(&vcs.root, &["workspace", "list"]);
+        assert!(listed.contains("reference"), "{listed}");
+        #[cfg(unix)]
+        let inode = {
+            use std::os::unix::fs::MetadataExt;
+            std::fs::metadata(&dir).unwrap().ino()
+        };
+
+        let newer = advance_main(&vcs, "b.txt", "two\n");
+        vcs.refresh_reference(&dir, &newer).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("b.txt")).unwrap(), "two\n");
+        assert_eq!(parent_of_working_copy(&dir), newer);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(
+                std::fs::metadata(&dir).unwrap().ino(),
+                inode,
+                "the reference copy was recreated rather than updated in place"
+            );
+        }
+        // Refreshing to the same base again is a no-op that still succeeds.
+        vcs.refresh_reference(&dir, &newer).unwrap();
+        assert_eq!(parent_of_working_copy(&dir), newer);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A reference copy never holds work: a file written into it is gone after
+    /// the next refresh, and no commit in the mirror keeps it.
+    #[test]
+    fn a_stray_file_in_a_reference_copy_is_dropped_by_the_next_refresh() {
+        let (root, vcs, dir) = reference_fixture("ref-stray");
+        let main = vcs.resolve("main").unwrap();
+        vcs.refresh_reference(&dir, &main).unwrap();
+        std::fs::write(dir.join("stray.txt"), "not yours\n").unwrap();
+        std::fs::write(dir.join("a.txt"), "edited\n").unwrap();
+
+        let newer = advance_main(&vcs, "b.txt", "two\n");
+        vcs.refresh_reference(&dir, &newer).unwrap();
+        let diff = jj(&dir, &["diff", "-r", "@", "--summary"]);
+        assert!(
+            diff.trim().is_empty(),
+            "the reference copy is dirty: {diff}"
+        );
+        assert!(!dir.join("stray.txt").exists());
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "one\n");
+        let heads = jj(
+            &vcs.root,
+            &[
+                "log",
+                "-r",
+                "heads(all())",
+                "--no-graph",
+                "-T",
+                "commit_id ++ \"\\n\"",
+                "--summary",
+            ],
+        );
+        assert!(
+            !heads.contains("stray.txt"),
+            "a commit still carries the stray file: {heads}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A project down to one repository drops the reference copy and its
+    /// workspace.
+    #[test]
+    fn removing_a_reference_copy_deletes_it_and_its_workspace() {
+        let (root, vcs, dir) = reference_fixture("ref-remove");
+        let main = vcs.resolve("main").unwrap();
+        vcs.refresh_reference(&dir, &main).unwrap();
+        assert!(dir.exists());
+
+        vcs.remove_reference(&dir).unwrap();
+        assert!(!dir.exists());
+        let listed = jj(&vcs.root, &["workspace", "list"]);
+        assert!(!listed.contains("reference"), "{listed}");
+        // Removing what is already gone is fine.
+        vcs.remove_reference(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

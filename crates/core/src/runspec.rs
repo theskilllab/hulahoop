@@ -73,6 +73,23 @@ pub struct RunSpec {
     /// request, GitHub could not be read, or nothing is wrong.
     #[serde(default)]
     pub pull_request: Option<PullRequestInput>,
+    /// Every repository of the task's project, each as a read-only reference
+    /// copy at its base. Empty when the project has fewer than two.
+    #[serde(default)]
+    pub project_repos: Vec<ProjectRepoInput>,
+}
+
+/// One repository of the run's project, shown as a reference copy.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProjectRepoInput {
+    pub name: String,
+    /// One line; "" when there is none.
+    pub description: String,
+    /// The reference copy: the repository at its base, for reading.
+    pub path: PathBuf,
+    pub base_bookmark: String,
+    /// Whether this is the repository the run's checkout belongs to.
+    pub own: bool,
 }
 
 /// The state of a pull request a rework has to fix.
@@ -350,6 +367,7 @@ mod tests {
             }],
             plan: None,
             pull_request: None,
+            project_repos: vec![],
         }
     }
 
@@ -557,5 +575,57 @@ mod tests {
         value.as_object_mut().unwrap().remove("pull_request");
         let read: RunSpec = serde_json::from_value(value).unwrap();
         assert!(read.pull_request.is_none());
+    }
+
+    fn project_repos() -> Vec<ProjectRepoInput> {
+        vec![
+            ProjectRepoInput {
+                name: "api".into(),
+                description: "The billing API.".into(),
+                path: "/data/reference/01".into(),
+                base_bookmark: "main".into(),
+                own: true,
+            },
+            ProjectRepoInput {
+                name: "web".into(),
+                description: "".into(),
+                path: "/data/reference/02".into(),
+                base_bookmark: "trunk".into(),
+                own: false,
+            },
+        ]
+    }
+
+    #[test]
+    fn project_repos_round_trip_through_a_file() {
+        let dir = std::env::temp_dir().join(format!("hulahoop-spec-{}", Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("input.json");
+        let mut original = spec("body");
+        original.project_repos = project_repos();
+        original.write(&path).unwrap();
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let listed = raw["project_repos"].as_array().unwrap();
+        assert_eq!(listed.len(), 2);
+        for key in ["name", "description", "path", "base_bookmark", "own"] {
+            assert!(
+                listed[0].get(key).is_some(),
+                "project_repos entry has no {key}"
+            );
+        }
+        assert_eq!(listed[0]["description"], "The billing API.");
+        assert_eq!(listed[0]["own"], true);
+        assert_eq!(listed[1]["own"], false);
+        assert_eq!(RunSpec::read(&path).unwrap(), original);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn an_input_without_project_repos_still_reads() {
+        let mut value = serde_json::to_value(spec("body")).unwrap();
+        value.as_object_mut().unwrap().remove("project_repos");
+        let read: RunSpec = serde_json::from_value(value).unwrap();
+        assert!(read.project_repos.is_empty());
     }
 }

@@ -17,6 +17,16 @@ second message, no waiting for an answer.
   points at one ("follow the prototype"), open it instead of guessing; an
   archive can be unpacked into `$TMPDIR`. Do not search the machine for a file
   that is not listed: say it was not given.
+- `project_repos`, when it is not empty, lists every repository of the
+  task's project: its `name`, a one-line `description`, its `base_bookmark`,
+  a `path` and `own`. Each `path` is a reference copy: that repository at
+  its base, kept for reading. Read there to see the other side of a
+  contract or to judge where work belongs. A reference copy is the base, not
+  another task's work in progress, and not your changes either: the entry
+  with `own: true` is the base of the repository your checkout belongs to.
+  You cannot write there and it has no history to ask (`jj` and `git` do
+  not work in it). Changes go only in your own checkout. A `path` that does
+  not exist could not be prepared: say so instead of searching the machine.
 - `comments` holds what people (and Lumi) wrote on the task since the previous
   turn started, oldest first. A comment can change the brief; read them all.
 - The `plan` section, when present, is the task's plan, whole and uncut. It is **binding**:

@@ -216,6 +216,8 @@ export interface Repo {
   baseBookmark: string;
   contractVersion: string;
   fetchedAt: string | null;
+  /** One line that tells agents what the repository is for; null until seeded or written. */
+  description: string | null;
 }
 
 export interface Agent {
@@ -1186,7 +1188,7 @@ export async function loadWorkspace(workspaceId?: string | null): Promise<Worksp
     data.workspaces.find((entry) => entry.id === workspaceId) ?? data.workspaces[0];
   if (!workspace) throw new Error("the server has no workspace yet");
   const projects = await gql<{ projects: Project[] }>(
-    `query ($id: UUID!) { projects(workspaceId: $id) { id name prefix color repos { id name remoteUrl vcs baseBookmark contractVersion fetchedAt } } }`,
+    `query ($id: UUID!) { projects(workspaceId: $id) { id name prefix color repos { id name remoteUrl vcs baseBookmark contractVersion fetchedAt description } } }`,
     { id: workspace.id },
   );
   const agents = await gql<{ agents: Agent[] }>(
@@ -1292,6 +1294,8 @@ export interface NewRepo {
   name: string;
   remoteUrl: string;
   baseBookmark: string;
+  /** "" leaves it to be seeded from GitHub or the README. */
+  description: string;
 }
 
 /** The project, and the repositories it links, save together or not at all. */
@@ -1303,7 +1307,11 @@ export async function createProject(
     `mutation ($workspaceId: UUID!, $name: String!, $prefix: String!, $color: String!, $repos: [NewRepoInput!]) {
        createProject(workspaceId: $workspaceId, name: $name, prefix: $prefix, color: $color, repos: $repos) { id }
      }`,
-    { workspaceId, ...input },
+    {
+      workspaceId,
+      ...input,
+      repos: input.repos.map(({ name, remoteUrl, baseBookmark }) => ({ name, remoteUrl, baseBookmark })),
+    },
   );
   return data.createProject.id;
 }
@@ -1377,7 +1385,7 @@ export async function loadGithubInstallations(): Promise<GithubInstallation[]> {
 
 /// Link a repository by its url. It has no checkout on this machine, so the
 /// runner clones into a mirror it owns on the first run.
-export async function addRepo(projectId: string, repo: NewRepo): Promise<void> {
+export async function addRepo(projectId: string, repo: NewRepo): Promise<string> {
   const data = await gql<{ addRepo: { id: string } }>(
     `mutation ($projectId: UUID!, $name: String!, $remoteUrl: String!) {
        addRepo(projectId: $projectId, name: $name, remoteUrl: $remoteUrl) { id }
@@ -1385,7 +1393,9 @@ export async function addRepo(projectId: string, repo: NewRepo): Promise<void> {
     { projectId, name: repo.name, remoteUrl: repo.remoteUrl },
   );
   if (repo.baseBookmark !== "main") await setBaseBookmark(data.addRepo.id, repo.baseBookmark);
+  return data.addRepo.id;
 }
+
 
 export async function setBaseBookmark(id: string, bookmark: string): Promise<void> {
   await gql(`mutation ($id: UUID!, $bookmark: String!) { updateRepo(id: $id, baseBookmark: $bookmark) { id } }`, {
