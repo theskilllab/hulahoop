@@ -323,6 +323,7 @@ fn platform_data_dir() -> Result<PathBuf> {
 
 async fn doctor() -> Result<()> {
     let mut ok = true;
+    let mut installed = Vec::new();
     let probes: [(&str, &[&str]); 6] = [
         ("nix", &["--version"]),
         ("direnv", &["version"]),
@@ -340,6 +341,7 @@ async fn doctor() -> Result<()> {
                     .unwrap_or_default()
                     .to_string();
                 println!("ok    {name:<8} {text}");
+                installed.push(name);
             }
             Ok(output) => {
                 ok = false;
@@ -359,6 +361,7 @@ async fn doctor() -> Result<()> {
             }
         }
     }
+    ok &= report_tools(&platform_data_dir()?, &installed);
     let schema = report_schema().await?;
     if !ok {
         bail!("some prerequisites are missing");
@@ -366,6 +369,42 @@ async fn doctor() -> Result<()> {
     schema?;
     println!("\nall prerequisites present");
     Ok(())
+}
+
+/// Prints whether a run of each installed harness reaches Hulahoop's tools,
+/// by making the harness itself connect to the running server's endpoint.
+/// No server running is a skip, not a failure. False when a harness failed.
+fn report_tools(data_dir: &std::path::Path, installed: &[&str]) -> bool {
+    let connection = hulahoop_core::contract::connection_file(data_dir);
+    let live = already_running(&connection).and_then(|(url, _, _)| {
+        let value: Value = serde_json::from_slice(&std::fs::read(&connection).ok()?).ok()?;
+        Some((url, value.get("token")?.as_str()?.to_string()))
+    });
+    let Some((url, token)) = live else {
+        println!(
+            "skip  tools    no server is running on {}; start one with hulahoop up, then run doctor again",
+            data_dir.display()
+        );
+        return true;
+    };
+    let endpoint = format!("{}/mcp", url.trim_end_matches('/'));
+    let mut ok = true;
+    for (name, adapter) in [
+        ("pi", hulahoop_core::Adapter::Pi),
+        ("claude", hulahoop_core::Adapter::ClaudeCode),
+    ] {
+        if !installed.contains(&name) {
+            continue;
+        }
+        match hulahoop_runner::tools::probe(adapter, &endpoint, &token) {
+            Ok(text) => println!("ok    tools    {name}: {text}"),
+            Err(reason) => {
+                ok = false;
+                println!("fail  tools    {name}: {reason}");
+            }
+        }
+    }
+    ok
 }
 
 /// Prints the schema line. A database from a newer binary is a failure, returned

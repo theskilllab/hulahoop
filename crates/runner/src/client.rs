@@ -107,6 +107,11 @@ impl Client {
         self.decode(path, response).await
     }
 
+    /// The HTTP client, for a call to an address the server handed out.
+    pub fn http(&self) -> &reqwest::Client {
+        &self.http
+    }
+
     /// Where a run's agent reaches the server's MCP endpoint.
     pub fn mcp_url(&self) -> String {
         format!("{}/mcp", self.base)

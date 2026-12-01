@@ -59,8 +59,49 @@ The runner sets both or neither of these on every agent it starts:
 | `HULAHOOP_MCP_URL` | the runner's own server address plus `/mcp`, e.g. `http://127.0.0.1:4317/mcp` |
 | `HULAHOOP_MCP_TOKEN` | the run token; redacted from transcripts like `GITHUB_TOKEN` |
 
-Nothing else about how a harness starts changes. The sandbox leaves the network
-open, so a sandboxed agent reaches the address.
+The sandbox leaves the network open, so a sandboxed agent reaches the address.
+
+For a Pi or Claude Code run the runner also hands the harness the settings
+that name the endpoint and the `hulahoop` skill, which says when to use which
+tool. The skill is `crates/server/skills/hulahoop.md`, a word-for-word copy of
+`skills/hulahoop/SKILL.md` in `theskilllab/hulahoop-extensions`, sent to the
+runner in the claim envelope as `tools_skill` (never in `input.json`). The
+runner writes, owner-only, into the run home:
+
+| File | Holds |
+| --- | --- |
+| `.hulahoop-tools/mcp.json` | the settings: server `hulahoop`, `type: http`, the address, `Authorization: Bearer ${HULAHOOP_MCP_TOKEN}`, `exposure: direct` |
+| `.hulahoop-tools/skills/hulahoop/SKILL.md` | the skill |
+| `.hulahoop-tools/.claude-plugin/plugin.json` | a manifest that makes the directory a one-skill plugin |
+| `.pi/agent/mcp.json` (Pi only) | the same settings, where Pi reads its servers |
+
+The address is written as it is, because Pi does not expand a variable in
+`url`; the token is only ever the variable, expanded from the agent's
+environment, so no file holds it. `exposure: direct` is needed because Pi's
+default exposure goes through an extension a run starts without.
+
+- **Pi** starts with `-e builtin:mcp` (its `--no-extensions` turns off its MCP
+  too) and `--skill <run home>/.hulahoop-tools/skills/hulahoop`. Pi has no flag
+  naming a settings file; besides the home's, it reads a repository's own
+  `.pi/mcp.json`. That file belongs to the repository whose code the run
+  already executes, so it gains nothing secret, but it can add servers or
+  shadow `hulahoop`.
+- **Claude Code** keeps `--strict-mcp-config` and adds `--mcp-config <file>`,
+  `--plugin-dir <run home>/.hulahoop-tools` (Claude Code has no `--skill`) and
+  `--allowedTools=mcp__hulahoop`, since a run has nobody to answer a prompt.
+
+Before it starts the agent, the runner calls `tools/list` on the endpoint with
+the run token. When that fails, when the answer lists no `record_verdict`, or
+when the spec has no address, token or skill, the agent is not started: the run
+ends `failed` with an error starting `the run could not reach Hulahoop's
+tools:`, which the server files as `failure_category = 'runner'`, a failure of
+the host. It is kept out of the run cap and the task stays where it is. A
+`fake`-adapter run without a token skips all of this.
+
+`hulahoop doctor` makes each installed harness connect to a running server's
+endpoint (`pi mcp list --json`, `claude mcp add-json` then `claude mcp list`, in
+a throwaway home, with the server token in the environment only) and prints one
+`tools` line per harness; with no server running it prints a `skip` line.
 
 ## Protocol methods
 

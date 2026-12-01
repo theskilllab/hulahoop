@@ -2,6 +2,7 @@
 //! timeouts; the adapter layer owns nothing but argv.
 
 use crate::sandbox::Confinement;
+use crate::tools::{RunTools, SERVER_NAME};
 use anyhow::{Context, Result};
 use hulahoop_core::Adapter;
 use std::path::Path;
@@ -23,11 +24,15 @@ pub struct Invocation {
 /// The instructions go in by file, never as an argument. Anything in argv is in
 /// every process listing, and an agent cleaning up with `pkill -f "just test"`
 /// matched its own instructions (which name `just test`) and killed itself.
+///
+/// `tools` are Hulahoop's MCP settings and skill for this run; without them
+/// (a job, or the fake adapter) the argv is the harness's bare one.
 pub fn invocation(
     adapter: Adapter,
     model: &str,
     system_prompt_file: &Path,
     message: &str,
+    tools: Option<&RunTools>,
 ) -> Result<Invocation> {
     let system_prompt_file = system_prompt_file.to_string_lossy().to_string();
     let mut env: Vec<(String, String)> = Vec::new();
@@ -50,6 +55,15 @@ pub fn invocation(
                 "--no-prompt-templates".to_string(),
                 "--no-themes".to_string(),
             ];
+            if let Some(tools) = tools {
+                // `--no-extensions` turns off Pi's built-in MCP too, so it is
+                // loaded by name; it reads its servers from the run home's
+                // `.pi/agent/mcp.json`, as Pi has no flag naming the file.
+                args.push("-e".to_string());
+                args.push("builtin:mcp".to_string());
+                args.push("--skill".to_string());
+                args.push(tools.skill_dir.to_string_lossy().to_string());
+            }
             if !model.trim().is_empty() {
                 args.push("--model".to_string());
                 args.push(model.to_string());
@@ -72,11 +86,21 @@ pub fn invocation(
                 args.push("--model".to_string());
                 args.push(model.to_string());
             }
-            // Only the checkout's settings apply, and no MCP server is
-            // started: the user's settings, hooks and servers stay on the host.
+            // Only the checkout's settings apply, and no MCP server but
+            // Hulahoop's is started: the user's settings, hooks and servers
+            // stay on the host.
             args.push("--setting-sources".to_string());
             args.push("project,local".to_string());
             args.push("--strict-mcp-config".to_string());
+            if let Some(tools) = tools {
+                args.push("--mcp-config".to_string());
+                args.push(tools.mcp_config.to_string_lossy().to_string());
+                // Claude Code has no `--skill`; the skill comes as a plugin.
+                args.push("--plugin-dir".to_string());
+                args.push(tools.plugin_dir.to_string_lossy().to_string());
+                // Nobody is there to answer a prompt. Variadic, so `=`.
+                args.push(format!("--allowedTools=mcp__{SERVER_NAME}"));
+            }
             args.push("--append-system-prompt-file".to_string());
             args.push(system_prompt_file);
             // The environment is the boundary in v0: the agent cannot see the user's
@@ -131,6 +155,7 @@ pub fn invocation(
 /// The message the agent receives. Everything it must know is in `input.json`
 /// and in the instructions it was started with, so the message only says where to
 /// look and how to end the turn.
+///
 /// The opening message for a run on a task with no repository: the directory is
 /// scratch space, and the result is the closing message.
 pub fn scratch_message_for(agent_name: &str, input_path: &Path, scratch: &Path) -> String {
@@ -140,7 +165,7 @@ pub fn scratch_message_for(agent_name: &str, input_path: &Path, scratch: &Path) 
         agent_name.trim()
     };
     format!(
-        "You are {who} for one task.\n\nRead {} first; it carries the task, its files, the latest comments, the parent turn, and the limits.\nThis task has no repository. Work in the empty scratch directory at {}; it is deleted when the turn ends, so put your result in your final message.\n\nWhen you are done, end your final message with the line your instructions ask for.",
+        "You are {who} for one task.\n\nRead {} first; it carries the task, its files, the latest comments, the parent turn, and the limits.\nThis task has no repository. Work in the empty scratch directory at {}; it is deleted when the turn ends, so put your result in your final message.\n\nWhen you are done, end the turn through Hulahoop's tools, as your instructions say.",
         input_path.display(),
         scratch.display(),
     )
@@ -153,7 +178,7 @@ pub fn message_for(agent_name: &str, input_path: &Path, checkout: &Path) -> Stri
         agent_name.trim()
     };
     format!(
-        "You are {who} for one task.\n\nRead {} first; it carries the task, its files, the latest comments, the parent turn, and the limits.\nWork in the checkout at {}.\n\nWhen you are done, end your final message with the line your instructions ask for.",
+        "You are {who} for one task.\n\nRead {} first; it carries the task, its files, the latest comments, the parent turn, and the limits.\nWork in the checkout at {}.\n\nWhen you are done, end the turn through Hulahoop's tools, as your instructions say.",
         input_path.display(),
         checkout.display(),
     )
@@ -254,7 +279,8 @@ mod tests {
             (Adapter::Pi, "--system-prompt"),
             (Adapter::ClaudeCode, "--append-system-prompt-file"),
         ] {
-            let invocation = invocation(adapter, "model-x", &file, "Read input.json").unwrap();
+            let invocation =
+                invocation(adapter, "model-x", &file, "Read input.json", None).unwrap();
             assert!(invocation.args.iter().all(|arg| !arg.contains("just test")));
             let at = invocation.args.iter().position(|arg| arg == flag).unwrap();
             assert_eq!(invocation.args[at + 1], file.to_string_lossy());
@@ -268,7 +294,7 @@ mod tests {
     #[test]
     fn a_harness_starts_without_the_users_setup() {
         let file = Path::new("/tmp/system-prompt.md");
-        let pi = invocation(Adapter::Pi, "anthropic/x", file, "go").unwrap();
+        let pi = invocation(Adapter::Pi, "anthropic/x", file, "go", None).unwrap();
         for flag in [
             "--no-extensions",
             "--no-context-files",
@@ -277,7 +303,7 @@ mod tests {
         ] {
             assert!(pi.args.iter().any(|arg| arg == flag), "pi lacks {flag}");
         }
-        let claude = invocation(Adapter::ClaudeCode, "sonnet", file, "go").unwrap();
+        let claude = invocation(Adapter::ClaudeCode, "sonnet", file, "go", None).unwrap();
         let at = claude
             .args
             .iter()
@@ -317,7 +343,7 @@ mod tests {
     #[test]
     fn claude_cannot_start_background_tasks() {
         let file = Path::new("/tmp/system-prompt.md");
-        let claude = invocation(Adapter::ClaudeCode, "sonnet", file, "go").unwrap();
+        let claude = invocation(Adapter::ClaudeCode, "sonnet", file, "go", None).unwrap();
         let denied = claude
             .args
             .iter()
@@ -339,7 +365,7 @@ mod tests {
         };
         assert_eq!(env_value("BASH_DEFAULT_TIMEOUT_MS"), Some("900000"));
         assert_eq!(env_value("BASH_MAX_TIMEOUT_MS"), Some("5400000"));
-        let pi = invocation(Adapter::Pi, "m", file, "go").unwrap();
+        let pi = invocation(Adapter::Pi, "m", file, "go", None).unwrap();
         assert!(pi.env.is_empty());
     }
 }
