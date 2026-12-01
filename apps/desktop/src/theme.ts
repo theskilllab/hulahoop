@@ -156,6 +156,8 @@ export function applyTheme(id: string = savedPalette()): void {
   const root = document.documentElement;
   root.dataset.theme = resolvedTheme(theme.id);
   root.dataset.palette = theme.id.startsWith("default") ? "default" : theme.id;
+  // The native Theme menu moves its check mark on this.
+  window.dispatchEvent(new CustomEvent("hulahoop:theme"));
 }
 
 export function watchSystemTheme(): () => void {

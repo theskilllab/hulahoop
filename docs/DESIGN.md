@@ -105,7 +105,7 @@ Search the file for the class name. Reuse before you create.
 - Every `<select>` opens a custom searchable list (`SEL` state, `selOpen`). Add `data-native` to opt out.
 - Context menu and the simulated menu bar share `#ctx-menu` and the `MB` object (including the tray status mock).
 - Tauri hooks: `data-tauri-drag-region` on bars, `.tauri` class on `<html>` when `window.__TAURI__` exists (hides the fake menu bar).
-- Shortcuts: ⌘N new task, ⌘1 to ⌘9 views (Inbox, Tasks, Projects, Milestones, Artifacts, Agents, Cost, PRs, Activity), ⌘, settings, ⌥⌘S sidebar, ⌘K palette, ⌘J Lumi. Workflow and Connectors have no number shortcut.
+- Shortcuts live in the native menu bar (`src-tauri/src/menu.rs`): ⌘, Settings (app menu); ⌘N New Task (File, beside New Project…, New Milestone… and New Artifact…); ⌥⌘S sidebar, ⌘K Search, ⌘J Ask Lumi and the Theme submenu (View); ⌘1 to ⌘9 Inbox, Tasks, Projects, Milestones, Artifacts, Agents, Cost Control, Pull Requests, Activity (Go). Skills, Workflow and Connectors are in Go without a number. A menu item reaches the page as a `hulahoop:menu` event and runs through `runCommand` in `App.tsx`; in a browser tab, where there is no menu, the key handler maps the same shortcuts to the same commands (`menu.ts`). Under the shell the key handler leaves them to the menu, so each fires once.
 
 ## 6. Domain model (state lives in one object, `S`)
 

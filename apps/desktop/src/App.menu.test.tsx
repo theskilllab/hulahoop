@@ -232,12 +232,15 @@ describe("menu commands under the desktop shell", () => {
   it("asks the screen to create when New Project… arrives", async () => {
     withShell();
     await boot();
+    // act() renders the request and clears it before an observer callback runs,
+    // so the "yes" is read from the attribute's old value in the records.
     const seen: string[] = [];
-    const observer = new MutationObserver(() => {
-      const value = document.querySelector<HTMLElement>("[data-testid='screen-projects']")?.dataset.create;
-      if (value) seen.push(value);
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        if (record.attributeName === "data-create" && record.oldValue) seen.push(record.oldValue);
+      }
     });
-    observer.observe(document.body, { subtree: true, childList: true, attributes: true });
+    observer.observe(document.body, { subtree: true, attributes: true, attributeOldValue: true, attributeFilter: ["data-create"] });
     menu("new.project");
     await waitFor(() => expect(screen.getByTestId("screen-projects").dataset.create).toBe("no"));
     observer.disconnect();
