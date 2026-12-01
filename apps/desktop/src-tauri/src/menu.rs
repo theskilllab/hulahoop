@@ -11,6 +11,8 @@ use tauri::menu::{
 };
 use tauri::{AppHandle, Manager, State, Wry};
 
+use crate::window;
+
 /// Go's destinations: id, label and key equivalent. ⌘1–⌘9 come first.
 const GO_ITEMS: [(&str, &str, &str); 9] = [
     ("go.inbox", "Inbox", "CmdOrCtrl+1"),
@@ -32,7 +34,8 @@ const GO_MORE: [(&str, &str); 3] = [
 ];
 
 /// Only these ids reach the page; predefined items are handled by the system.
-const FORWARDED_PREFIXES: [&str; 4] = ["new.", "view.", "go.", "theme:"];
+/// `status.` ids come from the menu bar's status item (`tray`).
+const FORWARDED_PREFIXES: [&str; 5] = ["new.", "view.", "go.", "theme:", "status."];
 
 /// The Theme submenu, kept so `set_theme_menu` can refill it.
 pub struct ThemeMenu(Submenu<Wry>);
@@ -45,7 +48,7 @@ pub struct ThemeEntry {
 }
 
 /// An item with an id and an optional key equivalent.
-fn command(
+pub(crate) fn command(
     app: &AppHandle,
     id: &str,
     label: &str,
@@ -152,7 +155,18 @@ fn dispatch_script(id: &str) -> Option<String> {
 
 pub fn on_event(app: &AppHandle, event: MenuEvent) {
     let id = event.id().as_ref();
+    if id == "status.quit" {
+        app.exit(0);
+        return;
+    }
     if !forwarded(id) {
+        return;
+    }
+    // Closing the window only hides it, and a command must not act on a window nobody sees.
+    if !id.starts_with("theme:") {
+        window::show_main(app);
+    }
+    if id == "status.open" {
         return;
     }
     let (Some(window), Some(script)) = (app.get_webview_window("main"), dispatch_script(id)) else {
@@ -202,7 +216,15 @@ mod tests {
 
     #[test]
     fn forwards_only_page_commands() {
-        for id in ["settings", "new.task", "view.lumi", "go.prs", "theme:mocha"] {
+        for id in [
+            "settings",
+            "new.task",
+            "view.lumi",
+            "go.prs",
+            "theme:mocha",
+            "status.new_task",
+            "status.task:x",
+        ] {
             assert!(forwarded(id), "{id}");
         }
         for id in ["about", "quit", "theme", "settings.extra", ""] {

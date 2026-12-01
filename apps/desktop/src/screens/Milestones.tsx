@@ -5,6 +5,7 @@ import PageHeader from "../PageHeader";
 import { FALLBACK_COLUMNS, isDoneStatus, type Column } from "../components/TaskBoard";
 import LinkTasksDialog from "../components/LinkTasksDialog";
 import NewMilestoneDialog from "../components/NewMilestoneDialog";
+import { daysUntilDue, parseDate } from "../milestoneDue";
 import { StatusIcon, plural } from "../components/TaskBits";
 
 interface Props {
@@ -21,14 +22,6 @@ interface Props {
   /** File → New Milestone… asks for the create dialog; it opens once. */
   createRequested?: boolean;
   onCreateHandled?: () => void;
-}
-
-const DAY = 864e5;
-
-function parseDate(iso: string | null): Date | null {
-  if (!iso) return null;
-  const date = new Date(`${iso.slice(0, 10)}T00:00:00`);
-  return Number.isNaN(date.getTime()) ? null : date;
 }
 
 function formatDate(iso: string | null): string {
@@ -63,11 +56,8 @@ interface Standing {
 /** The chip and the countdown, from the milestone's own status and date and its issues' progress. */
 function standing(milestone: Milestone, pct: number): Standing {
   if (milestone.status !== "open") return { tone: "", label: "Closed", left: "Closed" };
-  const due = parseDate(milestone.targetDate);
-  if (!due) return { tone: "ok", label: "On track", left: "No due date" };
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const days = Math.round((due.getTime() - today.getTime()) / DAY);
+  const days = daysUntilDue(milestone.targetDate, new Date());
+  if (days === null) return { tone: "ok", label: "On track", left: "No due date" };
   if (days < 0) return { tone: "bad", label: "Overdue", left: `${plural(-days, "day")} overdue` };
   const left = days === 0 ? "Due today" : `${plural(days, "day")} left`;
   if (days <= 10 && pct < 50) return { tone: "warn", label: "At risk", left };

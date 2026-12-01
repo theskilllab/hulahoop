@@ -6,10 +6,10 @@ import {
 import PageHeader from "../PageHeader";
 import Select from "../components/Select";
 import Seg from "../components/Seg";
+import { money, monthSpend } from "../costMonth";
 import { Scatter, StackedBars, useTip, type Dot, type Series } from "./CostCharts";
 
 const number = (value: number) => value.toLocaleString("en-US", { maximumFractionDigits: 1 });
-const money = (value: number | null) => value === null ? "—" : `$${value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: value < 1 ? 4 : 2 })}`;
 const average = (sum: number, count: number) => count ? sum / count : null;
 const time = (minutes: number | null) => minutes === null ? "—" : minutes >= 60 ? `${number(minutes / 60)}h` : `${number(minutes)}m`;
 const percent = (numerator: number, denominator: number) => denominator ? `${number(100 * numerator / denominator)}%` : "—";
@@ -137,9 +137,10 @@ export default function Cost({ workspaceId, agents, onOpen }: {
   const selectedPlans = report?.plans ?? [];
   const planFees = selectedPlans.reduce((sum, plan) => sum + plan.monthlyFeeUsd, 0);
   const unknownCosts = c ? c.runs - c.knownCostRuns : 0;
-  const monthCost = report ? report.month.equivalentUsd : null;
+  const month = report ? monthSpend(report) : null;
+  const monthCost = month ? month.spent : null;
   const budgetUsed = report?.settings.apiBudgetUsd && monthCost !== null ? monthCost / report.settings.apiBudgetUsd * 100 : null;
-  const projected = monthCost !== null && report && report.monthElapsedDays > 0 ? monthCost * report.monthTotalDays / report.monthElapsedDays : null;
+  const projected = month ? month.projected : null;
   const failedCost = report ? report.failureReasons.reduce((sum, row) => sum + row.equivalentUsd, 0) : null;
   const dots: Dot[] = (report?.modelTasks ?? []).filter((row) => row.tasks > 0 && row.runs > 0).map((row) => ({
     label: row.label, color: colorOf(row.label), x: amount(row) / row.tasks, y: row.succeededRuns / row.runs,
@@ -237,9 +238,9 @@ export default function Cost({ workspaceId, agents, onOpen }: {
             {budgetUsed !== null ? <div className="meter" role="meter" aria-label="Monthly budget used" aria-valuenow={Math.min(100, budgetUsed)} aria-valuemin={0} aria-valuemax={100}><span style={{ width: `${Math.min(100, budgetUsed)}%` }} /></div> : null}</div>
             <div><span className="label">Projected / month</span><strong>{money(projected)}</strong><p className="dim">At this month's daily pace. Plans cost {money(planFees)} a month, for reference.</p></div>
             <div><span className="label">Run success target</span><strong>{percent(c!.succeeded, c!.runs)} / {report.settings.successTargetPercent === null ? "—" : `${report.settings.successTargetPercent}%`}</strong><p className="dim">Target uses the current period's run success rate.</p></div></div>
-          <div className="cost-plans">{selectedPlans.map((plan) => {
+          <div className="cost-plans">{selectedPlans.map((plan, index) => {
             const usage = report.planUsage.find((row) => row.label === plan.connectorId);
-            const used = usage ? tokens(usage) : 0;
+            const used = month!.plans[index].usedTokens;
             return <span key={plan.connectorId}>{plan.label}: {money(plan.monthlyFeeUsd)}/mo · {number(used)} tokens used / {plan.allowanceTokens === null ? "—" : number(plan.allowanceTokens)} estimated allowance · {money(usage?.equivalentUsd ?? 0)} at API rates</span>;
           })}</div>
           <div className="cost-edit"><label>Plan <select value={connector} onChange={(event) => setConnector(event.target.value)}><option value="claude-sub">Claude Max</option><option value="opencode-go">OpenCode Go</option><option value="pi">Pi plan</option><option value="claude-api">Claude API</option></select></label>

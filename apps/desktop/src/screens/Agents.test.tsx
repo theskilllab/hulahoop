@@ -366,3 +366,41 @@ describe("Pi agent connector", () => {
     expect(within(harness).getByRole("option", { name: /Pi/ })).toBeTruthy();
   });
 });
+
+describe("a focus request from the menu bar", () => {
+  function openFocused(focusAgentId: string | null, onFocusHandled = vi.fn()) {
+    const agents = [agent(), agent({ id: "a2", name: "Reviewer" })];
+    const props = {
+      workspaceId: "w1",
+      agents,
+      skills: [],
+      issues: [issue(), issue({ id: "i2", key: "HUL-2", title: "Second task" })],
+      runs: [run(), run({ id: "r2", agentId: "a2", issueId: "i2", status: "running" })],
+      repoId: null,
+      projectId: null,
+      onChanged: vi.fn(),
+      onOpenSkills: vi.fn(),
+      onOpenIssue: vi.fn(),
+      onOpenConnectors: vi.fn(),
+    };
+    const view = render(<Agents {...props} focusAgentId={focusAgentId} onFocusHandled={onFocusHandled} />);
+    return { ...view, props, onFocusHandled };
+  }
+  const card = (name: string) =>
+    (Array.from(document.querySelectorAll(".acard")) as HTMLElement[]).find((entry) => entry.textContent?.includes(name))!;
+
+  it("selects that agent and its Transcript tab, and says it is handled once", async () => {
+    const { onFocusHandled } = openFocused("a2");
+    await waitFor(() => expect(card("Reviewer").getAttribute("aria-selected")).toBe("true"));
+    expect(card("Builder").getAttribute("aria-selected")).toBe("false");
+    expect(screen.getByRole("tab", { name: /Transcript/ }).getAttribute("aria-selected")).toBe("true");
+    await waitFor(() => expect(onFocusHandled).toHaveBeenCalledTimes(1));
+  });
+
+  it("changes nothing without a request", async () => {
+    const { onFocusHandled } = openFocused(null);
+    await waitFor(() => expect(card("Builder").getAttribute("aria-selected")).toBe("true"));
+    expect(screen.getByRole("tab", { name: /Live diff/ }).getAttribute("aria-selected")).toBe("true");
+    expect(onFocusHandled).not.toHaveBeenCalled();
+  });
+});
