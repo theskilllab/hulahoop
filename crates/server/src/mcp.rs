@@ -198,7 +198,10 @@ async fn dispatch(engine: &Engine, caller: &Caller, method: &str, params: &Value
     match method {
         "initialize" => Ok(initialize(params)),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": tools::listed(caller.kind()) })),
+        "tools/list" => {
+            let choosing = choosing(engine, caller).await?;
+            Ok(json!({ "tools": tools::listed(caller.kind(), choosing) }))
+        }
         "tools/call" => call_tool(engine, caller, params).await,
         other => Err((-32601, format!("method not found: {other}"))),
     }
@@ -218,9 +221,26 @@ fn initialize(params: &Value) -> Value {
     })
 }
 
+/// Whether `caller` is a run whose task's repository is open to choose, read
+/// afresh: a turn that has just been given a repository no longer chooses.
+async fn choosing(engine: &Engine, caller: &Caller) -> Result<bool, (i64, String)> {
+    let Caller::Run { issue, .. } = caller else {
+        return Ok(false);
+    };
+    let open = async {
+        let issue = engine.issue(issue.id).await?;
+        engine.open_repository_choice(&issue).await
+    };
+    match open.await {
+        Ok(repos) => Ok(!repos.is_empty()),
+        Err(error) => Err((-32603, format!("{error:#}"))),
+    }
+}
+
 async fn call_tool(engine: &Engine, caller: &Caller, params: &Value) -> RpcResult {
     let name = params["name"].as_str().unwrap_or_default();
-    let tool = tools::find(caller.kind(), name).ok_or_else(|| {
+    let choosing = choosing(engine, caller).await?;
+    let tool = tools::find(caller.kind(), name, choosing).ok_or_else(|| {
         (
             -32602,
             format!("there is no tool named {name:?} for this token"),

@@ -179,11 +179,12 @@ export default function NewTaskDialog({
     try {
       let issue = pending.current;
       if (!issue) {
-        // An empty choice is "No project": the task gets no repository.
+        // An empty choice is "No project": the task gets no repository. A
+        // project's task gets its repository from the server: the only one, or
+        // the one its first turn chooses.
         issue = await createIssue({
           workspaceId,
           projectId: project?.id ?? null,
-          repoId: project?.repos[0]?.id ?? null,
           title: title || fallbackTitle,
           body,
           priority,

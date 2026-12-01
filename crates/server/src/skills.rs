@@ -40,6 +40,27 @@ deliverable in it. If you produce a file a person needs, copy it into \
 tools allow it, name it in the summary, and include its content when it is \
 short. End the turn through the tools, as for any turn.";
 
+/// Told to a turn whose task has no repository yet because its project has
+/// several: the turn chooses. The repositories follow this text, one per line.
+pub const CHOOSE_REPOSITORY: &str = "# This task has no repository yet: you choose it
+
+This task's project has more than one repository and nobody picked one. Choosing \
+is part of this turn. You have no checkout: your working directory is an empty \
+scratch directory, deleted when the turn ends, and there is nothing to commit and \
+no suite to run. Read the code through the reference copies listed as \
+`project_repos` in the input. The repositories:";
+
+/// What a choosing turn does once it has read the list.
+const CHOOSE_REPOSITORY_HOW: &str =
+    "Do your turn's work as usual (a plan goes in `plan.md`), then call \
+`choose_repository` with the repository's name and a one-line reason before you \
+end the turn. If the task's description, a comment or an answer names the \
+repository, choose that one. An unknown name is refused with the valid names. If \
+the work belongs in none of them, or you cannot tell, do not guess: call \
+`ask_question` and name the repositories. The choice takes effect when your turn \
+ends with a verdict; every later turn gets a checkout there. A turn that ends \
+with a verdict and no choice leaves the task blocked for a person.";
+
 impl Engine {
     /// Give a workspace the house rules it starts with, once. Runs at startup
     /// and when an agent is created; `new_agent` is that agent.
@@ -343,18 +364,26 @@ impl Engine {
     ///
     /// `has_repo` is false for a task with no repository: the agent is told it
     /// works in an empty scratch directory and reports through its summary.
-    /// `memory_index` is the rendered memory index, empty when there is none.
+    /// `choose_from` lists the repositories when the turn has to choose one;
+    /// it is told so instead. `memory_index` is the rendered memory index,
+    /// empty when there is none.
     pub async fn compose_prompt(
         &self,
         agent: &crate::model::Agent,
         has_repo: bool,
+        choose_from: &[crate::model::Repo],
         memory_index: &str,
     ) -> anyhow::Result<String> {
         let skills = self.agent_skills(agent.id).await?;
         let mut prompt = String::new();
         prompt.push_str(CONTRACT.trim());
         prompt.push_str("\n\n");
-        if !has_repo {
+        if !choose_from.is_empty() {
+            prompt.push_str(&format!(
+                "{CHOOSE_REPOSITORY}\n\n{}\n\n{CHOOSE_REPOSITORY_HOW}\n\n",
+                crate::repo_choice::repository_lines(choose_from)
+            ));
+        } else if !has_repo {
             prompt.push_str(NO_REPOSITORY);
             prompt.push_str("\n\n");
         }
@@ -712,7 +741,7 @@ mod starter_tests {
 
         let prompt = world
             .engine
-            .compose_prompt(&reviewer, true, "")
+            .compose_prompt(&reviewer, true, &[], "")
             .await
             .unwrap();
         assert!(prompt.starts_with("# Run contract"));
@@ -734,7 +763,11 @@ mod starter_tests {
     async fn an_agent_with_no_skills_still_reads_the_contract() {
         let world = world().await;
         let agent = world.agent("Loner").await;
-        let prompt = world.engine.compose_prompt(&agent, true, "").await.unwrap();
+        let prompt = world
+            .engine
+            .compose_prompt(&agent, true, &[], "")
+            .await
+            .unwrap();
         assert!(prompt.contains("record_verdict"));
         assert!(!prompt.contains("house-rules"));
     }

@@ -180,6 +180,12 @@ export interface Issue {
   /** Set when the task is blocked, naming what it waits for. */
   blockedBy: string | null;
   projectName: string | null;
+  /** The repository the task works in; null while it has none. */
+  repoName?: string | null;
+  /** Who chose the repository and why, when an agent chose it. */
+  repoChoice?: RepoChoice | null;
+  /** The task's next turn chooses its repository: it has none and its project has several. */
+  repoOpen?: boolean;
   /** Who still owes a turn in the current status, in the workflow's order. */
   turnRemaining?: string[];
   /** Where the workflow document says this status may go. */
@@ -576,11 +582,19 @@ export const ISSUE_SUMMARY_FIELDS = `
   currentRun { id agentId status waitReason }
 `;
 
+/** The repository an agent chose for a task. */
+export interface RepoChoice {
+  agent: string;
+  reason: string;
+  createdAt: string;
+}
+
 /** Everything the task panel shows, fetched for the one task that is open. */
 export const ISSUE_DETAIL_FIELDS = `
   id key number projectId projectPrefix milestoneId
   title body status priority dueDate attempt runCount mergeRevision pinnedCommentId
   blockedBy projectName prUrl prNumber fileCount
+  repoName repoOpen repoChoice { agent reason createdAt }
   assignee { type id name }
   stats { runs failedRuns turns toolCalls tokens apiEquivalentUsd activeMinutes }
   files { id projectId milestoneId issueId title kind filename mime size sha256 createdAt }
@@ -666,7 +680,6 @@ export async function loadTranscript(runId: string, afterSeq: number): Promise<T
 export interface CreateIssueInput {
   workspaceId: string;
   projectId: string | null;
-  repoId: string | null;
   title: string;
   body: string;
   priority: string;
@@ -679,8 +692,8 @@ export interface CreateIssueInput {
 
 export async function createIssue(input: CreateIssueInput): Promise<IssueSummary> {
   const data = await gql<{ createIssue: IssueSummary }>(
-    `mutation ($workspaceId: UUID!, $projectId: UUID, $repoId: UUID, $title: String!, $body: String!, $priority: String, $dueDate: String, $assigneeType: String, $assigneeId: String, $milestoneId: UUID) {
-      createIssue(workspaceId: $workspaceId, projectId: $projectId, repoId: $repoId, title: $title, body: $body, priority: $priority, dueDate: $dueDate, assigneeType: $assigneeType, assigneeId: $assigneeId, milestoneId: $milestoneId) { ${ISSUE_SUMMARY_FIELDS} }
+    `mutation ($workspaceId: UUID!, $projectId: UUID, $title: String!, $body: String!, $priority: String, $dueDate: String, $assigneeType: String, $assigneeId: String, $milestoneId: UUID) {
+      createIssue(workspaceId: $workspaceId, projectId: $projectId, title: $title, body: $body, priority: $priority, dueDate: $dueDate, assigneeType: $assigneeType, assigneeId: $assigneeId, milestoneId: $milestoneId) { ${ISSUE_SUMMARY_FIELDS} }
     }`,
     { ...input },
   );

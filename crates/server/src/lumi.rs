@@ -427,19 +427,14 @@ impl Engine {
                     }
                 };
                 let project_id = project.map(|(id,)| id);
-                let repo: Option<(Uuid,)> =
-                    match project_id {
-                        Some(project) => sqlx::query_as(
-                            "select id from repos where project_id = ? order by created_at limit 1",
-                        )
-                        .bind(project)
-                        .fetch_optional(&self.db.pool)
-                        .await?,
-                        None => None,
-                    };
-                // A project with no repository files a repo-less task: its runs
-                // work in a scratch directory.
-                let repo_id = repo.map(|(id,)| id);
+                // A project with exactly one repository supplies it; with none
+                // the task is repo-less, and with several its first turn chooses.
+                let repo_id = match project_id {
+                    Some(project) => {
+                        crate::repo_choice::sole_repo_of(&self.db.pool, project).await?
+                    }
+                    None => None,
+                };
                 let priority = crate::engine::priority(args["priority"].as_str())?;
                 let (number, issue_key) = self.next_issue_key(workspace_id, project_id).await?;
                 let id = Uuid::now_v7();

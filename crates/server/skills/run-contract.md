@@ -79,6 +79,12 @@ goes into `$HULAHOOP_ARTIFACT_DIR` (kept with the run) or is attached to the tas
 if your tools allow it; name it in the summary. End the turn through the tools,
 as any turn does.
 
+A task whose project has several repositories can start without one. Its turn
+then works the same way, reads the code through the reference copies, and
+chooses: your instructions say so, list the repositories and name the tool that
+records the choice, which only such a turn is offered. Every later turn gets a
+checkout in the repository chosen.
+
 ## The plan
 
 A turn that plans writes the plan to `plan.md` in `$HULAHOOP_ARTIFACT_DIR`. On

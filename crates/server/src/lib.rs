@@ -22,6 +22,7 @@ pub mod model;
 pub mod models;
 pub mod pulls;
 pub mod rank;
+pub mod repo_choice;
 pub mod resume;
 pub mod signin;
 pub mod skills;

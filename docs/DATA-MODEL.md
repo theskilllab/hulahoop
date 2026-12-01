@@ -36,8 +36,14 @@ Three deliberate rules:
    (`setProjectPrefix`), because a key is what people quote in a commit message and a
    ticket; recomputing it on read would silently rewrite history.
 2. **A run follows the repository, and a task may have none.** A task filed under a
-   project takes that project's first repository (`issues.repo_id`); a task with no
-   project, or under a project with no repository, has `repo_id` null. Its runs still
+   project with exactly one repository takes it (`issues.repo_id`); a task with no
+   project, or under a project with none, has `repo_id` null. Under a project with
+   several, the task starts with `repo_id` null and its turn chooses through the MCP
+   tool `choose_repository`: the choice is kept on `run_turn_results.repo_id` and
+   `repo_reason` and applied when the turn hands on with a verdict, which sets
+   `issues.repo_id` and writes `issue_repo_choices` (task, repository, run, agent,
+   reason, and the status it was made in). Moving the task back into that status
+   before any turn wrote to a checkout clears both, and the turn chooses again. Its runs still
    start: the runner gives the agent an empty private scratch directory
    (`$DATA/scratch/<run-id>`, deleted afterwards) with no clone, no repository lock,
    no preflight, no house checks, no diff and no pull request. The agent's output is
@@ -45,8 +51,8 @@ Three deliberate rules:
    `$HULAHOOP_ARTIFACT_DIR`; its `record_verdict` or `ask_question` call moves the task
    through the workflow as usual, and merging it is only the transition to Done.
    Repo-less runs take no repository slot, so several run at once (still one per
-   task). `updateIssue(projectId:)` moves a task into a project (taking its first
-   repository) or out of every project, while no run is live; the key is kept.
+   task). `updateIssue(projectId:)` moves a task into a project (by the same rule)
+   or out of every project, while no run is live; the key is kept.
 3. **An artifact is a file with an index row, and a download is authenticated.** The
    mutation takes base64 (`createArtifact`), the server writes
    `$DATA/artifacts/<id>/<filename>` and stores size, sha256, mime and kind; the
@@ -56,7 +62,7 @@ Three deliberate rules:
 The screen side: a project picker in the rail (with `all projects`), keys on every
 board card and issue title, `Milestones` and `Artifacts` screens, a milestone selector
 on an issue, and a repository list per project in Settings — several repositories may
-hang off one project, and the first is the one a run clones.
+hang off one project, and a task's first turn chooses the one its runs clone.
 
 ## Attaching a repository from GitHub
 

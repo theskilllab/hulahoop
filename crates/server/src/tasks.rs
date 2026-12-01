@@ -69,11 +69,14 @@ impl Engine {
         let priority = crate::engine::priority(new.priority.as_deref())?;
         let due_date = crate::engine::due_date(new.due_date.as_deref().unwrap_or_default())?;
         // The repository follows the project: a caller may name one, a project
-        // supplies its first, and a task with no project (or a project with no
-        // repository) has none. Its runs work in an empty scratch directory.
+        // with exactly one supplies it, and otherwise the task has none yet. A
+        // project with several leaves the choice to the task's first turn; a
+        // task with no repository works in an empty scratch directory.
         let repo_id = match (new.repo_id, new.project_id) {
             (Some(id), _) => Some(id),
-            (None, Some(project)) => crate::gql::first_repo_of(&self.db.pool, project).await?,
+            (None, Some(project)) => {
+                crate::repo_choice::sole_repo_of(&self.db.pool, project).await?
+            }
             (None, None) => None,
         };
         let workspace_id = match new.workspace_id {

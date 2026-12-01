@@ -2177,6 +2177,31 @@ impl Agent {
 
 #[ComplexObject]
 impl Issue {
+    /// The name of the repository the task works in; none while it has none.
+    async fn repo_name(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<String>> {
+        let Some(repo_id) = self.repo_id else {
+            return Ok(None);
+        };
+        Ok(sqlx::query_scalar("select name from repos where id = ?")
+            .bind(repo_id)
+            .fetch_optional(&engine(ctx).db.pool)
+            .await?)
+    }
+
+    /// Who chose the repository and why, when an agent chose it.
+    async fn repo_choice(
+        &self,
+        ctx: &Context<'_>,
+    ) -> async_graphql::Result<Option<crate::repo_choice::RepoChoice>> {
+        Ok(engine(ctx).repository_choice(self.id).await?)
+    }
+
+    /// Whether the task's next turn chooses its repository: it has none and
+    /// its project has several.
+    async fn repo_open(&self, ctx: &Context<'_>) -> async_graphql::Result<bool> {
+        Ok(!engine(ctx).open_repository_choice(self).await?.is_empty())
+    }
+
     /// Status moves, oldest first, with the name of whoever made each.
     async fn events(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<IssueEventEntry>> {
         Ok(sqlx::query_as::<_, IssueEventEntry>(
@@ -2511,18 +2536,6 @@ impl Approval {
     }
 }
 
-/// The repository a task in this project works in: the project's first, or
-/// none when the project has no repository yet.
-pub(crate) async fn first_repo_of(
-    pool: &sqlx::SqlitePool,
-    project_id: Uuid,
-) -> sqlx::Result<Option<Uuid>> {
-    sqlx::query_scalar("select id from repos where project_id = ? order by created_at limit 1")
-        .bind(project_id)
-        .fetch_optional(pool)
-        .await
-}
-
 /// The url a repository is cloned from, checked before it reaches
 /// `jj git clone`: a web, ssh, git or file url, an absolute path, or the
 /// scp-like `user@host:path` form. Anything starting with `-` would be read as
@@ -2554,7 +2567,8 @@ fn remote_url_to_clone(raw: &str) -> async_graphql::Result<String> {
     }
 }
 
-/// Moves a task into a project (taking its first repository) or out of every
+/// Moves a task into a project (taking its repository when it has exactly one)
+/// or out of every
 /// project (leaving it repo-less). Refused while a run is live: that run is
 /// working in the old place and would finish against the new one. The
 /// checkout the task had in the old place is deleted by a runner job, and one
@@ -2588,7 +2602,7 @@ async fn set_issue_project(
                     "that project is not in this task's workspace",
                 ));
             }
-            first_repo_of(pool, project).await?
+            crate::repo_choice::sole_repo_of(pool, project).await?
         }
         None => None,
     };
@@ -2596,6 +2610,11 @@ async fn set_issue_project(
         .bind(project_id)
         .bind(repo_id)
         .bind(crate::db::now_rfc3339())
+        .bind(issue.id)
+        .execute(pool)
+        .await?;
+    // A choice made in the old project means nothing in the new one.
+    sqlx::query("delete from issue_repo_choices where issue_id = ?")
         .bind(issue.id)
         .execute(pool)
         .await?;

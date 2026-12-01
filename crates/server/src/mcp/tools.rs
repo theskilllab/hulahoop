@@ -27,9 +27,18 @@ struct Param {
     about: &'static str,
 }
 
+/// When a tool is offered to a caller of its kind.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum When {
+    Always,
+    /// Only to a run whose task's repository is open to choose.
+    ChoosingRepository,
+}
+
 pub(crate) struct Tool {
     pub name: &'static str,
     kind: Kind,
+    when: When,
     about: &'static str,
     params: &'static [Param],
 }
@@ -87,24 +96,28 @@ static TOOLS: &[Tool] = &[
     Tool {
         name: "record_verdict",
         kind: Kind::Run,
+        when: When::Always,
         about: "Record how this turn ends. Takes effect when the turn ends and replaces an earlier question.",
         params: &[required("verdict", Type::OneOf(&VERDICTS), "done, approved or changes_requested.")],
     },
     Tool {
         name: "ask_question",
         kind: Kind::Run,
+        when: When::Always,
         about: "Ask a person a question that blocks the task. Takes effect when the turn ends and replaces an earlier verdict.",
         params: &[required("question", Type::Text, "One question a person can answer, at most 4096 bytes.")],
     },
     Tool {
         name: "name_commit",
         kind: Kind::Run,
+        when: When::Always,
         about: "Name this turn's commit.",
         params: &[required("title", Type::Text, "An imperative sentence of at most 72 characters.")],
     },
     Tool {
         name: "save_note",
         kind: Kind::Run,
+        when: When::Always,
         about: "Save a note to the workspace's memory. At most 3 per run.",
         params: &[
             required("scope", Type::Text, "workspace, project, agent, agent:<name> or person:<name>."),
@@ -116,6 +129,7 @@ static TOOLS: &[Tool] = &[
     Tool {
         name: "search_notes",
         kind: Kind::Run,
+        when: When::Always,
         about: "Search the notes this run can reach.",
         params: &[
             required("query", Type::Text, "Words to match."),
@@ -125,43 +139,61 @@ static TOOLS: &[Tool] = &[
     Tool {
         name: "read_task",
         kind: Kind::Run,
+        when: When::Always,
         about: "Read the run's task: its fields, project, pull request and plan.",
         params: &[OWN_TASK],
     },
     Tool {
         name: "read_comments",
         kind: Kind::Run,
+        when: When::Always,
         about: "Read the comments on the run's task, oldest first.",
         params: &[OWN_TASK, SINCE],
     },
     Tool {
         name: "list_artifacts",
         kind: Kind::Run,
+        when: When::Always,
         about: "List the task's files, its plan and its project's artifacts.",
         params: &[],
     },
     Tool {
         name: "read_artifact",
         kind: Kind::Run,
+        when: When::Always,
         about: "Read one artifact from list_artifacts: its text, or its path when it is not text or too large.",
         params: &[required("id", Type::Text, "An id from list_artifacts.")],
     },
     Tool {
         name: "read_pull_request",
         kind: Kind::Run,
+        when: When::Always,
         about: "Read the task's pull request: failing checks and unresolved review comments.",
         params: &[],
+    },
+    Tool {
+        name: "choose_repository",
+        kind: Kind::Run,
+        when: When::ChoosingRepository,
+        about: "Name the repository this task's work belongs in. Only offered while the task has none and its project has several. Takes effect when the turn ends with a verdict.",
+        params: &[
+            required("repository", Type::Text, "The repository's name, as listed in your instructions."),
+            required("reason", Type::Text, "One line: why the work belongs there."),
+            OWN_TASK,
+        ],
     },
     // --- person --------------------------------------------------------------
     Tool {
         name: "list_projects",
         kind: Kind::Person,
+        when: When::Always,
         about: "List a workspace's projects.",
         params: &[WORKSPACE],
     },
     Tool {
         name: "list_tasks",
         kind: Kind::Person,
+        when: When::Always,
         about: "List a workspace's tasks, newest first.",
         params: &[
             WORKSPACE,
@@ -173,24 +205,28 @@ static TOOLS: &[Tool] = &[
     Tool {
         name: "read_task",
         kind: Kind::Person,
+        when: When::Always,
         about: "Read a task: its fields, project, pull request and plan.",
         params: &[TASK],
     },
     Tool {
         name: "read_comments",
         kind: Kind::Person,
+        when: When::Always,
         about: "Read a task's comments, oldest first.",
         params: &[TASK, SINCE],
     },
     Tool {
         name: "list_runs",
         kind: Kind::Person,
+        when: When::Always,
         about: "List a task's runs, newest first.",
         params: &[TASK],
     },
     Tool {
         name: "create_task",
         kind: Kind::Person,
+        when: When::Always,
         about: "Create a task in the backlog.",
         params: &[
             required("title", Type::Text, "The task's title."),
@@ -203,18 +239,21 @@ static TOOLS: &[Tool] = &[
     Tool {
         name: "comment",
         kind: Kind::Person,
+        when: When::Always,
         about: "Comment on a task as yourself.",
         params: &[TASK, required("body", Type::Text, "The comment.")],
     },
     Tool {
         name: "answer_question",
         kind: Kind::Person,
+        when: When::Always,
         about: "Answer the question a blocked task waits on, which resumes it.",
         params: &[TASK, required("answer", Type::Text, "The answer.")],
     },
     Tool {
         name: "list_notes",
         kind: Kind::Person,
+        when: When::Always,
         about: "List a workspace's notes, newest change first.",
         params: &[
             WORKSPACE,
@@ -226,6 +265,7 @@ static TOOLS: &[Tool] = &[
     Tool {
         name: "archive_note",
         kind: Kind::Person,
+        when: When::Always,
         about: "Archive a note, or bring an archived one back.",
         params: &[
             required("id", Type::Text, "The note's id."),
@@ -235,6 +275,7 @@ static TOOLS: &[Tool] = &[
     Tool {
         name: "move_task",
         kind: Kind::Person,
+        when: When::Always,
         about: "Move a task to another status, as dragging its card does. Only a move the workflow allows from where the task is. Moving into a status an agent owns starts a run.",
         params: &[
             TASK,
@@ -244,6 +285,7 @@ static TOOLS: &[Tool] = &[
     Tool {
         name: "cancel_run",
         kind: Kind::Person,
+        when: When::Always,
         about: "Cancel a task's queued or running run, as the Cancel button does. The task stays where it is.",
         params: &[
             TASK,
@@ -253,12 +295,14 @@ static TOOLS: &[Tool] = &[
     Tool {
         name: "retry_run",
         kind: Kind::Person,
+        when: When::Always,
         about: "Start the task's last run again, with the same agent, after it failed, timed out or was cancelled.",
         params: &[TASK],
     },
     Tool {
         name: "set_priority",
         kind: Kind::Person,
+        when: When::Always,
         about: "Change a task's priority.",
         params: &[
             TASK,
@@ -268,6 +312,7 @@ static TOOLS: &[Tool] = &[
     Tool {
         name: "updates",
         kind: Kind::Person,
+        when: When::Always,
         about: "What changed since a time: tasks that moved, runs that ended, questions waiting and pull requests ready to review.",
         params: &[
             required("since", Type::Text, "RFC 3339 time; pass the previous answer's `now`."),
@@ -276,17 +321,21 @@ static TOOLS: &[Tool] = &[
     },
 ];
 
-pub(crate) fn find(kind: Kind, name: &str) -> Option<&'static Tool> {
+/// The tools a caller of `kind` is offered; `choosing` is whether it is a run
+/// whose task's repository is open to choose.
+fn offered(kind: Kind, choosing: bool) -> impl Iterator<Item = &'static Tool> {
     TOOLS
         .iter()
-        .find(|tool| tool.kind == kind && tool.name == name)
+        .filter(move |tool| tool.kind == kind && (tool.when == When::Always || choosing))
 }
 
-/// The `tools/list` entries for one caller kind.
-pub(crate) fn listed(kind: Kind) -> Vec<Value> {
-    TOOLS
-        .iter()
-        .filter(|tool| tool.kind == kind)
+pub(crate) fn find(kind: Kind, name: &str, choosing: bool) -> Option<&'static Tool> {
+    offered(kind, choosing).find(|tool| tool.name == name)
+}
+
+/// The `tools/list` entries for one caller.
+pub(crate) fn listed(kind: Kind, choosing: bool) -> Vec<Value> {
+    offered(kind, choosing)
         .map(|tool| {
             let properties: Map<String, Value> = tool
                 .params
