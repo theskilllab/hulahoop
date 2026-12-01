@@ -1,0 +1,1162 @@
+//! One turn of an agent: preparing the checkout, running the harness, streaming
+//! what it says, and the reminder when a turn owes a tool call.
+
+use super::*;
+
+/// The turn's plan: `plan.md` in the artifact directory, when it is there, not
+/// blank and not oversized.
+pub(super) fn read_plan(artifact_dir: &Path) -> Option<String> {
+    let path = artifact_dir.join("plan.md");
+    if std::fs::metadata(&path).ok()?.len() > hulahoop_core::COMPLETION_PLAN_LIMIT as u64 {
+        return None;
+    }
+    let text = std::fs::read_to_string(path).ok()?;
+    (!text.trim().is_empty()).then_some(text)
+}
+
+/// What a reminder pass needs to start the harness again, in the same
+/// session and the same place as the first pass.
+pub(super) struct ReminderPass<'a> {
+    adapter: Adapter,
+    model: &'a str,
+    prompt_file: &'a Path,
+    tools: &'a RunTools,
+    /// Where the tools answer, and the run's token for them.
+    mcp_url: &'a str,
+    mcp_token: &'a str,
+    home: &'a Path,
+    /// The first pass's invocation, whose program is already resolved.
+    first: &'a adapter::Invocation,
+    workdir: &'a Path,
+    artifact_dir: &'a Path,
+    system_prompt: &'a str,
+    env: &'a [(String, String)],
+    redactor: &'a Redactor,
+    confine: Option<&'a Confinement>,
+    wall_clock_minutes: i64,
+    /// When the first pass started, so the reminder stays inside the turn's
+    /// wall clock.
+    started: Instant,
+    /// Whether the turn changed files, so it owes a commit title.
+    changed: bool,
+}
+
+/// Whether a turn ended cleanly enough to be asked for a call it owed.
+pub(super) fn may_remind(outcome: &Outcome, watch: &RunWatch) -> bool {
+    outcome.exit_code == Some(0)
+        && !outcome.timed_out
+        && outcome.error.is_none()
+        && !watch.is_stopped()
+}
+
+impl Executor {
+    pub(super) async fn run_run(&self, mut envelope: Value, watch: Arc<RunWatch>) -> Result<()> {
+        // The agent reaches MCP at the address this runner reaches the server.
+        envelope["spec"]["mcp_url"] = json!(self.client.mcp_url());
+        let run = &envelope["run"];
+        let spec = &envelope["spec"];
+        let run_id = run["id"].as_str().context("run has no id")?.to_string();
+        // The agent heartbeats while it works. Before it starts the run still
+        // has to look alive: it may be fetching, waiting its turn at a mirror
+        // another run is changing, or in `just setup`, and the server reaps a
+        // run that stays silent for half a minute. The reply says when the
+        // server has stopped the run, cancelled or declared dead, and then
+        // whatever works for it is killed.
+        // However the run ends, nothing of it is left in its control group.
+        let _group = CloseGroupOnDrop(watch.meter.clone());
+        let keepalive = AbortOnDrop(self.keepalive(&run_id, watch.clone()));
+        let result = self.execute_run(&run_id, spec, &watch).await;
+        drop(keepalive);
+        watch.meter.stopped();
+        // A repo-less run's scratch directory is private to the run and goes the
+        // moment it is over, whatever the outcome; its artifacts stay under
+        // runs/<id>/ like any other run's. So does its harness home.
+        if is_repo_less(spec) {
+            remove_scratch(&self.data_dir, &run_id);
+        }
+        remove_run_home(&self.data_dir, &run_id);
+        if watch.is_stopped() {
+            tracing::info!(run_id, "the server stopped the run, so the runner did too");
+            return Ok(());
+        }
+        if let Err(error) = &result {
+            tracing::error!(%error, run_id, "run failed to execute");
+            let _ = self
+                .post_completion(
+                    &run_id,
+                    watch.meter.attach(json!({
+                        "status": "failed",
+                        "error": format!("the runner could not execute the run: {error}"),
+                    })),
+                )
+                .await;
+        }
+        result.map(|_| ())
+    }
+
+    /// Heartbeats for the run while it lives, stops it once the server says
+    /// it is over, and now and then walks its checkout for the room it took.
+    pub(super) fn keepalive(
+        &self,
+        run_id: &str,
+        watch: Arc<RunWatch>,
+    ) -> tokio::task::JoinHandle<()> {
+        let (client, run_id) = (self.client.clone(), run_id.to_string());
+        tokio::spawn(async move {
+            let mut every = tokio::time::interval(Duration::from_secs(
+                hulahoop_core::HEARTBEAT_INTERVAL_SECS as u64,
+            ));
+            let mut beats = 0u64;
+            loop {
+                every.tick().await;
+                if let Ok(Some(status)) = client.heartbeat(&run_id, None, None).await {
+                    if run_is_over(&status) {
+                        tracing::info!(run_id, %status, "the server stopped the run");
+                        watch.stop();
+                    }
+                }
+                beats += 1;
+                if beats.is_multiple_of(DISK_SAMPLE_EVERY) {
+                    let meter = watch.meter.clone();
+                    let _ = tokio::task::spawn_blocking(move || meter.sample_disk()).await;
+                }
+            }
+        })
+    }
+
+    /// A run on a task with no repository: an empty scratch directory, the
+    /// agent, and its closing message. No repository, lock, clone, workspace,
+    /// setup, checks, diff, commit or push — there is nothing to change but the
+    /// answer.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "longer than the limit when it was set; split it"
+    )]
+    pub(super) async fn execute_scratch_run(
+        &self,
+        run_id: &str,
+        spec: &Value,
+        watch: &RunWatch,
+    ) -> Result<()> {
+        let meter = &watch.meter;
+        let adapter = Adapter::parse(spec["adapter"].as_str().unwrap_or_default())
+            .ok_or_else(|| anyhow!("unknown adapter in spec"))?;
+        let scratch = prepare_scratch(&self.data_dir, run_id)?;
+        // The scratch directory starts empty, so all of it is the run's.
+        meter.watch_disk(&scratch, 0);
+        let artifact_dir = PathBuf::from(spec["artifact_dir"].as_str().unwrap_or_default());
+        std::fs::create_dir_all(&artifact_dir)?;
+        let model = spec["model"].as_str().unwrap_or_default().to_string();
+        let system_prompt = spec["prompt"].as_str().unwrap_or_default().to_string();
+        let input_path = PathBuf::from(spec["input_path"].as_str().unwrap_or_default());
+        let wall_clock = spec["timeout_minutes"]
+            .as_i64()
+            .unwrap_or(hulahoop_core::AGENT_WALL_CLOCK_MINUTES);
+
+        self.client
+            .event(
+                run_id,
+                "checkout",
+                json!({ "path": scratch, "scratch": true }),
+            )
+            .await
+            .ok();
+
+        self.prepare_references(run_id, spec).await;
+        // The run has a home of its own, gone with the run; its login files
+        // go however this function ends, after the hand-back has read them.
+        let home = run_home(&self.data_dir, run_id)?;
+        let confine = confinement(
+            spec,
+            &TurnPaths {
+                workdir: &scratch,
+                home: &home,
+                artifact_dir: &artifact_dir,
+                mirror: None,
+                cache: None,
+            },
+            &self.data_dir,
+        )?;
+        let login = LoginFiles::new(spec, &home);
+        let env = agent_env(spec, &scratch, &self.data_dir, &home, confine.as_ref())?;
+        let host_login = HostLogin::take(
+            spec,
+            &home,
+            &login_cache(spec, &self.data_dir),
+            host_home().as_deref(),
+        );
+        let run_tools = match self.prepare_tools(spec, adapter, &home).await? {
+            Ok(run_tools) => run_tools,
+            Err(error) => return self.stop_without_tools(run_id, watch, &error).await,
+        };
+        let redactor = Redactor::new(spec, &env);
+        self.write_skills(spec, &scratch)?;
+        write_memories(spec, &scratch)?;
+        let agent_name = spec["agent_name"].as_str().unwrap_or_default();
+        let message = adapter::scratch_message_for(agent_name, &input_path, &scratch);
+        let prompt_file = adapter::write_system_prompt(&artifact_dir, &system_prompt)?;
+        let session = adapter::Session {
+            id: run_id,
+            home: &home,
+            pass: adapter::Pass::First,
+        };
+        let invocation = adapter::invocation(
+            adapter,
+            &model,
+            &prompt_file,
+            &message,
+            run_tools.as_ref(),
+            run_tools.as_ref().map(|_| &session),
+        )?;
+        let (invocation, confine) = confine_invocation(invocation, confine)?;
+        let started = Instant::now();
+        let mut outcome = self
+            .spawn_and_stream(
+                run_id,
+                &scratch,
+                &artifact_dir,
+                &invocation,
+                &system_prompt,
+                &message,
+                &env,
+                wall_clock,
+                None,
+                &redactor,
+                watch,
+                confine.as_ref(),
+            )
+            .await;
+        // The reminder pass needs the login files, so it comes before they go.
+        if let (Ok(outcome), Some(tools)) = (outcome.as_mut(), run_tools.as_ref()) {
+            let pass = ReminderPass {
+                adapter,
+                model: &model,
+                prompt_file: &prompt_file,
+                tools,
+                mcp_url: spec["mcp_url"].as_str().unwrap_or_default(),
+                mcp_token: spec["mcp_token"].as_str().unwrap_or_default(),
+                home: &home,
+                first: &invocation,
+                workdir: &scratch,
+                artifact_dir: &artifact_dir,
+                system_prompt: &system_prompt,
+                env: &env,
+                redactor: &redactor,
+                confine: confine.as_ref(),
+                wall_clock_minutes: wall_clock,
+                started,
+                changed: false,
+            };
+            self.remind_if_owed(run_id, watch, outcome, pass).await;
+        }
+        self.hand_back(&format!("runs/{run_id}"), spec, &home).await;
+        if let Some(host_login) = &host_login {
+            host_login.keep(&home);
+        }
+        drop(login);
+        let outcome = outcome?;
+        watch.go_on()?;
+        meter.disk_after(dir_size(&scratch));
+
+        let artifact_limit_hit = dir_size(&artifact_dir) > hulahoop_core::ARTIFACT_LIMIT_BYTES;
+        self.post_completion(
+            run_id,
+            meter.attach(json!({
+                "status": run_status(&outcome),
+                "exit_code": outcome.exit_code,
+                "error": outcome.error,
+                "diff": "",
+                "changed_paths": Vec::<String>::new(),
+                "commit": Value::Null,
+                "body": outcome.final_text,
+                "reminded": outcome.reminded,
+                "plan": read_plan(&artifact_dir),
+                "artifact_limit_hit": artifact_limit_hit,
+                "transcript": transcript_tail(&outcome),
+                "sandbox": sandbox_report(confine.as_ref()),
+            })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub(super) async fn execute_run(
+        &self,
+        run_id: &str,
+        spec: &Value,
+        watch: &RunWatch,
+    ) -> Result<()> {
+        if is_repo_less(spec) {
+            return self.execute_scratch_run(run_id, spec, watch).await;
+        }
+        let repo_path = host_repository(spec).await?;
+        self.prepare_references(run_id, spec).await;
+        let checkout = owned_checkout(
+            &self.data_dir,
+            &spec["checkout_project_id"],
+            &spec["issue_id"],
+        )?;
+        // One run at a time in a task's checkout. The server allows one live
+        // run per task, but a run it has just cancelled or declared dead may
+        // still be finishing here, and a cleanup must not delete the checkout
+        // under a run; both wait for this.
+        let checkout_lock = checkout_lock(&checkout);
+        let _in_checkout = checkout_lock.lock().await;
+        // The checkout is a workspace of the mirror, so the mirror stays while
+        // the run lasts: forgetting it waits.
+        let mirror_use = mirror_use(&repo_path);
+        let _using_mirror = mirror_use.read().await;
+        watch.go_on()?;
+        let mut scaffold = None;
+        let result = self
+            .turn_in_checkout(run_id, spec, watch, &repo_path, &checkout, &mut scaffold)
+            .await;
+        // A turn that failed on the way still leaves its scaffolding merge
+        // behind; it goes before the run is reported failed.
+        if let Some(merge) = scaffold.take() {
+            let lock = mirror_lock(&repo_path);
+            let _turn = lock.lock().await;
+            if let Ok(mirror) = Vcs::detect(&repo_path) {
+                let _ = mirror.abandon(&merge);
+            }
+        }
+        result
+    }
+
+    /// One turn in the task's checkout, with the checkout to itself. The
+    /// carried turn's scaffolding merge is left in `scaffold` until it is
+    /// abandoned, so the caller abandons it on a path out that did not.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "longer than the limit when it was set; split it"
+    )]
+    pub(super) async fn turn_in_checkout(
+        &self,
+        run_id: &str,
+        spec: &Value,
+        watch: &RunWatch,
+        repo_path: &Path,
+        checkout: &Path,
+        scaffold: &mut Option<String>,
+    ) -> Result<()> {
+        let meter = &watch.meter;
+        let (repo_path, checkout) = (repo_path.to_path_buf(), checkout.to_path_buf());
+        let adapter = Adapter::parse(spec["adapter"].as_str().unwrap_or_default())
+            .ok_or_else(|| anyhow!("unknown adapter in spec"))?;
+        let artifact_dir = PathBuf::from(spec["artifact_dir"].as_str().unwrap_or_default());
+        std::fs::create_dir_all(&artifact_dir)?;
+        let base_bookmark = spec["base_bookmark"].as_str().unwrap_or("main").to_string();
+        // The server resolved the bookmark when it accepted the run. Using the name
+        // again here would branch from wherever the bookmark has since moved, and the
+        // diff would then blame the agent for commits it never wrote.
+        let base_revision = spec["base_revision"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let mut base = if base_revision.is_empty() {
+            base_bookmark.clone()
+        } else {
+            base_revision
+        };
+        let issue_id = spec["issue_id"].as_str().unwrap_or_default().to_string();
+        let attempt = spec["attempt"].as_i64().unwrap_or(0);
+        let model = spec["model"].as_str().unwrap_or_default().to_string();
+        let system_prompt = spec["prompt"].as_str().unwrap_or_default().to_string();
+        let input_path = PathBuf::from(spec["input_path"].as_str().unwrap_or_default());
+        let wall_clock = spec["timeout_minutes"]
+            .as_i64()
+            .unwrap_or(hulahoop_core::AGENT_WALL_CLOCK_MINUTES);
+
+        // What the checkout held before this turn; a task's first turn makes
+        // the checkout, so all of it counts as the run's.
+        let before = if checkout.exists() {
+            dir_size(&checkout)
+        } else {
+            0
+        };
+        meter.watch_disk(&checkout, before);
+
+        // Other tasks' runs share the mirror, and every jj command writes its
+        // operation log, so changes to it take turns. The agent's own turn runs
+        // without the lock; it only works in this task's checkout.
+        let mirror_turn = mirror_lock(&repo_path);
+        let turn = mirror_turn.lock().await;
+        // The task's checkout is a workspace of the mirror, reused across its
+        // turns; the checkout lock keeps every other turn out of it.
+        // Everything after this point asks the checkout.
+        let mirror = Vcs::detect(&repo_path)?;
+        mirror.ensure_vcs()?;
+        // A task that was in flight when its repository moved to a fresh mirror
+        // can name a revision the mirror never had; its bookmark on the remote,
+        // or the repository's base there, is where it picks up instead.
+        let repo_base = spec["repo_base_bookmark"].as_str().unwrap_or_default();
+        let start = mirror.resolve_first(&[
+            base.clone(),
+            base_bookmark.clone(),
+            on_origin(&base_bookmark),
+            on_origin(repo_base),
+            repo_base.to_string(),
+        ])?;
+        if mirror.resolve(&base).ok().as_deref() != Some(start.as_str()) {
+            tracing::warn!(run_id, %base, %start, "the start revision is not in the mirror; starting from its bookmark instead");
+        }
+        base = start;
+        mirror.add_workspace(&checkout, &base)?;
+        let vcs = Vcs::detect(&checkout)?;
+
+        // A rework starts on the previous head; the task lands on the repository's
+        // base. Moving the work onto the newest base before the turn keeps the pull
+        // request mergeable and leaves conflicts to the agent that understands them.
+        let carried = match spec["repo_base_bookmark"].as_str().filter(|b| !b.is_empty()) {
+            Some(landing) => match vcs.newest_base(landing) {
+                Some(newest) => vcs.carry_onto(&checkout, &base, &newest).unwrap_or_else(|error| {
+                    tracing::warn!(%error, run_id, "could not move the work onto the newest base");
+                    None
+                }),
+                None => None,
+            },
+            None => None,
+        };
+        // The scaffolding merge goes before the run is reported, however it
+        // ends: the server starts the task's next turn the moment it hears.
+        *scaffold = carried.as_ref().and_then(|c| c.merge.clone());
+        drop(turn);
+        if let Some(carried) = &carried {
+            base = carried.diff_base.clone();
+            self.client
+                .event(
+                    run_id,
+                    "rebase",
+                    json!({ "onto": spec["repo_base_bookmark"], "conflicts": carried.conflicts }),
+                )
+                .await
+                .ok();
+        }
+        // After the carry: the working copy it builds starts from the base's tree,
+        // which would drop a generated `.envrc` written before it.
+        ensure_envrc(&checkout)?;
+
+        self.client
+            .event(
+                run_id,
+                "checkout",
+                json!({ "path": checkout, "base": base, "bookmark": base_bookmark }),
+            )
+            .await
+            .ok();
+
+        // The run has a home of its own, gone with the run. It and the sandbox come
+        // before the first command that runs the checkout's code, setup included.
+        let home = run_home(&self.data_dir, run_id)?;
+        let cache = repo_cache(&self.data_dir, spec);
+        let confine = confinement(
+            spec,
+            &TurnPaths {
+                workdir: &checkout,
+                home: &home,
+                artifact_dir: &artifact_dir,
+                mirror: Some(&repo_path),
+                cache: cache.as_deref(),
+            },
+            &self.data_dir,
+        )?;
+        let vcs = vcs.confined(confine.clone());
+        let setup = self
+            .run_setup(&checkout, &artifact_dir, watch, confine.as_ref())
+            .await?;
+        watch.go_on()?;
+        if let Some(failure) = setup {
+            if let Some(merge) = scaffold.take() {
+                let _turn = mirror_turn.lock().await;
+                let _ = mirror.abandon(&merge);
+            }
+            self.post_completion(
+                run_id,
+                meter.attach(json!({ "status": "failed", "error": failure })),
+            )
+            .await?;
+            return Ok(());
+        }
+
+        // Its login files go however this function ends, after the hand-back has
+        // read them.
+        let login = LoginFiles::new(spec, &home);
+        let env = agent_env(spec, &checkout, &self.data_dir, &home, confine.as_ref())?;
+        let host_login = HostLogin::take(
+            spec,
+            &home,
+            &login_cache(spec, &self.data_dir),
+            host_home().as_deref(),
+        );
+        let run_tools = match self.prepare_tools(spec, adapter, &home).await? {
+            Ok(run_tools) => run_tools,
+            Err(error) => {
+                // As for a failed setup: the scaffolding goes before the
+                // server hears, since it starts the task's next turn at once.
+                if let Some(merge) = scaffold.take() {
+                    let _turn = mirror_turn.lock().await;
+                    let _ = mirror.abandon(&merge);
+                }
+                return self.stop_without_tools(run_id, watch, &error).await;
+            }
+        };
+        let redactor = Redactor::new(spec, &env);
+        self.write_skills(spec, &checkout)?;
+        write_memories(spec, &checkout)?;
+        let agent_name = spec["agent_name"].as_str().unwrap_or_default();
+        let mut message = adapter::message_for(agent_name, &input_path, &checkout);
+        if let Some(conflicts) = carried
+            .as_ref()
+            .map(|c| &c.conflicts)
+            .filter(|c| !c.is_empty())
+        {
+            message.push_str(&conflict_note(
+                spec["repo_base_bookmark"].as_str().unwrap_or("main"),
+                conflicts,
+            ));
+        }
+
+        // Every adapter goes through the same spawn path, the fake one included:
+        // a test that does not exercise the real plumbing proves nothing about it.
+        let system_prompt = format!(
+            "{system_prompt}{}",
+            adapter::repo_instructions(adapter, &checkout)
+        );
+        let prompt_file = adapter::write_system_prompt(&artifact_dir, &system_prompt)?;
+        let session = adapter::Session {
+            id: run_id,
+            home: &home,
+            pass: adapter::Pass::First,
+        };
+        let invocation = adapter::invocation(
+            adapter,
+            &model,
+            &prompt_file,
+            &message,
+            run_tools.as_ref(),
+            run_tools.as_ref().map(|_| &session),
+        )?;
+        let (invocation, confine) = confine_invocation(invocation, confine)?;
+        // The base is resolved once, before the agent starts: from here on the
+        // live diff only reads the checkout with git, never with jj.
+        let resolved = {
+            let _turn = mirror_turn.lock().await;
+            vcs.resolve(&base)
+        };
+        let live_diff = match resolved {
+            Ok(commit) => {
+                crate::live::LiveDiffSource::new(&checkout, &commit, confine.clone()).await
+            }
+            Err(error) => {
+                tracing::debug!(run_id, %error, "could not resolve the live diff's base");
+                None
+            }
+        };
+        if live_diff.is_none() {
+            tracing::info!(run_id, checkout = %checkout.display(), "git cannot read this checkout; no live diff for this run");
+        }
+        let started = Instant::now();
+        let mut outcome = self
+            .spawn_and_stream(
+                run_id,
+                &checkout,
+                &artifact_dir,
+                &invocation,
+                &system_prompt,
+                &message,
+                &env,
+                wall_clock,
+                live_diff,
+                &redactor,
+                watch,
+                confine.as_ref(),
+            )
+            .await;
+        // The reminder pass needs the login files, so it comes before they go.
+        if let (Ok(outcome), Some(tools)) = (outcome.as_mut(), run_tools.as_ref()) {
+            let changed = may_remind(outcome, watch) && {
+                let _turn = mirror_turn.lock().await;
+                !vcs.changed_paths(&checkout, &base)
+                    .unwrap_or_default()
+                    .is_empty()
+            };
+            let pass = ReminderPass {
+                adapter,
+                model: &model,
+                prompt_file: &prompt_file,
+                tools,
+                mcp_url: spec["mcp_url"].as_str().unwrap_or_default(),
+                mcp_token: spec["mcp_token"].as_str().unwrap_or_default(),
+                home: &home,
+                first: &invocation,
+                workdir: &checkout,
+                artifact_dir: &artifact_dir,
+                system_prompt: &system_prompt,
+                env: &env,
+                redactor: &redactor,
+                confine: confine.as_ref(),
+                wall_clock_minutes: wall_clock,
+                started,
+                changed,
+            };
+            self.remind_if_owed(run_id, watch, outcome, pass).await;
+        }
+        self.hand_back(&format!("runs/{run_id}"), spec, &home).await;
+        if let Some(host_login) = &host_login {
+            host_login.keep(&home);
+        }
+        drop(login);
+        let mut outcome = outcome?;
+        // A stopped run publishes nothing: the server has already ended it,
+        // and the task may have moved on.
+        watch.go_on()?;
+
+        // The team is named in the workflow, so the commit carries the agent's
+        // own name: `Test Author` becomes `hulahoop-dev-test-author`.
+        let agent_name = spec["commit_agent_name"].as_str();
+        let author_name = hulahoop_core::commit_name(spec["commit_app_slug"].as_str(), agent_name);
+        let author_email = hulahoop_core::commit_email(
+            spec["commit_app_id"].as_str(),
+            spec["commit_app_slug"].as_str(),
+            agent_name,
+        );
+        let turn = mirror_turn.lock().await;
+        vcs.set_working_copy_author(&checkout, &author_name, &author_email)
+            .with_context(|| {
+                format!(
+                    "the loop could not take ownership of the commit as {}; refusing to produce a commit under somebody else's name",
+                    author_name
+                )
+            })?;
+        // Did this turn change anything? A turn that read, answered and left the
+        // checkout alone produced no commit, so it publishes no head: the next turn
+        // in line still starts from the last head that carried a change.
+        let touched = !vcs
+            .changed_paths(&checkout, &base)
+            .unwrap_or_default()
+            .is_empty();
+        // A head with conflicts cannot be pushed or merged, so a turn that leaves
+        // any behind fails instead of publishing one.
+        let unresolved = if touched {
+            vcs.conflicted_paths(&checkout).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        if !unresolved.is_empty() {
+            outcome.error = Some(format!(
+                "the turn left conflicts in {}, so its work was not published",
+                unresolved.join(", ")
+            ));
+        }
+        let changed = touched && unresolved.is_empty();
+        // A commit with no message cannot be pushed and reads as noise in `jj log`.
+        // The author says who; the subject the agent gave the turn says what it
+        // changed, so every turn on a task reads differently in the log. A turn
+        // that gave none falls back to the task's title.
+        if changed {
+            // The title the agent named with `name_commit`; nothing is read
+            // from its closing message.
+            let named = match self.client.turn_result(run_id).await {
+                Ok(result) => result.commit_title.filter(|title| !title.trim().is_empty()),
+                Err(error) => {
+                    tracing::warn!(%error, run_id, "could not ask for the turn's commit title");
+                    None
+                }
+            };
+            let subject = named.unwrap_or_else(|| {
+                spec["issue"]["title"]
+                    .as_str()
+                    .filter(|title| !title.trim().is_empty())
+                    .unwrap_or("Work on the task")
+                    .to_string()
+            });
+            vcs.describe_as(&checkout, &subject, &author_name, &author_email)
+                .with_context(|| "describing the commit")?;
+        }
+        drop(turn);
+        // A head that fails `fmt-check` in CI is a head nobody can merge, so the
+        // loop formats the tree before it records the diff.
+        self.format_tree(&checkout, &artifact_dir, watch, confine.as_ref());
+        watch.go_on()?;
+        meter.disk_after(dir_size(&checkout));
+        let turn = mirror_turn.lock().await;
+        let (commit_name, commit_email) = vcs.working_copy_author(&checkout).unwrap_or_default();
+
+        let diff = vcs.diff_from(&checkout, &base).unwrap_or_default();
+        let changed_paths = vcs.changed_paths(&checkout, &base).unwrap_or_default();
+        let commit = vcs.working_copy_revision(&checkout).unwrap_or_default();
+
+        // The bookmark the server will resolve later. It is created here because
+        // only the checkout knows the commit id.
+        let published: Vec<String> = if changed {
+            let name = format!("issue/{issue_id}/head/{attempt}");
+            let _ = vcs.set_bookmark_here(&checkout, &name);
+            vec![name]
+        } else {
+            Vec::new()
+        };
+        // A workspace shares the mirror's repository, so the bookmark set above is
+        // already in the mirror; a pull request job pushes it from there.
+        let _ = &published;
+
+        // The checkout stays: the task's next turn reuses it, build outputs and
+        // all, and it goes when the task is merged, closed or cancelled.
+        // Scaffolding and empty commits are litter in everybody's `jj log`: the
+        // merge only measured the diff, and a turn that changed nothing published
+        // nothing, so its working copy has no reason to outlive it. The next turn
+        // brings the stale checkout back with `jj workspace update-stale`. A turn
+        // that left conflicts published nothing either, but its work stays in its
+        // commit for a person to look at. Both go before the run is reported:
+        // the server starts the task's next turn the moment it hears, and that
+        // turn must find the mirror as this one leaves it.
+        if !touched && !commit.is_empty() {
+            let _ = mirror.abandon(&commit);
+        }
+        if let Some(merge) = scaffold.take() {
+            let _ = mirror.abandon(&merge);
+        }
+        drop(turn);
+
+        let status = run_status(&outcome);
+
+        let artifact_limit_hit = dir_size(&artifact_dir) > hulahoop_core::ARTIFACT_LIMIT_BYTES;
+
+        self.post_completion(
+            run_id,
+            meter.attach(json!({
+                "status": status,
+                "exit_code": outcome.exit_code,
+                "error": outcome.error,
+                "diff": diff,
+                "changed_paths": changed_paths,
+                "commit": if changed { Some(commit.clone()) } else { None },
+                "body": outcome.final_text,
+                "reminded": outcome.reminded,
+                "plan": read_plan(&artifact_dir),
+                "artifact_limit_hit": artifact_limit_hit,
+                "commit_name": commit_name,
+                "commit_email": commit_email,
+                "transcript": transcript_tail(&outcome),
+                "sandbox": sandbox_report(confine.as_ref()),
+            })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// `just setup` is the only recipe allowed to need the network, and it is
+    /// idempotent, so a failure here is a repo problem, not a flake.
+    pub(super) async fn run_setup(
+        &self,
+        checkout: &Path,
+        artifact_dir: &Path,
+        watch: &RunWatch,
+        confine: Option<&Confinement>,
+    ) -> Result<Option<String>> {
+        let log = artifact_dir.join("setup.log");
+        let outcome = run_command(
+            checkout,
+            &["direnv", "exec", ".", "just", "setup"],
+            hulahoop_core::SETUP_WALL_CLOCK_MINUTES,
+            Some(&log),
+            Some(watch),
+            confine,
+        )?;
+        if outcome.timed_out {
+            return Ok(Some(format!(
+                "`just setup` did not finish within {} minutes",
+                hulahoop_core::SETUP_WALL_CLOCK_MINUTES
+            )));
+        }
+        if outcome.exit_code != Some(0) {
+            let tail = std::fs::read_to_string(&log).unwrap_or_default();
+            let tail: String = tail.lines().rev().take(20).collect::<Vec<_>>().join("\n");
+            return Ok(Some(format!(
+                "`just setup` failed (exit {:?}). Hulahoop runs it in a clean shell, so this is usually a missing toolchain or a certificate problem.\n{}",
+                outcome.exit_code, tail
+            )));
+        }
+        Ok(None)
+    }
+
+    pub(super) fn format_tree(
+        &self,
+        checkout: &Path,
+        artifact_dir: &Path,
+        watch: &RunWatch,
+        confine: Option<&Confinement>,
+    ) {
+        if std::fs::create_dir_all(artifact_dir).is_err() {
+            return;
+        }
+        let summary = match run_command(
+            checkout,
+            &["direnv", "exec", ".", "just", "--summary"],
+            hulahoop_core::SETUP_WALL_CLOCK_MINUTES,
+            None,
+            Some(watch),
+            confine,
+        ) {
+            Ok(outcome) => outcome.final_text,
+            Err(_) => return,
+        };
+        if !summary.split_whitespace().any(|recipe| recipe == "fmt") {
+            return;
+        }
+        let log = artifact_dir.join("just-fmt.log");
+        let _ = run_command(
+            checkout,
+            &["direnv", "exec", ".", "just", "fmt"],
+            hulahoop_core::SETUP_WALL_CLOCK_MINUTES,
+            Some(&log),
+            Some(watch),
+            confine,
+        );
+    }
+
+    /// One heartbeat for the agent `pid`; a reply that says the server has
+    /// stopped the run stops it here too.
+    pub(super) async fn beat(&self, run_id: &str, pid: i64, watch: &RunWatch) {
+        if let Ok(Some(status)) = self.client.heartbeat(run_id, Some(pid), Some(pid)).await {
+            if run_is_over(&status) {
+                tracing::info!(run_id, %status, "the server stopped the run");
+                watch.stop();
+            }
+        }
+    }
+
+    /// Hand back a login the harness refreshed, before the home it is in
+    /// goes. Best effort: a failed hand-back costs a sign-in later,
+    /// never this run. The login itself is never logged.
+    pub(super) async fn hand_back(&self, owner: &str, spec: &Value, home: &Path) {
+        let Some((refresh, entry)) = refreshed_login(spec, home) else {
+            return;
+        };
+        let body = json!({ "connector": refresh.connector, "row": refresh.row, "entry": entry });
+        match self.client.hand_back_credential(owner, body).await {
+            Ok(()) => {
+                tracing::info!(owner, connector = %refresh.connector, "handed back a refreshed login")
+            }
+            Err(error) => tracing::warn!(owner, %error, "could not hand back a refreshed login"),
+        }
+    }
+
+    /// The recipes a repository declares beyond the suite, run at the same revision
+    /// the suite ran at. The pull request's checks run `just ci`, so a head that
+    /// passes the suite and fails `fmt-check` is a head that was never finished.
+    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "longer than the limit when it was set; split it"
+    )]
+    pub(super) async fn spawn_and_stream(
+        &self,
+        run_id: &str,
+        checkout: &Path,
+        artifact_dir: &Path,
+        invocation: &adapter::Invocation,
+        system_prompt: &str,
+        message: &str,
+        env: &[(String, String)],
+        wall_clock_minutes: i64,
+        live_diff: Option<crate::live::LiveDiffSource>,
+        redactor: &Redactor,
+        watch: &RunWatch,
+        confine: Option<&Confinement>,
+    ) -> Result<Outcome> {
+        let meter = &watch.meter;
+        let pid_slot = Arc::new(AtomicI64::new(0));
+        let pgid_slot = Arc::new(AtomicI64::new(0));
+        let (line_tx, mut line_rx) = mpsc::unbounded_channel::<(String, String)>();
+
+        // The transcript shows the task message from here, whichever harness
+        // runs: not every one echoes it. Best-effort, like the stdout lines.
+        let _ = self
+            .client
+            .event(
+                run_id,
+                "prompt",
+                json!({ "text": redactor.redact(message) }),
+            )
+            .await;
+
+        let mut child = adapter::spawn(invocation, checkout, env, confine)?;
+        let pid = child.id() as i64;
+        pid_slot.store(pid, Ordering::SeqCst);
+        pgid_slot.store(pid, Ordering::SeqCst);
+        tracing::info!(run_id, pid, program = %invocation.program, "agent started");
+
+        // The agent leads its own process group, and everything it starts is in
+        // it: sampling the group on every heartbeat is what the run used. The
+        // group is killed if the server stops the run.
+        watch.enter(pid);
+        meter.agent_is(pid);
+        meter.sample(pid);
+        self.beat(run_id, pid, watch).await;
+
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| anyhow!("agent has no stdout"))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| anyhow!("agent has no stderr"))?;
+
+        // stdout carries JSONL events; stderr carries the agent's own noise.
+        let tx_stdout = line_tx.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                let _ = tx_stdout.send(("stdout".into(), line));
+            }
+        });
+        let tx_stderr = line_tx.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                let _ = tx_stderr.send(("stderr".into(), line));
+            }
+        });
+        drop(line_tx);
+
+        let wall_clock = Duration::from_secs((wall_clock_minutes as u64).saturating_mul(60));
+        let started = Instant::now();
+        let mut transcript = Transcript {
+            forbidden: vec![system_prompt.to_string(), message.to_string()],
+            ..Default::default()
+        };
+        let mut outcome = Outcome::default();
+
+        let heartbeat_every = Duration::from_secs(hulahoop_core::HEARTBEAT_INTERVAL_SECS as u64);
+        let mut next_heartbeat = Instant::now() + heartbeat_every;
+        // The transcript is an artifact the review screen reads, so it is written
+        // where the server expects it while the run is still going.
+        // A reminder pass adds to the first pass's transcript.
+        let agent_log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(artifact_dir.join("agent.jsonl"))
+            .ok()
+            .map(|file| std::sync::Arc::new(std::sync::Mutex::new(std::io::BufWriter::new(file))));
+        let mut log_bytes = 0usize;
+        let mut artifact_limit_hit = false;
+
+        // The working diff is taken every few seconds while the agent works, so
+        // a person can watch the change grow. It runs beside this loop, so the
+        // heartbeat and the output never wait on it; dropping it stops it.
+        let _live_diff = live_diff.map(|source| {
+            crate::live::spawn(
+                self.client.clone(),
+                run_id.to_string(),
+                source,
+                Duration::from_secs(hulahoop_core::LIVE_DIFF_INTERVAL_SECS),
+                Duration::from_secs(hulahoop_core::LIVE_DIFF_TIMEOUT_SECS),
+            )
+        });
+
+        loop {
+            let wait = next_heartbeat.saturating_duration_since(Instant::now());
+            tokio::select! {
+                message = line_rx.recv() => {
+                    match message {
+                        Some((stream, line)) => {
+                            log_bytes += line.len();
+                            // Nothing the agent printed leaves the runner with
+                            // the run's own keys or tokens in it.
+                            let line = redactor.redact(&line);
+                            if stream == "stdout" {
+                                if let Some(log) = &agent_log {
+                                    use std::io::Write;
+                                    if let Ok(mut handle) = log.lock() {
+                                        let _ = writeln!(handle, "{line}");
+                                        let _ = handle.flush();
+                                    }
+                                }
+                            }
+                            if stream == "stdout" {
+                                transcript.feed(&line);
+                            }
+                            outcome.lines.push(line.clone());
+                            let _ = self
+                                .client
+                                .event(run_id, if stream == "stdout" { "stdout" } else { "stderr" }, json!({ "line": line }))
+                                .await;
+                        }
+                        None => break,
+                    }
+                }
+                _ = tokio::time::sleep(wait) => {
+                    meter.sample(pid);
+                    self.beat(run_id, pid, watch).await;
+                    next_heartbeat = Instant::now() + heartbeat_every;
+                }
+            }
+            if started.elapsed() > wall_clock {
+                outcome.timed_out = true;
+                kill_run(pid, meter);
+                break;
+            }
+            if watch.is_out_of_memory() {
+                kill_run(pid, meter);
+                outcome.error = Some(HOST_OUT_OF_MEMORY.to_string());
+                break;
+            }
+            if watch.is_out_of_disk() {
+                kill_run(pid, meter);
+                outcome.error = Some(DISK_NEARLY_FULL.to_string());
+                break;
+            }
+            if log_bytes as u64 > hulahoop_core::ARTIFACT_LIMIT_BYTES {
+                artifact_limit_hit = true;
+                kill_run(pid, meter);
+                outcome.error = Some(format!(
+                    "the run wrote more than {} MB of output and was stopped",
+                    hulahoop_core::ARTIFACT_LIMIT_BYTES / (1024 * 1024)
+                ));
+                break;
+            }
+        }
+
+        if outcome.timed_out {
+            outcome.error = Some(format!(
+                "the agent did not finish within {wall_clock_minutes} minutes and was stopped"
+            ));
+        }
+
+        // One last sample before the agent is reaped: until then it is still in
+        // the table, with the CPU time of every child it reaped itself.
+        meter.sample(pid);
+        // Drain whatever the process wrote between the last read and its exit.
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) => tokio::time::sleep(Duration::from_millis(100)).await,
+                Err(error) => {
+                    watch.leave();
+                    return Err(error.into());
+                }
+            }
+        };
+        // The agent's group is gone, and its number free for the system to
+        // hand out again: neither this runner nor a cancel on the server may
+        // signal it from now on.
+        watch.leave();
+        let _ = self.client.heartbeat(run_id, Some(0), Some(0)).await;
+        outcome.exit_code = status.and_then(|s| s.code()).map(i64::from);
+        if outcome.exit_code != Some(0) && outcome.error.is_none() && !outcome.timed_out {
+            let tail: Vec<&str> = outcome
+                .lines
+                .iter()
+                .rev()
+                .take(15)
+                .map(String::as_str)
+                .collect();
+            outcome.error = Some(format!(
+                "the agent exited with {:?}.\n{}",
+                outcome.exit_code,
+                tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+            ));
+        }
+        // The body is the handover, shown to people. Nothing is read out of
+        // it: the turn's result comes from its tool calls.
+        outcome.final_text = transcript.final_text();
+        if artifact_limit_hit {
+            // Complete_run rejects an over-limit artifact dir on its own, but the
+            // runner is the one that saw the size grow.
+            outcome.error = outcome.error.or(Some("artifact limit reached".into()));
+        }
+        Ok(outcome)
+    }
+
+    /// Asks a turn once more, in the same harness session, for the tool call
+    /// it owed: a verdict or a question always, and a commit title when it
+    /// changed files. Nothing is read from its closing message instead.
+    ///
+    /// Only a turn with tools that ended cleanly is asked. Tools that no
+    /// longer answer fail the run as a failure of the host. The reminder
+    /// pass itself never fails the run: whatever is still missing, the
+    /// server decides what that means.
+    pub(super) async fn remind_if_owed(
+        &self,
+        run_id: &str,
+        watch: &RunWatch,
+        outcome: &mut Outcome,
+        pass: ReminderPass<'_>,
+    ) {
+        if !may_remind(outcome, watch) {
+            return;
+        }
+        let recorded = match self.client.turn_result(run_id).await {
+            Ok(recorded) => recorded,
+            Err(error) => {
+                tracing::warn!(%error, run_id, "could not ask what the turn recorded; not reminding it");
+                return;
+            }
+        };
+        let given = |value: &Option<String>| value.as_deref().is_some_and(|v| !v.trim().is_empty());
+        let owes_result = !given(&recorded.verdict) && !given(&recorded.question);
+        let owes_title = pass.changed && !given(&recorded.commit_title);
+        if !owes_result && !owes_title {
+            return;
+        }
+        if let Err(reason) = tools::check(self.client.http(), pass.mcp_url, pass.mcp_token).await {
+            outcome.error = Some(tools::unreachable_error(&reason));
+            return;
+        }
+        let message = adapter::reminder_message(owes_result, owes_title);
+        let session = adapter::Session {
+            id: run_id,
+            home: pass.home,
+            pass: adapter::Pass::Reminder,
+        };
+        let invocation = match adapter::invocation(
+            pass.adapter,
+            pass.model,
+            pass.prompt_file,
+            &message,
+            Some(pass.tools),
+            Some(&session),
+        ) {
+            // The first pass already found the program inside the sandbox.
+            Ok(invocation) => adapter::Invocation {
+                program: pass.first.program.clone(),
+                ..invocation
+            },
+            Err(error) => {
+                tracing::warn!(%error, run_id, "could not build the reminder");
+                return;
+            }
+        };
+        let used = (pass.started.elapsed().as_secs() / 60) as i64;
+        let minutes =
+            hulahoop_core::TOOL_REMINDER_MINUTES.min((pass.wall_clock_minutes - used).max(1));
+        outcome.reminded = true;
+        let reminder = self
+            .spawn_and_stream(
+                run_id,
+                pass.workdir,
+                pass.artifact_dir,
+                &invocation,
+                pass.system_prompt,
+                &message,
+                pass.env,
+                minutes,
+                None,
+                pass.redactor,
+                watch,
+                pass.confine,
+            )
+            .await;
+        match reminder {
+            Ok(reminder) => {
+                if reminder.exit_code != Some(0) || reminder.error.is_some() {
+                    tracing::warn!(run_id, error = ?reminder.error, "the reminder pass did not end cleanly");
+                }
+                outcome.lines.extend(reminder.lines);
+                if outcome.final_text.trim().is_empty() {
+                    outcome.final_text = reminder.final_text;
+                }
+            }
+            Err(error) => tracing::warn!(%error, run_id, "the reminder pass could not run"),
+        }
+    }
+}

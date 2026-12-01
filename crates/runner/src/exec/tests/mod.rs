@@ -1,6 +1,8 @@
 //! Tests of the executor, one file per subject.
 
 use super::*;
+// Functions the executor itself does not call by name, but the tests do.
+use super::{jobs::*, lumi::*, turn::*};
 
 mod agent_github_token;
 mod checkout;
