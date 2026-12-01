@@ -7,7 +7,7 @@
 use crate::db::sha256_hex;
 use crate::engine::Engine;
 use crate::model::*;
-use crate::services::milestones;
+use crate::services::MilestoneService;
 use anyhow::{anyhow, bail, Context, Result};
 use uuid::Uuid;
 
@@ -458,7 +458,7 @@ impl Engine {
         milestone_id: Option<Uuid>,
     ) -> Result<Issue> {
         if let Some(id) = milestone_id {
-            let milestone = milestones::get(&self.db, id).await?;
+            let milestone = MilestoneService::new(&self.db).get(id).await?;
             let issue = self.issue(issue_id).await?;
             if milestone.workspace_id != issue.workspace_id {
                 bail!("that milestone belongs to another workspace");
@@ -729,7 +729,7 @@ impl Engine {
                 Ok((Some(id), None, issue.project_id))
             }
             (None, Some(id)) => {
-                let milestone = milestones::get(&self.db, id).await?;
+                let milestone = MilestoneService::new(&self.db).get(id).await?;
                 if milestone.workspace_id != workspace_id {
                     return Err(anyhow!("milestone {id} belongs to another workspace"));
                 }

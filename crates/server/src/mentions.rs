@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use crate::engine::Engine;
 use crate::model::Issue;
+use crate::services::CommentService;
 
 /// One person a comment names. `kind` is `agent` or `lumi`; `id` is the
 /// agent's uuid, or `lumi`.
@@ -177,10 +178,8 @@ impl Engine {
             )
             .await?;
         if !mentions.is_empty() {
-            sqlx::query("update comments set mentions = ? where id = ?")
-                .bind(serde_json::to_string(&mentions)?)
-                .bind(id)
-                .execute(&self.db.pool)
+            CommentService::new(&self.db)
+                .set_mentions(id, &serde_json::to_string(&mentions)?)
                 .await?;
         }
         for mention in &mentions {

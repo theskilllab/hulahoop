@@ -9,6 +9,9 @@ use uuid::Uuid;
 
 use crate::engine::Engine;
 use crate::model::{Issue, LumiMessage, Workspace};
+use crate::services::comments::NewComment;
+use crate::services::CommentService;
+use crate::services::MilestoneService;
 
 /// The system prompt: what Hulahoop is, what Lumi may propose, and the output
 /// contract. Shipped with the server so every workspace speaks the same one.
@@ -161,13 +164,7 @@ impl Engine {
     /// was said on it lately, newest last, so the reply fits the thread.
     async fn lumi_task_brief(&self, issue_id: Uuid) -> Result<String> {
         let issue = self.issue(issue_id).await?;
-        let comments: Vec<(String, Option<String>, String)> = sqlx::query_as(
-            "select author_type, author_id, body from (select * from comments where issue_id = ?
-             order by created_at desc, id desc limit 10) order by created_at, id",
-        )
-        .bind(issue_id)
-        .fetch_all(&self.db.pool)
-        .await?;
+        let comments = CommentService::new(&self.db).latest(issue_id, 10).await?;
         let mut brief = format!(
             "## Task {}: {}\n\nStatus: {}. Priority: {}.\n\n{}\n",
             issue.issue_key,
@@ -178,9 +175,11 @@ impl Engine {
         );
         if !comments.is_empty() {
             brief.push_str("\n### Recent comments\n");
-            for (author_type, author_id, body) in comments {
-                let who = self.author_name(&author_type, author_id.as_deref()).await?;
-                let body: String = body.chars().take(1500).collect();
+            for comment in comments {
+                let who = self
+                    .author_name(&comment.author_type, comment.author_id.as_deref())
+                    .await?;
+                let body: String = comment.body.chars().take(1500).collect();
                 brief.push_str(&format!("\n**{who}:** {body}\n"));
             }
         }
@@ -212,7 +211,7 @@ impl Engine {
                 })
             })
             .collect();
-        let milestones = crate::services::milestones::list(&self.db, workspace_id).await?;
+        let milestones = MilestoneService::new(&self.db).list(workspace_id).await?;
         let agents: Vec<(Uuid, String, String, String)> =
             sqlx::query_as("select id, name, adapter, model from agents where workspace_id = ?")
                 .bind(workspace_id)
@@ -311,15 +310,17 @@ impl Engine {
             } else {
                 body
             };
-            sqlx::query(
-                "insert into comments (id, issue_id, author_type, author_id, body, pinned, created_at)
-                 values (?, ?, 'server', 'lumi', ?, 0, ?)",
+            CommentService::add_in(
+                tx,
+                NewComment {
+                    issue_id,
+                    author_type: "server",
+                    author_id: Some("lumi"),
+                    body: &body,
+                    pinned: false,
+                    run_id: None,
+                },
             )
-            .bind(Uuid::now_v7())
-            .bind(issue_id)
-            .bind(body)
-            .bind(crate::db::now_rfc3339())
-            .execute(&mut **tx)
             .await?;
         }
         Ok(())

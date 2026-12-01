@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use crate::engine::Engine;
 use crate::model::Issue;
+use crate::services::MilestoneService;
 
 /// What a task has cost so far, summed over every run it has had.
 #[derive(Debug, Clone, Default, PartialEq, async_graphql::SimpleObject)]
@@ -84,7 +85,7 @@ impl Engine {
             None => self.derived_workspace(new.project_id, repo_id).await?,
         };
         if let Some(milestone_id) = new.milestone_id {
-            let milestone = crate::services::milestones::get(&self.db, milestone_id).await?;
+            let milestone = MilestoneService::new(&self.db).get(milestone_id).await?;
             if milestone.workspace_id != workspace_id {
                 bail!("that milestone belongs to another workspace");
             }

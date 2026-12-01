@@ -14,7 +14,7 @@ use crate::pulls::{
     DiffSide, GithubAccount, MergeMethod, PullRequest, PullRequestComment, PullRequestDetail,
     PullRequestFilter, ReviewEvent, RunDiff,
 };
-use crate::services::{comments, milestones};
+use crate::services::{CommentService, MilestoneService};
 use crate::workflows::WorkflowDoc;
 
 pub type HulahoopSchema = Schema<Query, Mutation, SubscriptionRoot>;
@@ -451,12 +451,9 @@ impl Query {
         ctx: &Context<'_>,
         issue_id: Uuid,
     ) -> async_graphql::Result<Vec<Comment>> {
-        Ok(sqlx::query_as::<_, Comment>(
-            "select * from comments where issue_id = ? order by created_at",
-        )
-        .bind(issue_id)
-        .fetch_all(&engine(ctx).db.pool)
-        .await?)
+        Ok(CommentService::new(&engine(ctx).db)
+            .thread(issue_id, false)
+            .await?)
     }
 
     async fn milestones(
@@ -464,7 +461,9 @@ impl Query {
         ctx: &Context<'_>,
         workspace_id: Uuid,
     ) -> async_graphql::Result<Vec<Milestone>> {
-        Ok(milestones::list(&engine(ctx).db, workspace_id).await?)
+        Ok(MilestoneService::new(&engine(ctx).db)
+            .list(workspace_id)
+            .await?)
     }
 
     async fn milestone(
@@ -472,7 +471,7 @@ impl Query {
         ctx: &Context<'_>,
         id: Uuid,
     ) -> async_graphql::Result<Option<Milestone>> {
-        Ok(milestones::find(&engine(ctx).db, id).await?)
+        Ok(MilestoneService::new(&engine(ctx).db).find(id).await?)
     }
 
     /// The workspace's reusable knowledge.
@@ -1114,15 +1113,15 @@ impl Mutation {
         body: Option<String>,
         target_date: Option<String>,
     ) -> async_graphql::Result<Milestone> {
-        Ok(milestones::create(
-            &engine(ctx).db,
-            workspace_id,
-            project_id,
-            title,
-            body.unwrap_or_default(),
-            target_date,
-        )
-        .await?)
+        Ok(MilestoneService::new(&engine(ctx).db)
+            .create(
+                workspace_id,
+                project_id,
+                title,
+                body.unwrap_or_default(),
+                target_date,
+            )
+            .await?)
     }
 
     async fn update_milestone(
@@ -1134,7 +1133,9 @@ impl Mutation {
         status: Option<String>,
         target_date: Option<String>,
     ) -> async_graphql::Result<Milestone> {
-        Ok(milestones::update(&engine(ctx).db, id, title, body, status, target_date).await?)
+        Ok(MilestoneService::new(&engine(ctx).db)
+            .update(id, title, body, status, target_date)
+            .await?)
     }
 
     async fn create_skill(
@@ -2008,12 +2009,7 @@ impl Mutation {
         // Mentions are acted on after the comment is stored, and each one adds
         // a note of its own, so the comment is fetched by id, not as the newest.
         let id = engine.human_comment(issue_id, actor(ctx), &body).await?;
-        Ok(
-            sqlx::query_as::<_, Comment>("select * from comments where id = ?")
-                .bind(id)
-                .fetch_one(&engine.db.pool)
-                .await?,
-        )
+        Ok(CommentService::new(&engine.db).get(id).await?)
     }
 
     /// Start a turn on a task. `agentId` names who works it; without one the
@@ -2275,7 +2271,7 @@ impl Issue {
         let Some(id) = self.milestone_id else {
             return Ok(None);
         };
-        Ok(milestones::find(&engine(ctx).db, id).await?)
+        Ok(MilestoneService::new(&engine(ctx).db).find(id).await?)
     }
 
     /// What the task waits for, read from the agent's question. Shown where a
@@ -2287,12 +2283,10 @@ impl Issue {
         let Some(comment_id) = self.pinned_comment_id else {
             return Ok(None);
         };
-        Ok(
-            sqlx::query_scalar::<_, String>("select body from comments where id = ?")
-                .bind(comment_id)
-                .fetch_optional(&engine(ctx).db.pool)
-                .await?,
-        )
+        Ok(CommentService::new(&engine(ctx).db)
+            .find(comment_id)
+            .await?
+            .map(|comment| comment.body))
     }
 
     /// The comment pinned to the task: an agent's question, or the server's
@@ -2302,7 +2296,7 @@ impl Issue {
         let Some(id) = self.pinned_comment_id else {
             return Ok(None);
         };
-        Ok(comments::find(&engine(ctx).db, id).await?)
+        Ok(CommentService::new(&engine(ctx).db).find(id).await?)
     }
 
     /// The project's name, so a drawer can show where the task lives in one query.
@@ -2432,17 +2426,9 @@ impl Issue {
         ctx: &Context<'_>,
         #[graphql(default = true)] newest_first: bool,
     ) -> async_graphql::Result<Vec<Comment>> {
-        let order = if newest_first {
-            "created_at desc, rowid desc"
-        } else {
-            "created_at, rowid"
-        };
-        Ok(sqlx::query_as::<_, Comment>(&format!(
-            "select * from comments where issue_id = ? order by {order}"
-        ))
-        .bind(self.id)
-        .fetch_all(&engine(ctx).db.pool)
-        .await?)
+        Ok(CommentService::new(&engine(ctx).db)
+            .thread(self.id, newest_first)
+            .await?)
     }
 
     async fn approval(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<Approval>> {

@@ -3,3 +3,6 @@
 
 pub mod comments;
 pub mod milestones;
+
+pub use comments::CommentService;
+pub use milestones::MilestoneService;

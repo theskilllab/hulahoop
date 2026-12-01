@@ -2,6 +2,8 @@
 //! is, their checkout and their comments.
 
 use super::*;
+use crate::services::comments::NewComment;
+use crate::services::CommentService;
 
 impl Engine {
     pub async fn issue(&self, id: Uuid) -> Result<Issue> {
@@ -576,14 +578,10 @@ impl Engine {
         );
         // A start that is refused spends no turn, so the next dispatch meets the
         // same count: the notice is posted once per wording, not once per sweep.
-        let said: Option<(Uuid,)> = sqlx::query_as(
-            "select id from comments where issue_id = ? and author_type = 'server' and body = ? limit 1",
-        )
-        .bind(issue.id)
-        .bind(&body)
-        .fetch_optional(&self.db.pool)
-        .await?;
-        if said.is_some() {
+        if CommentService::new(&self.db)
+            .server_said(issue.id, &body)
+            .await?
+        {
             return Ok(());
         }
         let _ = self
@@ -825,17 +823,15 @@ impl Engine {
         pinned: bool,
         run_id: Option<Uuid>,
     ) -> Result<Uuid> {
-        let id = Uuid::now_v7();
-        sqlx::query("insert into comments (id, issue_id, author_type, author_id, body, pinned, run_id, created_at) values (?, ?, ?, ?, ?, ?, ?, ?)")
-            .bind(id)
-            .bind(issue_id)
-            .bind(author.as_str())
-            .bind(author_id)
-            .bind(body)
-            .bind(pinned)
-            .bind(run_id)
-            .bind(crate::db::now_rfc3339())
-            .execute(&self.db.pool)
+        let id = CommentService::new(&self.db)
+            .add(NewComment {
+                issue_id,
+                author_type: author.as_str(),
+                author_id,
+                body,
+                pinned,
+                run_id,
+            })
             .await?;
         if pinned {
             sqlx::query("update issues set pinned_comment_id = ? where id = ?")
