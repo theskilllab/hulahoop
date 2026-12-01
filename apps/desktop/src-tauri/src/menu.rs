@@ -202,7 +202,15 @@ mod tests {
 
     #[test]
     fn forwards_only_page_commands() {
-        for id in ["settings", "new.task", "view.lumi", "go.prs", "theme:mocha"] {
+        for id in [
+            "settings",
+            "new.task",
+            "view.lumi",
+            "go.prs",
+            "theme:mocha",
+            "status.new_task",
+            "status.task:x",
+        ] {
             assert!(forwarded(id), "{id}");
         }
         for id in ["about", "quit", "theme", "settings.extra", ""] {
