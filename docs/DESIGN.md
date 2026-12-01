@@ -9,7 +9,7 @@ A handover for the next agent. Read this before you touch `index.html`. It says 
 - It is a **prototype**: one self-contained file, `index.html`, about 3,800 lines of HTML, CSS and vanilla JS. All data is sample data held in memory. Nothing is persisted except a few `localStorage` keys (`hh-palette`, `hh-server`, `hh-recent`, `hh-mode`).
 - The real app will be built with **Tauri**, and it should feel as native to macOS as possible. Every design choice leans that way: arrow cursors, no text selection on chrome, thin scrollbars, translucent sidebar, sheets that drop from the top, a simulated menu bar.
 - Lumi and every agent reply are **rule-based and scripted**, not a real model. Do not describe them as intelligent in copy.
-- Reference products the owner named: Paperclip, Multica, Pivotal Tracker (for the dense board).
+- Reference product the owner named for the dense board: Pivotal Tracker.
 
 Other files in the project: `app-icon/` (the final Mac icon as `.icns`, a 1024 PNG and the SVG source) and this file.
 
