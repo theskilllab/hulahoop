@@ -1597,6 +1597,7 @@ impl Mutation {
         name: Option<String>,
         base_bookmark: Option<String>,
         remote_url: Option<String>,
+        description: Option<String>,
     ) -> async_graphql::Result<Repo> {
         owner_only(ctx).await?;
         let engine = engine(ctx);
@@ -1634,6 +1635,13 @@ impl Mutation {
         if let Some(bookmark) = base_bookmark {
             sqlx::query("update repos set base_bookmark = ? where id = ?")
                 .bind(bookmark)
+                .bind(id)
+                .execute(&engine.db.pool)
+                .await?;
+        }
+        if let Some(description) = description {
+            sqlx::query("update repos set description = ? where id = ?")
+                .bind(hulahoop_core::contract::one_line(&description))
                 .bind(id)
                 .execute(&engine.db.pool)
                 .await?;
@@ -2935,6 +2943,115 @@ mod repo_url_tests {
         assert_eq!(jobs.len(), 1, "{jobs:?}");
         let payload: serde_json::Value = serde_json::from_str(&jobs[0].1).unwrap();
         assert_ne!(payload["checkout"].as_str(), old.to_str());
+
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// A person's description is stored as one line, and an emptied one is
+    /// stored as empty rather than forgotten, so a fetch never seeds over it.
+    #[tokio::test]
+    async fn a_repository_description_is_stored_as_one_line() {
+        let (engine, _, _, repo, directory) = workspace_with_repo("repo-description").await;
+        let schema = build_schema(engine.clone());
+        let owner = engine.db.local_user_id().await.unwrap();
+
+        let described = schema
+            .execute(as_owner(owner, format!(
+                r#"mutation {{ updateRepo(id: "{repo}", description: "  The billing\n\n API.  ") {{ description }} }}"#
+            )))
+            .await;
+        assert!(described.errors.is_empty(), "{:?}", described.errors);
+        assert_eq!(
+            described.data.into_json().unwrap()["updateRepo"]["description"],
+            "The billing API."
+        );
+        let stored: Option<String> =
+            sqlx::query_scalar("select description from repos where id = ?")
+                .bind(repo)
+                .fetch_one(&engine.db.pool)
+                .await
+                .unwrap();
+        assert_eq!(stored.as_deref(), Some("The billing API."));
+
+        // Renaming alone leaves the description as it was.
+        let renamed = schema
+            .execute(as_owner(
+                owner,
+                format!(
+                    r#"mutation {{ updateRepo(id: "{repo}", name: "billing") {{ description }} }}"#
+                ),
+            ))
+            .await;
+        assert!(renamed.errors.is_empty(), "{:?}", renamed.errors);
+        assert_eq!(
+            renamed.data.into_json().unwrap()["updateRepo"]["description"],
+            "The billing API."
+        );
+
+        let emptied = schema
+            .execute(as_owner(
+                owner,
+                format!(
+                    r#"mutation {{ updateRepo(id: "{repo}", description: "") {{ description }} }}"#
+                ),
+            ))
+            .await;
+        assert!(emptied.errors.is_empty(), "{:?}", emptied.errors);
+        let stored: Option<String> =
+            sqlx::query_scalar("select description from repos where id = ?")
+                .bind(repo)
+                .fetch_one(&engine.db.pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            stored.as_deref(),
+            Some(""),
+            "an emptied description became NULL"
+        );
+
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// A project left with one repository stops keeping reference copies, so
+    /// unlinking down to one queues a fetch of the one that is left; unlinking
+    /// from three to two does not.
+    #[tokio::test]
+    async fn unlinking_down_to_one_repository_queues_a_fetch_of_the_last() {
+        let (engine, _, project, first, directory) = workspace_with_repo("unlink-to-one").await;
+        let (second, third) = (Uuid::now_v7(), Uuid::now_v7());
+        for (id, name) in [(second, "second"), (third, "third")] {
+            sqlx::query("insert into repos (id, project_id, name, remote_url, contract_version, created_at) values (?,?,?,?,'1',?)")
+                .bind(id).bind(project).bind(name).bind(format!("/srv/{name}")).bind(Utc::now())
+                .execute(&engine.db.pool).await.unwrap();
+        }
+        let schema = build_schema(engine.clone());
+        let owner = engine.db.local_user_id().await.unwrap();
+
+        let unlinked = schema
+            .execute(as_owner(
+                owner,
+                format!(r#"mutation {{ unlinkRepo(id: "{third}") {{ id }} }}"#),
+            ))
+            .await;
+        assert!(unlinked.errors.is_empty(), "{:?}", unlinked.errors);
+        assert!(
+            job_kinds(&engine).await.is_empty(),
+            "two repositories are left, and still keep their reference copies"
+        );
+
+        let unlinked = schema
+            .execute(as_owner(
+                owner,
+                format!(r#"mutation {{ unlinkRepo(id: "{second}") {{ id }} }}"#),
+            ))
+            .await;
+        assert!(unlinked.errors.is_empty(), "{:?}", unlinked.errors);
+        let jobs: Vec<(Option<Uuid>, String)> =
+            sqlx::query_as("select repo_id, kind from runner_jobs order by created_at")
+                .fetch_all(&engine.db.pool)
+                .await
+                .unwrap();
+        assert_eq!(jobs, [(Some(first), "fetch".to_string())]);
 
         let _ = std::fs::remove_dir_all(directory);
     }

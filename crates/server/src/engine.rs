@@ -80,6 +80,17 @@ const CLEANUP_AFTER_CANCEL_SECS: i64 = 5 * 60;
 /// and a filter can name every value.
 pub const PRIORITIES: [&str; 4] = ["urgent", "high", "medium", "low"];
 
+/// The description a repository starts from: the code host's when it says
+/// something, else the README's first line, as one line; "" when neither does.
+pub fn description_seed(host: Option<&str>, readme: Option<&str>) -> String {
+    let host = contract::one_line(host.unwrap_or_default());
+    if host.is_empty() {
+        contract::one_line(readme.unwrap_or_default())
+    } else {
+        host
+    }
+}
+
 /// Read a priority someone typed. Absent means `medium`; `med` is how people
 /// shorten it. Anything off the ladder is refused by name rather than stored,
 /// because a priority nobody can sort by is noise on the board.
@@ -1909,6 +1920,51 @@ impl Engine {
         }
     }
 
+    /// Give a never-described repository its first description: GitHub's, else
+    /// its README's first line. A description already set, even an empty one a
+    /// person chose, is kept. When GitHub could not be asked and the README has
+    /// nothing, the column stays unset so a later fetch tries again.
+    async fn seed_description(&self, repo_id: Uuid, readme: Option<&str>) -> Result<()> {
+        let repo: Option<Repo> =
+            sqlx::query_as("select * from repos where id = ? and description is null")
+                .bind(repo_id)
+                .fetch_optional(&self.db.pool)
+                .await?;
+        let Some(repo) = repo else {
+            return Ok(());
+        };
+        let host = self.host_description(&repo).await;
+        let seed = description_seed(host.as_ref().ok().and_then(Option::as_deref), readme);
+        if seed.is_empty() && host.is_err() {
+            return Ok(());
+        }
+        sqlx::query("update repos set description = ? where id = ? and description is null")
+            .bind(seed)
+            .bind(repo_id)
+            .execute(&self.db.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// The repository's description on GitHub: `Ok(None)` when it is not on
+    /// GitHub or no token can be had, an error when GitHub could not be read.
+    async fn host_description(&self, repo: &Repo) -> Result<Option<String>> {
+        let Some((owner, name)) = repo
+            .remote_url
+            .as_deref()
+            .and_then(crate::github::split_remote)
+        else {
+            return Ok(None);
+        };
+        let Some(token) = self.agent_github_token(Some(repo)).await else {
+            return Ok(None);
+        };
+        let body = crate::github::Github::new(&self.github_api, &token)
+            .repo(&owner, &name)
+            .await?;
+        Ok(body["description"].as_str().map(str::to_string))
+    }
+
     // ------------------------------------------------------------------ runs
 
     pub(crate) async fn live_run_on_issue(&self, issue_id: Uuid) -> Result<Option<Run>> {
@@ -3293,6 +3349,8 @@ impl Engine {
                     .bind(job_repo)
                     .execute(&self.db.pool)
                     .await?;
+                    let readme = payload.get("readme_line").and_then(|v| v.as_str());
+                    self.seed_description(job_repo, readme).await?;
                 }
             }
             "land" => self.landed(&job, &payload, error.as_deref()).await?,
@@ -6897,6 +6955,7 @@ mod agent_token_tests {
             contract_version: "1".into(),
             fetched_at: None,
             created_at: chrono::Utc::now(),
+            description: None,
         }
     }
 
@@ -6984,6 +7043,94 @@ mod agent_token_tests {
         let _ = std::fs::remove_dir_all(directory);
     }
 
+    /// A fake GitHub that mints an installation token and describes the
+    /// repository `acme/widgets`.
+    async fn fake_github_describing(description: &'static str) -> String {
+        let app = axum::Router::new()
+            .route(
+                "/repos/{owner}/{repo}/installation",
+                axum::routing::get(|| async { axum::Json(serde_json::json!({ "id": 77 })) }),
+            )
+            .route(
+                "/app/installations/{id}/access_tokens",
+                axum::routing::post(|| async {
+                    (
+                        axum::http::StatusCode::CREATED,
+                        axum::Json(serde_json::json!({ "token": "ghs_installation" })),
+                    )
+                }),
+            )
+            .route(
+                "/repos/{owner}/{repo}",
+                axum::routing::get(move || async move {
+                    axum::Json(serde_json::json!({
+                        "full_name": "acme/widgets",
+                        "description": description,
+                    }))
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        format!("http://{address}")
+    }
+
+    /// A GitHub repository's description is seeded from GitHub, ahead of the
+    /// README's first line, when its first fetch completes.
+    #[tokio::test]
+    async fn a_fetch_seeds_the_description_from_github() {
+        let (mut engine, directory) = engine_with_app(201).await;
+        engine.github_api = fake_github_describing("  Widgets,\n made to order.  ").await;
+        let workspace: Uuid = sqlx::query_scalar("select id from workspaces limit 1")
+            .fetch_one(&engine.db.pool)
+            .await
+            .unwrap();
+        let (project, repo) = (Uuid::now_v7(), Uuid::now_v7());
+        sqlx::query(
+            "insert into projects (id, workspace_id, name, created_at) values (?,?, 'Acme',?)",
+        )
+        .bind(project)
+        .bind(workspace)
+        .bind(chrono::Utc::now())
+        .execute(&engine.db.pool)
+        .await
+        .unwrap();
+        sqlx::query("insert into repos (id, project_id, name, remote_url, contract_version, created_at) values (?,?, 'widgets','https://github.com/acme/widgets','1',?)")
+            .bind(repo).bind(project).bind(chrono::Utc::now())
+            .execute(&engine.db.pool).await.unwrap();
+        let job = engine
+            .queue_job(repo, None, "fetch", serde_json::json!({}))
+            .await
+            .unwrap();
+        sqlx::query("update runner_jobs set status = 'running' where id = ?")
+            .bind(job)
+            .execute(&engine.db.pool)
+            .await
+            .unwrap();
+        engine
+            .complete_job(
+                job,
+                serde_json::json!({
+                    "base_revision": "abc123",
+                    "compared_with": "",
+                    "readme_line": "From the README",
+                }),
+                None,
+            )
+            .await
+            .unwrap();
+        let description: Option<String> =
+            sqlx::query_scalar("select description from repos where id = ?")
+                .bind(repo)
+                .fetch_one(&engine.db.pool)
+                .await
+                .unwrap();
+        assert_eq!(description.as_deref(), Some("Widgets, made to order."));
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
     /// A fake GitHub that lists one installation, and counts the listings.
     async fn fake_installations(calls: std::sync::Arc<std::sync::atomic::AtomicUsize>) -> String {
         let app = axum::Router::new().route(
@@ -7044,5 +7191,135 @@ mod agent_token_tests {
             "an engine without an app asked GitHub"
         );
         let _ = std::fs::remove_dir_all(directory);
+    }
+}
+
+#[cfg(test)]
+mod repo_description_tests {
+    use super::*;
+    use crate::db::Db;
+
+    /// An engine with one project and one repository whose url is not on
+    /// GitHub, so a description can only come from the README.
+    async fn fixture(description: Option<&str>) -> (Engine, Uuid, std::path::PathBuf) {
+        let directory =
+            std::env::temp_dir().join(format!("hulahoop-repo-description-{}", Uuid::now_v7()));
+        let db = Db::open(&directory).await.unwrap();
+        let workspace = db.seed_local().await.unwrap();
+        let (project, repo) = (Uuid::now_v7(), Uuid::now_v7());
+        let now = chrono::Utc::now();
+        sqlx::query(
+            "insert into projects (id, workspace_id, name, created_at) values (?,?, 'Shop',?)",
+        )
+        .bind(project)
+        .bind(workspace)
+        .bind(now)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query("insert into repos (id, project_id, name, remote_url, contract_version, description, created_at) values (?,?, 'api','/srv/api','1',?,?)")
+            .bind(repo).bind(project).bind(description).bind(now)
+            .execute(&db.pool).await.unwrap();
+        (Engine::new(db), repo, directory)
+    }
+
+    /// Complete a fetch of `repo` whose README's first line is `readme`.
+    async fn fetched(engine: &Engine, repo: Uuid, readme: Option<&str>) {
+        let job = engine
+            .queue_job(repo, None, "fetch", serde_json::json!({}))
+            .await
+            .unwrap();
+        sqlx::query("update runner_jobs set status = 'running' where id = ?")
+            .bind(job)
+            .execute(&engine.db.pool)
+            .await
+            .unwrap();
+        engine
+            .complete_job(
+                job,
+                serde_json::json!({
+                    "base_revision": "abc123",
+                    "compared_with": "",
+                    "readme_line": readme,
+                }),
+                None,
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn description(engine: &Engine, repo: Uuid) -> Option<String> {
+        sqlx::query_scalar("select description from repos where id = ?")
+            .bind(repo)
+            .fetch_one(&engine.db.pool)
+            .await
+            .unwrap()
+    }
+
+    #[test]
+    fn description_seed_prefers_the_host_description() {
+        assert_eq!(
+            description_seed(Some("From GitHub."), Some("From the README")),
+            "From GitHub."
+        );
+        assert_eq!(
+            description_seed(Some("  \n "), Some("From the README")),
+            "From the README"
+        );
+        assert_eq!(
+            description_seed(None, Some("From the README")),
+            "From the README"
+        );
+        assert_eq!(description_seed(Some(""), None), "");
+        assert_eq!(description_seed(None, None), "");
+    }
+
+    #[test]
+    fn description_seed_is_one_line() {
+        assert_eq!(
+            description_seed(Some("  The billing\n\n  API.  "), None),
+            "The billing API."
+        );
+        assert_eq!(description_seed(None, Some("Web\tclient ")), "Web client");
+        let long = "x".repeat(500);
+        assert_eq!(description_seed(Some(&long), None).chars().count(), 200);
+    }
+
+    /// A never-described repository takes the README's first line from its
+    /// first fetch.
+    #[tokio::test]
+    async fn a_fetch_seeds_a_null_description_from_the_readme_line() {
+        let (engine, repo, directory) = fixture(None).await;
+        assert_eq!(description(&engine, repo).await, None);
+        fetched(&engine, repo, Some("The billing API.")).await;
+        assert_eq!(
+            description(&engine, repo).await.as_deref(),
+            Some("The billing API.")
+        );
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// Seeding happens once: a later fetch with another README line keeps it.
+    #[tokio::test]
+    async fn a_second_fetch_does_not_change_a_seeded_description() {
+        let (engine, repo, directory) = fixture(None).await;
+        fetched(&engine, repo, Some("First line.")).await;
+        fetched(&engine, repo, Some("A newer README.")).await;
+        assert_eq!(
+            description(&engine, repo).await.as_deref(),
+            Some("First line.")
+        );
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// What a person wrote, even an empty description, is never overwritten.
+    #[tokio::test]
+    async fn a_description_a_person_set_is_never_overwritten() {
+        for set in ["Written by a person.", ""] {
+            let (engine, repo, directory) = fixture(Some(set)).await;
+            fetched(&engine, repo, Some("From the README")).await;
+            assert_eq!(description(&engine, repo).await.as_deref(), Some(set));
+            let _ = std::fs::remove_dir_all(directory);
+        }
     }
 }

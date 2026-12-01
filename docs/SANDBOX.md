@@ -24,7 +24,7 @@ timeout still kill the whole tree.
 | | Turn (repo) | Scratch run | Lumi | Preflight |
 |---|---|---|---|---|
 | **Write** | checkout; run home `home/runs/<run>` (including `tmp/`); artifact dir `runs/<run>`; `<mirror>/.jj`, `<mirror>/.git`; `cache/<repo id>` | scratch dir; run home; artifact dir | `jobs/<job>`; `home/lumi/<job>` | `home/preflight/<job>` |
-| **Read-only** | the above, plus the system set and the harness set | same | same | same, plus the mirror's working tree |
+| **Read-only** | the above, plus the system set and the harness set, plus `reference/<repo id>` of each repository of the run's project | same, with the project's reference copies | the above, plus the system set and the harness set | same, plus the mirror's working tree |
 | **Read-only inside a writable tree** | `<mirror>/.git/config`, `<mirror>/.git/hooks/`, `<mirror>/.jj/repo/config.toml` | — | — | — |
 
 A turn also reads, one file at a time, what it was handed from the artifact
@@ -32,6 +32,17 @@ store (`artifacts/<id>/<file>`): the files attached to its task and the files of
 its project's artifacts, as `files` and `project_files` list them in the run's
 input. The rest of the store stays hidden. Only a path inside the store that
 exists is taken; anything else in the list is ignored.
+
+A run of a project with two or more repositories also reads each repository's
+**reference copy**, `reference/<repo id>`: a jj workspace of that repository's
+mirror kept at its base, refreshed in place after every fetch of the mirror and
+at the start of every run of the project, and listed as `project_repos` in the
+run's input. Only a directory that is exactly `reference/<uuid>` under the data
+directory is taken; anything else the spec names is ignored. The copy's `.jj`
+points into the mirror, which stays hidden, so `jj` and `git` do not work in
+it. With the sandbox off nothing refuses a write there: the next refresh
+abandons whatever jj tracks of it and puts the base back, but an ignored file
+stays.
 
 The last row is what the runner's own git and jj read from the shared
 repository. An agent that could write them would run code as the runner

@@ -138,6 +138,29 @@ impl Profile {
         }
     }
 
+    /// Shows the run its project's reference copies, read-only. Only a
+    /// directory that is exactly `reference/<uuid>` under the data directory is
+    /// taken; anything else is left out.
+    pub fn with_reference_repos(&mut self, dirs: &[PathBuf]) {
+        let store = self.data_dir.join("reference");
+        for dir in dirs {
+            let Ok(path) = canonical(dir) else {
+                continue;
+            };
+            let named_by_id = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| uuid::Uuid::parse_str(name).is_ok());
+            if path.is_dir()
+                && path.parent() == Some(store.as_path())
+                && named_by_id
+                && !self.read.contains(&path)
+            {
+                self.read.push(path);
+            }
+        }
+    }
+
     /// Resolves `program` against `path_env`, makes it absolute and canonical,
     /// and adds what it needs to be readable: its `node_modules` root, or its
     /// directory. Returns the program to run.

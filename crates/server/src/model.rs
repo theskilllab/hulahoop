@@ -65,6 +65,9 @@ pub struct Repo {
     pub contract_version: String,
     pub fetched_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
+    /// One line that tells agents what the repository is for. `None` until a
+    /// fetch seeds it or a person writes one.
+    pub description: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]

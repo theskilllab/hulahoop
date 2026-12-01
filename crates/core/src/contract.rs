@@ -192,6 +192,38 @@ pub fn mirror_dir(data_dir: &Path, repo_id: &uuid::Uuid) -> PathBuf {
     data_dir.join("mirrors").join(repo_id.to_string())
 }
 
+/// The reference copy of a repository: a workspace of its mirror kept at the
+/// repository's base, shown read-only to every run of its project.
+pub fn reference_dir(data_dir: &Path, repo_id: &uuid::Uuid) -> PathBuf {
+    data_dir.join("reference").join(repo_id.to_string())
+}
+
+/// The longest a one-line description may be, in characters.
+const ONE_LINE_MAX: usize = 200;
+
+/// `text` as one line: every run of whitespace becomes one space, the ends are
+/// trimmed, and it is cut to 200 characters.
+pub fn one_line(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(ONE_LINE_MAX)
+        .collect()
+}
+
+/// The line a README opens with: its first line that is not blank, a badge or
+/// HTML, without a heading's `#`s, as one line. `None` when there is none.
+pub fn readme_summary(text: &str) -> Option<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| {
+            !line.starts_with('<') && !line.starts_with("![") && !line.starts_with("[![")
+        })
+        .map(|line| one_line(line.trim_start_matches('#').trim_end_matches('#')))
+        .find(|line| !line.is_empty())
+}
+
 /// Whether `path` is a task checkout this data directory owns, and so one a
 /// runner may rebuild or delete: exactly `checkouts/<project id>/<task id>`
 /// below the data directory, every part of it a plain name, and none of the
@@ -395,5 +427,78 @@ mod tests {
         let message = err.to_string();
         assert!(message.contains("flake.nix"));
         assert!(message.contains("justfile"));
+    }
+
+    /// Every repository of a multi-repository project has one reference copy,
+    /// beside its mirror, named by the repository's id.
+    #[test]
+    fn a_repository_has_one_reference_copy_under_the_data_dir() {
+        let repo = uuid::Uuid::now_v7();
+        assert_eq!(
+            reference_dir(Path::new("/data"), &repo),
+            Path::new("/data/reference").join(repo.to_string())
+        );
+        assert_ne!(
+            reference_dir(Path::new("/data"), &repo),
+            mirror_dir(Path::new("/data"), &repo)
+        );
+    }
+
+    #[test]
+    fn one_line_collapses_whitespace_and_newlines() {
+        assert_eq!(
+            one_line("  The API\n\n  server,\tin   Rust.  \r\n"),
+            "The API server, in Rust."
+        );
+        assert_eq!(one_line(" \n\t "), "");
+    }
+
+    #[test]
+    fn one_line_is_cut_to_200_characters_on_a_char_boundary() {
+        let long = "é".repeat(300);
+        let cut = one_line(&long);
+        assert_eq!(cut.chars().count(), 200);
+        assert!(cut.chars().all(|c| c == 'é'));
+        let exact = "a".repeat(200);
+        assert_eq!(one_line(&exact), exact);
+    }
+
+    #[test]
+    fn readme_summary_takes_the_first_heading_without_its_hashes() {
+        assert_eq!(
+            readme_summary("\n# Hulahoop\n\ntext"),
+            Some("Hulahoop".to_string())
+        );
+        assert_eq!(
+            readme_summary("## Billing API ##\nmore"),
+            Some("Billing API".to_string())
+        );
+    }
+
+    #[test]
+    fn readme_summary_skips_badges_and_html() {
+        let text = "[![CI](https://ci/badge.svg)](https://ci)\n\
+                    ![logo](logo.png)\n\
+                    <p align=\"center\">\n\
+                    \n\
+                    The web client for Hulahoop.\n";
+        assert_eq!(
+            readme_summary(text),
+            Some("The web client for Hulahoop.".to_string())
+        );
+    }
+
+    #[test]
+    fn readme_summary_is_none_for_an_empty_file() {
+        assert_eq!(readme_summary(""), None);
+        assert_eq!(readme_summary("\n  \n#\n![badge](b.svg)\n"), None);
+    }
+
+    #[test]
+    fn readme_summary_is_one_line_of_at_most_200_characters() {
+        let line = format!("# {}", "word ".repeat(100));
+        let summary = readme_summary(&line).unwrap();
+        assert!(summary.chars().count() <= 200);
+        assert!(!summary.contains('\n'));
     }
 }

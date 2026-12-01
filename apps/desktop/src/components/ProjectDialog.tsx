@@ -3,6 +3,7 @@ import {
   addRepo,
   createProject,
   fetchRepo,
+  gql,
   loadGithubRepos,
   setBaseBookmark,
   setProjectPrefix,
@@ -20,6 +21,14 @@ import { deriveKey, firstUnusedColor, PROJECT_COLORS, validateKey } from "../pro
 /** A repository in the dialog: `id` is set once it exists on the server. */
 interface DraftRepo extends NewRepo {
   id?: string;
+}
+
+/** Stores a person's one-line description of a repository; an empty one stays empty. */
+async function setRepoDescription(id: string, description: string): Promise<void> {
+  await gql(
+    `mutation ($id: UUID!, $description: String!) { updateRepo(id: $id, description: $description) { id } }`,
+    { id, description },
+  );
 }
 
 const repoName = (url: string) => url.trim().split("/").filter(Boolean).pop()?.replace(/\.git$/, "") ?? "repo";
@@ -57,7 +66,13 @@ export default function ProjectDialog({
   const [keyEdited, setKeyEdited] = useState(project !== null);
   const [color, setColor] = useState(project?.color ?? firstUnusedColor(projects));
   const [repos, setRepos] = useState<DraftRepo[]>(
-    project?.repos.map((repo) => ({ id: repo.id, name: repo.name, remoteUrl: repo.remoteUrl ?? "", baseBookmark: repo.baseBookmark })) ?? [],
+    project?.repos.map((repo) => ({
+      id: repo.id,
+      name: repo.name,
+      remoteUrl: repo.remoteUrl ?? "",
+      baseBookmark: repo.baseBookmark,
+      description: repo.description ?? "",
+    })) ?? [],
   );
   const [tried, setTried] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -110,8 +125,14 @@ export default function ProjectDialog({
     }
     for (const repo of repos) {
       const before = current.repos.find((entry) => entry.id === repo.id);
-      if (!before) await addRepo(current.id, repo);
-      else if (before.baseBookmark !== repo.baseBookmark) await setBaseBookmark(before.id, repo.baseBookmark);
+      if (!before) {
+        const id = await addRepo(current.id, repo);
+        // An untouched description is left for the first fetch to seed.
+        if (repo.description.trim()) await setRepoDescription(id, repo.description);
+        continue;
+      }
+      if (before.baseBookmark !== repo.baseBookmark) await setBaseBookmark(before.id, repo.baseBookmark);
+      if ((before.description ?? "") !== repo.description) await setRepoDescription(before.id, repo.description);
     }
   }
 
@@ -274,8 +295,8 @@ function RepoLinker({
     setLocal("");
   }
 
-  function edit(index: number, baseBookmark: string) {
-    onChange(repos.map((repo, at) => (at === index ? { ...repo, baseBookmark } : repo)));
+  function edit(index: number, change: Partial<DraftRepo>) {
+    onChange(repos.map((repo, at) => (at === index ? { ...repo, ...change } : repo)));
   }
 
   async function fetchBase(id: string) {
@@ -319,6 +340,25 @@ function RepoLinker({
             {open === repo.remoteUrl ? (
               <div className="pj-repo-more">
                 <p className="pj-hint truncate">{repo.remoteUrl}</p>
+                {self ? (
+                  <>
+                    <label className="field-label" htmlFor={`pj-desc-${index}`}>
+                      Description
+                    </label>
+                    <input
+                      id={`pj-desc-${index}`}
+                      type="text"
+                      maxLength={200}
+                      value={repo.description}
+                      aria-describedby={`pj-desc-hint-${index}`}
+                      onChange={(event) => edit(index, { description: event.target.value })}
+                    />
+                    <p className="pj-hint" id={`pj-desc-hint-${index}`}>
+                      One line that tells agents what this repository is for. It starts from the repository's description
+                      on GitHub, or the first line of its README.
+                    </p>
+                  </>
+                ) : null}
                 <label className="field-label" htmlFor={`pj-base-${index}`}>
                   Base bookmark
                 </label>
@@ -328,7 +368,7 @@ function RepoLinker({
                     type="text"
                     className="mono"
                     value={repo.baseBookmark}
-                    onChange={(event) => edit(index, event.target.value)}
+                    onChange={(event) => edit(index, { baseBookmark: event.target.value })}
                   />
                   {repo.id ? (
                     <button type="button" onClick={() => void fetchBase(repo.id!)}>
@@ -361,7 +401,7 @@ function RepoLinker({
                 <button
                   type="button"
                   className="link"
-                  onClick={() => link({ name: entry.name, remoteUrl: entry.cloneUrl, baseBookmark: entry.defaultBranch })}
+                  onClick={() => link({ name: entry.name, remoteUrl: entry.cloneUrl, baseBookmark: entry.defaultBranch, description: "" })}
                 >
                   Link
                 </button>
@@ -384,7 +424,7 @@ function RepoLinker({
             <button
               type="button"
               disabled={!local.trim() || linked(local.trim())}
-              onClick={() => link({ name: repoName(local), remoteUrl: local.trim(), baseBookmark: "main" })}
+              onClick={() => link({ name: repoName(local), remoteUrl: local.trim(), baseBookmark: "main", description: "" })}
             >
               Add
             </button>

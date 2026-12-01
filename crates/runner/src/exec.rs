@@ -733,6 +733,7 @@ impl Executor {
             .await
             .ok();
 
+        self.prepare_references(run_id, spec).await;
         // The run has a home of its own, gone with the run; its login files
         // go however this function ends, after the hand-back has read them.
         let home = run_home(&self.data_dir, run_id)?;
@@ -816,11 +817,64 @@ impl Executor {
         Ok(())
     }
 
+    /// Brings every reference copy of the run's project onto its repository's
+    /// newest base, fetching (or cloning) each sibling's mirror first. A copy
+    /// that cannot be prepared never fails the run: the `references` event says
+    /// which were made and which were not.
+    async fn prepare_references(&self, run_id: &str, spec: &Value) {
+        let Some(entries) = spec["project_repos"].as_array().filter(|e| !e.is_empty()) else {
+            return;
+        };
+        let (mut ready, mut failed) = (Vec::new(), Vec::new());
+        for entry in entries {
+            let name = entry["name"].as_str().unwrap_or_default();
+            match self.prepare_reference(entry).await {
+                Ok(()) => ready.push(json!(name)),
+                Err(error) => {
+                    tracing::warn!(run_id, repo = name, "no reference copy: {error:#}");
+                    failed.push(json!({ "name": name, "error": format!("{error:#}") }));
+                }
+            }
+        }
+        self.client
+            .event(
+                run_id,
+                "references",
+                json!({ "ready": ready, "failed": failed }),
+            )
+            .await
+            .ok();
+    }
+
+    /// One repository's reference copy, on its newest base.
+    async fn prepare_reference(&self, entry: &Value) -> Result<()> {
+        let id = entry["repo_id"]
+            .as_str()
+            .and_then(|raw| uuid::Uuid::parse_str(raw).ok())
+            .context("the entry names no repository")?;
+        // The run's own mirror was fetched a moment ago.
+        let mirror = if entry["own"].as_bool() == Some(true) {
+            PathBuf::from(entry["repo_path"].as_str().unwrap_or_default())
+        } else {
+            host_repository(entry).await?
+        };
+        let lock = mirror_lock(&mirror);
+        let _turn = lock.lock().await;
+        let vcs = Vcs::detect(&mirror)?;
+        vcs.ensure_vcs()?;
+        let bookmark = entry["base_bookmark"].as_str().unwrap_or("main");
+        let revision = vcs
+            .newest_base(bookmark)
+            .with_context(|| format!("bookmark {bookmark} does not exist in the repository"))?;
+        vcs.refresh_reference(&contract::reference_dir(&self.data_dir, &id), &revision)
+    }
+
     async fn execute_run(&self, run_id: &str, spec: &Value, watch: &RunWatch) -> Result<()> {
         if is_repo_less(spec) {
             return self.execute_scratch_run(run_id, spec, watch).await;
         }
         let repo_path = host_repository(spec).await?;
+        self.prepare_references(run_id, spec).await;
         let checkout = owned_checkout(
             &self.data_dir,
             &spec["checkout_project_id"],
@@ -1335,7 +1389,40 @@ impl Executor {
         let behind = !recorded.is_empty()
             && recorded != revision
             && vcs.is_strict_ancestor(&revision, recorded).unwrap_or(false);
-        Ok(json!({ "base_revision": revision, "behind": behind, "compared_with": recorded }))
+        self.keep_reference(&vcs, span, &revision);
+        let readme_line = README_NAMES
+            .iter()
+            .filter_map(|name| vcs.file_at(&revision, name).ok())
+            .find(|text| !text.trim().is_empty())
+            .and_then(|text| contract::readme_summary(&text));
+        Ok(json!({
+            "base_revision": revision,
+            "behind": behind,
+            "compared_with": recorded,
+            "readme_line": readme_line,
+        }))
+    }
+
+    /// Refreshes the fetched repository's reference copy when its project
+    /// keeps one, and removes it when it no longer does. Neither fails a fetch.
+    fn keep_reference(&self, vcs: &Vcs, span: &Value, revision: &str) {
+        let Some(id) = span["repo_id"]
+            .as_str()
+            .and_then(|raw| uuid::Uuid::parse_str(raw).ok())
+        else {
+            return;
+        };
+        let dir = contract::reference_dir(&self.data_dir, &id);
+        let kept = if span["reference"].as_bool() == Some(true) {
+            vcs.refresh_reference(&dir, revision)
+        } else if dir.exists() {
+            vcs.remove_reference(&dir)
+        } else {
+            Ok(())
+        };
+        if let Err(error) = kept {
+            tracing::warn!(dir = %dir.display(), "reference copy not kept: {error:#}");
+        }
     }
 
     async fn job_preflight(&self, repo_path: &Path, span: &Value, job_id: &str) -> Result<Value> {
@@ -2101,6 +2188,15 @@ fn confinement_without_dev_shell(
         .filter_map(|path| path.as_str().map(PathBuf::from))
         .collect();
     profile.with_reference_files(&handed);
+    let references: Vec<PathBuf> = spec["project_repos"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry["repo_id"].as_str())
+        .filter_map(|raw| uuid::Uuid::parse_str(raw).ok())
+        .map(|id| contract::reference_dir(data_dir, &id))
+        .collect();
+    profile.with_reference_repos(&references);
     Ok(Some(Confinement::new(profile, paths.home, paths.cache)))
 }
 
@@ -2854,6 +2950,15 @@ async fn host_repository(spec: &Value) -> Result<PathBuf> {
     }
     Ok(path)
 }
+
+/// Where a repository's README may be, in the order they are tried.
+const README_NAMES: [&str; 5] = [
+    "README.md",
+    "README",
+    "README.rst",
+    "README.txt",
+    "readme.md",
+];
 
 /// The lock that makes changes to one mirror take turns inside this runner:
 /// clones, fetches, workspaces, carries, bookmarks, pushes, abandons. jj
@@ -4419,8 +4524,10 @@ async fn job_forget_mirror(data_dir: &Path, spec: &Value) -> Result<Value> {
             .with_context(|| format!("removing {}", mirror.display()))?,
         Err(_) => {}
     }
-    // The repository's build cache goes with it: it was only ever for its runs.
+    // The repository's build cache and reference copy go with it: they were
+    // only ever for its runs.
     let _ = std::fs::remove_dir_all(data_dir.join("cache").join(id.to_string()));
+    let _ = std::fs::remove_dir_all(contract::reference_dir(data_dir, &id));
     Ok(json!({ "removed": mirror }))
 }
 
@@ -6543,6 +6650,292 @@ printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"
             .await
             .expect("the next one gets its turn")
             .unwrap();
+    }
+
+    /// A git origin on `main` with the given files, committed once.
+    fn origin_with(root: &Path, name: &str, files: &[(&str, &str)]) -> PathBuf {
+        let origin = root.join(name);
+        std::fs::create_dir_all(&origin).unwrap();
+        sh(&origin, "git", &["init", "-q", "-b", "main"]);
+        for (file, text) in files {
+            std::fs::write(origin.join(file), text).unwrap();
+        }
+        sh(&origin, "git", &["add", "-A"]);
+        sh(
+            &origin,
+            "git",
+            &[
+                "-c",
+                "user.email=t@example.test",
+                "-c",
+                "user.name=t",
+                "commit",
+                "-qm",
+                "one",
+            ],
+        );
+        origin
+    }
+
+    /// `direnv` and `just` stand-ins beside the data directory, on PATH.
+    fn stand_in_tools(root: &Path, test_env: &mut TestEnv) -> PathBuf {
+        let tools = root.join("tools");
+        let bin = tools.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        executable(
+            &bin.join("direnv"),
+            "#!/bin/sh\ncase \"$1\" in\n  exec) shift 2; exec \"$@\" ;;\n  *) exit 0 ;;\nesac\n",
+        );
+        executable(&bin.join("just"), "#!/bin/sh\nexit 0\n");
+        let path = std::env::var("PATH").unwrap_or_default();
+        test_env.set("PATH", format!("{}:{path}", bin.display()));
+        tools
+    }
+
+    /// A run of `own` in a project that also has `sibling`, both listed in
+    /// `project_repos`, as a claim hands it out.
+    fn two_repo_envelope(
+        data: &Path,
+        run: &str,
+        own: (&uuid::Uuid, &Path),
+        sibling: (&uuid::Uuid, &Path),
+    ) -> Value {
+        let artifacts = data.join("runs").join(run);
+        let own_mirror = super::contract::mirror_dir(data, own.0);
+        json!({
+            "run": { "id": run },
+            "spec": {
+                "adapter": "fake", "model": "fake", "prompt": "", "run_id": run,
+                "agent_name": "Developer", "timeout_minutes": 1,
+                "artifact_dir": artifacts, "input_path": data.join("input.json"),
+                "repo_path": own_mirror, "clone_url": own.1,
+                "checkout_project_id": uuid::Uuid::now_v7(),
+                "issue_id": uuid::Uuid::now_v7(),
+                "base_bookmark": "main", "attempt": 1,
+                "issue": { "title": "Change a" },
+                "project_repos": [
+                    {
+                        "repo_id": own.0, "name": "api",
+                        "repo_path": own_mirror, "clone_url": own.1,
+                        "clone_token": null, "base_bookmark": "main", "own": true,
+                    },
+                    {
+                        "repo_id": sibling.0, "name": "web",
+                        "repo_path": super::contract::mirror_dir(data, sibling.0),
+                        "clone_url": sibling.1,
+                        "clone_token": null, "base_bookmark": "main", "own": false,
+                    },
+                ],
+            },
+            "need": { "memoryBytes": 1_000_000, "diskBytes": 1_000_000, "cpuCores": 0.5 },
+        })
+    }
+
+    /// Done when 1: in a project with two repositories, a run working in one
+    /// reads the other's files from its reference copy, and a write there is
+    /// refused. The run itself still succeeds.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_run_reads_its_siblings_reference_copy_and_cannot_write_it() {
+        let mut test_env = TestEnv::new().await;
+        let root = temp_root("sibling-reference");
+        let data = root.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let tools = stand_in_tools(&root, &mut test_env);
+        let (own_id, sibling_id) = (uuid::Uuid::now_v7(), uuid::Uuid::now_v7());
+        let sibling_copy = super::contract::reference_dir(&data, &sibling_id);
+        let run = uuid::Uuid::now_v7().to_string();
+        let artifacts = data.join("runs").join(&run);
+        let script = tools.join("fake-agent.sh");
+        executable(
+            &script,
+            &format!(
+                "#!/bin/sh\necho changed > a.txt\ncat '{s}/contract.txt' > '{a}/sibling' 2>/dev/null\necho x > '{s}/new.txt' 2>/dev/null\necho done\n",
+                s = sibling_copy.display(),
+                a = artifacts.display(),
+            ),
+        );
+        test_env.set("HULAHOOP_FAKE_SCRIPT", &script);
+        let own = origin_with(
+            &root,
+            "own-origin",
+            &[
+                ("a.txt", "one\n"),
+                (".envrc", "use flake\n"),
+                (".gitignore", ".hulahoop/\n"),
+            ],
+        );
+        let sibling = origin_with(
+            &root,
+            "sibling-origin",
+            &[("contract.txt", "the web side\n")],
+        );
+
+        let envelope = two_repo_envelope(&data, &run, (&own_id, &own), (&sibling_id, &sibling));
+        let (base, seen) = serve(vec![envelope], json!({})).await;
+        let client = Client::new(&Connection::remote(&base, "token", data.clone())).unwrap();
+        let executor = Executor::new(client, data.clone());
+        let mut live: Vec<LiveRun> = Vec::new();
+        assert!(executor.tick("runner", &mut live, 4).await.unwrap());
+        until_finished(&live, 60).await;
+        assert!(live.iter().all(LiveRun::is_finished));
+
+        let body = posted_to(&seen, &format!("/internal/runs/{run}/complete"));
+        let body = body.first().expect("the run completed");
+        assert_eq!(body["status"], "succeeded", "{body}");
+        let sandbox = body["sandbox"].as_str().unwrap_or_default();
+        assert!(
+            sandbox.starts_with("bwrap:") || sandbox.starts_with("seatbelt:"),
+            "{body}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(artifacts.join("sibling")).unwrap_or_default(),
+            "the web side\n",
+            "the agent could not read the sibling's reference copy"
+        );
+        assert!(
+            !sibling_copy.join("new.txt").exists(),
+            "the agent wrote into the sibling's reference copy"
+        );
+        // The own repository has a reference copy too, at its base.
+        assert_eq!(
+            std::fs::read_to_string(super::contract::reference_dir(&data, &own_id).join("a.txt"))
+                .unwrap(),
+            "one\n"
+        );
+        let events = posted_to(&seen, &format!("/internal/runs/{run}/events"));
+        let references: Vec<&Value> = events
+            .iter()
+            .filter(|event| event["kind"] == "references")
+            .collect();
+        assert_eq!(references.len(), 1, "{events:?}");
+        let ready = &references[0]["payload"]["ready"];
+        assert_eq!(ready, &json!(["api", "web"]), "{events:?}");
+        assert_eq!(references[0]["payload"]["failed"], json!([]));
+        drop(test_env);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A sibling that cannot be prepared never fails the run: the run
+    /// completes, and the `references` event names it under `failed`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sibling_that_cannot_be_prepared_does_not_fail_the_run() {
+        let mut test_env = TestEnv::new().await;
+        let root = temp_root("sibling-missing");
+        let data = root.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let tools = stand_in_tools(&root, &mut test_env);
+        let script = tools.join("fake-agent.sh");
+        executable(&script, "#!/bin/sh\necho changed > a.txt\necho done\n");
+        test_env.set("HULAHOOP_FAKE_SCRIPT", &script);
+        let (own_id, sibling_id) = (uuid::Uuid::now_v7(), uuid::Uuid::now_v7());
+        let own = origin_with(
+            &root,
+            "own-origin",
+            &[
+                ("a.txt", "one\n"),
+                (".envrc", "use flake\n"),
+                (".gitignore", ".hulahoop/\n"),
+            ],
+        );
+        let missing = root.join("no-such-origin");
+        let run = uuid::Uuid::now_v7().to_string();
+
+        let envelope = two_repo_envelope(&data, &run, (&own_id, &own), (&sibling_id, &missing));
+        let (base, seen) = serve(vec![envelope], json!({})).await;
+        let client = Client::new(&Connection::remote(&base, "token", data.clone())).unwrap();
+        let executor = Executor::new(client, data.clone());
+        let mut live: Vec<LiveRun> = Vec::new();
+        assert!(executor.tick("runner", &mut live, 4).await.unwrap());
+        until_finished(&live, 60).await;
+
+        let body = posted_to(&seen, &format!("/internal/runs/{run}/complete"));
+        let body = body.first().expect("the run completed");
+        assert_eq!(body["status"], "succeeded", "{body}");
+        assert!(!super::contract::reference_dir(&data, &sibling_id).exists());
+        let events = posted_to(&seen, &format!("/internal/runs/{run}/events"));
+        let references: Vec<&Value> = events
+            .iter()
+            .filter(|event| event["kind"] == "references")
+            .collect();
+        assert_eq!(references.len(), 1, "{events:?}");
+        let payload = &references[0]["payload"];
+        assert_eq!(payload["ready"], json!(["api"]), "{payload}");
+        let failed = payload["failed"].as_array().expect("failed is a list");
+        assert_eq!(failed.len(), 1, "{payload}");
+        assert_eq!(failed[0]["name"], "web");
+        assert!(
+            !failed[0]["error"].as_str().unwrap_or_default().is_empty(),
+            "{payload}"
+        );
+        drop(test_env);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A `fetch` job of a repository in a multi-repository project makes its
+    /// reference copy and reads the README's first line; once the project is
+    /// down to one repository, the next fetch removes the copy.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_fetch_job_makes_or_removes_the_reference_copy_and_reads_the_readme() {
+        let root = temp_root("fetch-reference");
+        let data = root.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let origin = origin_with(
+            &root,
+            "origin",
+            &[
+                (
+                    "README.md",
+                    "[![CI](https://ci/b.svg)](https://ci)\n\n# Billing API\n\ntext\n",
+                ),
+                ("a.txt", "one\n"),
+            ],
+        );
+        let repo = uuid::Uuid::now_v7();
+        let copy = super::contract::reference_dir(&data, &repo);
+        let (base, seen) = serve(Vec::new(), json!({})).await;
+        let client = Client::new(&Connection::remote(&base, "token", data.clone())).unwrap();
+        let executor = Executor::new(client, data.clone());
+        let fetch = |job: uuid::Uuid, reference: bool| {
+            json!({
+                "job": { "id": job },
+                "spec": {
+                    "job_id": job,
+                    "kind": "fetch",
+                    "repo_id": repo,
+                    "repo_path": super::contract::mirror_dir(&data, &repo),
+                    "clone_url": origin,
+                    "clone_token": null,
+                    "base_bookmark": "main",
+                    "base_revision": null,
+                    "data_dir": data,
+                    "reference": reference,
+                    "payload": {},
+                },
+            })
+        };
+
+        let first = uuid::Uuid::now_v7();
+        executor.run_job(fetch(first, true)).await.unwrap();
+        let completed = posted_to(&seen, &format!("/internal/jobs/{first}/complete"));
+        let body = completed.first().expect("the fetch completed");
+        assert!(body["error"].is_null(), "{body}");
+        assert_eq!(body["result"]["readme_line"], "Billing API", "{body}");
+        assert_eq!(
+            std::fs::read_to_string(copy.join("a.txt")).unwrap(),
+            "one\n"
+        );
+        assert!(copy.join("README.md").exists());
+
+        let second = uuid::Uuid::now_v7();
+        executor.run_job(fetch(second, false)).await.unwrap();
+        let completed = posted_to(&seen, &format!("/internal/jobs/{second}/complete"));
+        let body = completed.first().expect("the second fetch completed");
+        assert!(body["error"].is_null(), "{body}");
+        assert!(
+            !copy.exists(),
+            "the reference copy outlived the second repository"
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 }
 

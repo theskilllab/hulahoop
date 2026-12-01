@@ -353,3 +353,89 @@ fn pnpm_keeps_its_store_in_the_repositorys_cache_not_the_checkout() {
     }
     assert!(!Path::new(&store).starts_with(&w.checkout));
 }
+
+/// Every repository of the run's project is shown as a reference copy:
+/// `reference/<uuid>` under the data directory, readable and never writable.
+/// Anything else handed in its place is ignored.
+#[test]
+fn a_reference_copy_is_readable_and_nothing_else_is_taken_for_one() {
+    let Some(mut w) = world("refrepo") else {
+        return;
+    };
+    let id = uuid::Uuid::now_v7().to_string();
+    let reference = w.data.join("reference").join(&id);
+    std::fs::create_dir_all(reference.join("sub")).unwrap();
+    std::fs::write(reference.join("api.txt"), "contract").unwrap();
+    let mirror_like = w.data.join("mirrors").join(&id);
+    std::fs::create_dir_all(&mirror_like).unwrap();
+    std::fs::write(mirror_like.join("file"), "secret").unwrap();
+    let not_uuid = w.data.join("reference").join("not-a-uuid");
+    std::fs::create_dir_all(&not_uuid).unwrap();
+    std::fs::write(not_uuid.join("file"), "secret").unwrap();
+    let outside = w.root.join("elsewhere").join("reference").join(&id);
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("file"), "secret").unwrap();
+
+    let before = w.profile.read.clone();
+    w.profile.with_reference_repos(&[
+        reference.join("sub"),
+        mirror_like.clone(),
+        w.data.join("secrets"),
+        not_uuid.clone(),
+        outside.clone(),
+        w.data
+            .join("reference")
+            .join(uuid::Uuid::now_v7().to_string()),
+    ]);
+    assert_eq!(
+        w.profile.read, before,
+        "took a path that is not a reference copy"
+    );
+
+    w.profile
+        .with_reference_repos(&[reference.clone(), reference.clone()]);
+    let canonical = std::fs::canonicalize(&reference).unwrap();
+    assert_eq!(
+        w.profile.read.iter().filter(|p| **p == canonical).count(),
+        1,
+        "{:?}",
+        w.profile.read
+    );
+    assert!(run(
+        &w,
+        &format!(
+            "test \"$(cat '{}')\" = contract",
+            reference.join("api.txt").display()
+        )
+    ));
+    assert!(
+        !run(
+            &w,
+            &format!("echo x > '{}'", reference.join("new.txt").display())
+        ),
+        "wrote into a reference copy"
+    );
+    assert!(!reference.join("new.txt").exists());
+    assert!(
+        !run(
+            &w,
+            &format!(": > '{}'", reference.join("api.txt").display())
+        ),
+        "changed a file of a reference copy"
+    );
+    assert_eq!(
+        std::fs::read_to_string(reference.join("api.txt")).unwrap(),
+        "contract"
+    );
+    for hidden in [
+        mirror_like.join("file"),
+        not_uuid.join("file"),
+        w.data.join("secrets/vault.key"),
+    ] {
+        assert!(
+            !run(&w, &format!("cat '{}' >/dev/null", hidden.display())),
+            "read {hidden:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&w.root);
+}
