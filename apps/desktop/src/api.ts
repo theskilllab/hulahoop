@@ -191,6 +191,10 @@ export interface Issue {
   prUrl: string | null;
   prNumber: number | null;
   pinnedCommentId: string | null;
+  /** The pinned comment itself: an agent's question, or the server's reason for stopping the task. */
+  pinnedComment?: Comment | null;
+  /** When the task last changed; every status move sets it. */
+  updatedAt: string;
   /** Set when the task is blocked, naming what it waits for. */
   blockedBy: string | null;
   projectName: string | null;
@@ -613,7 +617,8 @@ export const ISSUE_SUMMARY_FIELDS = `
   title status priority dueDate attempt runCount mergeRevision pinnedCommentId
   blockedBy projectName prUrl prNumber fileCount mergeAfter mergeBefore
   assignee { type id name }
-  moves
+  moves updatedAt
+  pinnedComment { id author authorType body pinned createdAt }
   currentRun { id agentId status waitReason }
 `;
 

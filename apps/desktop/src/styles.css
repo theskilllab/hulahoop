@@ -1597,39 +1597,6 @@ label > select {
 
 /* --- inbox ---------------------------------------------------------------- */
 
-.inbox-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: var(--s1);
-}
-
-.inbox-row {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  width: 100%;
-  padding: var(--s2) var(--s3);
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  background: var(--bg);
-  text-align: left;
-  font-size: var(--fs-sm);
-}
-
-.inbox-row:hover {
-  border-color: var(--line-strong);
-}
-
-.inbox-row .title {
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.inbox-row .key,
 .activity-row .key {
   font-size: var(--fs-xs);
   color: var(--muted);

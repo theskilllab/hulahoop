@@ -250,7 +250,7 @@ export function RunCard({
  * person who wants to steer the next turn comments first.
  */
 export function BlockedQuestion({ issue, question, onChanged, onError }: {
-  issue: Issue;
+  issue: Pick<Issue, "id" | "blockedBy">;
   question: Comment | null;
   onChanged: () => void | Promise<void>;
   onError: (message: string) => void;
