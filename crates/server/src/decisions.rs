@@ -425,7 +425,7 @@ impl Engine {
     }
 
     /// Reads how a turn ended from its closing message. Both answers are
-    /// stored whether or not anything acts on them.
+    /// stored; the reading is only ever a suggestion shown to a person.
     pub(crate) async fn read_turn(
         &self,
         run: &Run,
@@ -723,6 +723,27 @@ mod tests {
         async fn decisions(&self) -> Vec<Decision> {
             self.engine.run_decisions(self.run).await.unwrap()
         }
+
+        /// What the `record_verdict` tool writes for the run.
+        async fn record_verdict(&self, verdict: &str) {
+            sqlx::query(
+                "insert into run_turn_results (run_id, verdict, updated_at) values (?, ?, ?)",
+            )
+            .bind(self.run)
+            .bind(verdict)
+            .bind(Utc::now().to_rfc3339())
+            .execute(&self.engine.db.pool)
+            .await
+            .unwrap();
+        }
+    }
+
+    /// The pinned note a turn that recorded no result leaves, with the
+    /// decision model's reading as `suggestion` (empty without one).
+    fn waiting_note(suggestion: &str) -> String {
+        format!(
+            "Developer ended its turn without recording a verdict or a question. Its closing message is above.{suggestion} Answer here to give it another turn with your answer, or move the task yourself."
+        )
     }
 
     /// A turn that changed files and closed with a question in prose.
@@ -743,8 +764,9 @@ mod tests {
 
         assert!(stage.fake.lock().unwrap().asked.is_empty());
         assert_eq!(stage.decisions().await.len(), 0);
-        // As today: a turn that changed files and gave no marker moves on.
-        assert_eq!(stage.status().await, "in_progress");
+        // A turn that changed files and recorded nothing waits for a person.
+        assert_eq!(stage.status().await, "blocked");
+        assert_eq!(stage.last_note().await, Some((waiting_note(""), true)));
     }
 
     #[tokio::test]
@@ -982,8 +1004,11 @@ mod tests {
         assert!(engine.set_decision_source("somewhere", None).await.is_err());
     }
 
+    /// A question asked in prose, with no question recorded: the task waits
+    /// for a person, as any turn without a result does, and the model's
+    /// reading is shown as a suggestion. It is stored and not acted on.
     #[tokio::test]
-    async fn a_question_asked_without_the_question_line_reaches_a_person() {
+    async fn a_question_asked_in_prose_is_shown_as_a_suggestion() {
         let stage = stage("asks").await;
         stage.connect().await;
         stage.answers(json!({
@@ -995,11 +1020,12 @@ mod tests {
 
         assert_eq!(run.status, "succeeded");
         assert_eq!(stage.status().await, "blocked");
-        let (note, pinned) = stage.last_note().await.unwrap();
-        assert!(pinned);
-        assert!(
-            note.starts_with("Developer is waiting for a person: its closing message asks something (read by Jev, 0.93)."),
-            "got {note}"
+        assert_eq!(
+            stage.last_note().await,
+            Some((
+                waiting_note(" Jev reads it as asking a person (0.93)."),
+                true
+            ))
         );
         // The model was shown the closing message and how many files changed.
         let asked = stage.fake.lock().unwrap().asked.clone();
@@ -1009,13 +1035,13 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("changed 1 file"));
-        // Both answers are kept with their probability; the one acted on says so.
+        // Both answers are kept with their probability; neither was acted on.
         let decisions = stage.decisions().await;
         assert_eq!(decisions.len(), 2);
         assert_eq!(decisions[0].kind, "turn_ending");
         assert_eq!(decisions[0].answer.as_deref(), Some("asking_a_person"));
         assert_eq!(decisions[0].probability, Some(0.93));
-        assert!(decisions[0].used);
+        assert!(!decisions[0].used);
         assert_eq!(decisions[0].cost_usd, Some(0.0000168));
         assert_eq!(decisions[1].kind, "needs_person");
         assert_eq!(decisions[1].answer.as_deref(), Some("yes"));
@@ -1033,7 +1059,8 @@ mod tests {
 
         stage.finish(asked_in_prose()).await;
 
-        assert_eq!(stage.status().await, "in_progress", "as without a model");
+        assert_eq!(stage.status().await, "blocked", "as without a model");
+        assert_eq!(stage.last_note().await, Some((waiting_note(""), true)));
         let decisions = stage.decisions().await;
         assert_eq!(decisions.len(), 2, "what it said is still kept");
         assert!(decisions.iter().all(|decision| !decision.used));
@@ -1047,7 +1074,8 @@ mod tests {
 
         stage.finish(asked_in_prose()).await;
 
-        assert_eq!(stage.status().await, "in_progress");
+        assert_eq!(stage.status().await, "blocked");
+        assert_eq!(stage.last_note().await, Some((waiting_note(""), true)));
         let decisions = stage.decisions().await;
         assert_eq!(decisions.len(), 1);
         assert_eq!(decisions[0].answer, None);
@@ -1068,7 +1096,7 @@ mod tests {
         stage.finish(asked_in_prose()).await;
 
         assert!(started.elapsed() < std::time::Duration::from_millis(1200));
-        assert_eq!(stage.status().await, "in_progress");
+        assert_eq!(stage.status().await, "blocked");
         let decisions = stage.decisions().await;
         assert_eq!(decisions.len(), 1);
         assert!(decisions[0]
@@ -1078,11 +1106,11 @@ mod tests {
             .contains("did not answer within"));
     }
 
-    /// A turn that changed nothing and gave no verdict is left to a person
-    /// without a model. With one that reads it, surely, as finished, the task
-    /// moves on instead.
+    /// The decision model only suggests: a turn that recorded no result and
+    /// that it reads, surely, as finished still waits for a person. The note
+    /// carries the reading; the reading is stored and not used.
     #[tokio::test]
-    async fn a_turn_without_a_verdict_that_reads_as_finished_moves_on() {
+    async fn the_decision_model_only_suggests() {
         let stage = stage("finished").await;
         stage.connect().await;
         stage.answers(json!({
@@ -1098,14 +1126,18 @@ mod tests {
             .await;
 
         assert_eq!(run.status, "succeeded");
-        assert_ne!(stage.status().await, "blocked");
+        assert_eq!(stage.status().await, "blocked");
+        assert_eq!(
+            stage.last_note().await,
+            Some((waiting_note(" Jev reads it as finished (0.95)."), true))
+        );
         let decisions = stage.decisions().await;
-        assert!(decisions[0].used);
+        assert!(decisions.iter().all(|decision| !decision.used));
         assert_eq!(decisions[0].answer.as_deref(), Some("done"));
     }
 
     /// A review's verdict gates a merge, so the model never supplies one: a
-    /// review with no verdict line is still left to a person.
+    /// review with no recorded verdict is still left to a person.
     #[tokio::test]
     async fn a_verdict_is_never_taken_from_the_model() {
         let stage = stage("gate").await;
@@ -1121,7 +1153,10 @@ mod tests {
 
         assert_eq!(stage.status().await, "blocked");
         let (note, _) = stage.last_note().await.unwrap();
-        assert!(note.contains("finished without"), "got {note}");
+        assert!(
+            note.contains("ended its turn without recording a verdict"),
+            "got {note}"
+        );
         assert!(stage
             .decisions()
             .await
@@ -1130,16 +1165,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_marker_is_followed_and_the_model_is_not_asked() {
-        let stage = stage("marker").await;
+    async fn a_recorded_verdict_is_followed_and_the_model_is_not_asked() {
+        let stage = stage("recorded").await;
         stage.connect().await;
         stage.answers(json!({ "ending": choice("asking_a_person", 0.99) }));
+        stage.record_verdict("done").await;
 
         stage
             .finish(json!({
                 "status": "succeeded",
                 "body": "Added the parser.",
-                "verdict": "done",
                 "changed_paths": ["src/parser.rs"],
             }))
             .await;

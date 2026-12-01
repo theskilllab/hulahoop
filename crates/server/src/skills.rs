@@ -332,8 +332,8 @@ impl Engine {
 
     /// What the agent is told before it starts.
     ///
-    /// The run contract comes first and in full: a turn that never reads the
-    /// markers produces nothing the server can read back. It is the server's
+    /// The run contract comes first and in full: a turn that never reads it
+    /// does not know it ends through Hulahoop's tools. It is the server's
     /// text, the same for every agent. The agent's own instructions follow,
     /// because they say what this person does rather than what the loop needs.
     /// The attached skills are named by their description only — the
@@ -930,8 +930,8 @@ mod pull_request_contract_tests {
 }
 
 /// A run ends its turn through Hulahoop's tools. The texts sent in every
-/// prompt name the tools and none of the text markers; removing the marker
-/// parsing is a later task, but nothing tells an agent to write them.
+/// prompt name the tools and none of the text markers, which nothing reads any
+/// more.
 #[cfg(test)]
 mod tools_contract_tests {
     use super::{CONTRACT, NO_REPOSITORY, TOOLS_SKILL};

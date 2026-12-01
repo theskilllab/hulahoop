@@ -1,8 +1,8 @@
 //! The optional decision model: a small model that answers typed questions
 //! with a probability instead of writing text. Hulahoop asks it how a turn
-//! ended and why a run failed, and falls back to its own reading (the closing
-//! markers, a keyword match) whenever the model is absent, slow, wrong or
-//! unsure.
+//! that recorded no result ended, and shows the answer to a person as a
+//! suggestion; and why a run failed, falling back to a keyword match whenever
+//! the model is absent, slow, wrong or unsure.
 //!
 //! The model is reached through OpenRouter's Decisions API, which serves
 //! TypeSafe's Jev and Cloudflare's Clef behind one request shape: some text
@@ -23,7 +23,8 @@ pub const PROVIDER: &str = "decision";
 pub const ENTRY: &str = "decision";
 /// The model asked when none was chosen.
 pub const DEFAULT_MODEL: &str = "typesafe/jev-1.14";
-/// An answer is acted on only at or above this probability.
+/// An answer is acted on, or shown as a suggestion, only at or above this
+/// probability.
 pub const THRESHOLD: f64 = 0.8;
 /// How long the model has to answer. A turn's completion waits for it, so a
 /// slow answer is no answer.

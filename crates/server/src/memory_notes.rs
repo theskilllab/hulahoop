@@ -1,6 +1,6 @@
 //! What a person does with memories: list and search them, add one, correct
 //! one, archive it or forget it. Agents never come through here; they save with
-//! `HULAHOOP_MEMORY:` lines (see `memories.rs`).
+//! the `save_note` tool (see `mcp/run_tools.rs`).
 
 use anyhow::{bail, Result};
 use async_graphql::SimpleObject;

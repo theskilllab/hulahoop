@@ -1,7 +1,7 @@
 //! Long-term memory: the pure rules shared by the server and the runner.
 //!
-//! Agents save a memory with `HULAHOOP_MEMORY: <scope> <kind> <title> — <body>`
-//! in their turn output. Everything here is free of I/O so it can be tested alone.
+//! Agents save a note with the `save_note` tool; the server checks and stores it.
+//! Everything here is free of I/O so it can be tested alone.
 
 use std::collections::HashSet;
 
@@ -20,7 +20,6 @@ pub const MEMORY_STALE_RUNS: i64 = 40;
 /// A memory unused for this many runs is archived.
 pub const MEMORY_ARCHIVE_RUNS: i64 = 200;
 
-const MARKER: &str = "HULAHOOP_MEMORY:";
 /// The kinds a memory can have.
 pub const KINDS: [&str; 5] = ["decision", "convention", "preference", "fact", "gotcha"];
 /// Whose a memory can be.
@@ -34,25 +33,6 @@ pub struct MemoryLine {
     pub body: String,
 }
 
-/// Every `HULAHOOP_MEMORY:` line in `text`, in order. A line that is malformed
-/// is an `Err` with the reason, so the caller can say why it was dropped.
-/// Valid lines past `MEMORY_WRITES_PER_RUN` become an `Err` too, so the cap
-/// cannot be bypassed by the caller.
-pub fn parse_lines(text: &str) -> Vec<Result<MemoryLine, String>> {
-    let mut saved = 0;
-    text.lines()
-        .filter_map(|line| line.trim().strip_prefix(MARKER))
-        .map(|rest| {
-            let line = parse_line(rest.trim())?;
-            saved += 1;
-            if saved > MEMORY_WRITES_PER_RUN {
-                return Err(format!("over {MEMORY_WRITES_PER_RUN} memories in one run"));
-            }
-            Ok(line)
-        })
-        .collect()
-}
-
 /// `text` on one line: whitespace runs (newlines included) become one space and
 /// other control characters are dropped.
 pub fn one_line(text: &str) -> String {
@@ -62,50 +42,6 @@ pub fn one_line(text: &str) -> String {
         .filter(|c| !c.is_control())
         .collect();
     kept.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// Splits `title — body`; agents often write ` -- ` or ` - ` instead.
-fn split_title_body(tail: &str) -> Option<(&str, &str)> {
-    tail.split_once('—')
-        .or_else(|| tail.split_once(" -- "))
-        .or_else(|| tail.split_once(" - "))
-}
-
-fn parse_line(rest: &str) -> Result<MemoryLine, String> {
-    let rest: String = rest.chars().filter(|c| !c.is_control()).collect();
-    let rest = rest.as_str();
-    let mut words = rest.splitn(3, char::is_whitespace);
-    let scope = words.next().unwrap_or_default();
-    let kind = words.next().unwrap_or_default();
-    let tail = words.next().unwrap_or_default();
-    let base = scope.split(':').next().unwrap_or_default();
-    let named = scope.split_once(':').map(|(_, name)| name);
-    if !SCOPES.contains(&base) || (named.is_some() && base != "agent" && base != "person") {
-        return Err(format!("unknown scope `{scope}`"));
-    }
-    if named == Some("") {
-        return Err(format!("scope `{scope}` names nobody"));
-    }
-    if !KINDS.contains(&kind) {
-        return Err(format!("unknown kind `{kind}`"));
-    }
-    let (title, body) = split_title_body(tail).ok_or("a memory needs `title — body`")?;
-    let (title, body) = (title.trim(), body.trim());
-    if title.is_empty() || body.is_empty() {
-        return Err("a memory needs a title and a body".into());
-    }
-    if title.chars().count() > MEMORY_TITLE_MAX {
-        return Err(format!("title is over {MEMORY_TITLE_MAX} characters"));
-    }
-    if body.chars().count() > MEMORY_BODY_MAX {
-        return Err(format!("body is over {MEMORY_BODY_MAX} characters"));
-    }
-    Ok(MemoryLine {
-        scope: scope.into(),
-        kind: kind.into(),
-        title: title.into(),
-        body: body.into(),
-    })
 }
 
 /// Lowercase alphanumeric words, in order.

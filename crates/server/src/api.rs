@@ -923,7 +923,7 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
         "data_dir": engine.db.data_dir,
         "skills": skill_files,
         "memories": memory.notes.clone(),
-        // A commit is named by the subject its turn gave (`HULAHOOP_COMMIT:`);
+        // A commit is named by the title its turn gave through `name_commit`;
         // the task's title is the fallback for a turn that gave none.
         "issue": { "key": issue.issue_key, "title": commit_title(&issue.title) },
         // The connector, opened server-side, travels only on this authenticated
@@ -2809,16 +2809,12 @@ mod completion_size_tests {
     }
 
     /// A completion over axum's 2 MiB default, as a trimmed one can be, is
-    /// recorded with its verdict and a summary that is cut and says so.
+    /// recorded with a summary that is cut and says so.
     #[tokio::test]
     async fn a_completion_over_two_mebibytes_is_recorded_with_a_trimmed_summary() {
         let served = served().await;
         let body = "x".repeat(3 * 1024 * 1024);
-        let status = complete(
-            &served,
-            json!({"status": "succeeded", "verdict": "done", "body": body}),
-        )
-        .await;
+        let status = complete(&served, json!({"status": "succeeded", "body": body})).await;
         assert_eq!(status, 200);
         let run = served.engine.run(served.run).await.unwrap();
         assert_eq!(run.status, "succeeded");

@@ -593,24 +593,24 @@ mod tests {
     async fn a_row_whose_commit_is_still_landing_is_placed_once_it_lands() {
         let f = fixture().await;
         let task = issue(&f.db, f.workspace, "LOC-1").await;
-        let rowid: i64 = sqlx::query_scalar("select coalesce(max(rowid), 0) + 1 from comments")
-            .fetch_one(&f.db.pool)
-            .await
-            .unwrap();
-        // The notice arrives now; the row lands a little later.
-        let pool = f.db.pool.clone();
+        // The row is written now and its commit lands a little later. Writing
+        // it before the notice leaves only the commit to the timer: a slow
+        // machine that took longer than the second look to insert the row made
+        // this test fail without any fault in the code.
+        let mut tx = f.db.pool.begin().await.unwrap();
+        let rowid = sqlx::query(
+            "insert into comments (id, issue_id, author_type, body, created_at) values (?, ?, 'human', 'late', ?)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(task)
+        .bind(crate::db::now_rfc3339())
+        .execute(&mut *tx)
+        .await
+        .unwrap()
+        .last_insert_rowid();
         let lands = tokio::spawn(async move {
             tokio::time::sleep(LANDING).await;
-            sqlx::query(
-                "insert into comments (rowid, id, issue_id, author_type, body, created_at) values (?, ?, ?, 'human', 'late', ?)",
-            )
-            .bind(rowid)
-            .bind(Uuid::now_v7())
-            .bind(task)
-            .bind(crate::db::now_rfc3339())
-            .execute(&pool)
-            .await
-            .unwrap();
+            tx.commit().await.unwrap();
         });
 
         let noticed = vec![Touched {

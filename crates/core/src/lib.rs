@@ -251,20 +251,13 @@ impl RunStatus {
     }
 }
 
+/// The longest a reminder pass may run: a turn that ended without the tool call
+/// it owed is asked once more, in the same session, to make only that call.
+pub const TOOL_REMINDER_MINUTES: i64 = 10;
+
 /// The longest commit subject a turn may give: what fits a `git log --oneline`
 /// line and GitHub's commit list without being cut.
 pub const COMMIT_SUBJECT_MAX: usize = 72;
-
-/// The commit subject an agent gave its turn with `HULAHOOP_COMMIT: <subject>`.
-///
-/// The last such line wins, as with the verdict. Anything past
-/// [`COMMIT_SUBJECT_MAX`] characters is cut at the last whole word, so a long
-/// subject stays readable instead of ending mid-word.
-pub fn commit_subject(text: &str) -> Option<String> {
-    const MARKER: &str = "hulahoop_commit:";
-    let index = text.to_lowercase().rfind(MARKER)?;
-    clean_commit_subject(text[index + MARKER.len()..].lines().next()?)
-}
 
 /// A commit subject as an agent gave it, cleaned: wrapping backticks, quotes
 /// and asterisks dropped, and anything past [`COMMIT_SUBJECT_MAX`] characters
@@ -458,37 +451,9 @@ mod tests {
     use IssueEvent as E;
     use IssueStatus as S;
 
+    /// `name_commit` stores a title cleaned of markdown and cut at a word.
     #[test]
-    fn a_turn_names_its_commit() {
-        let text = "Done.\n\nHULAHOOP_COMMIT: `Add project colours and the settings dialog`\nHULAHOOP_VERDICT: done";
-        assert_eq!(
-            commit_subject(text).as_deref(),
-            Some("Add project colours and the settings dialog")
-        );
-        assert_eq!(commit_subject("HULAHOOP_VERDICT: done"), None);
-        assert_eq!(
-            commit_subject("hulahoop_commit:   \nHULAHOOP_VERDICT: done"),
-            None
-        );
-        // The last one wins.
-        assert_eq!(
-            commit_subject("HULAHOOP_COMMIT: first\nHULAHOOP_COMMIT: second").as_deref(),
-            Some("second")
-        );
-        // Too long: cut at a whole word, within the limit.
-        let long = format!(
-            "HULAHOOP_COMMIT: {}",
-            "Refuse to unlink a repository that has run history ".repeat(3)
-        );
-        let subject = commit_subject(&long).unwrap();
-        assert!(subject.chars().count() <= COMMIT_SUBJECT_MAX);
-        let rest = long.split_once(subject.as_str()).unwrap().1;
-        assert!(rest.starts_with(' '), "cut mid-word: {subject}");
-    }
-
-    /// `name_commit` stores a title cleaned as a marker's subject is.
-    #[test]
-    fn a_named_commit_title_is_cleaned_as_a_marker_subject_is() {
+    fn a_named_commit_title_is_cleaned_and_cut_at_a_word() {
         assert_eq!(
             clean_commit_subject("  `Add project colours and the settings dialog` ").as_deref(),
             Some("Add project colours and the settings dialog")
@@ -502,11 +467,8 @@ mod tests {
         let long = "Refuse to unlink a repository that has run history ".repeat(3);
         let subject = clean_commit_subject(&long).unwrap();
         assert!(subject.chars().count() <= COMMIT_SUBJECT_MAX);
-        assert_eq!(
-            Some(subject),
-            commit_subject(&format!("HULAHOOP_COMMIT: {long}")),
-            "the marker and the tool cut alike"
-        );
+        let rest = long.split_once(subject.as_str()).unwrap().1;
+        assert!(rest.starts_with(' '), "cut mid-word: {subject}");
     }
 
     #[test]

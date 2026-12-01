@@ -4,9 +4,9 @@
 
 use anyhow::Result;
 use hulahoop_core::memory::{
-    fts_query, normalize_tokens, note_file_name, one_line, parse_lines, render_index, select_index,
-    similarity, IndexCandidate, MemoryLine, MEMORY_ARCHIVE_RUNS, MEMORY_BODY_MAX,
-    MEMORY_DEDUPE_MIN, MEMORY_STALE_RUNS, MEMORY_TITLE_MAX,
+    fts_query, normalize_tokens, note_file_name, one_line, render_index, select_index, similarity,
+    IndexCandidate, MemoryLine, MEMORY_ARCHIVE_RUNS, MEMORY_BODY_MAX, MEMORY_DEDUPE_MIN,
+    MEMORY_STALE_RUNS, MEMORY_TITLE_MAX,
 };
 use hulahoop_core::runspec::MemoryNote;
 use uuid::Uuid;
@@ -65,25 +65,6 @@ type Reachable = (i64, Uuid, String, String, String, String, i64, String, i64);
 type Existing = (Uuid, String, String, String);
 
 impl Engine {
-    /// Saves every `HULAHOOP_MEMORY:` line in an agent's closing message. A line
-    /// that cannot be saved is logged and skipped; it never fails the turn.
-    pub async fn save_run_memories(&self, run: &Run, issue: &Issue, text: &str) -> Result<()> {
-        for parsed in parse_lines(text) {
-            let saved = match parsed {
-                Ok(line) => self.memory_from_line(run, issue, line).await,
-                Err(reason) => Err(anyhow::anyhow!(reason)),
-            };
-            let outcome = match saved {
-                Ok(new) => self.save_memory(&new).await,
-                Err(error) => Err(error),
-            };
-            if let Err(error) = outcome {
-                tracing::warn!(run_id = %run.id, "dropping a memory: {error:#}");
-            }
-        }
-        Ok(())
-    }
-
     /// A person's answer to a blocked question becomes a `decision` for the
     /// task's project. A task with no project has nowhere to keep it.
     pub async fn remember_answer(
@@ -437,15 +418,30 @@ mod tests {
         id
     }
 
-    /// Finishes a turn on `issue` whose closing message is `body`.
-    async fn finish(w: &World, issue: Uuid, body: &str) {
+    /// A turn on `issue` that saves `notes` (scope, kind, title, body) the
+    /// way the `save_note` tool does, then finishes. A note that cannot be
+    /// saved is skipped, as the tool refuses it without failing the turn.
+    async fn finish(w: &World, issue: Uuid, notes: &[(&str, &str, &str, &str)]) {
         let run = w
             .engine
             .start_run(issue, Some(w.developer), None)
             .await
             .unwrap();
+        let task = w.engine.issue(issue).await.unwrap();
+        for (scope, kind, title, body) in notes {
+            let line = hulahoop_core::memory::MemoryLine {
+                scope: scope.to_string(),
+                kind: kind.to_string(),
+                title: title.to_string(),
+                body: body.to_string(),
+            };
+            if let Ok(note) = w.engine.memory_from_line(&run, &task, line).await {
+                w.engine.save_memory(&note).await.unwrap();
+            }
+        }
+        crate::engine::record_turn_result(&w.engine, run.id, Some("done"), None).await;
         let done: RunCompletion =
-            serde_json::from_value(serde_json::json!({"status": "succeeded", "body": body}))
+            serde_json::from_value(serde_json::json!({"status": "succeeded", "body": "Done."}))
                 .unwrap();
         w.engine.complete_run(run.id, done).await.unwrap();
     }
@@ -461,14 +457,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_marker_in_a_closing_message_is_saved_with_its_source() {
+    async fn a_saved_note_keeps_its_source() {
         let w = world("save").await;
         let p = project(&w, "Alpha").await;
         let issue = task(&w, Some(p), 1).await;
         finish(
             &w,
             issue,
-            "Done.\nHULAHOOP_MEMORY: project gotcha envrc is blocked — run commands via direnv exec",
+            &[(
+                "project",
+                "gotcha",
+                "envrc is blocked",
+                "run commands via direnv exec",
+            )],
         )
         .await;
         let (scope_ref, author, source): (String, String, Option<Uuid>) = sqlx::query_as(
@@ -489,13 +490,18 @@ mod tests {
         finish(
             &w,
             issue,
-            "HULAHOOP_MEMORY: workspace gotcha envrc is blocked — use direnv exec",
+            &[("workspace", "gotcha", "envrc is blocked", "use direnv exec")],
         )
         .await;
         finish(
             &w,
             issue,
-            "HULAHOOP_MEMORY: workspace gotcha the envrc is blocked — always use direnv exec",
+            &[(
+                "workspace",
+                "gotcha",
+                "the envrc is blocked",
+                "always use direnv exec",
+            )],
         )
         .await;
         assert_eq!(titles(&w, "workspace").await.len(), 1);
@@ -513,7 +519,20 @@ mod tests {
         finish(
             &w,
             issue,
-            "HULAHOOP_MEMORY: workspace fact the prototype is in the milestone zip — open it first\nHULAHOOP_MEMORY: workspace fact cache is cleared on deploy — expect a slow first run",
+            &[
+                (
+                    "workspace",
+                    "fact",
+                    "the prototype is in the milestone zip",
+                    "open it first",
+                ),
+                (
+                    "workspace",
+                    "fact",
+                    "cache is cleared on deploy",
+                    "expect a slow first run",
+                ),
+            ],
         )
         .await;
         assert_eq!(titles(&w, "workspace").await.len(), 2);
@@ -527,13 +546,13 @@ mod tests {
         finish(
             &w,
             issue,
-            "HULAHOOP_MEMORY: project decision database choice — use postgres",
+            &[("project", "decision", "database choice", "use postgres")],
         )
         .await;
         finish(
             &w,
             issue,
-            "HULAHOOP_MEMORY: project decision database choice — use sqlite",
+            &[("project", "decision", "database choice", "use sqlite")],
         )
         .await;
         let (live, replaced): (i64, i64) = sqlx::query_as(
@@ -552,44 +571,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn one_run_saves_at_most_the_cap_and_bad_lines_do_not_fail_it() {
-        let w = world("cap").await;
-        let issue = task(&w, None, 1).await;
-        let lines: String = (0..5)
-            .map(|i| {
-                format!("HULAHOOP_MEMORY: workspace fact topic{i} alpha{i} — body{i} beta{i}\n")
-            })
-            .collect();
-        finish(
-            &w,
-            issue,
-            &format!("{lines}HULAHOOP_MEMORY: project fact no project here — body"),
-        )
-        .await;
-        assert_eq!(
-            titles(&w, "workspace").await.len(),
-            hulahoop_core::memory::MEMORY_WRITES_PER_RUN
-        );
-        assert!(titles(&w, "project").await.is_empty());
-    }
-
-    #[tokio::test]
     async fn a_project_memory_is_kept_for_its_own_project_only() {
         let w = world("scope").await;
         let (a, b) = (project(&w, "Alpha").await, project(&w, "Beta").await);
         let (ia, ib) = (task(&w, Some(a), 1).await, task(&w, Some(b), 2).await);
-        finish(
-            &w,
-            ia,
-            "HULAHOOP_MEMORY: project fact deploy window — fridays",
-        )
-        .await;
-        finish(
-            &w,
-            ib,
-            "HULAHOOP_MEMORY: project fact deploy window — mondays",
-        )
-        .await;
+        finish(&w, ia, &[("project", "fact", "deploy window", "fridays")]).await;
+        finish(&w, ib, &[("project", "fact", "deploy window", "mondays")]).await;
         // The same words in two projects are two notes, not one update.
         let refs: Vec<String> = sqlx::query_scalar("select scope_ref from memories order by body")
             .fetch_all(&w.engine.db.pool)
@@ -632,17 +619,6 @@ mod tests {
         assert_eq!(source, Some(issue));
     }
 
-    async fn finish_as(w: &World, issue: Uuid, status: &str, body: &str) {
-        let run = w
-            .engine
-            .start_run(issue, Some(w.developer), None)
-            .await
-            .unwrap();
-        let done: RunCompletion =
-            serde_json::from_value(serde_json::json!({"status": status, "body": body})).unwrap();
-        w.engine.complete_run(run.id, done).await.unwrap();
-    }
-
     async fn count(w: &World) -> i64 {
         sqlx::query_scalar("select count(*) from memories")
             .fetch_one(&w.engine.db.pool)
@@ -675,13 +651,18 @@ mod tests {
         finish(
             &w,
             issue,
-            "HULAHOOP_MEMORY: workspace decision database choice — use postgres",
+            &[("workspace", "decision", "database choice", "use postgres")],
         )
         .await;
         finish(
             &w,
             issue,
-            "HULAHOOP_MEMORY: workspace fact database choice — sqlite ships bundled",
+            &[(
+                "workspace",
+                "fact",
+                "database choice",
+                "sqlite ships bundled",
+            )],
         )
         .await;
         let kinds: Vec<(String, String)> =
@@ -727,23 +708,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_failed_run_saves_no_markers() {
-        let w = world("failed").await;
-        let issue = task(&w, None, 1).await;
-        let line = "HULAHOOP_MEMORY: workspace fact anything — at all";
-        finish_as(&w, issue, "failed", line).await;
-        finish_as(&w, issue, "cancelled", line).await;
-        assert_eq!(count(&w).await, 0);
-    }
-
-    #[tokio::test]
     async fn agent_and_person_scopes_resolve_to_a_name() {
         let w = world("names").await;
         let issue = task(&w, None, 1).await;
         finish(
             &w,
             issue,
-            "HULAHOOP_MEMORY: agent fact mine — own note\nHULAHOOP_MEMORY: agent:Reviewer fact theirs — other note\nHULAHOOP_MEMORY: person:Ada preference terse — likes short summaries\nHULAHOOP_MEMORY: person fact nobody — whose?",
+            &[
+                ("agent", "fact", "mine", "own note"),
+                ("agent:Reviewer", "fact", "theirs", "other note"),
+                ("person:Ada", "preference", "terse", "likes short summaries"),
+                ("person", "fact", "nobody", "whose?"),
+            ],
         )
         .await;
         let rows: Vec<(String, String, String)> =
@@ -774,13 +750,17 @@ mod tests {
         let w = world("index-scope").await;
         let (a, b) = (project(&w, "Alpha").await, project(&w, "Beta").await);
         let (ia, ib) = (task(&w, Some(a), 1).await, task(&w, Some(b), 2).await);
+        finish(&w, ia, &[("project", "fact", "alpha secret", "in alpha")]).await;
         finish(
             &w,
-            ia,
-            "HULAHOOP_MEMORY: project fact alpha secret — in alpha",
+            ib,
+            &[
+                ("project", "fact", "beta secret", "in beta"),
+                ("agent:Reviewer", "fact", "reviewer only", "nope"),
+                ("workspace", "fact", "shared", "everywhere"),
+            ],
         )
         .await;
-        finish(&w, ib, "HULAHOOP_MEMORY: project fact beta secret — in beta\nHULAHOOP_MEMORY: agent:Reviewer fact reviewer only — nope\nHULAHOOP_MEMORY: workspace fact shared — everywhere").await;
         let index = index_for(&w, ia, 1500).await;
         assert!(index.index.contains("alpha secret"));
         assert!(index.index.contains("shared"));
@@ -794,12 +774,7 @@ mod tests {
     async fn a_repo_less_task_gets_workspace_notes() {
         let w = world("index-none").await;
         let issue = task(&w, None, 1).await;
-        finish(
-            &w,
-            issue,
-            "HULAHOOP_MEMORY: workspace fact shared — everywhere",
-        )
-        .await;
+        finish(&w, issue, &[("workspace", "fact", "shared", "everywhere")]).await;
         let index = index_for(&w, issue, 1500).await;
         assert!(index.index.contains("shared"));
         assert!(index.notes[0].body.contains("everywhere"));
@@ -810,7 +785,17 @@ mod tests {
         let w = world("index-budget").await;
         let issue = task(&w, None, 1).await;
         for i in 0..3 {
-            finish(&w, issue, &format!("HULAHOOP_MEMORY: workspace fact topic{i} unique{i} — body{i} text{i}\nHULAHOOP_MEMORY: workspace fact other{i} distinct{i} — more{i} words{i}")).await;
+            let (t1, b1) = (format!("topic{i} unique{i}"), format!("body{i} text{i}"));
+            let (t2, b2) = (format!("other{i} distinct{i}"), format!("more{i} words{i}"));
+            finish(
+                &w,
+                issue,
+                &[
+                    ("workspace", "fact", t1.as_str(), b1.as_str()),
+                    ("workspace", "fact", t2.as_str(), b2.as_str()),
+                ],
+            )
+            .await;
         }
         assert_eq!(count(&w).await, 6);
         let budget = 40;
@@ -828,13 +813,13 @@ mod tests {
         finish(
             &w,
             issue,
-            "HULAHOOP_MEMORY: workspace decision database choice — use postgres",
+            &[("workspace", "decision", "database choice", "use postgres")],
         )
         .await;
         finish(
             &w,
             issue,
-            "HULAHOOP_MEMORY: workspace decision database choice — use sqlite",
+            &[("workspace", "decision", "database choice", "use sqlite")],
         )
         .await;
         let index = index_for(&w, issue, 1500).await;
@@ -846,12 +831,7 @@ mod tests {
     async fn listed_notes_count_as_used() {
         let w = world("index-used").await;
         let issue = task(&w, None, 1).await;
-        finish(
-            &w,
-            issue,
-            "HULAHOOP_MEMORY: workspace fact shared — everywhere",
-        )
-        .await;
+        finish(&w, issue, &[("workspace", "fact", "shared", "everywhere")]).await;
         let index = index_for(&w, issue, 1500).await;
         w.engine.record_memory_use(&index).await.unwrap();
         let uses: i64 = sqlx::query_scalar("select use_count from memories")
@@ -868,7 +848,7 @@ mod tests {
         finish(
             &w,
             issue,
-            "HULAHOOP_MEMORY: workspace gotcha envrc blocked — run via direnv",
+            &[("workspace", "gotcha", "envrc blocked", "run via direnv")],
         )
         .await;
         let hits: i64 = sqlx::query_scalar(
@@ -897,7 +877,7 @@ mod tests {
         finish(
             &w,
             issue,
-            "HULAHOOP_MEMORY: workspace fact old lesson — from long ago",
+            &[("workspace", "fact", "old lesson", "from long ago")],
         )
         .await;
         sqlx::query("update memories set created_at = ?")
@@ -910,7 +890,7 @@ mod tests {
         finish(
             &w,
             issue,
-            "HULAHOOP_MEMORY: workspace fact fresh lesson — just learned",
+            &[("workspace", "fact", "fresh lesson", "just learned")],
         )
         .await;
         let index = index_for(&w, issue, 1500).await;
@@ -938,12 +918,7 @@ mod tests {
     async fn reading_the_index_changes_nothing_until_a_claim_records_it() {
         let w = world("tail").await;
         let issue = task(&w, None, 1).await;
-        finish(
-            &w,
-            issue,
-            "HULAHOOP_MEMORY: workspace fact shared — everywhere",
-        )
-        .await;
+        finish(&w, issue, &[("workspace", "fact", "shared", "everywhere")]).await;
         for _ in 0..2 {
             index_for(&w, issue, 1500).await;
         }
@@ -989,12 +964,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        finish(
-            &w,
-            issue,
-            "HULAHOOP_MEMORY: workspace fact task notes — mine",
-        )
-        .await;
+        finish(&w, issue, &[("workspace", "fact", "task notes", "mine")]).await;
         let issue = w.engine.issue(issue).await.unwrap();
         assert_eq!(w.engine.matching_rows(&issue).await.unwrap().len(), 1);
     }

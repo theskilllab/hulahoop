@@ -8,6 +8,22 @@ use hulahoop_core::Adapter;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+/// Which pass of a turn a harness process is: the turn itself, or the one
+/// reminder a turn gets when it ended without the tool call it owed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pass {
+    First,
+    Reminder,
+}
+
+/// The harness session a run turn keeps, so its reminder lands in the same
+/// conversation. The run's id is the session's.
+pub struct Session<'a> {
+    pub id: &'a str,
+    pub home: &'a Path,
+    pub pass: Pass,
+}
+
 pub struct Invocation {
     pub program: String,
     pub args: Vec<String>,
@@ -27,34 +43,59 @@ pub struct Invocation {
 ///
 /// `tools` are Hulahoop's MCP settings and skill for this run; without them
 /// (a job, or the fake adapter) the argv is the harness's bare one.
+///
+/// `session` pins a run turn's harness session; without it (a job, Lumi) the
+/// harness keeps none.
 pub fn invocation(
     adapter: Adapter,
     model: &str,
     system_prompt_file: &Path,
     message: &str,
     tools: Option<&RunTools>,
+    session: Option<&Session>,
 ) -> Result<Invocation> {
     let system_prompt_file = system_prompt_file.to_string_lossy().to_string();
     let mut env: Vec<(String, String)> = Vec::new();
+    if session.is_some_and(|session| session.pass == Pass::Reminder) {
+        env.push(("HULAHOOP_TURN_PASS".to_string(), "reminder".to_string()));
+    }
     let (program, args) = match adapter {
         Adapter::Pi => {
             // An empty model means "whatever the adapter is configured for", so the
             // flag is left out rather than passed empty.
-            let mut args: Vec<String> = vec![
-                "-p".to_string(),
-                "--mode".to_string(),
-                "json".to_string(),
-                "--no-session".to_string(),
-                // A run sees what Hulahoop hands it and nothing of the user's
-                // own setup: no extensions or packages, no prompt templates or
-                // themes, and no context files Pi would collect from the
-                // directories above the checkout. The checkout's own
-                // instructions come in through `repo_instructions`.
-                "--no-extensions".to_string(),
-                "--no-context-files".to_string(),
-                "--no-prompt-templates".to_string(),
-                "--no-themes".to_string(),
-            ];
+            let mut args: Vec<String> =
+                vec!["-p".to_string(), "--mode".to_string(), "json".to_string()];
+            match session {
+                // Both passes name the session: Pi uses it when it exists
+                // and makes it otherwise.
+                Some(session) => {
+                    args.push("--session-id".to_string());
+                    args.push(session.id.to_string());
+                    args.push("--session-dir".to_string());
+                    args.push(
+                        session
+                            .home
+                            .join(".pi/agent/sessions")
+                            .to_string_lossy()
+                            .to_string(),
+                    );
+                }
+                None => args.push("--no-session".to_string()),
+            }
+            // A run sees what Hulahoop hands it and nothing of the user's
+            // own setup: no extensions or packages, no prompt templates or
+            // themes, and no context files Pi would collect from the
+            // directories above the checkout. The checkout's own
+            // instructions come in through `repo_instructions`.
+            args.extend(
+                [
+                    "--no-extensions",
+                    "--no-context-files",
+                    "--no-prompt-templates",
+                    "--no-themes",
+                ]
+                .map(str::to_string),
+            );
             if let Some(tools) = tools {
                 // `--no-extensions` turns off Pi's built-in MCP too, so it is
                 // loaded by name; it reads its servers from the run home's
@@ -89,6 +130,17 @@ pub fn invocation(
             // Only the checkout's settings apply, and no MCP server but
             // Hulahoop's is started: the user's settings, hooks and servers
             // stay on the host.
+            match session.map(|session| (session.pass, session.id)) {
+                Some((Pass::First, id)) => {
+                    args.push("--session-id".to_string());
+                    args.push(id.to_string());
+                }
+                Some((Pass::Reminder, id)) => {
+                    args.push("--resume".to_string());
+                    args.push(id.to_string());
+                }
+                None => {}
+            }
             args.push("--setting-sources".to_string());
             args.push("project,local".to_string());
             args.push("--strict-mcp-config".to_string());
@@ -150,6 +202,29 @@ pub fn invocation(
         }
     };
     Ok(Invocation { program, args, env })
+}
+
+/// What a turn is told when it ended without the tool call it owed:
+/// `record_verdict` (or `ask_question`) when it recorded no result, and
+/// `name_commit` when it changed files and named no commit.
+pub fn reminder_message(owes_result: bool, owes_title: bool) -> String {
+    let mut message = String::new();
+    if owes_result {
+        message.push_str(
+            "Your turn ended without the tool call that ends it. Nothing is read from your \
+             closing message. Call `record_verdict` now, or `ask_question` if a person has to \
+             decide something first.",
+        );
+    } else if owes_title {
+        message.push_str("Your turn changed files but did not name its commit.");
+    }
+    if owes_title {
+        message.push_str(" Call `name_commit` with the commit's title.");
+    }
+    message.push_str(
+        " Make only these calls: do no other work and do not repeat your closing message.",
+    );
+    message
 }
 
 /// The message the agent receives. Everything it must know is in `input.json`
@@ -280,7 +355,7 @@ mod tests {
             (Adapter::ClaudeCode, "--append-system-prompt-file"),
         ] {
             let invocation =
-                invocation(adapter, "model-x", &file, "Read input.json", None).unwrap();
+                invocation(adapter, "model-x", &file, "Read input.json", None, None).unwrap();
             assert!(invocation.args.iter().all(|arg| !arg.contains("just test")));
             let at = invocation.args.iter().position(|arg| arg == flag).unwrap();
             assert_eq!(invocation.args[at + 1], file.to_string_lossy());
@@ -294,7 +369,7 @@ mod tests {
     #[test]
     fn a_harness_starts_without_the_users_setup() {
         let file = Path::new("/tmp/system-prompt.md");
-        let pi = invocation(Adapter::Pi, "anthropic/x", file, "go", None).unwrap();
+        let pi = invocation(Adapter::Pi, "anthropic/x", file, "go", None, None).unwrap();
         for flag in [
             "--no-extensions",
             "--no-context-files",
@@ -303,7 +378,7 @@ mod tests {
         ] {
             assert!(pi.args.iter().any(|arg| arg == flag), "pi lacks {flag}");
         }
-        let claude = invocation(Adapter::ClaudeCode, "sonnet", file, "go", None).unwrap();
+        let claude = invocation(Adapter::ClaudeCode, "sonnet", file, "go", None, None).unwrap();
         let at = claude
             .args
             .iter()
@@ -343,7 +418,7 @@ mod tests {
     #[test]
     fn claude_cannot_start_background_tasks() {
         let file = Path::new("/tmp/system-prompt.md");
-        let claude = invocation(Adapter::ClaudeCode, "sonnet", file, "go", None).unwrap();
+        let claude = invocation(Adapter::ClaudeCode, "sonnet", file, "go", None, None).unwrap();
         let denied = claude
             .args
             .iter()
@@ -365,7 +440,93 @@ mod tests {
         };
         assert_eq!(env_value("BASH_DEFAULT_TIMEOUT_MS"), Some("900000"));
         assert_eq!(env_value("BASH_MAX_TIMEOUT_MS"), Some("5400000"));
-        let pi = invocation(Adapter::Pi, "m", file, "go", None).unwrap();
+        let pi = invocation(Adapter::Pi, "m", file, "go", None, None).unwrap();
         assert!(pi.env.is_empty());
+    }
+
+    fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+        let at = args.iter().position(|arg| arg == name)?;
+        args.get(at + 1).map(String::as_str)
+    }
+
+    /// A run turn pins its harness session to the run's id: Claude Code
+    /// starts it, then resumes it for the reminder; Pi names the same
+    /// session and directory on both passes. Only the reminder pass says so
+    /// in its environment.
+    #[test]
+    fn a_run_turn_keeps_one_session_across_its_passes() {
+        let file = Path::new("/tmp/system-prompt.md");
+        let home = Path::new("/tmp/run-home");
+        let session = |pass| Session {
+            id: "run-1",
+            home,
+            pass,
+        };
+        let pass_env = |invocation: &Invocation| {
+            invocation
+                .env
+                .iter()
+                .find(|(key, _)| key == "HULAHOOP_TURN_PASS")
+                .map(|(_, value)| value.clone())
+        };
+        let first = session(Pass::First);
+        let reminder = session(Pass::Reminder);
+        let claude = |s| invocation(Adapter::ClaudeCode, "m", file, "go", None, Some(s)).unwrap();
+        let (one, two) = (claude(&first), claude(&reminder));
+        assert_eq!(flag(&one.args, "--session-id"), Some("run-1"));
+        assert_eq!(flag(&one.args, "--resume"), None);
+        assert_eq!(flag(&two.args, "--resume"), Some("run-1"));
+        assert_eq!(flag(&two.args, "--session-id"), None);
+        assert_eq!(two.args.last().map(String::as_str), Some("go"));
+        assert_eq!(pass_env(&one), None);
+        assert_eq!(pass_env(&two).as_deref(), Some("reminder"));
+
+        let pi = |s| invocation(Adapter::Pi, "m", file, "go", None, Some(s)).unwrap();
+        for args in [pi(&first).args, pi(&reminder).args] {
+            assert!(!args.iter().any(|arg| arg == "--no-session"), "{args:?}");
+            assert_eq!(flag(&args, "--session-id"), Some("run-1"));
+            assert_eq!(
+                flag(&args, "--session-dir"),
+                Some("/tmp/run-home/.pi/agent/sessions")
+            );
+        }
+        assert_eq!(pass_env(&pi(&reminder)).as_deref(), Some("reminder"));
+
+        let fake = invocation(Adapter::Fake, "m", file, "go", None, Some(&reminder)).unwrap();
+        assert_eq!(pass_env(&fake).as_deref(), Some("reminder"));
+    }
+
+    /// Jobs and Lumi keep no session: the argv is as it always was.
+    #[test]
+    fn without_a_session_the_argv_is_unchanged() {
+        let file = Path::new("/tmp/system-prompt.md");
+        let pi = invocation(Adapter::Pi, "m", file, "go", None, None).unwrap();
+        assert!(pi.args.iter().any(|arg| arg == "--no-session"));
+        assert_eq!(flag(&pi.args, "--session-id"), None);
+        let claude = invocation(Adapter::ClaudeCode, "m", file, "go", None, None).unwrap();
+        assert_eq!(flag(&claude.args, "--session-id"), None);
+        assert_eq!(flag(&claude.args, "--resume"), None);
+        assert!(claude
+            .env
+            .iter()
+            .all(|(key, _)| key != "HULAHOOP_TURN_PASS"));
+    }
+
+    /// The reminder names the calls owed, and nothing else.
+    #[test]
+    fn the_reminder_names_only_the_calls_owed() {
+        let result = reminder_message(true, false);
+        assert!(result.contains("`record_verdict`") && result.contains("`ask_question`"));
+        assert!(!result.contains("name_commit"));
+        let title = reminder_message(false, true);
+        assert!(title.starts_with("Your turn changed files but did not name its commit."));
+        assert!(title.contains("`name_commit`") && !title.contains("record_verdict"));
+        let both = reminder_message(true, true);
+        assert!(both.contains("record_verdict") && both.contains("name_commit"));
+        for message in [result, title, both] {
+            assert!(message.ends_with("do not repeat your closing message."));
+            assert!(!message.to_lowercase().contains("marker"), "{message}");
+            assert!(!message.contains("HULAHOOP_"), "{message}");
+        }
     }
 }

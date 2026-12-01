@@ -144,7 +144,7 @@ fn follows(args: &[String], flag: &str) -> Option<String> {
 fn pi_starts_with_its_mcp_and_the_skill() {
     let file = Path::new("/tmp/system-prompt.md");
     let tools = run_tools();
-    let pi = invocation(Adapter::Pi, "anthropic/x", file, "go", Some(&tools)).unwrap();
+    let pi = invocation(Adapter::Pi, "anthropic/x", file, "go", Some(&tools), None).unwrap();
     assert_eq!(follows(&pi.args, "-e").as_deref(), Some("builtin:mcp"));
     assert_eq!(
         follows(&pi.args, "--skill"),
@@ -170,7 +170,7 @@ fn pi_starts_with_its_mcp_and_the_skill() {
 #[test]
 fn without_tools_the_argv_is_unchanged() {
     let file = Path::new("/tmp/system-prompt.md");
-    let pi = invocation(Adapter::Pi, "anthropic/x", file, "go", None).unwrap();
+    let pi = invocation(Adapter::Pi, "anthropic/x", file, "go", None, None).unwrap();
     let expected: Vec<String> = [
         "-p",
         "--mode",
@@ -192,7 +192,7 @@ fn without_tools_the_argv_is_unchanged() {
     .collect();
     assert_eq!(pi.args, expected);
 
-    let claude = invocation(Adapter::ClaudeCode, "sonnet", file, "go", None).unwrap();
+    let claude = invocation(Adapter::ClaudeCode, "sonnet", file, "go", None, None).unwrap();
     for absent in ["--mcp-config", "--plugin-dir", "--skill"] {
         assert!(!claude.args.iter().any(|arg| arg == absent), "{absent}");
     }
@@ -203,8 +203,8 @@ fn without_tools_the_argv_is_unchanged() {
     assert!(claude.args.iter().any(|arg| arg == "--strict-mcp-config"));
 
     let tools = run_tools();
-    let fake_without = invocation(Adapter::Fake, "fake", file, "go", None).unwrap();
-    let fake_with = invocation(Adapter::Fake, "fake", file, "go", Some(&tools)).unwrap();
+    let fake_without = invocation(Adapter::Fake, "fake", file, "go", None, None).unwrap();
+    let fake_with = invocation(Adapter::Fake, "fake", file, "go", Some(&tools), None).unwrap();
     assert_eq!(fake_without.args, fake_with.args);
 }
 
@@ -214,7 +214,15 @@ fn without_tools_the_argv_is_unchanged() {
 fn claude_starts_with_the_settings_the_skill_and_the_tools_allowed() {
     let file = Path::new("/tmp/system-prompt.md");
     let tools = run_tools();
-    let claude = invocation(Adapter::ClaudeCode, "sonnet", file, "go", Some(&tools)).unwrap();
+    let claude = invocation(
+        Adapter::ClaudeCode,
+        "sonnet",
+        file,
+        "go",
+        Some(&tools),
+        None,
+    )
+    .unwrap();
     assert!(claude.args.iter().any(|arg| arg == "--strict-mcp-config"));
     assert_eq!(
         follows(&claude.args, "--mcp-config"),

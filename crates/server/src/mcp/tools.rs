@@ -87,25 +87,25 @@ static TOOLS: &[Tool] = &[
     Tool {
         name: "record_verdict",
         kind: Kind::Run,
-        about: "Record how this turn ends, as the verdict line would. Takes effect when the turn ends and replaces an earlier question.",
+        about: "Record how this turn ends. Takes effect when the turn ends and replaces an earlier question.",
         params: &[required("verdict", Type::OneOf(&VERDICTS), "done, approved or changes_requested.")],
     },
     Tool {
         name: "ask_question",
         kind: Kind::Run,
-        about: "Ask a person a question that blocks the task, as the question line would. Takes effect when the turn ends and replaces an earlier verdict.",
+        about: "Ask a person a question that blocks the task. Takes effect when the turn ends and replaces an earlier verdict.",
         params: &[required("question", Type::Text, "One question a person can answer, at most 4096 bytes.")],
     },
     Tool {
         name: "name_commit",
         kind: Kind::Run,
-        about: "Name this turn's commit, as the commit line would.",
+        about: "Name this turn's commit.",
         params: &[required("title", Type::Text, "An imperative sentence of at most 72 characters.")],
     },
     Tool {
         name: "save_note",
         kind: Kind::Run,
-        about: "Save a note to the workspace's memory, as a memory line would. At most 3 per run.",
+        about: "Save a note to the workspace's memory. At most 3 per run.",
         params: &[
             required("scope", Type::Text, "workspace, project, agent, agent:<name> or person:<name>."),
             required("kind", Type::OneOf(&hulahoop_core::memory::KINDS), "decision, convention, preference, fact or gotcha."),
