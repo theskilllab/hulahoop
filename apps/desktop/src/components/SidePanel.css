@@ -1,0 +1,19 @@
+@media (min-width: 721px) {
+  .side-panel.docked {
+    position: relative;
+    flex: none;
+    z-index: auto;
+    width: var(--panel-dock-w);
+    max-width: 46vw;
+    box-shadow: none;
+    animation: none;
+    transition: none;
+  }
+}
+
+@media (max-width: 720px) {
+  /* Two classes: a lone class ties with .icon-btn in styles.css, which bundles later. */
+  .side-panel-head .side-panel-dock {
+    display: none;
+  }
+}

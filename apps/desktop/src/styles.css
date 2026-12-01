@@ -34,6 +34,7 @@
   --h-row: 36px;
   --toolbar-h: 44px;
   --sidebar-w: 232px;
+  --panel-dock-w: 460px;
 
   --r-xs: 4px;
   --r-sm: 6px;
@@ -4156,6 +4157,17 @@ button.link.danger-link { color: var(--bad); }
   overflow: hidden;
   display: flex;
   flex-direction: column;
+}
+
+/* A docked panel stands beside the board or list instead of over it. */
+@media (min-width: 721px) {
+  .tasks-screen > .tasks-work:has(> .side-panel.docked) {
+    flex-direction: row;
+  }
+  .tasks-screen > .tasks-work:has(> .side-panel.docked) > :not(.side-panel) {
+    flex: 1 1 0;
+    min-width: 0;
+  }
 }
 
 /* --- board --- */
