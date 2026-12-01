@@ -84,7 +84,8 @@ impl Engine {
             None => self.derived_workspace(new.project_id, repo_id).await?,
         };
         if let Some(milestone_id) = new.milestone_id {
-            if self.milestone(milestone_id).await?.workspace_id != workspace_id {
+            let milestone = crate::services::milestones::get(&self.db, milestone_id).await?;
+            if milestone.workspace_id != workspace_id {
                 bail!("that milestone belongs to another workspace");
             }
         }

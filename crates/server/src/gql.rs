@@ -14,7 +14,7 @@ use crate::pulls::{
     DiffSide, GithubAccount, MergeMethod, PullRequest, PullRequestComment, PullRequestDetail,
     PullRequestFilter, ReviewEvent, RunDiff,
 };
-use crate::services::comments;
+use crate::services::{comments, milestones};
 use crate::workflows::WorkflowDoc;
 
 pub type HulahoopSchema = Schema<Query, Mutation, SubscriptionRoot>;
@@ -464,7 +464,7 @@ impl Query {
         ctx: &Context<'_>,
         workspace_id: Uuid,
     ) -> async_graphql::Result<Vec<Milestone>> {
-        Ok(engine(ctx).milestones(workspace_id).await?)
+        Ok(milestones::list(&engine(ctx).db, workspace_id).await?)
     }
 
     async fn milestone(
@@ -472,12 +472,7 @@ impl Query {
         ctx: &Context<'_>,
         id: Uuid,
     ) -> async_graphql::Result<Option<Milestone>> {
-        Ok(
-            sqlx::query_as::<_, Milestone>("select * from milestones where id = ?")
-                .bind(id)
-                .fetch_optional(&engine(ctx).db.pool)
-                .await?,
-        )
+        Ok(milestones::find(&engine(ctx).db, id).await?)
     }
 
     /// The workspace's reusable knowledge.
@@ -1119,15 +1114,15 @@ impl Mutation {
         body: Option<String>,
         target_date: Option<String>,
     ) -> async_graphql::Result<Milestone> {
-        Ok(engine(ctx)
-            .create_milestone(
-                workspace_id,
-                project_id,
-                title,
-                body.unwrap_or_default(),
-                target_date,
-            )
-            .await?)
+        Ok(milestones::create(
+            &engine(ctx).db,
+            workspace_id,
+            project_id,
+            title,
+            body.unwrap_or_default(),
+            target_date,
+        )
+        .await?)
     }
 
     async fn update_milestone(
@@ -1139,9 +1134,7 @@ impl Mutation {
         status: Option<String>,
         target_date: Option<String>,
     ) -> async_graphql::Result<Milestone> {
-        Ok(engine(ctx)
-            .update_milestone(id, title, body, status, target_date)
-            .await?)
+        Ok(milestones::update(&engine(ctx).db, id, title, body, status, target_date).await?)
     }
 
     async fn create_skill(
@@ -2282,12 +2275,7 @@ impl Issue {
         let Some(id) = self.milestone_id else {
             return Ok(None);
         };
-        Ok(
-            sqlx::query_as::<_, Milestone>("select * from milestones where id = ?")
-                .bind(id)
-                .fetch_optional(&engine(ctx).db.pool)
-                .await?,
-        )
+        Ok(milestones::find(&engine(ctx).db, id).await?)
     }
 
     /// What the task waits for, read from the agent's question. Shown where a

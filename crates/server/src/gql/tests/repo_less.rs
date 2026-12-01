@@ -91,18 +91,30 @@ async fn a_new_task_can_start_in_a_milestone_of_its_workspace() {
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let engine = Arc::new(Engine::new(db));
-    let ours = engine
-        .create_milestone(workspace, None, "Beta".into(), String::new(), None)
-        .await
-        .unwrap();
+    let ours = crate::services::milestones::create(
+        &engine.db,
+        workspace,
+        None,
+        "Beta".into(),
+        String::new(),
+        None,
+    )
+    .await
+    .unwrap();
     let other = engine
         .create_workspace("Elsewhere", Some("ELS"))
         .await
         .unwrap();
-    let theirs = engine
-        .create_milestone(other.id, None, "Launch".into(), String::new(), None)
-        .await
-        .unwrap();
+    let theirs = crate::services::milestones::create(
+        &engine.db,
+        other.id,
+        None,
+        "Launch".into(),
+        String::new(),
+        None,
+    )
+    .await
+    .unwrap();
     let schema = build_schema(engine);
 
     let filed = run(

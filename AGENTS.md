@@ -32,7 +32,8 @@ Run these before handing work over, and quote their result:
 - **Database access lives in services.** All SQL belongs in
   `crates/server/src/services/`, one module per domain (tasks, runs, workflow,
   pull requests and so on). GraphQL resolvers, the runner API, the MCP tools
-  and the workflow engine call a service; they contain no SQL.
+  and the workflow engine call a service; they contain no SQL. Follow the
+  shape of `services/milestones.rs`.
 - **Queries use `sqlx`.** SeaORM is planned and not adopted yet. Do not add it.
 - **Migrations are plain SQL**, one new numbered file per change. Never edit a
   migration that has been merged.

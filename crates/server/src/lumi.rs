@@ -212,12 +212,7 @@ impl Engine {
                 })
             })
             .collect();
-        let milestones: Vec<(Uuid, String, String, Option<String>)> = sqlx::query_as(
-            "select id, title, status, target_date from milestones where workspace_id = ?",
-        )
-        .bind(workspace_id)
-        .fetch_all(&self.db.pool)
-        .await?;
+        let milestones = crate::services::milestones::list(&self.db, workspace_id).await?;
         let agents: Vec<(Uuid, String, String, String)> =
             sqlx::query_as("select id, name, adapter, model from agents where workspace_id = ?")
                 .bind(workspace_id)
@@ -251,8 +246,9 @@ impl Engine {
                 "scope": m.scope, "kind": m.kind, "title": m.title, "body": m.body,
             })).collect::<Vec<_>>(),
             "issues": issue_rows,
-            "milestones": milestones.iter().map(|(id, title, status, due)| json!({
-                "id": id, "title": title, "status": status, "target_date": due,
+            "milestones": milestones.iter().map(|milestone| json!({
+                "id": milestone.id, "title": milestone.title, "status": milestone.status,
+                "target_date": milestone.target_date,
             })).collect::<Vec<_>>(),
             "agents": agent_rows,
             "workflow": workflow.source,

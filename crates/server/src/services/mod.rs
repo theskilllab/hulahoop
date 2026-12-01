@@ -2,3 +2,4 @@
 //! tools and the workflow engine call these instead of writing SQL.
 
 pub mod comments;
+pub mod milestones;

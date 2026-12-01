@@ -112,17 +112,17 @@ async fn fixture() -> Fixture {
     }
     let engine = Arc::new(Engine::new(db));
     engine.set_workflow(workspace, WORKFLOW).await.unwrap();
-    let milestone = engine
-        .create_milestone(
-            workspace,
-            Some(shop),
-            "Plus signs".into(),
-            String::new(),
-            None,
-        )
-        .await
-        .unwrap()
-        .id;
+    let milestone = hulahoop_server::services::milestones::create(
+        &engine.db,
+        workspace,
+        Some(shop),
+        "Plus signs".into(),
+        String::new(),
+        None,
+    )
+    .await
+    .unwrap()
+    .id;
 
     let state = Arc::new(ApiState {
         engine: engine.clone(),

@@ -26,11 +26,17 @@ async fn fixture() -> Fixture {
     let db = Db::open(&dir).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let engine = Arc::new(Engine::new(db));
-    let milestone = engine
-        .create_milestone(workspace, None, "Beta".into(), String::new(), None)
-        .await
-        .unwrap()
-        .id;
+    let milestone = hulahoop_server::services::milestones::create(
+        &engine.db,
+        workspace,
+        None,
+        "Beta".into(),
+        String::new(),
+        None,
+    )
+    .await
+    .unwrap()
+    .id;
     Fixture {
         engine,
         workspace,

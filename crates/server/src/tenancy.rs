@@ -7,6 +7,7 @@
 use crate::db::sha256_hex;
 use crate::engine::Engine;
 use crate::model::*;
+use crate::services::milestones;
 use anyhow::{anyhow, bail, Context, Result};
 use uuid::Uuid;
 
@@ -451,88 +452,13 @@ impl Engine {
         }
     }
 
-    pub async fn milestone(&self, id: Uuid) -> Result<Milestone> {
-        sqlx::query_as::<_, Milestone>("select * from milestones where id = ?")
-            .bind(id)
-            .fetch_optional(&self.db.pool)
-            .await?
-            .ok_or_else(|| anyhow!("milestone {id} not found"))
-    }
-
-    pub async fn milestones(&self, workspace_id: Uuid) -> Result<Vec<Milestone>> {
-        Ok(sqlx::query_as::<_, Milestone>(
-            "select * from milestones where workspace_id = ? order by created_at",
-        )
-        .bind(workspace_id)
-        .fetch_all(&self.db.pool)
-        .await?)
-    }
-
-    pub async fn create_milestone(
-        &self,
-        workspace_id: Uuid,
-        project_id: Option<Uuid>,
-        title: String,
-        body: String,
-        target_date: Option<String>,
-    ) -> Result<Milestone> {
-        let title = title.trim().to_string();
-        if title.len() < 3 {
-            bail!("a milestone needs a title, so it can be referred to later");
-        }
-        let id = Uuid::now_v7();
-        let now = crate::db::now_rfc3339();
-        sqlx::query(
-            "insert into milestones (id, workspace_id, project_id, title, body, status, target_date, created_at, updated_at)
-             values (?, ?, ?, ?, ?, 'open', ?, ?, ?)",
-        )
-        .bind(id)
-        .bind(workspace_id)
-        .bind(project_id)
-        .bind(&title)
-        .bind(&body)
-        .bind(&target_date)
-        .bind(&now)
-        .bind(&now)
-        .execute(&self.db.pool)
-        .await?;
-        self.milestone(id).await
-    }
-
-    pub async fn update_milestone(
-        &self,
-        id: Uuid,
-        title: Option<String>,
-        body: Option<String>,
-        status: Option<String>,
-        target_date: Option<String>,
-    ) -> Result<Milestone> {
-        let milestone = self.milestone(id).await?;
-        let status = status.unwrap_or(milestone.status);
-        if !matches!(status.as_str(), "open" | "closed") {
-            bail!("a milestone is open or closed");
-        }
-        sqlx::query(
-            "update milestones set title = ?, body = ?, status = ?, target_date = ?, updated_at = ? where id = ?",
-        )
-        .bind(title.unwrap_or(milestone.title))
-        .bind(body.unwrap_or(milestone.body))
-        .bind(&status)
-        .bind(target_date.or(milestone.target_date))
-        .bind(crate::db::now_rfc3339())
-        .bind(id)
-        .execute(&self.db.pool)
-        .await?;
-        self.milestone(id).await
-    }
-
     pub async fn set_issue_milestone(
         &self,
         issue_id: Uuid,
         milestone_id: Option<Uuid>,
     ) -> Result<Issue> {
         if let Some(id) = milestone_id {
-            let milestone = self.milestone(id).await?;
+            let milestone = milestones::get(&self.db, id).await?;
             let issue = self.issue(issue_id).await?;
             if milestone.workspace_id != issue.workspace_id {
                 bail!("that milestone belongs to another workspace");
@@ -803,13 +729,7 @@ impl Engine {
                 Ok((Some(id), None, issue.project_id))
             }
             (None, Some(id)) => {
-                let milestone = sqlx::query_as::<_, crate::model::Milestone>(
-                    "select * from milestones where id = ?",
-                )
-                .bind(id)
-                .fetch_optional(&self.db.pool)
-                .await?
-                .ok_or_else(|| anyhow!("milestone {id} not found"))?;
+                let milestone = milestones::get(&self.db, id).await?;
                 if milestone.workspace_id != workspace_id {
                     return Err(anyhow!("milestone {id} belongs to another workspace"));
                 }
