@@ -162,18 +162,30 @@ fn is_person(token: &str) -> bool {
 fn strip_reason(token: &str) -> &str {
     let mut cut = token.len();
     for marker in [" - ", " — ", " – ", " (", " when "] {
-        if let Some(at) = token.to_lowercase().find(marker) {
+        if let Some(at) = find_marker(token, marker) {
             cut = cut.min(at);
         }
     }
     token[..cut].trim()
 }
 
+/// Where `marker` starts in `token`, whatever the case of its letters.
+///
+/// The offset is into `token` itself. Searching a lowercased copy gives an
+/// offset into the copy, and lowercasing can change how many bytes a
+/// character takes (`K`, the Kelvin sign, is three bytes and becomes a
+/// one-byte `k`), so slicing `token` there cut through a character and
+/// panicked.
+fn find_marker(token: &str, marker: &str) -> Option<usize> {
+    let (text, marker) = (token.as_bytes(), marker.as_bytes());
+    (0..text.len().checked_sub(marker.len())? + 1)
+        .find(|&at| text[at..at + marker.len()].eq_ignore_ascii_case(marker))
+}
+
 /// The sentence after ` - ` on a `Next:` line, when there is one.
 fn reason_in(token: &str) -> Option<String> {
-    let lower = token.to_lowercase();
     for marker in [" - ", " — ", " – "] {
-        if let Some(at) = lower.find(marker) {
+        if let Some(at) = find_marker(token, marker) {
             let reason = token[at + marker.len()..].trim();
             if !reason.is_empty() {
                 return Some(reason.to_string());
@@ -456,6 +468,27 @@ The pull request merged. Nothing is dispatched from here.
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Lowercasing `K` (the Kelvin sign) shortens it from three bytes to one,
+    /// so an offset found in a lowercased copy cut through the character and
+    /// the parser panicked on a document anyone could save.
+    #[test]
+    fn a_character_that_shrinks_in_lowercase_does_not_break_the_parser() {
+        assert_eq!(strip_reason("\u{212A} - x"), "\u{212A}");
+        assert_eq!(
+            strip_reason("\u{212A}\u{212A} WHEN ready"),
+            "\u{212A}\u{212A}"
+        );
+        assert_eq!(reason_in("\u{212A} - x").as_deref(), Some("x"));
+        assert_eq!(strip_reason("Any"), "Any");
+        assert_eq!(strip_reason(""), "");
+        let document =
+            parse("# Workflows\n\n## Todo\n\nUsers: \u{212A} - x\nNext: \u{212A} - because\n");
+        assert!(document
+            .sections
+            .iter()
+            .any(|section| section.agents == ["\u{212A}"]));
+    }
 
     #[test]
     fn turns_are_a_policy_line_the_document_owns() {
