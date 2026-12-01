@@ -65,7 +65,15 @@ pub fn probe_command(adapter: crate::Adapter, model: &str) -> Vec<String> {
         ],
         // The scripted adapter has no CLI, so there is nothing to resolve through
         // a dev shell: the probe is the shell itself.
-        Adapter::Fake => vec!["sh".into(), "-c".into(), format!("echo fake {model}")],
+        // The model is an argument, never part of the script: it is text a
+        // person typed, and the shell must not read it as commands.
+        Adapter::Fake => vec![
+            "sh".into(),
+            "-c".into(),
+            r#"echo fake "$1""#.into(),
+            "sh".into(),
+            model.to_string(),
+        ],
     }
 }
 
@@ -313,6 +321,26 @@ pub fn database_file(data_dir: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The model is text a person typed. It reaches the scripted adapter's
+    /// probe as an argument, so the shell prints it and never runs it.
+    #[test]
+    fn the_scripted_probe_does_not_run_its_model() {
+        let model = "x; echo injected $(echo sub) `echo tick`";
+        let command = probe_command(crate::Adapter::Fake, model);
+        assert!(
+            !command[2].contains("injected"),
+            "the model is in the script"
+        );
+        let output = std::process::Command::new(&command[0])
+            .args(&command[1..])
+            .output()
+            .expect("sh runs");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            format!("fake {model}")
+        );
+    }
 
     /// Every run is handed the MCP address and its run token by name.
     #[test]

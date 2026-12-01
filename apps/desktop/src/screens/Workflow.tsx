@@ -901,7 +901,7 @@ export default function Workflow({
                       <span className={check.level === "bad" ? "chip bad" : "chip warn"}>
                         {check.level === "bad" ? "Error" : "Check"}
                       </span>
-                      <span dangerouslySetInnerHTML={{ __html: check.message }} />
+                      <span>{check.message}</span>
                     </li>
                   ))}
                 </ul>
