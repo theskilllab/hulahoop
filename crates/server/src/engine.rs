@@ -468,6 +468,38 @@ impl Engine {
         Ok(())
     }
 
+    /// Turn the queue so the agent behind `asking_run` is first, keeping the
+    /// order of everyone else. An agent the status no longer names changes
+    /// nothing: the document's order stands.
+    async fn asker_takes_the_next_turn(&self, issue_id: Uuid, asking_run: Uuid) -> Result<()> {
+        let asker: Option<(Uuid,)> = sqlx::query_as("select agent_id from runs where id = ?")
+            .bind(asking_run)
+            .fetch_optional(&self.db.pool)
+            .await?;
+        let Some((asker,)) = asker else {
+            return Ok(());
+        };
+        let issue = self.issue(issue_id).await?;
+        let mut queue: Vec<String> = serde_json::from_str(&issue.turn_queue).unwrap_or_default();
+        let mut place = None;
+        for (index, name) in queue.iter().enumerate() {
+            if self.agent_for_name(issue.workspace_id, Some(name)).await? == Some(asker) {
+                place = Some(index);
+                break;
+            }
+        }
+        let Some(place) = place.filter(|place| *place > 0) else {
+            return Ok(());
+        };
+        queue.rotate_left(place);
+        sqlx::query("update issues set turn_queue = ? where id = ?")
+            .bind(serde_json::json!(queue).to_string())
+            .bind(issue_id)
+            .execute(&self.db.pool)
+            .await?;
+        Ok(())
+    }
+
     /// The next agent owed a turn in this status, if any.
     ///
     /// The queue holds names because that is what the document says; service is
@@ -2328,9 +2360,9 @@ impl Engine {
         if issue.status_enum() != IssueStatus::Blocked {
             bail!("the issue is {}, not blocked", issue.status_enum());
         }
-        let pinned: Option<(String, String)> = match issue.pinned_comment_id {
+        let pinned: Option<(String, String, Option<Uuid>)> = match issue.pinned_comment_id {
             Some(id) => {
-                sqlx::query_as("select body, author_type from comments where id = ?")
+                sqlx::query_as("select body, author_type, run_id from comments where id = ?")
                     .bind(id)
                     .fetch_optional(&self.db.pool)
                     .await?
@@ -2340,12 +2372,18 @@ impl Engine {
         // Only an agent asks a question. What the server pins is its reason for
         // stopping the task, and a person can block a task with no word at all:
         // neither has anything to answer, so resuming needs no answer either.
-        let asked = pinned.as_ref().is_some_and(|(_, author)| author == "agent");
+        let asked = pinned
+            .as_ref()
+            .is_some_and(|(_, author, _)| author == "agent");
+        let asking_run = pinned
+            .as_ref()
+            .and_then(|(_, _, run)| *run)
+            .filter(|_| asked);
         let answer = answer.trim();
         if answer.is_empty() && asked {
             bail!("the agent asked a question; answer it to resume the task");
         }
-        let question = pinned.map(|(body, _)| body).unwrap_or_default();
+        let question = pinned.map(|(body, _, _)| body).unwrap_or_default();
         // Where the answer sends the task is settled before anything is written:
         // an answer that cannot move the task must not leave a comment behind.
         let restored = hulahoop_core::resume_to(
@@ -2401,8 +2439,16 @@ impl Engine {
             .await?;
         // An answer is a person's act, the same as a move: the status the task
         // returns to brings its own round of turns, so the queue belongs to that
-        // status again and the question reaches the agent that started it.
+        // status again.
         let _ = self.reset_turns(issue_id, restored).await;
+        // The answer goes to whoever asked. The document's order would hand it
+        // to the first name in the status, and when the reviewer asked that is
+        // the developer: a turn with nothing to do, then a review from scratch.
+        if let Some(run) = asking_run {
+            if let Err(error) = self.asker_takes_the_next_turn(issue_id, run).await {
+                tracing::warn!(%issue_id, "giving the answer to the agent that asked: {error:#}");
+            }
+        }
         let issue = self.issue(issue_id).await?;
         if let Err(error) = Box::pin(self.dispatch_if_agent_owns(&issue)).await {
             let _ = self
@@ -4450,6 +4496,89 @@ mod rework_tests {
             answered.pinned_comment_id.is_some(),
             "kept for the next run"
         );
+    }
+
+    /// The answer to a question goes to the agent that asked it. The reviewer
+    /// is second in the status, and its answer used to go to the developer
+    /// first: a turn with nothing to do, then a whole second review.
+    #[tokio::test]
+    async fn an_answer_goes_to_the_agent_that_asked() {
+        let directory = std::env::temp_dir().join(format!("hulahoop-asker-{}", Uuid::now_v7()));
+        let db = Db::open(&directory).await.unwrap();
+        let workspace = db.seed_local().await.unwrap();
+        let (project, repo, developer, reviewer, issue) = (
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+        );
+        let now = Utc::now() - Duration::seconds(30);
+        sqlx::query(
+            "insert into projects (id, workspace_id, name, created_at) values (?,?, 'Asker',?)",
+        )
+        .bind(project)
+        .bind(workspace)
+        .bind(now)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query("insert into repos (id, project_id, name, remote_url, contract_version, created_at) values (?,?, 'repo','/tmp/repo','1',?)")
+            .bind(repo).bind(project).bind(now).execute(&db.pool).await.unwrap();
+        for (id, name) in [(developer, "Developer"), (reviewer, "Reviewer")] {
+            sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?,?,'pi','model-x',?,?)")
+                .bind(id).bind(workspace).bind(name).bind(now).bind(now).execute(&db.pool).await.unwrap();
+        }
+        sqlx::query("insert into issues (id, workspace_id, project_id, repo_id, issue_key, number, title, status, turn_queue, turn_served, turns_used, created_at, updated_at) values (?,?,?,?, 'ASK-1',1,'Task','in_progress','[\"Developer\",\"Reviewer\"]','[]',2,?,?)")
+            .bind(issue).bind(workspace).bind(project).bind(repo).bind(now).bind(now)
+            .execute(&db.pool).await.unwrap();
+        let mut runs = Vec::new();
+        for (i, agent) in [developer, reviewer].into_iter().enumerate() {
+            let run = Uuid::now_v7();
+            sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, created_at) values (?,?,?,?,1,'main','prompt','/tmp','succeeded','model-x',?)")
+                .bind(run).bind(issue).bind(repo).bind(agent)
+                .bind(now + Duration::seconds(i as i64)).execute(&db.pool).await.unwrap();
+            runs.push(run);
+        }
+        let engine = Engine::new(db);
+        engine.set_workflow(workspace, DOC).await.unwrap();
+        let team = engine
+            .turn_agents(workspace, hulahoop_core::IssueStatus::InProgress)
+            .await
+            .unwrap();
+        assert_eq!(team, ["Developer", "Reviewer"], "the document's order");
+
+        // Each agent asks in turn; the queue after the answer starts with it.
+        for (asking_run, expected) in [
+            (runs[1], vec!["Reviewer", "Developer"]),
+            (runs[0], vec!["Developer", "Reviewer"]),
+        ] {
+            engine
+                .comment_on_run(
+                    issue,
+                    hulahoop_core::AuthorType::Agent,
+                    None,
+                    "Is a larger diff acceptable?",
+                    true,
+                    Some(asking_run),
+                )
+                .await
+                .unwrap();
+            engine
+                .move_to(issue, hulahoop_core::IssueStatus::Blocked)
+                .await
+                .unwrap();
+            // No preflight is seeded, so the turn itself does not start and the
+            // queue stays as the answer left it.
+            let answered = engine.resume_issue(issue, "ok for now").await.unwrap();
+            assert_eq!(answered.status, "in_progress");
+            let queue: Vec<String> = serde_json::from_str(&answered.turn_queue).unwrap();
+            assert_eq!(queue, expected);
+            assert_eq!(
+                engine.next_turn_agent(&answered).await.unwrap().as_deref(),
+                Some(expected[0])
+            );
+        }
     }
 
     /// A status that has passed between the same two agents for the configured

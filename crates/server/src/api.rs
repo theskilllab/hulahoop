@@ -739,10 +739,23 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
     let blocked_answer = if let Some(pinned) = issue.pinned_comment_id {
         // The id is bound as a uuid, not as its text: sqlite stores these as blobs,
         // so a string never matches and the question reads as missing.
-        let question: Option<(String,)> = sqlx::query_as("select body from comments where id = ?")
-            .bind(pinned)
-            .fetch_optional(&engine.db.pool)
-            .await?;
+        let question: Option<(String, Option<Uuid>)> =
+            sqlx::query_as("select body, run_id from comments where id = ?")
+                .bind(pinned)
+                .fetch_optional(&engine.db.pool)
+                .await?;
+        // The agent that asked is told so: it stopped part-way, and the answer
+        // is its cue to carry on, not to begin the turn again.
+        let asker: Option<(Uuid,)> = match question.as_ref().and_then(|(_, run)| *run) {
+            Some(asking_run) => {
+                sqlx::query_as("select agent_id from runs where id = ?")
+                    .bind(asking_run)
+                    .fetch_optional(&engine.db.pool)
+                    .await?
+            }
+            None => None,
+        };
+        let own_question = asker.is_some_and(|(agent,)| agent == run.agent_id);
         let answer: Option<(String,)> = sqlx::query_as(
             "select body from comments where issue_id = ? and author_type = 'human' order by created_at desc limit 1",
         )
@@ -750,9 +763,15 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
         .fetch_optional(&engine.db.pool)
         .await?;
         match (question, answer) {
-            (Some((question,)), Some((answer,))) => {
-                Some(hulahoop_core::runspec::BlockedAnswer { question, answer })
-            }
+            (Some((question, _)), Some((answer,))) => Some(hulahoop_core::runspec::BlockedAnswer {
+                question,
+                answer,
+                note: if own_question {
+                    hulahoop_core::runspec::OWN_QUESTION_NOTE.to_string()
+                } else {
+                    String::new()
+                },
+            }),
             _ => None,
         }
     } else {
@@ -2505,6 +2524,58 @@ mod hand_back_tests {
         let entry = crate::connectors::entry("codex-sub").unwrap();
         let secrets = fixture.state.engine.secrets(entry).await.unwrap().unwrap();
         serde_json::from_str::<Value>(&secrets.oauth.unwrap()).unwrap()["access"].clone()
+    }
+
+    /// The agent that asked a question is told the answer is its own, so it
+    /// carries on from where it stopped. Any other agent gets the pair alone.
+    #[tokio::test]
+    async fn the_agent_that_asked_is_told_the_answer_is_its_own() {
+        let fixture = fixture().await;
+        let engine = &fixture.state.engine;
+        let pool = &engine.db.pool;
+        let asker = running_run(&fixture, "model-x", None).await;
+        let other = running_run(&fixture, "model-x", None).await;
+        for (reader, expects_note) in [(asker, true), (other, false)] {
+            let (issue,): (Uuid,) = sqlx::query_as("select issue_id from runs where id = ?")
+                .bind(reader)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+            engine
+                .comment_on_run(
+                    issue,
+                    hulahoop_core::AuthorType::Agent,
+                    None,
+                    "Is a larger diff acceptable?",
+                    true,
+                    Some(asker),
+                )
+                .await
+                .unwrap();
+            engine
+                .comment(
+                    issue,
+                    hulahoop_core::AuthorType::Human,
+                    None,
+                    "ok for now",
+                    false,
+                )
+                .await
+                .unwrap();
+            let (spec, _) = claim(&fixture, reader).await;
+            let input: Value = serde_json::from_str(
+                &std::fs::read_to_string(spec["input_path"].as_str().unwrap()).unwrap(),
+            )
+            .unwrap();
+            let pair = &input["blocked_answer"];
+            assert_eq!(pair["question"], "Is a larger diff acceptable?", "{input}");
+            assert_eq!(pair["answer"], "ok for now");
+            if expects_note {
+                assert_eq!(pair["note"], hulahoop_core::runspec::OWN_QUESTION_NOTE);
+            } else {
+                assert!(pair.get("note").is_none(), "{pair}");
+            }
+        }
     }
 
     /// A running run hands back only the login it was issued: the same
