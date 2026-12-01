@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Agent, Issue, Milestone, Project } from "../api";
+import { ISSUE_DETAIL_FIELDS, ISSUE_SUMMARY_FIELDS, type Agent, type Issue, type Milestone, type Project } from "../api";
 
 const api = vi.hoisted(() => ({ gql: vi.fn(), updateIssue: vi.fn(), moveIssue: vi.fn() }));
 
@@ -193,5 +193,16 @@ describe("IssueDetail shows the task's repository", () => {
   it("has no Repository row when there is neither a repository nor a choice to make", () => {
     setup(issue({ repoName: null, repoChoice: null, repoOpen: false } as never));
     expect(term("Repository")).toBeUndefined();
+  });
+
+  // The panel reads the task from the detail query, not from the board's
+  // summary: the row only has data if that document selects the fields.
+  it("is fed by the task panel's query, and costs the board list nothing", () => {
+    const selects = (doc: string, field: string) => new RegExp(`\\b${field}\\b`).test(doc);
+    for (const field of ["repoName", "repoOpen", "repoChoice"]) {
+      expect(selects(ISSUE_DETAIL_FIELDS, field), `ISSUE_DETAIL_FIELDS selects ${field}`).toBe(true);
+      expect(selects(ISSUE_SUMMARY_FIELDS, field), `ISSUE_SUMMARY_FIELDS leaves out ${field}`).toBe(false);
+    }
+    expect(ISSUE_DETAIL_FIELDS).toMatch(/repoChoice \{ agent reason createdAt \}/);
   });
 });

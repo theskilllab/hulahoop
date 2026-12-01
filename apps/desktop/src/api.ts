@@ -577,13 +577,11 @@ export const ISSUE_SUMMARY_FIELDS = `
   id key number projectId projectPrefix milestoneId
   title status priority dueDate attempt runCount mergeRevision pinnedCommentId
   blockedBy projectName prUrl prNumber fileCount
-  repoName repoOpen repoChoice { agent reason createdAt }
   assignee { type id name }
   moves
   currentRun { id agentId status waitReason }
 `;
 
-/** Everything the task panel shows, fetched for the one task that is open. */
 /** The repository an agent chose for a task. */
 export interface RepoChoice {
   agent: string;
@@ -591,10 +589,12 @@ export interface RepoChoice {
   createdAt: string;
 }
 
+/** Everything the task panel shows, fetched for the one task that is open. */
 export const ISSUE_DETAIL_FIELDS = `
   id key number projectId projectPrefix milestoneId
   title body status priority dueDate attempt runCount mergeRevision pinnedCommentId
   blockedBy projectName prUrl prNumber fileCount
+  repoName repoOpen repoChoice { agent reason createdAt }
   assignee { type id name }
   stats { runs failedRuns turns toolCalls tokens apiEquivalentUsd activeMinutes }
   files { id projectId milestoneId issueId title kind filename mime size sha256 createdAt }
