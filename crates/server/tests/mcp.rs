@@ -39,17 +39,21 @@ const RUN_TOOLS: [&str; 10] = [
     "save_note",
     "search_notes",
 ];
-const PERSON_TOOLS: [&str; 11] = [
+const PERSON_TOOLS: [&str; 15] = [
     "answer_question",
     "archive_note",
+    "cancel_run",
     "comment",
     "create_task",
     "list_notes",
     "list_projects",
     "list_runs",
     "list_tasks",
+    "move_task",
     "read_comments",
     "read_task",
+    "retry_run",
+    "set_priority",
     "updates",
 ];
 
@@ -1043,7 +1047,32 @@ async fn a_non_member_is_refused() {
         f.refused(&token, "read_task", json!({"task": task})).await;
         f.refused(&token, "comment", json!({"task": task, "body": "hi"}))
             .await;
+        // Nor may a task elsewhere be moved, stopped, restarted or re-ranked.
+        f.refused(
+            &token,
+            "move_task",
+            json!({"task": task, "status": "in_review"}),
+        )
+        .await;
+        f.refused(&token, "cancel_run", json!({"task": task})).await;
+        f.refused(&token, "retry_run", json!({"task": task})).await;
+        f.refused(
+            &token,
+            "set_priority",
+            json!({"task": task, "priority": "urgent"}),
+        )
+        .await;
     }
+    let (status, priority): (String, String) =
+        sqlx::query_as("select status, priority from issues where id = ?")
+            .bind(hidden)
+            .fetch_one(&f.engine.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        (status.as_str(), priority.as_str()),
+        ("in_progress", "medium")
+    );
     assert_eq!(
         f.count(
             "select count(*) from issues where workspace_id = ?",
@@ -1355,4 +1384,186 @@ async fn the_docs_name_every_tool() {
             }
         }
     }
+}
+
+/// A person moves a task as the board does: only where the workflow leads, with
+/// their name on the move, and told which run the move set off.
+#[tokio::test]
+async fn a_person_moves_a_task_where_the_workflow_allows() {
+    let f = fixture().await;
+    let token = f.person_token().await;
+
+    // In progress leads to In review, which a person owns: nothing starts.
+    let moved = f
+        .ok(
+            &token,
+            "move_task",
+            json!({"task": "TSK-2", "status": "in_review"}),
+        )
+        .await;
+    assert_eq!(moved["key"], "TSK-2");
+    assert_eq!(moved["status"], "in_review");
+    assert!(moved["started"].is_null(), "{moved}");
+    let actor: Option<Uuid> = sqlx::query_scalar(
+        "select actor_id from issue_events where issue_id = ? and kind = 'status'
+          order by rowid desc limit 1",
+    )
+    .bind(f.other)
+    .fetch_one(&f.engine.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(actor, Some(f.owner), "the move is the caller's");
+
+    // In review leads only to Done.
+    let why = f
+        .refused(
+            &token,
+            "move_task",
+            json!({"task": "TSK-2", "status": "backlog"}),
+        )
+        .await;
+    assert!(why.contains("Done"), "{why}");
+    let same = f
+        .refused(
+            &token,
+            "move_task",
+            json!({"task": "TSK-2", "status": "in_review"}),
+        )
+        .await;
+    assert!(same.contains("already"), "{same}");
+    // Abandoning a task is not a move.
+    f.refused(
+        &token,
+        "move_task",
+        json!({"task": "TSK-2", "status": "cancelled"}),
+    )
+    .await;
+    assert_eq!(f.engine.issue(f.other).await.unwrap().status, "in_review");
+
+    // Blocked leads back to In progress, which agents own: the move starts a
+    // run, and the answer names it.
+    sqlx::query("update issues set status = 'blocked' where id = ?")
+        .bind(f.other)
+        .execute(&f.engine.db.pool)
+        .await
+        .unwrap();
+    let resumed = f
+        .ok(
+            &token,
+            "move_task",
+            json!({"task": "TSK-2", "status": "in_progress"}),
+        )
+        .await;
+    assert_eq!(resumed["status"], "in_progress");
+    let live: Vec<Uuid> = sqlx::query_scalar(
+        "select id from runs where issue_id = ? and status in ('queued', 'running')",
+    )
+    .bind(f.other)
+    .fetch_all(&f.engine.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        live.len(),
+        1,
+        "moving into an agents' status starts one run"
+    );
+    assert_eq!(resumed["started"]["run"], live[0].to_string());
+    assert!(resumed["started"]["agent"].is_string(), "{resumed}");
+}
+
+/// Cancelling stops the task's live run and leaves the task where it is;
+/// retrying starts that run again with the same agent.
+#[tokio::test]
+async fn a_person_cancels_and_retries_a_run() {
+    let f = fixture().await;
+    let token = f.person_token().await;
+
+    // A run that is not this task's is not cancelled through it.
+    f.refused(
+        &token,
+        "cancel_run",
+        json!({"task": "TSK-2", "run": f.run.to_string()}),
+    )
+    .await;
+    f.refused(&token, "cancel_run", json!({"task": "TSK-2"}))
+        .await;
+    // A live run is not retried over.
+    let busy = f
+        .refused(&token, "retry_run", json!({"task": "TSK-1"}))
+        .await;
+    assert!(busy.contains("in progress"), "{busy}");
+
+    let cancelled = f.ok(&token, "cancel_run", json!({"task": "TSK-1"})).await;
+    assert_eq!(cancelled["cancelled"], f.run.to_string());
+    assert_eq!(cancelled["agent"], "Reviewer");
+    assert_eq!(cancelled["status"], "in_progress", "the task stays put");
+    let status: String = sqlx::query_scalar("select status from runs where id = ?")
+        .bind(f.run)
+        .fetch_one(&f.engine.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "cancelled");
+    let none = f
+        .refused(&token, "cancel_run", json!({"task": "TSK-1"}))
+        .await;
+    assert!(none.contains("no run in progress"), "{none}");
+
+    let retried = f.ok(&token, "retry_run", json!({"task": "TSK-1"})).await;
+    assert_eq!(retried["agent"], "Reviewer", "the same agent runs again");
+    let run: Uuid = retried["run"].as_str().unwrap().parse().unwrap();
+    assert_ne!(run, f.run);
+    let status: String = sqlx::query_scalar("select status from runs where id = ?")
+        .bind(run)
+        .fetch_one(&f.engine.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "queued");
+
+    // A task with no run, and a task whose last run succeeded, have nothing to retry.
+    f.refused(&token, "retry_run", json!({"task": "TSK-2"}))
+        .await;
+}
+
+#[tokio::test]
+async fn a_person_changes_a_priority_and_a_run_cannot_do_any_of_it() {
+    let f = fixture().await;
+    let token = f.person_token().await;
+    let set = f
+        .ok(
+            &token,
+            "set_priority",
+            json!({"task": "TSK-2", "priority": "urgent"}),
+        )
+        .await;
+    assert_eq!(set["priority"], "urgent");
+    assert_eq!(f.engine.issue(f.other).await.unwrap().priority, "urgent");
+    f.refused(
+        &token,
+        "set_priority",
+        json!({"task": "TSK-2", "priority": "soon"}),
+    )
+    .await;
+
+    // A run token has none of these, even for its own task.
+    let run = f.run_token(f.run).await;
+    for (tool, arguments) in [
+        ("move_task", json!({"task": "TSK-1", "status": "in_review"})),
+        ("cancel_run", json!({"task": "TSK-1"})),
+        ("retry_run", json!({"task": "TSK-1"})),
+        ("set_priority", json!({"task": "TSK-1", "priority": "low"})),
+    ] {
+        let result = f.call(&run, tool, arguments).await;
+        assert!(result["rpc_error"].is_object(), "{tool}: {result}");
+    }
+    let issue = f.engine.issue(f.task).await.unwrap();
+    assert_eq!(
+        (issue.status.as_str(), issue.priority.as_str()),
+        ("in_progress", "medium")
+    );
+    let status: String = sqlx::query_scalar("select status from runs where id = ?")
+        .bind(f.run)
+        .fetch_one(&f.engine.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "queued");
 }

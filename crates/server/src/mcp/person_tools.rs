@@ -42,6 +42,10 @@ pub(super) async fn call(
             list_notes(engine, workspace(engine, user, args, touched).await?, args).await
         }
         "archive_note" => archive_note(engine, user, args, touched).await,
+        "move_task" => move_task(engine, user, args, touched).await,
+        "cancel_run" => cancel_run(engine, user, args, touched).await,
+        "retry_run" => retry_run(engine, user, args, touched).await,
+        "set_priority" => set_priority(engine, user, args, touched).await,
         "updates" => updates(engine, workspace(engine, user, args, touched).await?, args).await,
         other => bail!("no person tool {other}"),
     }
@@ -238,6 +242,129 @@ async fn answer_question(
     }
     let resumed = engine.resume_issue_as(issue.id, answer, Some(user)).await?;
     Ok(json!({ "key": resumed.issue_key, "status": resumed.status }))
+}
+
+/// The task's queued or running runs, newest first, each with its agent's name.
+async fn live_runs(engine: &Engine, issue: Uuid) -> Result<Vec<(Uuid, Option<String>)>> {
+    Ok(sqlx::query_as(
+        "select r.id, a.name from runs r left join agents a on a.id = r.agent_id
+          where r.issue_id = ? and r.status in ('queued', 'running')
+          order by r.created_at desc, r.id desc",
+    )
+    .bind(issue)
+    .fetch_all(&engine.db.pool)
+    .await?)
+}
+
+/// Moves a task as a person dragging its card would: held to the workflow, with
+/// the caller recorded on the move. Says which run the move set off, if any.
+async fn move_task(
+    engine: &Engine,
+    user: Uuid,
+    args: &Args,
+    touched: &mut Touched,
+) -> Result<Value> {
+    let issue = task(engine, user, args, touched).await?;
+    let named = args.given("status");
+    let Some(target) = hulahoop_core::IssueStatus::parse(named) else {
+        bail!("`{named}` names no status");
+    };
+    if issue.status_enum() == target {
+        bail!("{} is already {}", issue.issue_key, target.title());
+    }
+    let before: Vec<Uuid> = live_runs(engine, issue.id)
+        .await?
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    let moved = engine
+        .move_declared_as(issue.id, target, Some(user))
+        .await?;
+    let started = live_runs(engine, issue.id)
+        .await?
+        .into_iter()
+        .find(|(id, _)| !before.contains(id))
+        .map(|(id, agent)| json!({ "run": id, "agent": agent }));
+    Ok(json!({ "key": moved.issue_key, "status": moved.status, "started": started }))
+}
+
+/// Cancels the task's live run. A run id, when given, must be one of them.
+async fn cancel_run(
+    engine: &Engine,
+    user: Uuid,
+    args: &Args,
+    touched: &mut Touched,
+) -> Result<Value> {
+    let issue = task(engine, user, args, touched).await?;
+    let live = live_runs(engine, issue.id).await?;
+    let (run, agent) = match args.id("run")? {
+        Some(id) => live
+            .into_iter()
+            .find(|(live, _)| *live == id)
+            .ok_or_else(|| {
+                anyhow::anyhow!("{} has no queued or running run {id}", issue.issue_key)
+            })?,
+        None => live
+            .into_iter()
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("{} has no run in progress", issue.issue_key))?,
+    };
+    engine.cancel_run(run).await?;
+    let after = engine.issue(issue.id).await?;
+    Ok(json!({ "key": after.issue_key, "cancelled": run, "agent": agent, "status": after.status }))
+}
+
+/// Starts the task's newest run again with the same agent, when that run ended
+/// badly. A run that succeeded is not retried: the workflow decides what follows it.
+async fn retry_run(
+    engine: &Engine,
+    user: Uuid,
+    args: &Args,
+    touched: &mut Touched,
+) -> Result<Value> {
+    let issue = task(engine, user, args, touched).await?;
+    if !live_runs(engine, issue.id).await?.is_empty() {
+        bail!("{} already has a run in progress", issue.issue_key);
+    }
+    let newest: Option<(Uuid, String)> = sqlx::query_as(
+        "select agent_id, status from runs where issue_id = ?
+          order by created_at desc, id desc limit 1",
+    )
+    .bind(issue.id)
+    .fetch_optional(&engine.db.pool)
+    .await?;
+    let Some((agent, status)) = newest else {
+        bail!("{} has no run to retry", issue.issue_key);
+    };
+    if !matches!(status.as_str(), "failed" | "timed_out" | "cancelled") {
+        bail!(
+            "the last run of {} is {status}; only a failed, timed out or cancelled run is retried",
+            issue.issue_key
+        );
+    }
+    let run = engine.start_run(issue.id, Some(agent), None).await?;
+    let name: Option<String> = sqlx::query_scalar("select name from agents where id = ?")
+        .bind(agent)
+        .fetch_optional(&engine.db.pool)
+        .await?;
+    Ok(json!({ "key": issue.issue_key, "run": run.id, "agent": name, "status": run.status }))
+}
+
+async fn set_priority(
+    engine: &Engine,
+    user: Uuid,
+    args: &Args,
+    touched: &mut Touched,
+) -> Result<Value> {
+    let issue = task(engine, user, args, touched).await?;
+    let priority = crate::engine::priority(Some(args.given("priority")))?;
+    sqlx::query("update issues set priority = ?, updated_at = ? where id = ?")
+        .bind(priority)
+        .bind(crate::db::now_rfc3339())
+        .bind(issue.id)
+        .execute(&engine.db.pool)
+        .await?;
+    Ok(json!({ "key": issue.issue_key, "priority": priority }))
 }
 
 async fn list_notes(engine: &Engine, workspace: Uuid, args: &Args) -> Result<Value> {
