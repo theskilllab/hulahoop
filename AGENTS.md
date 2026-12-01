@@ -1,0 +1,67 @@
+# Working on Hulahoop
+
+These rules apply to every change in this repository, by a person or an agent.
+[docs/CODE-STANDARDS.md](docs/CODE-STANDARDS.md) gives the reason for each one
+and an example. The aim behind all of them: a person can read the code and
+audit it.
+
+The rules apply to code a change adds or edits. Code that already breaks them
+is being moved over step by step; do not fix it in passing.
+
+## Checks
+
+Run these before handing work over, and quote their result:
+
+- `just fmt-check`
+- `just lint`
+- `just test`
+
+## Changes
+
+- **One purpose per change.** A change that moves or restructures code changes
+  no behaviour. A change that adds behaviour does not move code around.
+- **Keep files small.** Aim for a source file under 300 lines and never take
+  one past 500, tests not counted. If your change would do that, or the file
+  is already past 500, put the new code in a new module. Split by subject,
+  never only to meet the number.
+- **Keep functions short.** A function stays under 100 lines; `just lint`
+  fails on a longer one.
+
+## Backend (Rust)
+
+- **Database access lives in services.** All SQL belongs in
+  `crates/server/src/services/`, one module per domain (tasks, runs, workflow,
+  pull requests and so on). GraphQL resolvers, the runner API, the MCP tools
+  and the workflow engine call a service; they contain no SQL.
+- **Queries use `sqlx`.** SeaORM is planned and not adopted yet. Do not add it.
+- **Migrations are plain SQL**, one new numbered file per change. Never edit a
+  migration that has been merged.
+- **A module is a directory once it has parts.** Split by what the code is
+  about, not by kind. Nested modules are fine.
+- **Tests sit in a `tests/` folder inside the module they test**, not at the
+  bottom of the source file. Tests that go through a crate's public interface
+  stay in the crate's own `tests/` directory.
+- **Model lists are never written into the code.** They come from the harness
+  or its provider when they are needed.
+
+## Comments
+
+- **Say why, not what.** Write a comment when the code cannot show the reason:
+  a business rule, a constraint from outside, a trap for the next reader.
+- **No history.** What the code used to do, the task that asked for it and the
+  bug it fixed belong in the commit message.
+- **No narration.** Do not describe each step. If a block needs a heading, make
+  it a function with a name.
+- Every public item has a doc comment saying what it is for.
+
+## Frontend (`apps/desktop`)
+
+- **A screen composes components.** Files in `src/screens/` arrange components
+  and load data. Anything used twice, or likely to be, is a component in
+  `src/components/`.
+- **A component owns its styles**, in a file beside it. A screen adds no CSS of
+  its own.
+- **Use the tokens.** Sizes, spacing and colours come from the variables in
+  `styles.css` (`--fs-sm`, `--s2` and the rest), never from literal values.
+- **Do not repeat a selector.** Before adding a rule, look for one that already
+  does it.

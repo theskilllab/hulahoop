@@ -1,0 +1,194 @@
+# Code standards
+
+The rules in [AGENTS.md](../AGENTS.md), each with its reason and an example.
+`AGENTS.md` is what an agent is given on every run, so it is kept short. This
+page is the longer form, for a person deciding whether a rule still makes
+sense.
+
+One aim sits behind all of them: **a person can read the code and audit it.**
+Hulahoop's code is mostly written by agents. That makes it cheap to write and
+easy to let sprawl, and a codebase nobody can read cannot be audited.
+
+## Where the code stands
+
+These rules describe the target. Measured on `main` on 2026-12-01:
+
+| | |
+| --- | --- |
+| `crates/runner/src/exec.rs` | 8,532 lines, 3,800 of them tests |
+| `crates/server/src/engine.rs` | 7,529 lines, 3,864 of them tests |
+| SQL call sites in the server | about 750, across 20 files |
+| `apps/desktop/src/styles.css` | 5,124 lines |
+| `crates/server/src/services/` | does not exist yet |
+
+So the rules bind new and edited code now. Existing code moves over in this
+order, one small change at a time:
+
+1. Tests move out of the large source files.
+2. The large files are split into modules.
+3. Services are introduced, one domain at a time, and the SQL moves into them.
+4. SeaORM replaces hand-written queries inside a service, where it fits.
+5. The frontend's shared styles and components are separated from its screens.
+   This does not depend on the steps above.
+
+## Changes
+
+### One purpose per change
+
+A change that moves code must be reviewable as "nothing changed". That is only
+possible when it contains nothing else. A reviewer can check a 3,000-line move
+in minutes if every line is a move, and cannot check a 300-line move that hides
+one changed condition.
+
+- Moving, renaming and splitting: no behaviour change, and the tests pass
+  unedited apart from their own location.
+- New behaviour: touches only what it needs, and moves nothing.
+
+### File size
+
+Aim for a source file under 300 lines, and never take one past 500, tests not
+counted. The numbers are a signal, not a goal: a file past them is usually
+doing several jobs. New code that would push a file past 500 goes in a new
+module. Files already past it are exceptions until they are split, and they
+should not grow.
+
+The range is deliberate. Rust is tall: a struct with its doc comments, an
+`impl`, an error type and a query with its bindings use lines quickly, and a
+hard limit of 300 would push authors to split a file by line count. Five small
+files that share one idea are harder to read than one file of 450 lines. So
+split by subject, and let the number tell you when to look.
+
+This rule is checked by the reviewer, not by CI.
+
+### Function length
+
+A function stays under 100 lines. This matters more to a reader than file
+size: a long file of short functions can be read one piece at a time, and a
+function of 300 lines cannot. Clippy's `too_many_lines` check enforces it in
+`just lint`. The functions that were already longer when the rule arrived are
+marked as expected, one by one, and the mark comes off when each is split.
+
+## Backend
+
+### Database access lives in services
+
+All SQL belongs in `crates/server/src/services/`, one module per domain.
+Everything else calls a service.
+
+Why: today a question such as "what can change a task's status?" means
+searching 20 files. With services there is one place to read, one place to
+check that a query is scoped to the caller's workspace, and one place to change
+when the schema does.
+
+```rust
+// crates/server/src/services/tasks.rs
+pub async fn set_priority(db: &Db, task: Uuid, priority: Priority) -> Result<()> { … }
+
+// a GraphQL resolver, the MCP tool and the engine all call it
+services::tasks::set_priority(&db, task.id, priority).await?;
+```
+
+A service function takes plain arguments and returns plain values. It does not
+know whether GraphQL or MCP called it.
+
+### Queries use sqlx for now
+
+SeaORM is planned. It comes after services exist, one service at a time,
+because converting a query and moving it in the same change cannot be reviewed.
+Hand-written SQL stays where SeaORM cannot express a query or would make it
+markedly slower, with a comment saying which.
+
+### Migrations
+
+Plain SQL, one new numbered file per change, never edited after merging: they
+have already run on real databases. At some point the migrations will be
+merged into a single baseline. That is when they move to SeaORM's migration
+DSL, together with the runner that applies them.
+
+### Modules
+
+A module becomes a directory when it has parts. Split by subject, such as
+`runs/dispatch.rs` and `runs/completion.rs`, not by kind, such as `helpers.rs`
+or `types.rs`: a reader looks for what the code is about.
+
+### Tests
+
+Unit tests live in a `tests/` folder inside the module they test:
+
+```
+crates/server/src/services/tasks/
+    mod.rs          # ends with: #[cfg(test)] mod tests;
+    tests/
+        mod.rs
+        priority.rs
+```
+
+They are still part of the module, so they can reach private functions. The
+source file then holds only the code. Tests that use a crate's public interface
+alone stay in the crate's top-level `tests/` directory.
+
+### Model lists
+
+The models a harness offers change without notice. A list written into the
+code is wrong within weeks. Ask the harness or its provider when the list is
+needed.
+
+## Comments
+
+A comment costs the reader time, so it has to tell them something the code
+cannot.
+
+Write one for:
+
+- a business rule: why a task cannot be abandoned through MCP;
+- a constraint from outside: a GitHub limit, a quirk of `jj`;
+- a trap: something that looks wrong and is right.
+
+Do not write one for:
+
+- what the next line does;
+- what the code used to do, or the task or bug behind it. That is history, and
+  it belongs in the commit message, where it stays attached to the change;
+- a heading over a block of steps. Name a function instead.
+
+```rust
+// Not this: it retells history and the code.
+// HUL-83: previously the answer went to the developer first, so now we rotate
+// the queue to put the asker at the front.
+queue.rotate_left(place);
+
+// This: the rule, which the code alone does not state.
+// The agent that asked takes the next turn; the rest keep the document's order.
+queue.rotate_left(place);
+```
+
+Every public item has a doc comment saying what it is for.
+
+## Frontend
+
+### Screens and components
+
+A file in `src/screens/` arranges components and loads data. It does not define
+its own buttons, dialogs, tables or layout pieces. Anything used twice, or
+likely to be, is a component in `src/components/`.
+
+Why: the largest screens are around 1,000 lines each because they carry their
+own markup for things other screens also draw. A fix to one then has to be made
+in several places, and they drift apart.
+
+### Styles
+
+- A component owns its styles, in a file beside it. A screen adds none.
+- Sizes, spacing and colours come from the variables at the top of
+  `styles.css`. A literal `12px` or a hex colour in a rule is a mistake.
+- Before adding a rule, look for one that already does the job. Repeated
+  selectors are how `styles.css` reached its present size.
+
+## Who enforces this
+
+- **The author**, by reading `AGENTS.md`.
+- **The reviewer:** a breach in code the change adds or edits is a blocking
+  finding. A breach that was already there is not.
+- **CI**, for what a machine can check: function length, through `just lint`.
+  Planned: no SQL outside `services/`, once that directory exists. File size
+  is left to the reviewer.

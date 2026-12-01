@@ -105,7 +105,9 @@ When you review a task, the review ends: it does not audit the branch afresh.
 
 - an unmet "Done when" item, or a requirement of the plan;
 - a failing house check (`just test`, `just fmt-check`, `just lint`);
-- a defect in the changed code: wrong behaviour, data loss, a security hole, a crash.
+- a defect in the changed code: wrong behaviour, data loss, a security hole, a crash;
+- a breach of a rule in the repository's own instructions (its `AGENTS.md`), in
+  code the change adds or edits. A breach that was already there is a follow-up.
 
 Everything else (style, naming, refactors, performance without a defect, missing
 nice-to-haves, problems that were there before) goes under "Follow-ups" and
