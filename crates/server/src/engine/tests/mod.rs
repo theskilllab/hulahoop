@@ -1,0 +1,15 @@
+//! Tests of the engine, one file per subject.
+
+use super::*;
+
+mod adapter_failure;
+mod agent_token;
+mod checkout_lifecycle;
+mod cost_counting;
+mod credential;
+mod lumi_claim;
+mod pull_request_comment;
+mod repo_description;
+mod repo_less;
+mod rework;
+mod spent_tokens;
