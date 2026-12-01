@@ -209,6 +209,49 @@ DOC
   wait_status "$asked" "in_review" 240
   echo "after the answer: $(gql 'query ($id: UUID!) { issue(id: $id) { status runs { status } } }' "{\"id\":\"$asked\"}" | jq -c '.data.issue')"
 
+  # A turn ends only through Hulahoop's tools. `forget me` records no verdict on
+  # its first pass; the runner asks it once more in the same session, it records
+  # one then, and the task moves on. Its run is one run with two prompts.
+  local forgot forgot_run prompts
+  forgot="$(gql 'mutation ($w: UUID!, $p: UUID!, $r: UUID!) { createIssue(workspaceId: $w, projectId: $p, repoId: $r, title: "forget me: subtract two numbers", body: "add subtract") { id } }' \
+    "{\"w\":\"$workspace\",\"p\":\"$project\",\"r\":\"$repo\"}" | jq -r '.data.createIssue.id')"
+  echo "forgetful issue $forgot created"
+  echo "planned: $(gql 'mutation ($id: UUID!) { planIssue(issueId: $id, planned: true) { status } }' "{\"id\":\"$forgot\"}" | jq -c '.data.planIssue.status')"
+  wait_status "$forgot" "in_review" 240
+  forgot_run="$(sql "select lower(hex(r.id)) from runs r join agents a on a.id = r.agent_id where a.name = 'ada' and lower(hex(r.issue_id)) = lower(replace('$forgot', '-', '')) order by r.created_at limit 1;")"
+  prompts="$(sql "select count(*) from run_events where kind = 'prompt' and lower(hex(run_id)) = '$forgot_run';")"
+  if [ "$prompts" != "2" ]; then
+    echo "the forgetful turn was not asked exactly once more (prompt events: '$prompts')" >&2
+    return 1
+  fi
+  echo "reminded once: $(gql 'query ($id: UUID!) { issue(id: $id) { status runs { status } } }' "{\"id\":\"$forgot\"}" | jq -c '.data.issue')"
+
+  # `never tell` records nothing on either pass and writes a verdict into its
+  # prose instead. Nothing is read from prose: the run stands, nothing is
+  # reviewed, and the task waits for a person with a note saying why.
+  local silent silent_runs reviews note
+  silent="$(gql 'mutation ($w: UUID!, $p: UUID!, $r: UUID!) { createIssue(workspaceId: $w, projectId: $p, repoId: $r, title: "never tell: subtract two numbers", body: "add subtract") { id } }' \
+    "{\"w\":\"$workspace\",\"p\":\"$project\",\"r\":\"$repo\"}" | jq -r '.data.createIssue.id')"
+  echo "silent issue $silent created"
+  echo "planned: $(gql 'mutation ($id: UUID!) { planIssue(issueId: $id, planned: true) { status } }' "{\"id\":\"$silent\"}" | jq -c '.data.planIssue.status')"
+  wait_status "$silent" "blocked" 240
+  silent_runs="$(gql 'query ($id: UUID!) { issue(id: $id) { runs { status } } }' "{\"id\":\"$silent\"}" | jq -c '[.data.issue.runs[].status]')"
+  if [ "$silent_runs" != '["succeeded"]' ]; then
+    echo "the silent turn should be one succeeded run: $silent_runs" >&2
+    return 1
+  fi
+  reviews="$(sql "select count(*) from reviews where lower(hex(issue_id)) = lower(replace('$silent', '-', ''));")"
+  if [ "$reviews" != "0" ]; then
+    echo "a verdict was read from prose: $reviews review(s)" >&2
+    return 1
+  fi
+  note="$(gql 'query ($id: UUID!) { issue(id: $id) { comments(newestFirst: false) { body pinned } } }' "{\"id\":\"$silent\"}" \
+    | jq -r '[.data.issue.comments[] | select(.pinned) | .body] | last // ""')"
+  case "$note" in
+    *"ended its turn without recording a verdict or a question, and did not when asked once more"*) echo "waits for a person: $note" ;;
+    *) echo "the pinned note does not say why the task waits: '$note'" >&2; return 1 ;;
+  esac
+
   local issue
   issue="$(gql 'mutation ($w: UUID!, $p: UUID!, $r: UUID!) { createIssue(workspaceId: $w, projectId: $p, repoId: $r, title: "subtract two numbers", body: "add subtract") { id status } }' \
     "{\"w\":\"$workspace\",\"p\":\"$project\",\"r\":\"$repo\"}" | jq -r '.data.createIssue.id')"

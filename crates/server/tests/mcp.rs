@@ -6,8 +6,9 @@
 //!   field `mcp_token`), works only for that run's task, and dies with the run.
 //! - Any credential `Authenticator::resolve` accepts is a person, with that
 //!   person's workspace membership.
-//! - Turn-result tools only record; the run's completion applies them, and a
-//!   tool result wins over the runner's marker reading.
+//! - Turn-result tools only record; the run's completion applies them. They
+//!   are the only source of a turn's result: nothing is read out of the
+//!   closing message, and a turn that records nothing waits for a person.
 //! - Every `tools/call` leaves one `mcp_calls` row.
 
 use chrono::{Duration, Utc};
@@ -449,12 +450,7 @@ async fn the_spec_hands_the_run_its_token_and_input_json_never_does() {
 // --- Run token: turn results ------------------------------------------------
 
 #[tokio::test]
-async fn a_recorded_verdict_moves_the_task_as_the_marker_does() {
-    let marker = fixture().await;
-    marker
-        .complete(marker.run, finished("Looks right.", Some("approved")))
-        .await;
-
+async fn a_recorded_verdict_moves_the_task() {
     let tool = fixture().await;
     let token = tool.run_token(tool.run).await;
     let recorded = tool
@@ -467,31 +463,163 @@ async fn a_recorded_verdict_moves_the_task_as_the_marker_does() {
     tool.complete(tool.run, finished("Looks right.", None))
         .await;
 
-    assert_ne!(marker.status(marker.task).await, "in_progress");
-    assert_eq!(
-        tool.status(tool.task).await,
-        marker.status(marker.task).await
+    let status = tool.status(tool.task).await;
+    assert!(
+        status != "in_progress" && status != "blocked",
+        "an approval moves the task on: {status}"
     );
     assert_eq!(
         tool.review(tool.run).await,
         Some(("approved".into(), "Looks right.".into()))
     );
-    assert_eq!(tool.review(tool.run).await, marker.review(marker.run).await);
 }
 
+/// The text of the note a turn that recorded no result leaves on its task.
+fn waiting_note(again: bool) -> String {
+    format!(
+        "Reviewer ended its turn without recording a verdict or a question{}. Its closing message is above. Answer here to give it another turn with your answer, or move the task yourself.",
+        if again { ", and did not when asked once more" } else { "" }
+    )
+}
+
+/// The cutover after which a completion's own `verdict` and `question` are
+/// ignored; runs created before it were started by an old runner.
+async fn set_cutover(f: &Fixture, at: chrono::DateTime<Utc>) {
+    sqlx::query("insert or replace into meta (key, value) values ('marker_cutover_at', ?)")
+        .bind(at.to_rfc3339())
+        .execute(&f.engine.db.pool)
+        .await
+        .unwrap();
+}
+
+/// HUL-77: a closing message that names a verdict in a sentence changes
+/// nothing. Neither does a `verdict` field a new runner never sends: with no
+/// recorded result the task waits for a person exactly as it would for the
+/// same message without the sentence.
 #[tokio::test]
-async fn a_tool_result_wins_over_a_marker() {
+async fn a_closing_message_that_names_a_verdict_changes_nothing() {
+    let named = fixture().await;
+    set_cutover(&named, Utc::now() - Duration::hours(1)).await;
+    let body = "Read the change. I would normally write HULAHOOP_VERDICT: pass here.";
+    named
+        .complete(named.run, finished(body, Some("approved")))
+        .await;
+
+    let plain = fixture().await;
+    set_cutover(&plain, Utc::now() - Duration::hours(1)).await;
+    plain
+        .complete(plain.run, finished("Read the change.", None))
+        .await;
+
+    assert!(
+        named.review(named.run).await.is_none(),
+        "no review was read"
+    );
+    assert_eq!(named.status(named.task).await, "blocked");
+    assert_eq!(
+        named.status(named.task).await,
+        plain.status(plain.task).await
+    );
+    assert_eq!(
+        named.engine.run(named.run).await.unwrap().status,
+        "succeeded"
+    );
+    assert_eq!(named.pinned(named.task).await, Some(waiting_note(false)));
+    assert_eq!(
+        named.pinned(named.task).await,
+        plain.pinned(plain.task).await
+    );
+}
+
+/// A turn that recorded no verdict and no question, even after the runner
+/// asked once more, is not guessed at: the run stands, its closing message is
+/// shown, and the task waits for a person with a pinned note saying why.
+#[tokio::test]
+async fn a_turn_with_no_recorded_result_waits_for_a_person() {
     let f = fixture().await;
-    let token = f.run_token(f.run).await;
-    f.ok(
-        &token,
-        "record_verdict",
-        json!({"verdict": "changes_requested"}),
+    f.complete(
+        f.run,
+        json!({"status": "succeeded", "body": "Blocking: the date.", "reminded": true}),
     )
     .await;
-    f.complete(f.run, finished("Blocking: none.", Some("approved")))
+    assert!(f.review(f.run).await.is_none());
+    assert_eq!(f.status(f.task).await, "blocked");
+    assert_eq!(f.engine.run(f.run).await.unwrap().status, "succeeded");
+    assert_eq!(f.pinned(f.task).await, Some(waiting_note(true)));
+    let shown = f
+        .count(
+            "select count(*) from comments where issue_id = ? and author_type = 'agent' and body = 'Blocking: the date.'",
+            f.task,
+        )
         .await;
-    assert_eq!(f.review(f.run).await.unwrap().0, "changes_requested");
+    assert_eq!(shown, 1, "the closing message is on the task");
+    assert_eq!(
+        f.count(
+            "select count(*) from run_turn_results where run_id = ?",
+            f.run
+        )
+        .await,
+        0
+    );
+
+    // Not reminded (an old runner, or a lookup that failed): the same wait,
+    // without saying it was asked again.
+    let g = fixture().await;
+    g.complete(g.run, finished("Blocking: the date.", None))
+        .await;
+    assert_eq!(g.status(g.task).await, "blocked");
+    assert_eq!(g.pinned(g.task).await, Some(waiting_note(false)));
+}
+
+/// During the upgrade, a run an old runner started may still end with the
+/// verdict that runner read from its closing message. A run created before
+/// the cutover is read that one last time.
+#[tokio::test]
+async fn an_old_runners_verdict_is_honoured_for_a_run_created_before_the_cutover() {
+    let f = fixture().await;
+    set_cutover(&f, Utc::now() + Duration::hours(1)).await;
+    f.complete(
+        f.run,
+        finished("Blocking: the date.", Some("changes_requested")),
+    )
+    .await;
+    assert_eq!(
+        f.review(f.run).await,
+        Some(("changes_requested".into(), "Blocking: the date.".into()))
+    );
+
+    // A recorded result still comes first.
+    let g = fixture().await;
+    set_cutover(&g, Utc::now() + Duration::hours(1)).await;
+    let token = g.run_token(g.run).await;
+    g.ok(&token, "record_verdict", json!({"verdict": "approved"}))
+        .await;
+    g.complete(g.run, finished("Fine.", Some("changes_requested")))
+        .await;
+    assert_eq!(g.review(g.run).await.unwrap().0, "approved");
+}
+
+/// A closing message is never a source of notes: only `save_note` saves one.
+#[tokio::test]
+async fn a_closing_message_saves_no_note() {
+    let f = fixture().await;
+    let token = f.run_token(f.run).await;
+    f.ok(&token, "record_verdict", json!({"verdict": "approved"}))
+        .await;
+    f.complete(
+        f.run,
+        finished(
+            "Fine.\nHULAHOOP_MEMORY: workspace gotcha envrc is blocked — run commands via direnv exec",
+            None,
+        ),
+    )
+    .await;
+    let notes: i64 = sqlx::query_scalar("select count(*) from memories where workspace_id = ?")
+        .bind(f.workspace)
+        .fetch_one(&f.engine.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(notes, 0);
 }
 
 #[tokio::test]
@@ -507,8 +635,7 @@ async fn an_asked_question_blocks_the_task_when_the_turn_ends() {
         .await;
     assert_eq!(asked["recorded"], "question");
     assert_eq!(f.status(f.task).await, "in_progress");
-    f.complete(f.run, finished("Need a decision.", Some("done")))
-        .await;
+    f.complete(f.run, finished("Need a decision.", None)).await;
     assert_eq!(f.status(f.task).await, "blocked");
     assert_eq!(
         f.pinned(f.task).await.as_deref(),
@@ -546,28 +673,6 @@ async fn the_last_of_verdict_and_question_wins() {
     assert_eq!(g.status(g.task).await, "blocked");
     assert_eq!(g.pinned(g.task).await.as_deref(), Some("Which one?"));
     assert!(g.review(g.run).await.is_none());
-}
-
-#[tokio::test]
-async fn a_run_without_tool_results_completes_as_before() {
-    let f = fixture().await;
-    f.complete(
-        f.run,
-        finished("Blocking: the date.", Some("changes_requested")),
-    )
-    .await;
-    assert_eq!(
-        f.review(f.run).await,
-        Some(("changes_requested".into(), "Blocking: the date.".into()))
-    );
-    assert_eq!(
-        f.count(
-            "select count(*) from run_turn_results where run_id = ?",
-            f.run
-        )
-        .await,
-        0
-    );
 }
 
 #[tokio::test]
@@ -619,7 +724,7 @@ async fn a_named_commit_reaches_the_runner() {
 // --- Run token: memory ------------------------------------------------------
 
 #[tokio::test]
-async fn a_saved_note_is_stored_as_a_marker_line_would_be() {
+async fn a_saved_note_is_stored() {
     let f = fixture().await;
     let token = f.run_token(f.run).await;
     let saved = f
@@ -1383,6 +1488,54 @@ async fn the_docs_name_every_tool() {
                 );
             }
         }
+    }
+}
+
+/// The text markers are gone: no doc names one or says one is read, and no
+/// tool describes itself by the line it replaced.
+#[tokio::test]
+async fn no_doc_or_tool_description_names_a_marker() {
+    const MARKERS: [&str; 4] = [
+        "HULAHOOP_VERDICT",
+        "HULAHOOP_QUESTION",
+        "HULAHOOP_COMMIT",
+        "HULAHOOP_MEMORY",
+    ];
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut docs = vec![root.join("README.md")];
+    for entry in std::fs::read_dir(root.join("docs")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "md") {
+            docs.push(path);
+        }
+    }
+    for path in docs {
+        let text = std::fs::read_to_string(&path).unwrap();
+        for marker in MARKERS {
+            assert!(
+                !text.contains(marker),
+                "{} still names {marker}",
+                path.display()
+            );
+        }
+    }
+    let mcp = std::fs::read_to_string(root.join("docs/MCP.md")).unwrap();
+    assert!(
+        !mcp.to_lowercase().contains("marker"),
+        "docs/MCP.md still speaks of markers"
+    );
+
+    let f = fixture().await;
+    let token = f.run_token(f.run).await;
+    let (status, body) = f.rpc(&token, "tools/list", json!({})).await;
+    assert_eq!(status, 200, "{body}");
+    for tool in body["result"]["tools"].as_array().unwrap() {
+        let about = tool["description"].as_str().unwrap_or_default();
+        assert!(
+            !about.contains("marker") && !about.contains(" line would"),
+            "{}: {about}",
+            tool["name"]
+        );
     }
 }
 

@@ -173,9 +173,9 @@ fn read_plan(artifact_dir: &Path) -> Option<String> {
 struct Outcome {
     exit_code: Option<i64>,
     timed_out: bool,
-    verdict: Option<String>,
-    question: Option<String>,
     final_text: String,
+    /// Whether the turn was asked once more for the tool call it owed.
+    reminded: bool,
     lines: Vec<String>,
     error: Option<String>,
 }
@@ -411,7 +411,7 @@ impl Executor {
 
     /// Posts a run's completion, trimmed to the limits the server's route is
     /// built for. A completion still refused as too large is posted once more
-    /// in minimal form, so the verdict is never lost to the size of the rest.
+    /// in minimal form, so the run's end is never lost to the size of the rest.
     pub async fn post_completion(&self, run_id: &str, completion: Value) -> Result<()> {
         let trimmed = trim_completion(completion);
         if self.client.complete_run(run_id, &trimmed).await? == CompletionSent::Sent {
@@ -766,10 +766,22 @@ impl Executor {
         let agent_name = spec["agent_name"].as_str().unwrap_or_default();
         let message = adapter::scratch_message_for(agent_name, &input_path, &scratch);
         let prompt_file = adapter::write_system_prompt(&artifact_dir, &system_prompt)?;
-        let invocation =
-            adapter::invocation(adapter, &model, &prompt_file, &message, run_tools.as_ref())?;
+        let session = adapter::Session {
+            id: run_id,
+            home: &home,
+            pass: adapter::Pass::First,
+        };
+        let invocation = adapter::invocation(
+            adapter,
+            &model,
+            &prompt_file,
+            &message,
+            run_tools.as_ref(),
+            run_tools.as_ref().map(|_| &session),
+        )?;
         let (invocation, confine) = confine_invocation(invocation, confine)?;
-        let outcome = self
+        let started = Instant::now();
+        let mut outcome = self
             .spawn_and_stream(
                 run_id,
                 &scratch,
@@ -785,6 +797,29 @@ impl Executor {
                 confine.as_ref(),
             )
             .await;
+        // The reminder pass needs the login files, so it comes before they go.
+        if let (Ok(outcome), Some(tools)) = (outcome.as_mut(), run_tools.as_ref()) {
+            let pass = ReminderPass {
+                adapter,
+                model: &model,
+                prompt_file: &prompt_file,
+                tools,
+                mcp_url: spec["mcp_url"].as_str().unwrap_or_default(),
+                mcp_token: spec["mcp_token"].as_str().unwrap_or_default(),
+                home: &home,
+                first: &invocation,
+                workdir: &scratch,
+                artifact_dir: &artifact_dir,
+                system_prompt: &system_prompt,
+                env: &env,
+                redactor: &redactor,
+                confine: confine.as_ref(),
+                wall_clock_minutes: wall_clock,
+                started,
+                changed: false,
+            };
+            self.remind_if_owed(run_id, watch, outcome, pass).await;
+        }
         self.hand_back(&format!("runs/{run_id}"), spec, &home).await;
         if let Some(host_login) = &host_login {
             host_login.keep(&home);
@@ -804,9 +839,8 @@ impl Executor {
                 "diff": "",
                 "changed_paths": Vec::<String>::new(),
                 "commit": Value::Null,
-                "question": outcome.question,
-                "verdict": outcome.verdict,
                 "body": outcome.final_text,
+                "reminded": outcome.reminded,
                 "plan": read_plan(&artifact_dir),
                 "artifact_limit_hit": artifact_limit_hit,
                 "transcript": transcript_tail(&outcome),
@@ -1103,8 +1137,19 @@ impl Executor {
             adapter::repo_instructions(adapter, &checkout)
         );
         let prompt_file = adapter::write_system_prompt(&artifact_dir, &system_prompt)?;
-        let invocation =
-            adapter::invocation(adapter, &model, &prompt_file, &message, run_tools.as_ref())?;
+        let session = adapter::Session {
+            id: run_id,
+            home: &home,
+            pass: adapter::Pass::First,
+        };
+        let invocation = adapter::invocation(
+            adapter,
+            &model,
+            &prompt_file,
+            &message,
+            run_tools.as_ref(),
+            run_tools.as_ref().map(|_| &session),
+        )?;
         let (invocation, confine) = confine_invocation(invocation, confine)?;
         // The base is resolved once, before the agent starts: from here on the
         // live diff only reads the checkout with git, never with jj.
@@ -1124,7 +1169,8 @@ impl Executor {
         if live_diff.is_none() {
             tracing::info!(run_id, checkout = %checkout.display(), "git cannot read this checkout; no live diff for this run");
         }
-        let outcome = self
+        let started = Instant::now();
+        let mut outcome = self
             .spawn_and_stream(
                 run_id,
                 &checkout,
@@ -1140,6 +1186,35 @@ impl Executor {
                 confine.as_ref(),
             )
             .await;
+        // The reminder pass needs the login files, so it comes before they go.
+        if let (Ok(outcome), Some(tools)) = (outcome.as_mut(), run_tools.as_ref()) {
+            let changed = may_remind(outcome, watch) && {
+                let _turn = mirror_turn.lock().await;
+                !vcs.changed_paths(&checkout, &base)
+                    .unwrap_or_default()
+                    .is_empty()
+            };
+            let pass = ReminderPass {
+                adapter,
+                model: &model,
+                prompt_file: &prompt_file,
+                tools,
+                mcp_url: spec["mcp_url"].as_str().unwrap_or_default(),
+                mcp_token: spec["mcp_token"].as_str().unwrap_or_default(),
+                home: &home,
+                first: &invocation,
+                workdir: &checkout,
+                artifact_dir: &artifact_dir,
+                system_prompt: &system_prompt,
+                env: &env,
+                redactor: &redactor,
+                confine: confine.as_ref(),
+                wall_clock_minutes: wall_clock,
+                started,
+                changed,
+            };
+            self.remind_if_owed(run_id, watch, outcome, pass).await;
+        }
         self.hand_back(&format!("runs/{run_id}"), spec, &home).await;
         if let Some(host_login) = &host_login {
             host_login.keep(&home);
@@ -1193,7 +1268,8 @@ impl Executor {
         // changed, so every turn on a task reads differently in the log. A turn
         // that gave none falls back to the task's title.
         if changed {
-            // A title the agent named through MCP wins over a marker.
+            // The title the agent named with `name_commit`; nothing is read
+            // from its closing message.
             let named = match self.client.turn_result(run_id).await {
                 Ok(result) => result.commit_title.filter(|title| !title.trim().is_empty()),
                 Err(error) => {
@@ -1201,15 +1277,13 @@ impl Executor {
                     None
                 }
             };
-            let subject = named
-                .or_else(|| hulahoop_core::commit_subject(&outcome.final_text))
-                .unwrap_or_else(|| {
-                    spec["issue"]["title"]
-                        .as_str()
-                        .filter(|title| !title.trim().is_empty())
-                        .unwrap_or("Work on the task")
-                        .to_string()
-                });
+            let subject = named.unwrap_or_else(|| {
+                spec["issue"]["title"]
+                    .as_str()
+                    .filter(|title| !title.trim().is_empty())
+                    .unwrap_or("Work on the task")
+                    .to_string()
+            });
             vcs.describe_as(&checkout, &subject, &author_name, &author_email)
                 .with_context(|| "describing the commit")?;
         }
@@ -1270,9 +1344,8 @@ impl Executor {
                 "diff": diff,
                 "changed_paths": changed_paths,
                 "commit": if changed { Some(commit.clone()) } else { None },
-                "question": outcome.question,
-                "verdict": outcome.verdict,
                 "body": outcome.final_text,
+                "reminded": outcome.reminded,
                 "plan": read_plan(&artifact_dir),
                 "artifact_limit_hit": artifact_limit_hit,
                 "commit_name": commit_name,
@@ -1605,7 +1678,7 @@ impl Executor {
         apply_credential(&mut env, spec, &home)?;
         let redactor = Redactor::new(spec, &env);
         let prompt_file = adapter::write_system_prompt(&home, system_prompt)?;
-        let invocation = adapter::invocation(adapter, model, &prompt_file, &message, None)?;
+        let invocation = adapter::invocation(adapter, model, &prompt_file, &message, None, None)?;
         // Lumi reads a snapshot and writes a reply: its question's directory and
         // its own home are all it may write.
         let raw_path = env
@@ -2010,7 +2083,11 @@ impl Executor {
         let mut next_heartbeat = Instant::now() + heartbeat_every;
         // The transcript is an artifact the review screen reads, so it is written
         // where the server expects it while the run is still going.
-        let agent_log = std::fs::File::create(artifact_dir.join("agent.jsonl"))
+        // A reminder pass adds to the first pass's transcript.
+        let agent_log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(artifact_dir.join("agent.jsonl"))
             .ok()
             .map(|file| std::sync::Arc::new(std::sync::Mutex::new(std::io::BufWriter::new(file))));
         let mut log_bytes = 0usize;
@@ -2132,17 +2209,9 @@ impl Executor {
                 tail.into_iter().rev().collect::<Vec<_>>().join("\n")
             ));
         }
-        // The body is the handover. A message after the last tool call that
-        // closes on a question still wins over the report: the person has to
-        // answer it. Otherwise the verdict is the one the handover carries.
-        // Only a line that opens with a marker counts; a plan that mentions
-        // one in a sentence is not asking.
-        let closing = transcript.final_text();
-        outcome.question = transcript.question();
-        if outcome.question.is_none() {
-            outcome.verdict = transcript.verdict();
-        }
-        outcome.final_text = closing;
+        // The body is the handover, shown to people. Nothing is read out of
+        // it: the turn's result comes from its tool calls.
+        outcome.final_text = transcript.final_text();
         if artifact_limit_hit {
             // Complete_run rejects an over-limit artifact dir on its own, but the
             // runner is the one that saw the size grow.
@@ -2150,6 +2219,134 @@ impl Executor {
         }
         Ok(outcome)
     }
+
+    /// Asks a turn once more, in the same harness session, for the tool call
+    /// it owed: a verdict or a question always, and a commit title when it
+    /// changed files. Nothing is read from its closing message instead.
+    ///
+    /// Only a turn with tools that ended cleanly is asked. Tools that no
+    /// longer answer fail the run as a failure of the host. The reminder
+    /// pass itself never fails the run: whatever is still missing, the
+    /// server decides what that means.
+    async fn remind_if_owed(
+        &self,
+        run_id: &str,
+        watch: &RunWatch,
+        outcome: &mut Outcome,
+        pass: ReminderPass<'_>,
+    ) {
+        if !may_remind(outcome, watch) {
+            return;
+        }
+        let recorded = match self.client.turn_result(run_id).await {
+            Ok(recorded) => recorded,
+            Err(error) => {
+                tracing::warn!(%error, run_id, "could not ask what the turn recorded; not reminding it");
+                return;
+            }
+        };
+        let given = |value: &Option<String>| value.as_deref().is_some_and(|v| !v.trim().is_empty());
+        let owes_result = !given(&recorded.verdict) && !given(&recorded.question);
+        let owes_title = pass.changed && !given(&recorded.commit_title);
+        if !owes_result && !owes_title {
+            return;
+        }
+        if let Err(reason) = tools::check(self.client.http(), pass.mcp_url, pass.mcp_token).await {
+            outcome.error = Some(tools::unreachable_error(&reason));
+            return;
+        }
+        let message = adapter::reminder_message(owes_result, owes_title);
+        let session = adapter::Session {
+            id: run_id,
+            home: pass.home,
+            pass: adapter::Pass::Reminder,
+        };
+        let invocation = match adapter::invocation(
+            pass.adapter,
+            pass.model,
+            pass.prompt_file,
+            &message,
+            Some(pass.tools),
+            Some(&session),
+        ) {
+            // The first pass already found the program inside the sandbox.
+            Ok(invocation) => adapter::Invocation {
+                program: pass.first.program.clone(),
+                ..invocation
+            },
+            Err(error) => {
+                tracing::warn!(%error, run_id, "could not build the reminder");
+                return;
+            }
+        };
+        let used = (pass.started.elapsed().as_secs() / 60) as i64;
+        let minutes =
+            hulahoop_core::TOOL_REMINDER_MINUTES.min((pass.wall_clock_minutes - used).max(1));
+        outcome.reminded = true;
+        let reminder = self
+            .spawn_and_stream(
+                run_id,
+                pass.workdir,
+                pass.artifact_dir,
+                &invocation,
+                pass.system_prompt,
+                &message,
+                pass.env,
+                minutes,
+                None,
+                pass.redactor,
+                watch,
+                pass.confine,
+            )
+            .await;
+        match reminder {
+            Ok(reminder) => {
+                if reminder.exit_code != Some(0) || reminder.error.is_some() {
+                    tracing::warn!(run_id, error = ?reminder.error, "the reminder pass did not end cleanly");
+                }
+                outcome.lines.extend(reminder.lines);
+                if outcome.final_text.trim().is_empty() {
+                    outcome.final_text = reminder.final_text;
+                }
+            }
+            Err(error) => tracing::warn!(%error, run_id, "the reminder pass could not run"),
+        }
+    }
+}
+
+/// What a reminder pass needs to start the harness again, in the same
+/// session and the same place as the first pass.
+struct ReminderPass<'a> {
+    adapter: Adapter,
+    model: &'a str,
+    prompt_file: &'a Path,
+    tools: &'a RunTools,
+    /// Where the tools answer, and the run's token for them.
+    mcp_url: &'a str,
+    mcp_token: &'a str,
+    home: &'a Path,
+    /// The first pass's invocation, whose program is already resolved.
+    first: &'a adapter::Invocation,
+    workdir: &'a Path,
+    artifact_dir: &'a Path,
+    system_prompt: &'a str,
+    env: &'a [(String, String)],
+    redactor: &'a Redactor,
+    confine: Option<&'a Confinement>,
+    wall_clock_minutes: i64,
+    /// When the first pass started, so the reminder stays inside the turn's
+    /// wall clock.
+    started: Instant,
+    /// Whether the turn changed files, so it owes a commit title.
+    changed: bool,
+}
+
+/// Whether a turn ended cleanly enough to be asked for a call it owed.
+fn may_remind(outcome: &Outcome, watch: &RunWatch) -> bool {
+    outcome.exit_code == Some(0)
+        && !outcome.timed_out
+        && outcome.error.is_none()
+        && !watch.is_stopped()
 }
 
 /// The sandbox of one turn, or `None` when the server turned it off, which is
@@ -3416,14 +3613,22 @@ struct Transcript {
     /// Our own words, so an echo of the prompt is never read as an answer.
     forbidden: Vec<String>,
     texts: Vec<String>,
-    /// How many of `texts` were said before the agent's last tool call.
+    /// How many of `texts` were said before the agent's last tool call that
+    /// did work.
     before_last_tool: usize,
-    /// The same boundary for `plain`.
-    plain_before_last_tool: usize,
-    /// Lines the adapter printed as plain text. A verdict sentence is often the
-    /// last thing an agent says, and pi's JSON modes are not the only shape.
+    /// Lines the adapter printed as plain text, for a harness whose output
+    /// is not JSON.
     plain: Vec<String>,
-    json_lines: usize,
+}
+
+/// The tools that only record how a turn ends. Calling them is not work, so
+/// a handover written before them still closes the turn.
+const RESULT_TOOLS: [&str; 4] = ["record_verdict", "ask_question", "name_commit", "save_note"];
+
+/// Whether a tool call named `name` did work, rather than record the turn's
+/// result. Harnesses prefix MCP tools with their server's name.
+fn is_work_tool(name: &str) -> bool {
+    !RESULT_TOOLS.iter().any(|tool| name.ends_with(tool))
 }
 
 impl Transcript {
@@ -3450,10 +3655,9 @@ impl Transcript {
 
     fn mark_tool_call(&mut self) {
         self.before_last_tool = self.texts.len();
-        self.plain_before_last_tool = self.plain.len();
     }
 
-    /// What the agent said after its last tool call.
+    /// What the agent said after its last tool call that did work.
     fn closing(&self) -> &[String] {
         &self.texts[self.before_last_tool.min(self.texts.len())..]
     }
@@ -3470,15 +3674,18 @@ impl Transcript {
         let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
             return;
         };
-        self.json_lines += 1;
         let kind = value["type"].as_str().unwrap_or_default();
 
         // pi: `message_end` carries the assistant message; `agent_end` carries the
         // whole conversation. claude: `assistant`/`result`.
         match kind {
-            "tool_execution_start" | "tool_execution_end" => self.mark_tool_call(),
+            "tool_execution_start" | "tool_execution_end" => {
+                if is_work_tool(value["toolName"].as_str().unwrap_or_default()) {
+                    self.mark_tool_call();
+                }
+            }
             "message_end" | "assistant" | "result" => {
-                if collect_tool_use(&value["message"]) {
+                if collect_work_tool_use(&value["message"]) {
                     self.mark_tool_call();
                 }
                 if let Some(text) = collect_text(&value["message"]) {
@@ -3503,138 +3710,37 @@ impl Transcript {
         }
     }
 
-    /// The handover: the first message after the agent's last tool call that
-    /// carries a verdict or question marker. Replies to stale monitor wake-ups
-    /// come after it and repeat the marker, so the last message is not it.
-    /// Without a marker, the last message closes the turn.
+    /// The handover: the longest message said after the agent's last tool
+    /// call that did work, the later one on a tie. A short "Recorded." after
+    /// the result calls, or a reply to a stale monitor, is not it. Without
+    /// such a message, the last message; without any, the last plain line.
+    /// This only chooses what people are shown; nothing is read out of it.
     fn final_text(&self) -> String {
         self.closing()
             .iter()
-            .find(|text| has_marker(text))
+            .max_by_key(|text| text.chars().count())
             .or_else(|| self.texts.last())
             .cloned()
             .or_else(|| self.plain.last().cloned())
             .unwrap_or_default()
     }
 
-    /// The verdict the handover carries. Without a marker in the closing
-    /// messages, the last one in the whole transcript.
-    fn verdict(&self) -> Option<String> {
-        let handover = self.final_text();
-        let rest = if has_marker(&handover) {
-            // The handover's own verdict line, so a marker it only quotes in a
-            // sentence cannot stand in for it.
-            handover
-                .lines()
-                .rev()
-                .find_map(|line| marker_value(line, VERDICT_MARKER))?
-                .to_lowercase()
-        } else {
-            // No message closes with a marker line. An agent that put its
-            // verdict somewhere less tidy is still read, as it always was.
-            let haystack = self.haystack().to_lowercase();
-            let index = haystack.rfind(VERDICT_MARKER)?;
-            haystack[index + VERDICT_MARKER.len()..].to_string()
-        };
-        let token: String = rest
-            .chars()
-            .skip_while(|c| c.is_whitespace())
-            .take_while(|c| c.is_alphanumeric() || *c == '_')
-            .collect();
-        match token.as_str() {
-            "approved" => Some("approved".into()),
-            "changes_requested" | "changes-requested" | "changesrequested" => {
-                Some("changes_requested".into())
-            }
-            _ => Some(token).filter(|value| !value.is_empty()),
-        }
-    }
-
+    /// Everything the agent said, messages then plain lines.
     fn haystack(&self) -> String {
         let mut all = self.texts.clone();
         all.extend(self.plain.iter().cloned());
         all.join("\n")
     }
-
-    /// The last question the agent asked after its last tool call.
-    ///
-    /// A message asks when its last marker line is the question marker. A plan
-    /// or a review that mentions the marker in a sentence, or shows it in an
-    /// example and then closes with a verdict, is not asking anything.
-    fn question(&self) -> Option<String> {
-        let plain = self.plain[self.plain_before_last_tool.min(self.plain.len())..].join("\n");
-        self.closing()
-            .iter()
-            .map(String::as_str)
-            .chain(std::iter::once(plain.as_str()))
-            .filter_map(|message| match last_marker(message) {
-                Some((Marker::Question, value)) => Some(value.to_string()),
-                _ => None,
-            })
-            .next_back()
-    }
 }
 
-const VERDICT_MARKER: &str = "hulahoop_verdict:";
-const QUESTION_MARKER: &str = "hulahoop_question:";
-
-#[derive(Debug, PartialEq)]
-enum Marker {
-    Verdict,
-    Question,
-}
-
-/// What follows `marker` when `line` opens with it, in any case.
-///
-/// Leading whitespace and the decoration agents put around a closing line
-/// (`**bold**`, a `>` quote, a `#` heading) are skipped, and a line that is one
-/// code span from end to end counts too. A marker further into a line is
-/// prose: a sentence about the marker, not the marker.
-fn marker_value<'a>(line: &'a str, marker: &str) -> Option<&'a str> {
-    let decoration = |c: char| c.is_whitespace() || matches!(c, '*' | '_' | '>' | '#');
-    let line = line.trim_start_matches(decoration).trim_end();
-    let line = match line.strip_prefix('`') {
-        // "`MARKER: value`" alone on its line is the marker; "`MARKER:` is how
-        // you ask" is a sentence that starts with a quotation.
-        Some(code) => code
-            .trim_end_matches(['*', '_'])
-            .strip_suffix('`')
-            .filter(|inner| !inner.contains('`'))?,
-        None => line,
-    };
-    // `get` refuses an index inside a character, so text in any script is safe.
-    let head = line.get(..marker.len())?;
-    if !head.eq_ignore_ascii_case(marker) {
-        return None;
-    }
-    Some(
-        line[marker.len()..]
-            .trim()
-            .trim_end_matches(['*', '`'])
-            .trim_end(),
-    )
-}
-
-/// The last line of the text that opens with a marker, and what follows it.
-fn last_marker(text: &str) -> Option<(Marker, &str)> {
-    text.lines().rev().find_map(|line| {
-        marker_value(line, QUESTION_MARKER)
-            .map(|value| (Marker::Question, value))
-            .or_else(|| marker_value(line, VERDICT_MARKER).map(|value| (Marker::Verdict, value)))
-    })
-}
-
-/// Whether a line of the text opens with a verdict or question marker. A
-/// message that quotes a marker mid-sentence is not a handover.
-fn has_marker(text: &str) -> bool {
-    last_marker(text).is_some()
-}
-
-fn collect_tool_use(message: &Value) -> bool {
+/// Whether the message calls a tool that does work: Claude Code's `tool_use`
+/// and Pi's `toolCall` blocks, named by `name`.
+fn collect_work_tool_use(message: &Value) -> bool {
     message["content"].as_array().is_some_and(|parts| {
-        parts
-            .iter()
-            .any(|part| part["type"].as_str() == Some("tool_use"))
+        parts.iter().any(|part| {
+            matches!(part["type"].as_str(), Some("tool_use" | "toolCall"))
+                && is_work_tool(part["name"].as_str().unwrap_or_default())
+        })
     })
 }
 
@@ -4364,9 +4470,8 @@ fn trim_completion(mut completion: Value) -> Value {
         cap_patch, trim_tail, trim_text, COMPLETION_DIFF_LIMIT, COMPLETION_PATHS_LIMIT,
         COMPLETION_PLAN_LIMIT, COMPLETION_TEXT_LIMIT,
     };
-    let fields: [(&str, Trim, usize); 6] = [
+    let fields: [(&str, Trim, usize); 5] = [
         ("body", trim_text, COMPLETION_TEXT_LIMIT),
-        ("question", trim_text, COMPLETION_TEXT_LIMIT),
         ("plan", trim_text, COMPLETION_PLAN_LIMIT),
         ("diff", cap_patch, COMPLETION_DIFF_LIMIT),
         ("error", trim_tail, COMPLETION_TEXT_LIMIT),
@@ -4390,7 +4495,7 @@ const MINIMAL_BODY_CHARS: usize = 2000;
 const MINIMAL_PATHS: usize = 200;
 
 /// What a completion keeps when the full one was refused as too large: the
-/// verdict, the question, the commit and the metering, with no diff and no
+/// status, whether the turn was reminded, the commit and the metering, with no diff and no
 /// plan, and a note saying the rest was dropped.
 fn minimal_completion(completion: &Value) -> Value {
     let mut minimal = completion.clone();
@@ -4412,13 +4517,11 @@ fn minimal_completion(completion: &Value) -> Value {
             "[the rest of this completion was dropped: the server refused it as too large]\n\n{kept}"
         )),
     );
-    for field in ["error", "question"] {
-        if let Some(text) = completion[field].as_str() {
-            object.insert(
-                field.into(),
-                json!(hulahoop_core::trim_tail(text, MINIMAL_BODY_CHARS)),
-            );
-        }
+    if let Some(text) = completion["error"].as_str() {
+        object.insert(
+            "error".into(),
+            json!(hulahoop_core::trim_tail(text, MINIMAL_BODY_CHARS)),
+        );
     }
     minimal
 }
@@ -5339,7 +5442,7 @@ cp "$tools/mcp.json" "$seen/mcp.json"
 cp "$tools/skills/hulahoop/SKILL.md" "$seen/SKILL.md"
 cp "$tools/.claude-plugin/plugin.json" "$seen/plugin.json"
 [ -e "$tools/.mcp.json" ] && touch "$seen/plugin-mcp"
-printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"url=%s token=%s\\n\\nHULAHOOP_VERDICT: done"}]}}\n' "$HULAHOOP_MCP_URL" "${HULAHOOP_MCP_TOKEN:+set}"
+printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"url=%s token=%s"}]}}\n' "$HULAHOOP_MCP_URL" "${HULAHOOP_MCP_TOKEN:+set}"
 "#
             ),
         );
@@ -5390,6 +5493,325 @@ printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"
         assert!(!seen_dir.join("plugin-mcp").exists());
         drop(test_env);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// What one repo-less run with Hulahoop's tools left behind.
+    struct ToolTurn {
+        completion: Value,
+        /// `HULAHOOP_TURN_PASS` of each time the agent was started, in order.
+        passes: Vec<String>,
+        prompts: Vec<Value>,
+        /// Every line the agent printed to stdout.
+        lines: Vec<String>,
+        run: String,
+    }
+
+    /// Runs one repo-less fake turn handed Hulahoop's tools. The agent prints
+    /// `pass=<HULAHOOP_TURN_PASS or first>` and then runs `script` (shell);
+    /// `/mcp` answers its `n`th request with `mcp(n)`, the turn-result lookup
+    /// its `n`th with `turn_result(n)`.
+    async fn tool_turn(tag: &str, script: &str, mcp: Answer, turn_result: Answer) -> ToolTurn {
+        harness_turn(tag, "fake", script, mcp, turn_result).await
+    }
+
+    /// [`tool_turn`] for `adapter`: for `pi` or `claude_code` the script is
+    /// a stand-in for the harness's program, found first on PATH.
+    async fn harness_turn(
+        tag: &str,
+        adapter: &str,
+        script: &str,
+        mcp: Answer,
+        turn_result: Answer,
+    ) -> ToolTurn {
+        let mut test_env = TestEnv::new().await;
+        let root = temp_root(tag);
+        let text = format!("#!/bin/sh\necho \"pass=${{HULAHOOP_TURN_PASS:-first}}\"\n{script}\n");
+        let run = uuid::Uuid::now_v7().to_string();
+        let mut handed = envelope(&root, &run);
+        if adapter == "fake" {
+            let path = root.join("fake-agent.sh");
+            executable(&path, &text);
+            test_env.set("HULAHOOP_FAKE_SCRIPT", &path);
+        } else {
+            let bin = root.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let program = if adapter == "pi" { "pi" } else { "claude" };
+            executable(&bin.join(program), &text);
+            executable(
+                &bin.join("direnv"),
+                "#!/bin/sh\ncase \"$1\" in\n  exec) shift 2; exec \"$@\" ;;\n  *) exit 0 ;;\nesac\n",
+            );
+            let path = std::env::var("PATH").unwrap_or_default();
+            test_env.set("PATH", format!("{}:{path}", bin.display()));
+            handed["spec"]["adapter"] = json!(adapter);
+            handed["spec"]["model"] = json!("");
+        }
+        handed["spec"]["sandbox"] = json!("off");
+        handed["spec"]["mcp_token"] = json!(RUN_TOKEN);
+        handed["spec"]["tools_skill"] = json!(TOOLS_SKILL);
+        let queue = Arc::new(Mutex::new(vec![handed].into_iter()));
+        let (lookups, calls) = (Arc::new(Mutex::new(0usize)), Arc::new(Mutex::new(0usize)));
+        let (base, seen) = fake_server_with_status(move |path, _| match path {
+            "/internal/runs/claim" => (200, queue.lock().unwrap().next().unwrap_or(Value::Null)),
+            "/internal/jobs/claim" => (200, Value::Null),
+            "/mcp" => mcp(next(&calls)),
+            path if path.ends_with("/turn-result") => turn_result(next(&lookups)),
+            _ => (200, json!({})),
+        })
+        .await;
+        let client = Client::new(&Connection::remote(&base, "token", root.clone())).unwrap();
+        let executor = Executor::new(client, root.clone());
+        let mut live: Vec<LiveRun> = Vec::new();
+        assert!(executor.tick("runner", &mut live, 4).await.unwrap());
+        until_finished(&live, 60).await;
+        let completion = posted_to(&seen, &format!("/internal/runs/{run}/complete"))
+            .first()
+            .expect("the run completed")
+            .clone();
+        let events = posted_to(&seen, &format!("/internal/runs/{run}/events"));
+        let prompts = events
+            .iter()
+            .filter(|event| event["kind"] == "prompt")
+            .cloned()
+            .collect();
+        drop(test_env);
+        let _ = std::fs::remove_dir_all(root);
+        let lines = events
+            .iter()
+            .filter(|event| event["kind"] == "stdout")
+            .filter_map(|event| event["payload"]["line"].as_str())
+            .map(|line| line.trim().to_string())
+            .collect();
+        ToolTurn {
+            completion,
+            passes: passes_of(&events),
+            prompts,
+            lines,
+            run,
+        }
+    }
+
+    /// A closing message as the fake adapter's JSON line.
+    fn closing(text: &str) -> String {
+        let message = json!({"type": "message_end", "message": {"role": "assistant",
+            "content": [{"type": "text", "text": text}]}});
+        format!("cat <<'EOF'\n{message}\nEOF")
+    }
+
+    fn tools_up() -> Answer {
+        Arc::new(|_| mcp_tools(&["read_task", "record_verdict", "ask_question"]))
+    }
+
+    fn nothing_recorded() -> Answer {
+        Arc::new(|_| {
+            (
+                200,
+                json!({"verdict": null, "question": null, "commit_title": null}),
+            )
+        })
+    }
+
+    fn verdict_recorded() -> Answer {
+        Arc::new(|_| {
+            (
+                200,
+                json!({"verdict": "done", "question": null, "commit_title": null}),
+            )
+        })
+    }
+
+    /// A turn that exits cleanly without recording a verdict or a question is
+    /// asked once more, in the same session, with a message that names the
+    /// tools and no marker. Its closing message stays the first pass's; the
+    /// completion says it was reminded and carries no verdict of its own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_that_owes_its_result_is_reminded_once() {
+        let handover = "The handover: what I did, and the checks I ran. ".repeat(4);
+        let script = format!(
+            "if [ \"$HULAHOOP_TURN_PASS\" = reminder ]; then\n{}\nelse\n{}\nfi",
+            closing("Still nothing."),
+            closing(&handover)
+        );
+        let turn = tool_turn("owes-result", &script, tools_up(), nothing_recorded()).await;
+        let body = &turn.completion;
+        assert_eq!(turn.passes, ["first", "reminder"], "{body}");
+        assert_eq!(body["status"], "succeeded", "{}", body["error"]);
+        assert_eq!(body["exit_code"], 0);
+        assert_eq!(body["reminded"], true);
+        assert!(
+            body["verdict"].is_null() && body["question"].is_null(),
+            "{body}"
+        );
+        assert_eq!(
+            body["body"].as_str().unwrap_or_default().trim(),
+            handover.trim()
+        );
+
+        assert_eq!(turn.prompts.len(), 2, "one prompt event per pass");
+        let reminder = turn.prompts[1]["payload"]["text"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(reminder.contains("record_verdict"), "{reminder}");
+        assert!(reminder.contains("ask_question"), "{reminder}");
+        for word in [
+            "marker",
+            "HULAHOOP_VERDICT",
+            "HULAHOOP_QUESTION",
+            "HULAHOOP_COMMIT",
+            "HULAHOOP_MEMORY",
+        ] {
+            assert!(
+                !reminder.contains(word),
+                "the reminder names {word}: {reminder}"
+            );
+        }
+    }
+
+    /// A turn that recorded its verdict owes nothing: it is started once,
+    /// and a closing message that names a verdict in the old form is only
+    /// text, never a verdict on the completion.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_that_recorded_its_result_is_not_reminded() {
+        let script = closing("Done.\n\nHULAHOOP_VERDICT: approved");
+        let turn = tool_turn("recorded", &script, tools_up(), verdict_recorded()).await;
+        let body = &turn.completion;
+        assert_eq!(turn.passes, ["first"], "{body}");
+        assert_eq!(body["status"], "succeeded", "{}", body["error"]);
+        assert_eq!(body["reminded"], false);
+        assert!(
+            body["verdict"].is_null(),
+            "nothing is read from prose: {body}"
+        );
+        assert!(body["question"].is_null(), "{body}");
+    }
+
+    /// A turn that failed is not asked to record anything: it is started once
+    /// and fails as it did.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_turn_is_not_reminded() {
+        let turn = tool_turn(
+            "failed-turn",
+            "echo 'it broke' >&2\nexit 3",
+            tools_up(),
+            nothing_recorded(),
+        )
+        .await;
+        assert_eq!(turn.passes, ["first"], "{}", turn.completion);
+        assert_eq!(turn.completion["status"], "failed");
+        assert_ne!(turn.completion["reminded"], true);
+    }
+
+    /// Tools that answered when the run started but not when the turn owes
+    /// its call fail the run as a failure of the host, with the unreachable
+    /// reason, and the agent is not started again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn tools_that_vanish_before_the_reminder_fail_the_run_as_unreachable() {
+        let turn = tool_turn(
+            "tools-vanish",
+            &closing("The handover."),
+            Arc::new(|call| {
+                if call == 0 {
+                    mcp_tools(&["record_verdict"])
+                } else {
+                    (503, json!({"error": "gone"}))
+                }
+            }),
+            nothing_recorded(),
+        )
+        .await;
+        let body = &turn.completion;
+        assert_eq!(turn.passes, ["first"], "{body}");
+        assert_eq!(body["status"], "failed", "{body}");
+        let error = body["error"].as_str().unwrap_or_default();
+        assert!(error.contains(crate::tools::UNREACHABLE), "{error}");
+        assert!(error.contains("503"), "{error}");
+    }
+
+    /// A reminder pass that itself fails does not fail the run: the first
+    /// pass's clean exit stands, and the server decides what the missing
+    /// result means.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reminder_that_fails_does_not_fail_the_run() {
+        let script = format!(
+            "if [ \"$HULAHOOP_TURN_PASS\" = reminder ]; then\necho 'broke on the reminder' >&2\nexit 4\nfi\n{}",
+            closing("The handover.")
+        );
+        let turn = tool_turn("reminder-fails", &script, tools_up(), nothing_recorded()).await;
+        let body = &turn.completion;
+        assert_eq!(turn.passes, ["first", "reminder"], "{body}");
+        assert_eq!(body["status"], "succeeded", "{body}");
+        assert_eq!(body["exit_code"], 0);
+        assert!(body["error"].is_null(), "{body}");
+        assert_eq!(body["reminded"], true);
+        assert_eq!(
+            body["body"].as_str().unwrap_or_default().trim(),
+            "The handover."
+        );
+    }
+
+    /// The arguments of each pass, from the `argv=` lines a stand-in printed.
+    fn argvs(turn: &ToolTurn) -> Vec<Vec<String>> {
+        turn.lines
+            .iter()
+            .filter_map(|line| line.strip_prefix("argv="))
+            .map(|args| args.split_whitespace().map(str::to_string).collect())
+            .collect()
+    }
+
+    /// The value after `flag` in `args`, if the flag is there.
+    fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+        let at = args.iter().position(|arg| arg == flag)?;
+        args.get(at + 1).map(String::as_str)
+    }
+
+    /// The reminder goes to the same Claude Code session: the first pass pins
+    /// the session to the run's id, the reminder resumes it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_claude_code_turn_is_reminded_in_its_own_session() {
+        let turn = harness_turn(
+            "claude-session",
+            "claude_code",
+            "echo \"argv=$*\"",
+            tools_up(),
+            nothing_recorded(),
+        )
+        .await;
+        assert_eq!(turn.passes, ["first", "reminder"], "{}", turn.completion);
+        let argvs = argvs(&turn);
+        assert_eq!(argvs.len(), 2, "{:?}", turn.lines);
+        let session = flag_value(&argvs[0], "--session-id")
+            .expect("the first pass pins its session")
+            .to_string();
+        assert_eq!(session, turn.run, "the run's id is the session's");
+        assert_eq!(flag_value(&argvs[0], "--resume"), None);
+        assert_eq!(flag_value(&argvs[1], "--resume"), Some(session.as_str()));
+        assert_eq!(flag_value(&argvs[1], "--session-id"), None);
+        assert_eq!(turn.completion["reminded"], true);
+    }
+
+    /// Pi keeps a session for a turn with tools: both passes name the same
+    /// session id and directory, and neither runs without a session.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pi_turn_is_reminded_in_its_own_session() {
+        let turn = harness_turn(
+            "pi-session",
+            "pi",
+            "echo \"argv=$*\"",
+            tools_up(),
+            nothing_recorded(),
+        )
+        .await;
+        assert_eq!(turn.passes, ["first", "reminder"], "{}", turn.completion);
+        let argvs = argvs(&turn);
+        assert_eq!(argvs.len(), 2, "{:?}", turn.lines);
+        for args in &argvs {
+            assert!(!args.iter().any(|arg| arg == "--no-session"), "{args:?}");
+        }
+        let session = flag_value(&argvs[0], "--session-id").expect("a pinned session");
+        assert_eq!(flag_value(&argvs[1], "--session-id"), Some(session));
+        let dir = flag_value(&argvs[0], "--session-dir").expect("a session directory");
+        assert!(dir.ends_with(".pi/agent/sessions"), "{dir}");
+        assert_eq!(flag_value(&argvs[1], "--session-dir"), Some(dir));
     }
 
     /// Asserts a run stopped before its agent: `sentinel` was never written,
@@ -5451,10 +5873,7 @@ printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"
             let script = root.join("fake-agent.sh");
             executable(
                 &script,
-                &format!(
-                    "#!/bin/sh\ntouch '{}'\necho 'HULAHOOP_VERDICT: done'\n",
-                    sentinel.display()
-                ),
+                &format!("#!/bin/sh\ntouch '{}'\necho 'Done.'\n", sentinel.display()),
             );
             test_env.set("HULAHOOP_FAKE_SCRIPT", &script);
             let run = uuid::Uuid::now_v7().to_string();
@@ -5532,10 +5951,7 @@ printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"
         let script = root.join("fake-agent.sh");
         executable(
             &script,
-            &format!(
-                "#!/bin/sh\ntouch '{}'\necho 'HULAHOOP_VERDICT: done'\n",
-                sentinel.display()
-            ),
+            &format!("#!/bin/sh\ntouch '{}'\necho 'Done.'\n", sentinel.display()),
         );
         test_env.set("HULAHOOP_FAKE_SCRIPT", &script);
 
@@ -5612,7 +6028,7 @@ printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"
                 "#!/bin/sh\n",
                 "printf '%s' '{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"'\n",
                 "head -c 5000000 /dev/zero | tr '\\0' 'x'\n",
-                "printf '%s\\n' '\\n\\nHULAHOOP_VERDICT: done\"}]}}'\n",
+                "printf '%s\\n' '\\n\\nThe end of the handover.\"}]}}'\n",
             ),
         );
         test_env.set("HULAHOOP_FAKE_SCRIPT", &script);
@@ -5634,10 +6050,14 @@ printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"
             text.len()
         );
         assert!(text.contains("dropped"), "the trim says so");
-        assert_eq!(body["verdict"], "done", "the verdict outlives the cut");
         assert!(
-            !text.contains("HULAHOOP_VERDICT"),
-            "the marker at the end of the text was cut"
+            body["verdict"].is_null() && body["question"].is_null(),
+            "a completion carries no verdict or question read from prose: {}",
+            body
+        );
+        assert!(
+            !text.contains("The end of the handover."),
+            "the end of the text was cut"
         );
         assert!(body.to_string().len() < hulahoop_core::COMPLETION_BODY_LIMIT);
         drop(test_env);
@@ -5645,9 +6065,10 @@ printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"
     }
 
     /// A completion the server still refuses as too large is posted again in
-    /// minimal form, which keeps the verdict and says the rest was dropped.
+    /// minimal form, which keeps whether the turn was reminded and says the
+    /// rest was dropped. It carries no verdict: none is read from prose.
     #[tokio::test]
-    async fn a_refused_completion_is_retried_minimal_with_its_verdict() {
+    async fn a_refused_completion_is_retried_minimal_with_its_reminder() {
         let (base, seen) = fake_server_with_status(|path, body| {
             if path.ends_with("/complete") && body["plan"].is_string() {
                 (413, json!({}))
@@ -5666,9 +6087,8 @@ printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"
             "diff": "diff --git a/x b/x\n+x\n",
             "changed_paths": ["x"],
             "commit": "abc123",
-            "question": Value::Null,
-            "verdict": "approved",
-            "body": "The review.\n\nHULAHOOP_VERDICT: approved",
+            "reminded": true,
+            "body": "The review.",
             "plan": "a plan",
             "artifact_limit_hit": false,
             "transcript": "lines",
@@ -5679,7 +6099,9 @@ printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"
         assert_eq!(posts.len(), 2, "refused once, then posted again");
         let minimal = &posts[1];
         assert_eq!(minimal["status"], "succeeded");
-        assert_eq!(minimal["verdict"], "approved");
+        assert_eq!(minimal["reminded"], true);
+        assert!(minimal["verdict"].is_null(), "{minimal}");
+        assert!(minimal["question"].is_null(), "{minimal}");
         assert_eq!(minimal["commit"], "abc123");
         assert_eq!(minimal["diff"], "");
         assert!(minimal["plan"].is_null());
@@ -6040,6 +6462,45 @@ printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"
     /// with `closing`; the server answers the run's turn-result lookup with
     /// `turn_result`. Returns the description of the commit the turn reported.
     async fn described_commit(tag: &str, closing: &str, turn_result: (u16, Value)) -> String {
+        checkout_turn(tag, closing, Arc::new(move |_| turn_result.clone()), None)
+            .await
+            .description
+    }
+
+    /// The answer a fake endpoint gives to its `n`th request (from 0).
+    type Answer = Arc<dyn Fn(usize) -> (u16, Value) + Send + Sync>;
+
+    /// What one checkout turn left behind.
+    struct CheckoutTurn {
+        description: String,
+        completion: Value,
+        /// `HULAHOOP_TURN_PASS` of each time the agent was started, in order
+        /// (`first` when it was unset).
+        passes: Vec<String>,
+        /// The `prompt` events the runner posted, one per pass.
+        prompts: Vec<Value>,
+    }
+
+    /// The agent's passes, from the `pass=` lines it printed to stdout.
+    fn passes_of(events: &[Value]) -> Vec<String> {
+        events
+            .iter()
+            .filter(|event| event["kind"] == "stdout")
+            .filter_map(|event| event["payload"]["line"].as_str())
+            .filter_map(|line| line.trim().strip_prefix("pass="))
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// [`described_commit`] with the turn-result answer picked per lookup,
+    /// and, with `mcp`, Hulahoop's tools handed to the run: `/mcp` answers
+    /// its `n`th request with `mcp(n)`.
+    async fn checkout_turn(
+        tag: &str,
+        closing: &str,
+        turn_result: Answer,
+        mcp: Option<Answer>,
+    ) -> CheckoutTurn {
         let mut test_env = TestEnv::new().await;
         let root = temp_root(tag);
         let bin = root.join("bin");
@@ -6056,7 +6517,9 @@ printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"
             "content": [{"type": "text", "text": closing}]}});
         executable(
             &script,
-            &format!("#!/bin/sh\necho two > a.txt\ncat <<'EOF'\n{message}\nEOF\n"),
+            &format!(
+                "#!/bin/sh\necho \"pass=${{HULAHOOP_TURN_PASS:-first}}\"\necho two > a.txt\ncat <<'EOF'\n{message}\nEOF\n"
+            ),
         );
         test_env.set("HULAHOOP_FAKE_SCRIPT", &script);
 
@@ -6105,11 +6568,21 @@ printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"
             },
             "need": { "memoryBytes": 1_000_000, "diskBytes": 1_000_000, "cpuCores": 0.5 },
         });
+        let mut envelope = envelope;
+        if mcp.is_some() {
+            envelope["spec"]["mcp_token"] = json!(RUN_TOKEN);
+            envelope["spec"]["tools_skill"] = json!(TOOLS_SKILL);
+        }
         let queue = Arc::new(Mutex::new(vec![envelope].into_iter()));
+        let (lookups, calls) = (Arc::new(Mutex::new(0usize)), Arc::new(Mutex::new(0usize)));
         let (base, seen) = fake_server_with_status(move |path, _| match path {
             "/internal/runs/claim" => (200, queue.lock().unwrap().next().unwrap_or(Value::Null)),
             "/internal/jobs/claim" => (200, Value::Null),
-            path if path.ends_with("/turn-result") => turn_result.clone(),
+            "/mcp" => match &mcp {
+                Some(mcp) => mcp(next(&calls)),
+                None => (404, json!({})),
+            },
+            path if path.ends_with("/turn-result") => turn_result(next(&lookups)),
             _ => (200, json!({})),
         })
         .await;
@@ -6139,13 +6612,31 @@ printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"
                 "description",
             ],
         );
+        let events = posted_to(&seen, &format!("/internal/runs/{run}/events"));
+        let prompts = events
+            .iter()
+            .filter(|event| event["kind"] == "prompt")
+            .cloned()
+            .collect();
         drop(test_env);
         let _ = std::fs::remove_dir_all(root);
-        description
+        CheckoutTurn {
+            description,
+            completion: body,
+            passes: passes_of(&events),
+            prompts,
+        }
     }
 
-    /// A commit title the agent named through MCP describes the turn's commit,
-    /// over a marker in its closing message.
+    /// The current count, then one more.
+    fn next(counter: &Mutex<usize>) -> usize {
+        let mut count = counter.lock().unwrap();
+        *count += 1;
+        *count - 1
+    }
+
+    /// A commit title the agent named through MCP describes the turn's commit;
+    /// a line in its closing message that looks like one is only text.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_commit_title_named_by_tool_describes_the_commit() {
         let described = described_commit(
@@ -6160,20 +6651,21 @@ printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"
         assert_eq!(described, "Tool subject");
     }
 
-    /// A failed lookup, or a run that named nothing, falls back to the marker,
-    /// then to the task's title.
+    /// A failed lookup, or a run that named nothing, falls back to the task's
+    /// title. Nothing is read out of the closing message, not even a line
+    /// shaped like the old commit marker.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn without_a_named_title_the_marker_then_the_task_title_describe_the_commit() {
-        let marker = described_commit(
+    async fn without_a_named_title_the_task_title_describes_the_commit() {
+        let failed = described_commit(
             "commit-fallback",
             "Changed it.\n\nHULAHOOP_COMMIT: Marker subject\nHULAHOOP_VERDICT: done",
             (500, json!({"error": "boom"})),
         )
         .await;
-        assert_eq!(marker, "Marker subject");
+        assert_eq!(failed, "Tidy", "the closing message named no commit");
         let title = described_commit(
             "commit-title",
-            "Changed it.\n\nHULAHOOP_VERDICT: done",
+            "Changed it.\n\nHULAHOOP_COMMIT: Marker subject",
             (
                 200,
                 json!({"verdict": null, "question": null, "commit_title": null}),
@@ -6181,6 +6673,87 @@ printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"
         )
         .await;
         assert_eq!(title, "Tidy");
+    }
+
+    /// A checkout turn that changed files, recorded its verdict and named no
+    /// commit owes the title: it is asked once more, in the same session. A
+    /// title named then describes the commit; without one the task's title
+    /// does, and the turn is not asked a third time.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_that_changed_files_and_named_no_commit_is_reminded() {
+        let tools: Answer = Arc::new(|_| mcp_tools(&["record_verdict", "name_commit"]));
+        let named = checkout_turn(
+            "commit-reminded",
+            "Changed it.",
+            Arc::new(|lookup| {
+                let title = if lookup == 0 {
+                    Value::Null
+                } else {
+                    json!("Named when asked")
+                };
+                (
+                    200,
+                    json!({"verdict": "done", "question": null, "commit_title": title}),
+                )
+            }),
+            Some(tools.clone()),
+        )
+        .await;
+        assert_eq!(named.passes, ["first", "reminder"], "{}", named.completion);
+        assert_eq!(named.prompts.len(), 2, "one prompt event per pass");
+        let reminder = named.prompts[1]["payload"]["text"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(reminder.contains("name_commit"), "{reminder}");
+        assert!(
+            !reminder.contains("record_verdict"),
+            "the verdict was recorded: {reminder}"
+        );
+        assert_eq!(named.completion["status"], "succeeded");
+        assert_eq!(named.completion["reminded"], true);
+        assert_eq!(named.description, "Named when asked");
+
+        let unnamed = checkout_turn(
+            "commit-still-unnamed",
+            "Changed it.",
+            Arc::new(|_| {
+                (
+                    200,
+                    json!({"verdict": "done", "question": null, "commit_title": null}),
+                )
+            }),
+            Some(tools),
+        )
+        .await;
+        assert_eq!(
+            unnamed.passes,
+            ["first", "reminder"],
+            "asked once, not twice"
+        );
+        assert_eq!(unnamed.completion["reminded"], true);
+        assert_eq!(unnamed.description, "Tidy");
+    }
+
+    /// A checkout turn that recorded its verdict and named its commit owes
+    /// nothing and is started once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_checkout_turn_that_owes_nothing_is_not_reminded() {
+        let turn = checkout_turn(
+            "commit-owes-nothing",
+            "Changed it.",
+            Arc::new(|_| {
+                (
+                    200,
+                    json!({"verdict": "done", "question": null, "commit_title": "Tidy up"}),
+                )
+            }),
+            Some(Arc::new(|_| mcp_tools(&["record_verdict", "name_commit"]))),
+        )
+        .await;
+        assert_eq!(turn.passes, ["first"]);
+        assert_eq!(turn.prompts.len(), 1);
+        assert_eq!(turn.completion["reminded"], false);
+        assert_eq!(turn.description, "Tidy up");
     }
 
     /// A turn tidies the mirror before it reports: the server starts the
@@ -7596,6 +8169,12 @@ mod reclaim_tests {
 
 #[cfg(test)]
 mod handover_tests {
+    //! Which message closes a turn. Nothing is read out of it: a turn's
+    //! verdict, question, commit title and notes come only from its tool
+    //! calls. The closing message is the longest one said after the last
+    //! tool call that did work (calls that only record a result do not
+    //! count), so a handover written before `record_verdict` and a short
+    //! "Recorded." or stale monitor reply after it still close the turn.
     use super::Transcript;
     use serde_json::json;
 
@@ -7617,11 +8196,12 @@ mod handover_tests {
         );
     }
 
-    fn tool(transcript: &mut Transcript, id: &str) {
+    /// One Claude Code tool call named `name`, and its answer.
+    fn call(transcript: &mut Transcript, id: &str, name: &str) {
         feed(
             transcript,
             json!({"type":"assistant","message":{"role":"assistant","content":[
-                {"type":"tool_use","id":id,"name":"Bash","input":{"command":"just test"}}]}}),
+                {"type":"tool_use","id":id,"name":name,"input":{}}]}}),
         );
         feed(
             transcript,
@@ -7630,16 +8210,20 @@ mod handover_tests {
         );
     }
 
+    fn tool(transcript: &mut Transcript, id: &str) {
+        call(transcript, id, "Bash");
+    }
+
     fn handover() -> String {
         format!(
-            "## Overview\n{}\n\nHULAHOOP_VERDICT: done",
+            "## Overview\n{}",
             "Did the work and ran the suite. ".repeat(100)
         )
     }
 
-    /// HUL-8 attempt 14: tool calls, the handover, then two replies to stale
-    /// monitors that repeat the verdict. Claude Code also echoes each closing
-    /// message in a `result` event.
+    /// HUL-8 attempt 14: tool calls, the handover, then two short replies to
+    /// stale monitors. Claude Code also echoes each closing message in a
+    /// `result` event.
     #[test]
     fn a_handover_survives_stale_monitor_replies() {
         let mut t = Transcript::default();
@@ -7649,257 +8233,136 @@ mod handover_tests {
         let report = handover();
         say(&mut t, &report);
         result(&mut t, &report);
-        let stale1 = "That is the last stale monitor timing out.\n\nHULAHOOP_VERDICT: done";
+        let stale1 = "That is the last stale monitor timing out.";
         say(&mut t, stale1);
         result(&mut t, stale1);
-        let stale2 = "Another stale monitor; nothing changed.\n\nHULAHOOP_VERDICT: done";
+        let stale2 = "Another stale monitor; nothing changed.";
         say(&mut t, stale2);
         result(&mut t, stale2);
         assert_eq!(t.final_text(), report);
-        assert_eq!(t.verdict().as_deref(), Some("done"));
-        assert_eq!(t.question(), None);
     }
 
-    /// A report followed by a question is a question.
+    /// The handover, then the calls that record the turn's result, then a
+    /// short acknowledgement: the handover closes the turn.
     #[test]
-    fn a_question_after_the_report_is_still_a_question() {
+    fn a_handover_before_the_result_calls_closes_the_turn() {
         let mut t = Transcript::default();
         tool(&mut t, "t1");
-        say(&mut t, "Work is complete.\n\nHULAHOOP_VERDICT: done");
-        say(
-            &mut t,
-            "One more thing.\n\nHULAHOOP_QUESTION: Which database should I use?",
-        );
-        assert_eq!(
-            t.question().as_deref(),
-            Some("Which database should I use?")
-        );
-        assert_eq!(
-            t.final_text(),
-            "Work is complete.\n\nHULAHOOP_VERDICT: done"
-        );
-    }
-
-    /// A question asked before the last tool call was answered by the work.
-    #[test]
-    fn a_question_before_the_last_tool_call_is_not_asked() {
-        let mut t = Transcript::default();
-        say(&mut t, "Hmm.\n\nHULAHOOP_QUESTION: Which database?");
-        tool(&mut t, "t1");
-        say(&mut t, "Done.\n\nHULAHOOP_VERDICT: done");
-        assert_eq!(t.question(), None);
-        assert_eq!(t.verdict().as_deref(), Some("done"));
-    }
-
-    /// The verdict comes from the handover, not from a stale reply after it.
-    #[test]
-    fn the_verdict_comes_from_the_handover() {
-        let mut t = Transcript::default();
-        tool(&mut t, "t1");
-        say(&mut t, "Report.\n\nHULAHOOP_VERDICT: changes_requested");
-        say(&mut t, "Stale.\n\nHULAHOOP_VERDICT: approved");
-        assert_eq!(t.verdict().as_deref(), Some("changes_requested"));
-    }
-
-    /// A marker said before the last tool call is not the handover.
-    #[test]
-    fn markers_before_the_last_tool_call_are_ignored() {
-        let mut t = Transcript::default();
-        tool(&mut t, "t1");
-        say(&mut t, "Early thought.\n\nHULAHOOP_VERDICT: done");
-        tool(&mut t, "t2");
-        say(&mut t, "Real report.\n\nHULAHOOP_VERDICT: approved");
-        say(&mut t, "Chatter without a marker.");
-        assert_eq!(t.final_text(), "Real report.\n\nHULAHOOP_VERDICT: approved");
-        assert_eq!(t.verdict().as_deref(), Some("approved"));
-    }
-
-    /// With no marker anywhere, the last message is the closing one, as before.
-    #[test]
-    fn without_a_marker_the_last_message_closes_the_turn() {
-        let mut t = Transcript::default();
-        tool(&mut t, "t1");
-        say(&mut t, "First words.");
-        say(&mut t, "Last words.");
-        assert_eq!(t.final_text(), "Last words.");
-        assert_eq!(t.verdict(), None);
-    }
-
-    /// Pi reports tool use as `tool_execution_*` events, and replays the whole
-    /// conversation in `agent_end`.
-    #[test]
-    fn pi_tool_events_mark_the_handover() {
-        let mut t = Transcript::default();
-        let early = json!({"role":"assistant","content":[{"type":"text","text":"Early.\n\nHULAHOOP_VERDICT: done"}]});
-        let report = json!({"role":"assistant","content":[{"type":"text","text":"Report.\n\nHULAHOOP_VERDICT: approved"}]});
-        let stale = json!({"role":"assistant","content":[{"type":"text","text":"Again.\n\nHULAHOOP_VERDICT: approved"}]});
-        feed(&mut t, json!({"type":"message_end","message":early}));
-        feed(
-            &mut t,
-            json!({"type":"tool_execution_start","toolCallId":"c1","toolName":"bash"}),
-        );
-        feed(
-            &mut t,
-            json!({"type":"tool_execution_end","toolCallId":"c1","toolName":"bash"}),
-        );
-        feed(&mut t, json!({"type":"message_end","message":report}));
-        feed(&mut t, json!({"type":"message_end","message":stale}));
-        feed(
-            &mut t,
-            json!({"type":"agent_end","messages":[early, report, stale]}),
-        );
-        assert_eq!(t.final_text(), "Report.\n\nHULAHOOP_VERDICT: approved");
-        assert_eq!(t.verdict().as_deref(), Some("approved"));
-    }
-
-    /// Lumi's prose may quote a marker; only a line that opens with one counts.
-    #[test]
-    fn a_marker_quoted_mid_sentence_is_not_a_handover() {
-        let mut t = Transcript::default();
-        say(&mut t, "End with the `HULAHOOP_VERDICT: done` line.");
-        say(&mut t, "Plain closing answer.");
-        assert_eq!(t.final_text(), "Plain closing answer.");
-    }
-
-    /// A stale verdict after a question does not replace the question.
-    #[test]
-    fn a_stale_reply_after_a_question_keeps_the_question() {
-        let mut t = Transcript::default();
-        tool(&mut t, "t1");
-        let report = "Blocked.\n\nHULAHOOP_QUESTION: Which database?";
-        say(&mut t, report);
-        say(&mut t, "Stale monitor.\n\nHULAHOOP_VERDICT: done");
-        assert_eq!(t.question().as_deref(), Some("Which database?"));
+        let report = handover();
+        say(&mut t, &report);
+        call(&mut t, "t2", "mcp__hulahoop__name_commit");
+        call(&mut t, "t3", "mcp__hulahoop__save_note");
+        call(&mut t, "t4", "mcp__hulahoop__record_verdict");
+        say(&mut t, "Recorded.");
+        result(&mut t, "Recorded.");
         assert_eq!(t.final_text(), report);
     }
 
-    /// A plain stdout line from before the last tool call is not a question.
+    /// A question recorded through the tool after the explanation: the
+    /// explanation is the closing message.
     #[test]
-    fn plain_lines_before_the_last_tool_call_are_ignored() {
-        let mut t = Transcript::default();
-        t.feed("HULAHOOP_QUESTION: early?");
-        tool(&mut t, "t1");
-        say(&mut t, "Done.\n\nHULAHOOP_VERDICT: done");
-        assert_eq!(t.question(), None);
-    }
-
-    /// HUL-50 attempt 1: a plan whose text describes the contract, so it names
-    /// the question marker inside a sentence, and closes with a verdict. It was
-    /// read as a question and the task was blocked on the rest of that line.
-    #[test]
-    fn a_marker_named_in_a_sentence_does_not_ask() {
+    fn an_explanation_before_an_asked_question_closes_the_turn() {
         let mut t = Transcript::default();
         tool(&mut t, "t1");
-        let plan = "## Contract\n\
-            - A run that asks a question (`HULAHOOP_QUESTION`) still stores its plan.\n\
-            - Departing from the plan means ending with `HULAHOOP_QUESTION:`, not a note.\n\
-            - A reviewer raises it as `HULAHOOP_QUESTION:` to a person and does not repeat it.\n\
-            \n\
-            HULAHOOP_VERDICT: done";
-        say(&mut t, plan);
-        result(&mut t, plan);
-        assert_eq!(t.question(), None);
-        assert_eq!(t.verdict().as_deref(), Some("done"));
-        assert_eq!(t.final_text(), plan);
+        let report = "Two stores would work; the choice changes the schema. ".repeat(5);
+        say(&mut t, &report);
+        call(&mut t, "t2", "mcp__hulahoop__ask_question");
+        say(&mut t, "Asked.");
+        assert_eq!(t.final_text(), report);
     }
 
-    /// HUL-62 attempt 1: a test case written out in prose, with the marker
-    /// inside a code span in the middle of the line.
+    /// What was said before the last tool call that did work is not the
+    /// closing message, however long.
     #[test]
-    fn a_marker_inside_a_code_span_mid_line_does_not_ask() {
+    fn messages_before_the_last_work_call_are_not_the_closing_one() {
         let mut t = Transcript::default();
         tool(&mut t, "t1");
         say(
             &mut t,
-            "  - (f) A quoted marker is prose, while `> HULAHOOP_QUESTION: x` is a question.\n\n\
-             HULAHOOP_VERDICT: done",
+            &"An early, long thought about the plan. ".repeat(20),
         );
-        assert_eq!(t.question(), None);
-        assert_eq!(t.verdict().as_deref(), Some("done"));
+        tool(&mut t, "t2");
+        say(&mut t, "Real report.");
+        assert_eq!(t.final_text(), "Real report.");
     }
 
-    /// A sentence or a list item that opens with a quoted marker is still a
-    /// sentence about the marker.
+    /// Of two messages after the last work call, the longer closes the turn;
+    /// on a tie, the later.
     #[test]
-    fn a_line_that_opens_with_a_quoted_marker_does_not_ask() {
+    fn the_longest_message_after_the_work_closes_the_turn() {
         let mut t = Transcript::default();
         tool(&mut t, "t1");
-        say(
-            &mut t,
-            "`HULAHOOP_QUESTION:` is how a turn asks a person.\n\
-             - `HULAHOOP_QUESTION:` blocks the task until `resumeIssue`\n\
-             - HULAHOOP_QUESTION: is listed here without a code span\n\n\
-             HULAHOOP_VERDICT: approved",
-        );
-        assert_eq!(t.question(), None);
-        assert_eq!(t.verdict().as_deref(), Some("approved"));
-    }
-
-    /// A message that shows the question marker in an example and then closes
-    /// with its verdict has given a verdict: its last marker line decides.
-    #[test]
-    fn an_example_before_the_closing_verdict_does_not_ask() {
+        say(&mut t, "First words.");
+        say(&mut t, "Last words!!");
+        assert_eq!(t.final_text(), "Last words!!");
         let mut t = Transcript::default();
         tool(&mut t, "t1");
-        say(
-            &mut t,
-            "The contract will say:\n\n```\nHULAHOOP_QUESTION: <one sentence a person can answer>\n```\n\n\
-             HULAHOOP_VERDICT: done",
-        );
-        assert_eq!(t.question(), None);
-        assert_eq!(t.verdict().as_deref(), Some("done"));
+        say(&mut t, "A longer first message.");
+        say(&mut t, "Short.");
+        assert_eq!(t.final_text(), "A longer first message.");
     }
 
-    /// Agents decorate the closing line. Bold, a quote, a heading and a
-    /// whole-line code span are all still the marker.
+    /// A turn that made no tool call at all is closed by its longest message.
     #[test]
-    fn a_decorated_marker_line_is_still_the_marker() {
-        for line in [
-            "**HULAHOOP_VERDICT: done**",
-            "> HULAHOOP_VERDICT: done",
-            "### HULAHOOP_VERDICT: done",
-            "`HULAHOOP_VERDICT: done`",
-            "  hulahoop_verdict: done",
-        ] {
-            let mut t = Transcript::default();
-            tool(&mut t, "t1");
-            let report = format!("Report.\n\n{line}");
-            say(&mut t, &report);
-            say(&mut t, "Stale monitor.\n\nHULAHOOP_VERDICT: approved");
-            assert_eq!(t.final_text(), report, "{line}");
-            assert_eq!(t.verdict().as_deref(), Some("done"), "{line}");
-        }
-        for line in [
-            "**HULAHOOP_QUESTION: Which database?**",
-            "> HULAHOOP_QUESTION: Which database?",
-            "`HULAHOOP_QUESTION: Which database?`",
-        ] {
-            let mut t = Transcript::default();
-            tool(&mut t, "t1");
-            say(&mut t, &format!("Blocked.\n\n{line}"));
-            assert_eq!(t.question().as_deref(), Some("Which database?"), "{line}");
+    fn without_any_tool_call_the_longest_message_closes_the_turn() {
+        let mut t = Transcript::default();
+        say(&mut t, "Hello.");
+        say(&mut t, "The whole answer, in a few sentences.");
+        say(&mut t, "Bye.");
+        assert_eq!(t.final_text(), "The whole answer, in a few sentences.");
+    }
+
+    /// A harness that prints plain text is closed by its last line.
+    #[test]
+    fn plain_text_output_is_closed_by_its_last_line() {
+        let mut t = Transcript::default();
+        t.feed("working");
+        t.feed("finished the work");
+        assert_eq!(t.final_text(), "finished the work");
+    }
+
+    /// One Pi tool call named `name`, as its start and end events.
+    fn pi_tool(transcript: &mut Transcript, id: &str, name: &str) {
+        for kind in ["tool_execution_start", "tool_execution_end"] {
+            feed(
+                transcript,
+                json!({"type":kind,"toolCallId":id,"toolName":name}),
+            );
         }
     }
 
-    /// Lowercasing can change how many bytes a character takes; finding the
-    /// marker in a lowercased copy and cutting the original used to panic.
+    /// Pi reports tool use as `tool_execution_*` events named by `toolName`,
+    /// and replays the whole conversation in `agent_end`. Its result calls do
+    /// not count as work either.
     #[test]
-    fn text_in_any_script_is_read_without_panicking() {
+    fn pi_tool_events_mark_the_handover() {
+        let mut t = Transcript::default();
+        let text = |text: &str| json!({"role":"assistant","content":[{"type":"text","text":text}]});
+        let early = text(&"Early and long. ".repeat(20));
+        let report = text("Report: what changed and why.");
+        let ack = text("Recorded.");
+        feed(&mut t, json!({"type":"message_end","message":early}));
+        pi_tool(&mut t, "c1", "bash");
+        feed(&mut t, json!({"type":"message_end","message":report}));
+        pi_tool(&mut t, "c2", "hulahoop_record_verdict");
+        feed(&mut t, json!({"type":"message_end","message":ack}));
+        feed(
+            &mut t,
+            json!({"type":"agent_end","messages":[early, report, ack]}),
+        );
+        assert_eq!(t.final_text(), "Report: what changed and why.");
+    }
+
+    /// A closing message that names a marker in a sentence is only text: it
+    /// is shown whole and decides nothing.
+    #[test]
+    fn a_closing_message_that_names_a_marker_is_only_text() {
         let mut t = Transcript::default();
         tool(&mut t, "t1");
-        say(
-            &mut t,
-            "İİİİİİİİİİİİİİİİİİİİ İstanbul’da hangisi?\n\nHULAHOOP_QUESTION: Hangi veritabanı — İ?",
-        );
-        assert_eq!(t.question().as_deref(), Some("Hangi veritabanı — İ?"));
-        let mut t = Transcript::default();
-        tool(&mut t, "t1");
-        say(
-            &mut t,
-            "İİİİİİİİİİİİİİİİİİİİ bitti.\n\nHULAHOOP_VERDICT: done",
-        );
-        assert_eq!(t.question(), None);
-        assert_eq!(t.verdict().as_deref(), Some("done"));
+        let report =
+            "I would normally write HULAHOOP_VERDICT: pass here.\n\nHULAHOOP_QUESTION: which one?";
+        say(&mut t, report);
+        assert_eq!(t.final_text(), report);
     }
 
     /// Claude Code writes one record per block and repeats snapshots; a
@@ -7907,12 +8370,12 @@ mod handover_tests {
     #[test]
     fn repeated_snapshots_do_not_cross_the_tool_boundary() {
         let mut t = Transcript::default();
-        let early = "Early.\n\nHULAHOOP_VERDICT: done";
-        say(&mut t, early);
+        let early = "Early thoughts, at some length. ".repeat(10);
+        say(&mut t, &early);
         tool(&mut t, "t1");
-        say(&mut t, early);
-        say(&mut t, "Report.\n\nHULAHOOP_VERDICT: approved");
-        assert_eq!(t.final_text(), "Report.\n\nHULAHOOP_VERDICT: approved");
+        say(&mut t, &early);
+        say(&mut t, "Report.");
+        assert_eq!(t.final_text(), "Report.");
     }
 }
 

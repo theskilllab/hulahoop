@@ -78,9 +78,14 @@ pub enum CompletionSent {
 }
 
 /// What a run's agent told the server through its MCP tools during the turn.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct TurnResult {
+    #[serde(default)]
+    pub verdict: Option<String>,
+    #[serde(default)]
+    pub question: Option<String>,
     /// The commit subject the agent named, already cleaned by the server.
+    #[serde(default)]
     pub commit_title: Option<String>,
 }
 

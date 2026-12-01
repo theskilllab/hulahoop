@@ -133,7 +133,7 @@ async fn upsert(
     Ok(())
 }
 
-/// Saved as a memory line in the closing message would be, at once.
+/// Saved at once, with the near-duplicate rule every note follows.
 async fn save_note(engine: &Engine, run: &Run, issue: &Issue, args: &Args) -> Result<Value> {
     let saved: i64 = sqlx::query_scalar(
         "select coalesce((select notes_saved from run_turn_results where run_id = ?), 0)",

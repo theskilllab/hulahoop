@@ -732,7 +732,7 @@ What an agent is told comes from four places, and only the first is fixed:
 - **The agent's own instructions** (`agents.agents_md`), written by whoever best knows that agent. An architect that plans and a developer that implements differ here, and only here.
 - **Its skills**: `SKILL.md` files with `name` and `description` front matter. The prompt lists each one by description, and the runner writes the bodies to `.hulahoop/skills/<name>/SKILL.md` in the checkout, which every repository ignores. The harness opens the one whose description fits the work; the bodies of the others never cost context.
 
-Nothing about an agent's kind is stored, because nothing about it needs to be: what a turn *was* is read from what it did. A turn that changed the checkout carries a commit — the runner names `issue/<issue id>/head/<attempt>` at it, and that head is what a pull request and the next turn point at. A turn that changed nothing publishes nothing, so the workflow can put a planner, a validator and a rework in the same status without the server knowing which is which. A closing line of `HULAHOOP_VERDICT: approved` or `changes_requested` judges the work before it and is recorded as a review; the agent is what its `AGENTS.md` says it is. Each run records `runs.prompt_revision` as `<app version>+<sha256 of the agent's instructions>`, so an outcome attributes to the text that produced it, and the desktop shows the revision beside the run.
+Nothing about an agent's kind is stored, because nothing about it needs to be: what a turn *was* is read from what it did. A turn that changed the checkout carries a commit — the runner names `issue/<issue id>/head/<attempt>` at it, and that head is what a pull request and the next turn point at. A turn that changed nothing publishes nothing, so the workflow can put a planner, a validator and a rework in the same status without the server knowing which is which. A turn that ends with `record_verdict` `approved` or `changes_requested` judges the work before it and is recorded as a review; the agent is what its `AGENTS.md` says it is. Each run records `runs.prompt_revision` as `<app version>+<sha256 of the agent's instructions>`, so an outcome attributes to the text that produced it, and the desktop shows the revision beside the run.
 
 ### The gate
 
@@ -1486,12 +1486,14 @@ your subscription.
 | `pi` | `subscription` or `api_key` | `.pi/agent/auth.json` or `PI_API_KEY` | the same |
 | `decision` | `api_key` | an OpenRouter key, and the model chosen (Jev or Clef); not needed when OpenCode Go serves the model | nothing: the server asks the model itself |
 
-The decision model is optional. When one is connected, the server asks it two things
-and acts only on an answer at or above 0.8: how a turn ended, when its closing message
-carries no verdict or question line, and why a run failed. A question asked in prose
-then reaches a person; a review's verdict is never taken from the model. Every answer is
-kept in `decisions` with its probability, used or not. Without a connector, or when the
-model is slow (10 s), wrong or unsure, Hulahoop reads turns and failures as it always has.
+The decision model is optional. When one is connected, the server asks it two things:
+how a turn ended, when the turn recorded no verdict or question, and why a run failed.
+For a turn its reading is only a suggestion: it is quoted in the note that asks a
+person to look, and the task waits for that person whatever the model says. A verdict
+or question comes only from the turn's own tool calls. A failure's reading is acted on
+at or above 0.8. Every answer is kept in `decisions` with its probability, used or not.
+Without a connector, or when the model is slow (10 s), wrong or unsure, Hulahoop reads
+failures as it always has.
 
 The model is served from one of two places, chosen on its card. A connected OpenCode Go
 key can serve it with no key of its own: Hulahoop offers the models OpenCode Go's listing
@@ -1559,7 +1561,7 @@ Three deliberate rules:
    (`$DATA/scratch/<run-id>`, deleted afterwards) with no clone, no repository lock,
    no preflight, no house checks, no diff and no pull request. The agent's output is
    its closing summary, its question and the files it leaves in
-   `$HULAHOOP_ARTIFACT_DIR`; `HULAHOOP_VERDICT` / `HULAHOOP_QUESTION` move the task
+   `$HULAHOOP_ARTIFACT_DIR`; its `record_verdict` or `ask_question` call moves the task
    through the workflow as usual, and merging it is only the transition to Done.
    Repo-less runs take no repository slot, so several run at once (still one per
    task). `updateIssue(projectId:)` moves a task into a project (taking its first

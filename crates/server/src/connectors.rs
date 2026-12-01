@@ -130,7 +130,7 @@ pub const ENTRIES: [Entry; 7] = [
         name: "Decision model",
         icon: "spark",
         desc: "Optional. A small model that reads how a turn ended and why a run failed. Use your OpenCode Go key, or paste an OpenRouter key.",
-        enables: "Turns that end without a verdict line, and sharper failure reasons",
+        enables: "Suggestions for turns that end without a verdict, and sharper failure reasons",
         pi_provider: None,
     },
 ];

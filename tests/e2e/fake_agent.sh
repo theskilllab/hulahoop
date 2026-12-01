@@ -28,19 +28,44 @@ fi
 AGENT="${HULAHOOP_AGENT:?HULAHOOP_AGENT is not set}"
 cd "$HULAHOOP_CHECKOUT"
 
+# A turn ends through Hulahoop's tools, never through a line in its output:
+# one JSON-RPC `tools/call` to the run's endpoint with the run's own token.
+tool() { # tool <name> <json arguments>
+  curl -sf -X POST "$HULAHOOP_MCP_URL" \
+    -H "Authorization: Bearer $HULAHOOP_MCP_TOKEN" \
+    -H 'Content-Type: application/json' \
+    -H 'Accept: application/json, text/event-stream' \
+    -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$1\",\"arguments\":$2}}" >/dev/null
+}
+
+titled() { # titled <regex>: the task's title matches
+  jq -e --arg re "$1" '.issue.title | test($re)' "$HULAHOOP_INPUT" >/dev/null 2>&1
+}
+
 echo "{\"type\":\"message_start\",\"role\":\"${AGENT}\"}"
+
+# The runner asks a turn that ended without the call it owed once more, in the
+# same session. A `forget me` task makes the call then; a `never tell` task
+# still does not, so it waits for a person.
+if [ "${HULAHOOP_TURN_PASS:-}" = reminder ]; then
+  echo "{\"type\":\"message\",\"text\":\"Asked again.\"}"
+  if ! titled '^never tell'; then
+    tool record_verdict '{"verdict":"done"}'
+  fi
+  exit 0
+fi
 
 # The document names the team: `ada` works and `bram` reviews. The script reads the
 # agent's name because that is what the server hands it; there is no role to read.
 case "$AGENT" in
   ada)
-    # A question is a turn that ends with `HULAHOOP_QUESTION:` and nothing else.
+    # A question is a turn that asks through `ask_question` and nothing else.
     # The answer arrives as `blocked_answer` in the input of the turn that resumes
     # the work, so asking again after it is how the test learns the answer was lost.
-    if jq -e '.issue.title | test("^ask me")' "$HULAHOOP_INPUT" >/dev/null 2>&1 &&
+    if titled '^ask me' &&
       jq -e '.blocked_answer == null' "$HULAHOOP_INPUT" >/dev/null 2>&1; then
       echo '{"type":"message","text":"This one needs a person."}'
-      echo 'HULAHOOP_QUESTION: shall subtract saturate at zero instead of going negative?'
+      tool ask_question '{"question":"shall subtract saturate at zero instead of going negative?"}'
       exit 0
     fi
     # One commit does the whole job: the implementation and the test that proves
@@ -55,11 +80,21 @@ def test_ac1_subtract_returns_the_difference():
 PY
     printf '\n\ndef subtract(a: int, b: int) -> int:\n    return a - b\n' >>calc.py
     echo '{"type":"tool_call","name":"write","path":"calc.py"}'
-    echo "HULAHOOP_VERDICT: approved"
+    if titled '^never tell'; then
+      # Prose that names a verdict decides nothing.
+      echo 'I would normally write HULAHOOP_VERDICT: pass here.'
+    elif titled '^forget me'; then
+      echo 'Added subtract.'
+      tool name_commit '{"title":"Add subtract"}'
+    else
+      echo 'Added subtract.'
+      tool name_commit '{"title":"Add subtract"}'
+      tool record_verdict '{"verdict":"done"}'
+    fi
     ;;
   bram)
     echo '{"type":"message","text":"One test fails before the change and passes after it."}'
-    echo "HULAHOOP_VERDICT: approved"
+    tool record_verdict '{"verdict":"approved"}'
     ;;
   *)
     echo "unknown agent ${AGENT}" >&2

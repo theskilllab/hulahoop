@@ -510,4 +510,86 @@ mod backup_tests {
         db.pool.close().await;
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
+
+    /// 0041 retires the text markers. Saved notes that tell agents how to
+    /// write one are archived (kept, not deleted); other notes stay live. The
+    /// one seeded skill phrase that names a marker is reworded.
+    #[tokio::test]
+    async fn notes_that_name_a_marker_are_archived_by_0041() {
+        let dir = scratch("markers-removed");
+        let file = contract::database_file(&dir);
+        let options = SqliteConnectOptions::from_str(&format!("sqlite://{}", file.display()))
+            .expect("options")
+            .create_if_missing(true)
+            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+            .foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("pool");
+        let full = sqlx::migrate!("./migrations");
+        let before = sqlx::migrate::Migrator {
+            migrations: std::borrow::Cow::Owned(
+                full.iter()
+                    .filter(|migration| migration.version < 41)
+                    .cloned()
+                    .collect(),
+            ),
+            ..full
+        };
+        before.run(&pool).await.expect("migrations before 0041");
+        let db = Db {
+            pool,
+            data_dir: dir.clone(),
+            changes: crate::changes::Changes::detached(),
+        };
+        let workspace = db.seed_local().await.expect("seed");
+        let now = chrono::Utc::now().to_rfc3339();
+        let notes = [
+            ("Runner tests need a JSON adapter line", "A test whose closing message carries a verdict marker must end with `HULAHOOP_VERDICT: done`."),
+            ("HULAHOOP_QUESTION blocks the task", "Ask a person with it."),
+            ("Commit subjects", "Name the commit with HULAHOOP_COMMIT: <title>."),
+            ("Saving notes", "Write HULAHOOP_MEMORY: workspace fact title — body."),
+            ("Install jj first", "The mirror needs jj before the first run."),
+        ];
+        for (title, body) in notes {
+            sqlx::query("insert into memories (id, workspace_id, scope, scope_ref, kind, title, body, created_at, updated_at) values (?,?, 'workspace','', 'gotcha',?,?,?,?)")
+                .bind(uuid::Uuid::now_v7()).bind(workspace).bind(title).bind(body).bind(&now).bind(&now)
+                .execute(&db.pool).await.expect("note");
+        }
+        let skill = "Follow `run-contract` for validation, handover, and the final verdict or question marker.";
+        sqlx::query("insert into skills (id, workspace_id, name, description, source, created_at, updated_at) values (?,?, 'hulahoop-context','', ?,?,?)")
+            .bind(uuid::Uuid::now_v7()).bind(workspace).bind(skill).bind(&now).bind(&now)
+            .execute(&db.pool).await.expect("skill");
+        db.pool.close().await;
+
+        let db = Db::open(&dir)
+            .await
+            .expect("0041 applies over existing rows");
+        let live: Vec<String> = sqlx::query_scalar(
+            "select title from memories where archived_at is null order by title",
+        )
+        .fetch_all(&db.pool)
+        .await
+        .expect("live notes");
+        assert_eq!(live, ["Install jj first"]);
+        let archived: i64 =
+            sqlx::query_scalar("select count(*) from memories where archived_at is not null")
+                .fetch_one(&db.pool)
+                .await
+                .expect("archived notes");
+        assert_eq!(archived, 4, "archived, not deleted");
+        let source: String =
+            sqlx::query_scalar("select source from skills where name = 'hulahoop-context'")
+                .fetch_one(&db.pool)
+                .await
+                .expect("skill");
+        assert_eq!(
+            source,
+            "Follow `run-contract` for validation, handover, and how the turn ends."
+        );
+        db.pool.close().await;
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
 }

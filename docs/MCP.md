@@ -129,7 +129,7 @@ refused with "this token is limited to <KEY>".
 
 | Argument | Type | Required | Meaning |
 | --- | --- | --- | --- |
-| `verdict` | `done` \| `approved` \| `changes_requested` | yes | how the turn ends, as the verdict line |
+| `verdict` | `done` \| `approved` \| `changes_requested` | yes | how the turn ends |
 
 Result: `{"recorded": "verdict", "verdict": …, "takes_effect": "when the turn ends"}`.
 Clears an earlier `ask_question`. The findings stay in the final message, which
@@ -150,9 +150,9 @@ Clears an earlier `record_verdict`. Refused when blank or too long.
 | --- | --- | --- | --- |
 | `title` | string | yes | the turn's commit title |
 
-Result: `{"recorded": "commit", "title": <as stored>}`. Cleaned as the commit
-line is (wrapping backticks, quotes and asterisks stripped, cut to 72
-characters at a word); refused when nothing is left.
+Result: `{"recorded": "commit", "title": <as stored>}`. Cleaned (wrapping
+backticks, quotes and asterisks stripped, cut to 72 characters at a word);
+refused when nothing is left.
 
 ### `save_note`
 
@@ -164,9 +164,9 @@ characters at a word); refused when nothing is left.
 | `body` | string | yes | at most 600 characters |
 
 Result: `{"saved": "added" | "updated" | "replaced" | "unchanged", "id": <note id | null>}`.
-Saved at once, through the same path as a memory line, with the same
-near-duplicate rule. At most 3 saves per run; the fourth is refused. Unlike a
-memory line, a note saved here stays even when the run later fails.
+Saved at once, with the near-duplicate rule every note follows. At most 3
+saves per run; the fourth is refused. A note saved here stays even when the run
+later fails.
 
 ### `search_notes`
 
@@ -268,17 +268,20 @@ with a request for the id.
   queued or running run; `since` is when it moved to review.
 - Each list holds at most 100 rows.
 
-## Turn results and markers
+## Turn results
 
-- The text markers keep working. A run that uses neither tools nor markers ends
-  as before.
 - `record_verdict`, `ask_question` and `name_commit` only record. They take
-  effect when the turn ends, through the same code a marker goes through, so
-  the task moves exactly as it would with the marker.
-- When a run gives both, the tool result wins over the marker.
-- Between `record_verdict` and `ask_question`, the last call wins.
-- The final message is unchanged: it stays prose for people, and a reviewer's
-  final message is still the review body.
+  effect when the turn ends. Between `record_verdict` and `ask_question`, the
+  last call wins.
+- Nothing is read from the final message. It stays prose for people, and a
+  reviewer's final message is still the review body.
+- A turn that ends without a verdict or a question is reminded once, in the same
+  session, to make the call. If it still records none, the task waits for a
+  person with the closing message shown.
+- A turn that changed files and named no commit, even after the reminder, gets
+  the task's title as its commit title.
+- Tools that cannot be reached fail the run as a host failure; the run is
+  retried once.
 
 ## The call record
 

@@ -210,6 +210,9 @@ pub async fn serve(args: Vec<String>) -> anyhow::Result<()> {
         );
     }
     announce_setup(&engine, &connection).await?;
+    // Runs created from here on end only through the tools; see
+    // `Engine::legacy_marker_run`.
+    engine.record_marker_cutover().await?;
 
     // A runner that dies leaves runs `running`; the reaper is the only place
     // that can tell a dead run from a slow one.

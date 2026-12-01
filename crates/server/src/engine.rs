@@ -31,6 +31,41 @@ fn adapter_failure(payload: &RunCompletion) -> Option<String> {
     Some(reason.to_string())
 }
 
+/// The pinned note a turn that recorded no verdict and no question leaves on
+/// its task. A decision model's sure reading is quoted as a suggestion.
+fn waiting_note(
+    agent: &str,
+    reminded: bool,
+    said_something: bool,
+    reading: Option<&crate::decisions::TurnReading>,
+) -> String {
+    let again = if reminded {
+        ", and did not when asked once more"
+    } else {
+        ""
+    };
+    let shown = if said_something {
+        "Its closing message is above."
+    } else {
+        "It left no closing message."
+    };
+    let suggestion = reading
+        .and_then(|reading| {
+            let model = crate::decision::short_name(&reading.model);
+            match (reading.asks(), reading.finished()) {
+                (Some((_, p)), _) => {
+                    Some(format!(" {model} reads it as asking a person ({p:.2})."))
+                }
+                (None, Some((_, p))) => Some(format!(" {model} reads it as finished ({p:.2}).")),
+                (None, None) => None,
+            }
+        })
+        .unwrap_or_default();
+    format!(
+        "{agent} ended its turn without recording a verdict or a question{again}. {shown}{suggestion} Answer here to give it another turn with your answer, or move the task yourself."
+    )
+}
+
 /// The sentence that names the GitHub app permission a job's error says is
 /// missing, and what Hulahoop needs it for. `None` when the error names none.
 fn missing_permission_note(error: &str) -> Option<String> {
@@ -2475,6 +2510,41 @@ impl Engine {
         .await?)
     }
 
+    /// Whether `run` was created before the server that dropped the text
+    /// markers first started: an old runner may still be finishing it, and
+    /// what that runner read from the closing message is honoured once.
+    async fn legacy_marker_run(&self, run: &Run) -> Result<bool> {
+        let cutover: Option<String> =
+            sqlx::query_scalar("select value from meta where key = 'marker_cutover_at'")
+                .fetch_optional(&self.db.pool)
+                .await?;
+        let created: Option<String> =
+            sqlx::query_scalar("select created_at from runs where id = ?")
+                .bind(run.id)
+                .fetch_optional(&self.db.pool)
+                .await?;
+        let parse = |at: &str| chrono::DateTime::parse_from_rfc3339(at).ok();
+        Ok(
+            match (
+                cutover.as_deref().and_then(parse),
+                created.as_deref().and_then(parse),
+            ) {
+                (Some(cutover), Some(created)) => created < cutover,
+                _ => false,
+            },
+        )
+    }
+
+    /// Records the instant this server, which reads no text markers, first
+    /// started. Kept for one release; see `legacy_marker_run`.
+    pub async fn record_marker_cutover(&self) -> Result<()> {
+        sqlx::query("insert or ignore into meta (key, value) values ('marker_cutover_at', ?)")
+            .bind(crate::db::now_rfc3339())
+            .execute(&self.db.pool)
+            .await?;
+        Ok(())
+    }
+
     pub async fn complete_run(&self, run_id: Uuid, mut payload: RunCompletion) -> Result<Run> {
         let run = self.run(run_id).await?;
         // What the run used is kept whatever happens below: a completion the
@@ -2500,14 +2570,21 @@ impl Engine {
         if run.status_enum() == RunStatus::Cancelled {
             return Ok(run);
         }
-        // What the agent said through MCP tools wins over the markers the
-        // runner read; from here on the turn ends as a marker would end it.
-        if let Some(result) = self.turn_result(run_id).await? {
-            if result.question.is_some() {
+        // How the turn ended is what it recorded through the tools, and
+        // nothing else. Only a run an old runner started before the upgrade
+        // may still carry what that runner read out of its closing message.
+        match self.turn_result(run_id).await? {
+            Some(result) if result.question.is_some() => {
                 payload.question = result.question;
                 payload.verdict = None;
-            } else if result.verdict.is_some() {
+            }
+            Some(result) if result.verdict.is_some() => {
                 payload.verdict = result.verdict;
+                payload.question = None;
+            }
+            _ if self.legacy_marker_run(&run).await? => {}
+            _ => {
+                payload.verdict = None;
                 payload.question = None;
             }
         }
@@ -2572,24 +2649,16 @@ impl Engine {
             .verdict
             .as_deref()
             .is_some_and(|verdict| !verdict.trim().is_empty());
-        // A task with no repository changes no files by design: its output is
-        // what it says, so a closing message is the work.
-        let reported = run.repo_id.is_none() && summary.is_some();
+        // A turn that recorded no result owed one. If it did nothing at all,
+        // or its harness never reached the model, it failed. Otherwise it did
+        // something, and a 44-minute review that forgot its tool call is still
+        // a review: it is not failed and not guessed at; its message is posted
+        // and a person decides what it meant.
         let planned = plan.is_some();
-        let nothing_to_show = final_status == RunStatus::Succeeded
-            && changed_paths.is_empty()
-            && !asked
-            && !answered
-            && !reported
-            && !planned;
-        // A turn that changed nothing and gave no verdict, but wrote a closing
-        // message, did say something: a 44-minute review that forgot its last
-        // line is still a review. It is not failed and not thrown away; the
-        // message is posted and a person decides what it meant, instead of
-        // paying for the turn again. A harness that never reached its model
-        // is a different thing and stays a failure.
-        let unmarked = nothing_to_show && summary.is_some() && adapter_failure(&payload).is_none();
-        if nothing_to_show && !unmarked {
+        let owed = final_status == RunStatus::Succeeded && !asked && !answered;
+        let silent = owed && changed_paths.is_empty() && summary.is_none() && !planned;
+        let parked = owed && !silent && adapter_failure(&payload).is_none();
+        if owed && !parked {
             final_status = RunStatus::Failed;
             error = Some(match adapter_failure(&payload) {
                 Some(reason) => format!(
@@ -2599,24 +2668,13 @@ impl Engine {
                 None => "the agent changed no files and said nothing. A turn that edits nothing did no work; check its transcript in the run log, then retry.".to_string(),
             });
         }
-        // A closing message with no marker says how the turn ended only to
-        // someone who reads it. With a decision model connected, it does: a
-        // question asked in prose reaches a person, and a plain "this is done"
-        // is taken at its word. Without one, or when it is unsure, slow or
-        // wrong in shape, nothing here changes what happens next.
+        // A decision model connected reads the closing message of a turn that
+        // recorded nothing. Its reading is shown to the person as a
+        // suggestion; it never moves the task.
         let reading = match summary.as_deref() {
-            Some(text)
-                if final_status == RunStatus::Succeeded
-                    && !asked
-                    && !answered
-                    && adapter_failure(&payload).is_none() =>
-            {
-                self.read_turn(&run, text, changed_paths.len()).await
-            }
+            Some(text) if parked => self.read_turn(&run, text, changed_paths.len()).await,
             _ => None,
         };
-        let model_asks = reading.as_ref().and_then(|reading| reading.asks());
-        let model_finished = reading.as_ref().and_then(|reading| reading.finished());
 
         if final_status == RunStatus::Succeeded && payload.artifact_limit_hit {
             final_status = RunStatus::Failed;
@@ -2687,18 +2745,14 @@ impl Engine {
                 }
             }
         }
-        if final_status == RunStatus::Succeeded {
-            self.save_run_memories(&run, &issue, &payload.body).await?;
-        }
-
-        // What a turn *was* is read from what it did. A closing message that
-        // carries a verdict judged the work before it; anything else is work, and
+        // What a turn *was* is read from what it did. A turn that recorded a
+        // verdict judged the work before it; anything else is work, and
         // its commit becomes the head the next turn starts from and the pull
         // request carries. Who the agent is decides none of this.
         //
         // A verdict is only a review when there is something behind the turn to
-        // judge: the first turn of a status has no work before it, so its closing
-        // line is a statement about its own work, and the task moves on.
+        // judge: the first turn of a status has no work before it, so its
+        // verdict is a statement about its own work, and the task moves on.
         let judged = matches!(
             payload.verdict.as_deref(),
             Some("approved") | Some("changes_requested")
@@ -2765,59 +2819,19 @@ impl Engine {
             return self.run(run_id).await;
         }
 
-        if let (Some((decision, probability)), Some(reading)) = (model_asks, reading.as_ref()) {
-            // The agent wrote its question as prose and left out the question
-            // line. Its message is already on the task; the note says why the
-            // task stopped and who read it that way.
-            self.use_decision(decision).await;
-            let agent = self
-                .author_name("agent", Some(&run.agent_id.to_string()))
-                .await?;
-            let note = format!(
-                "{agent} is waiting for a person: its closing message asks something (read by {}, {probability:.2}). Its message is above. Answer here to give it another turn with your answer, or move the task yourself.",
-                crate::decision::short_name(&reading.model)
-            );
-            self.comment(
-                run.issue_id,
-                hulahoop_core::AuthorType::Server,
-                None,
-                &note,
-                true,
-            )
-            .await?;
-            if !judged && final_status == RunStatus::Succeeded {
-                self.publish_head(&issue, &run, payload.commit.as_deref())
-                    .await?;
-            }
-            self.transition(run.issue_id, IssueEvent::Blocked).await?;
-            return self.run(run_id).await;
-        }
-
-        // A turn with no verdict that the model reads, surely, as finished is
-        // taken at its word and the task moves on as after any finished turn.
-        if let (true, Some((decision, _))) = (unmarked, model_finished) {
-            self.use_decision(decision).await;
-        }
-        if unmarked && model_finished.is_none() {
+        if parked && final_status == RunStatus::Succeeded {
             // The closing message is already on the task, just above this note.
+            // What a turn changed is the newest head all the same.
+            self.publish_head(&issue, &run, payload.commit.as_deref())
+                .await?;
             let agent = self
                 .author_name("agent", Some(&run.agent_id.to_string()))
                 .await?;
-            // An agent that has judged work before most likely just did again.
-            let reviews: i64 = sqlx::query_scalar(
-                "select count(*) from reviews v join runs r on r.id = v.reviewer_run_id
-                  where r.agent_id = ?",
-            )
-            .bind(run.agent_id)
-            .fetch_one(&self.db.pool)
-            .await?;
-            let what = if reviews > 0 {
-                format!("{agent} finished without a verdict: approve or request changes.")
-            } else {
-                format!("{agent} finished without saying whether it is done.")
-            };
-            let note = format!(
-                "{what} Its closing message is above. Answer here to give it another turn with your answer, or move the task yourself."
+            let note = waiting_note(
+                &agent,
+                payload.reminded,
+                summary.is_some(),
+                reading.as_ref(),
             );
             self.comment(
                 run.issue_id,
@@ -3601,6 +3615,27 @@ impl Engine {
     }
 }
 
+/// Records a turn result for `run` as the `record_verdict` and
+/// `ask_question` tools do: the only way a turn says how it ended.
+#[cfg(test)]
+pub(crate) async fn record_turn_result(
+    engine: &Engine,
+    run: Uuid,
+    verdict: Option<&str>,
+    question: Option<&str>,
+) {
+    sqlx::query(
+        "insert into run_turn_results (run_id, verdict, question, updated_at) values (?, ?, ?, ?)",
+    )
+    .bind(run)
+    .bind(verdict)
+    .bind(question)
+    .bind(crate::db::now_rfc3339())
+    .execute(&engine.db.pool)
+    .await
+    .unwrap();
+}
+
 /// The tokens a run's adapter reported into its `agent.jsonl`, summed over the
 /// run's finished messages. The transcript the run already wrote holds the whole
 /// stream, so a runner that could only send the tail is still counted from its
@@ -3985,12 +4020,21 @@ pub struct RunCompletion {
     pub changed_paths: Vec<String>,
     #[serde(default)]
     pub commit: Option<String>,
+    /// Legacy: what an old runner read out of the closing message. Honoured
+    /// only for a run created before the cutover that recorded no result
+    /// through the tools (see `Engine::legacy_marker_run`); a current runner
+    /// never sends it.
     #[serde(default)]
     pub question: Option<String>,
+    /// Legacy, as `question`.
     #[serde(default)]
     pub verdict: Option<String>,
     #[serde(default)]
     pub body: String,
+    /// The runner asked the turn once more, in the same session, to make the
+    /// tool call it owed.
+    #[serde(default)]
+    pub reminded: bool,
     /// The text of `plan.md` the turn left in its artifact directory.
     #[serde(default)]
     pub plan: Option<String>,
@@ -4269,6 +4313,7 @@ mod adapter_failure_tests {
             question: None,
             verdict: None,
             body: String::new(),
+            reminded: false,
             plan: None,
             artifact_limit_hit: false,
             transcript: Some(transcript.to_string()),
@@ -4667,9 +4712,9 @@ mod rework_tests {
         let unchanged: super::RunCompletion = serde_json::from_value(serde_json::json!({
             "status": "succeeded",
             "body": "The work was already in place.",
-            "verdict": "done",
         }))
         .unwrap();
+        super::record_turn_result(&engine, rework, Some("done"), None).await;
         engine.complete_run(rework, unchanged).await.unwrap();
 
         let task = engine.issue(issue).await.unwrap();
@@ -4777,8 +4822,9 @@ mod rework_tests {
         .unwrap()
     }
 
-    /// HUL-13 Reviewer attempt 4: a full review with no verdict line was failed
-    /// as "said nothing" and never posted. It is posted, and a person decides.
+    /// HUL-13 Reviewer attempt 4: a full review that recorded no verdict was
+    /// failed as "said nothing" and never posted. It is posted, and a person
+    /// decides.
     #[tokio::test]
     async fn a_review_without_a_verdict_is_posted_and_left_to_a_person() {
         let (directory, engine, issue, review) = reviewed_once("unmarked-review", "Reviewer").await;
@@ -4806,9 +4852,9 @@ mod rework_tests {
         let (author, note, pinned) = &said[said.len() - 1];
         assert_eq!(author, "server");
         assert!(pinned, "the note is what the blocked task shows");
-        assert!(
-            note.starts_with("Reviewer finished without a verdict: approve or request changes."),
-            "got {note}"
+        assert_eq!(
+            note,
+            "Reviewer ended its turn without recording a verdict or a question. Its closing message is above. Answer here to give it another turn with your answer, or move the task yourself."
         );
         assert!(!note.contains("said nothing"));
         assert_eq!(waiting(&engine, issue).await, 0, "nothing else was started");
@@ -4816,7 +4862,7 @@ mod rework_tests {
         let _ = std::fs::remove_dir_all(directory);
     }
 
-    /// An agent that has never judged work is asked whether it is done.
+    /// An agent that has never judged work waits the same way.
     #[tokio::test]
     async fn work_that_ends_without_a_verdict_is_posted_and_left_to_a_person() {
         let (directory, engine, issue, turn) = reviewed_once("unmarked-work", "Developer").await;
@@ -4834,7 +4880,7 @@ mod rework_tests {
         let (_, note, pinned) = &said[said.len() - 1];
         assert!(pinned);
         assert!(
-            note.starts_with("Developer finished without saying whether it is done."),
+            note.starts_with("Developer ended its turn without recording a verdict or a question."),
             "got {note}"
         );
         assert_eq!(waiting(&engine, issue).await, 0);
@@ -4946,6 +4992,7 @@ mod rework_tests {
             "body": "Rebased on main.",
         }))
         .unwrap();
+        super::record_turn_result(&engine, rework, Some("done"), None).await;
         engine.complete_run(rework, completion).await.unwrap();
         let task = engine.issue(issue).await.unwrap();
         assert_eq!(task.current_run_id, Some(rework));
@@ -4969,9 +5016,9 @@ mod rework_tests {
         let verdict: super::RunCompletion = serde_json::from_value(serde_json::json!({
             "status": "succeeded",
             "body": "Fix the target date field.",
-            "verdict": "changes_requested",
         }))
         .unwrap();
+        super::record_turn_result(&engine, review, Some("changes_requested"), None).await;
         engine.complete_run(review, verdict).await.unwrap();
         let (agent, parent): (Uuid, Option<Uuid>) = sqlx::query_as(
             "select agent_id, parent_run_id from runs where issue_id = ? and status = 'queued'",
@@ -5022,12 +5069,21 @@ mod repo_less_tests {
         issue
     }
 
-    fn finished(body: &str, question: Option<&str>, verdict: Option<&str>) -> RunCompletion {
+    /// A succeeded completion. A `question` or `verdict` is recorded for
+    /// `run` as the tools record it; the completion itself carries neither.
+    async fn finished(
+        engine: &Engine,
+        run: Uuid,
+        body: &str,
+        question: Option<&str>,
+        verdict: Option<&str>,
+    ) -> RunCompletion {
+        if question.is_some() || verdict.is_some() {
+            super::record_turn_result(engine, run, verdict, question).await;
+        }
         serde_json::from_value(serde_json::json!({
             "status": "succeeded",
             "body": body,
-            "question": question,
-            "verdict": verdict,
         }))
         .unwrap()
     }
@@ -5086,7 +5142,7 @@ mod repo_less_tests {
         )
         .unwrap();
         let done = engine
-            .complete_run(run.id, finished("Done.", None, None))
+            .complete_run(run.id, finished(&engine, run.id, "Done.", None, None).await)
             .await
             .unwrap();
         assert_eq!((done.tokens_in, done.tokens_out), (540, 4));
@@ -5143,7 +5199,14 @@ mod repo_less_tests {
         engine
             .complete_run(
                 run.id,
-                finished("Fixed the review.", Some("Build a menu bar?"), None),
+                finished(
+                    &engine,
+                    run.id,
+                    "Fixed the review.",
+                    Some("Build a menu bar?"),
+                    None,
+                )
+                .await,
             )
             .await
             .unwrap();
@@ -5362,8 +5425,8 @@ mod repo_less_tests {
         let _ = std::fs::remove_dir_all(directory);
     }
 
-    /// A repo-less turn that ends `HULAHOOP_VERDICT: done` moves the task the
-    /// way the workflow says, with no pull request and no merge on the way.
+    /// A repo-less turn that records `done` moves the task the way the
+    /// workflow says, with no pull request and no merge on the way.
     #[tokio::test]
     async fn a_repo_less_turn_moves_the_task_without_a_merge() {
         let (directory, engine, workspace, developer) = fixture("done").await;
@@ -5376,11 +5439,7 @@ mod repo_less_tests {
         let run = engine
             .complete_run(
                 run.id,
-                finished(
-                    "Wrote the report.\n\nHULAHOOP_VERDICT: done",
-                    None,
-                    Some("done"),
-                ),
+                finished(&engine, run.id, "Wrote the report.", None, Some("done")).await,
             )
             .await
             .unwrap();
@@ -5416,7 +5475,14 @@ mod repo_less_tests {
         engine
             .complete_run(
                 run.id,
-                finished("Which quarter?", Some("Which quarter?"), None),
+                finished(
+                    &engine,
+                    run.id,
+                    "Which quarter?",
+                    Some("Which quarter?"),
+                    None,
+                )
+                .await,
             )
             .await
             .unwrap();
@@ -5438,7 +5504,7 @@ mod repo_less_tests {
             .unwrap();
 
         let run = engine
-            .complete_run(run.id, finished("", None, None))
+            .complete_run(run.id, finished(&engine, run.id, "", None, None).await)
             .await
             .unwrap();
         assert_eq!(run.status, "failed");
@@ -5591,7 +5657,10 @@ mod repo_less_tests {
             .await
             .unwrap();
         engine
-            .complete_run(planless.id, finished("Did it.", None, None))
+            .complete_run(
+                planless.id,
+                finished(&engine, planless.id, "Did it.", None, Some("done")).await,
+            )
             .await
             .unwrap();
         assert!(plans(&engine, issue).await.is_empty());
@@ -5600,6 +5669,7 @@ mod repo_less_tests {
             .start_run(issue, Some(developer), None)
             .await
             .unwrap();
+        super::record_turn_result(&engine, blank.id, Some("done"), None).await;
         engine
             .complete_run(blank.id, with_plan("Did it.", "  \n "))
             .await
@@ -5666,9 +5736,11 @@ mod repo_less_tests {
             .start_run(issue, Some(developer), None)
             .await
             .unwrap();
-        let mut completion = with_plan("Need a decision.", "the plan");
-        completion.question = Some("Argon2id or PBKDF2?".into());
-        engine.complete_run(run.id, completion).await.unwrap();
+        super::record_turn_result(&engine, run.id, None, Some("Argon2id or PBKDF2?")).await;
+        engine
+            .complete_run(run.id, with_plan("Need a decision.", "the plan"))
+            .await
+            .unwrap();
         assert_eq!(plans(&engine, issue).await.len(), 1);
 
         let _ = std::fs::remove_dir_all(directory);
@@ -5683,6 +5755,7 @@ mod repo_less_tests {
             .start_run(issue, Some(developer), None)
             .await
             .unwrap();
+        super::record_turn_result(&engine, first.id, Some("done"), None).await;
         engine
             .complete_run(first.id, with_plan("Planned.", "the plan"))
             .await
@@ -5691,9 +5764,11 @@ mod repo_less_tests {
             .start_run(issue, Some(developer), None)
             .await
             .unwrap();
-        let mut completion = with_plan("Looks fine.", "a reviewer's rewrite");
-        completion.verdict = Some("approved".into());
-        engine.complete_run(review.id, completion).await.unwrap();
+        super::record_turn_result(&engine, review.id, Some("approved"), None).await;
+        engine
+            .complete_run(review.id, with_plan("Looks fine.", "a reviewer's rewrite"))
+            .await
+            .unwrap();
         let stored = plans(&engine, issue).await;
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].0, "the plan");
@@ -5826,12 +5901,12 @@ mod pull_request_comment_tests {
         let engine = Engine::new(db);
         let completion: super::RunCompletion = serde_json::from_value(serde_json::json!({
             "status": "succeeded",
-            "body": "Added the button.\n\nHULAHOOP_VERDICT: done",
-            "verdict": "done",
+            "body": "Added the button.",
             "changed_paths": ["src/button.rs"],
             "commit": "abc123",
         }))
         .unwrap();
+        super::record_turn_result(&engine, run, Some("done"), None).await;
         engine.complete_run(run, completion).await.unwrap();
 
         let (body, linked): (String, Option<Uuid>) = sqlx::query_as(
