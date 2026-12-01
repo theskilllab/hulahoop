@@ -26,6 +26,7 @@ pub mod repo_choice;
 pub mod resume;
 pub mod signin;
 pub mod skills;
+pub mod splits;
 pub mod tasks;
 pub mod tenancy;
 pub mod transcript;

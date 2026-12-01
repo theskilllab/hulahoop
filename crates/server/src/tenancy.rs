@@ -434,8 +434,21 @@ impl Engine {
                 .fetch_optional(&self.db.pool)
                 .await?,
             };
-        let number = highest.map(|(n,)| n).unwrap_or(0) + 1;
-        Ok((number, format!("{prefix}-{number}")))
+        // A task moved to another project keeps its key, so the next number
+        // here may already be taken; skip past it.
+        let mut number = highest.map(|(n,)| n).unwrap_or(0) + 1;
+        loop {
+            let key = format!("{prefix}-{number}");
+            let taken: bool =
+                sqlx::query_scalar("select exists(select 1 from issues where issue_key = ?)")
+                    .bind(&key)
+                    .fetch_one(&self.db.pool)
+                    .await?;
+            if !taken {
+                return Ok((number, key));
+            }
+            number += 1;
+        }
     }
 
     pub async fn milestone(&self, id: Uuid) -> Result<Milestone> {

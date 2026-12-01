@@ -1233,6 +1233,13 @@ async fn build_job_spec(engine: &Engine, job: &RunnerJob) -> anyhow::Result<Valu
                     }
                     None => None,
                 };
+                let body = match issue.as_ref() {
+                    Some(issue) => Some(match engine.merge_order_note(issue.id).await? {
+                        Some(note) => format!("{note}\n---\n\n{}", issue.body),
+                        None => issue.body.clone(),
+                    }),
+                    None => None,
+                };
                 Some(json!({
                     "run_id": run_id,
                     "number": issue.as_ref().and_then(|i| i.pr_number),
@@ -1248,7 +1255,7 @@ async fn build_job_spec(engine: &Engine, job: &RunnerJob) -> anyhow::Result<Valu
                     "attempt": run.as_ref().map(|r| r.attempt),
 
                     "title": issue.as_ref().map(|i| i.title.clone()),
-                    "body": issue.as_ref().map(|i| i.body.clone()),
+                    "body": body,
                     "summary": run.as_ref().and_then(|r| r.summary.clone()),
                     "review": review,
                     "app_token": engine.github_token().await?,

@@ -59,7 +59,12 @@ repository, choose that one. An unknown name is refused with the valid names. If
 the work belongs in none of them, or you cannot tell, do not guess: call \
 `ask_question` and name the repositories. The choice takes effect when your turn \
 ends with a verdict; every later turn gets a checkout there. A turn that ends \
-with a verdict and no choice leaves the task blocked for a person.";
+with a verdict and no choice leaves the task blocked for a person. If the work \
+needs changes in more than one repository, choose the one this task works in and \
+list the others in `others`, each with its part of the plan and whether it merges \
+`before` or `after` this task. Hulahoop files a backlog task for each, and a \
+person starts it. A task never changes two repositories, and there is no text \
+marker for this.";
 
 impl Engine {
     /// Give a workspace the house rules it starts with, once. Runs at startup

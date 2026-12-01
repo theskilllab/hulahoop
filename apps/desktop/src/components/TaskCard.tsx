@@ -7,6 +7,30 @@ import { Avatar, PriorityIcon, RunDot, fmtDue, isOverdue } from "./TaskBits";
 /** The MIME type a dragged card carries, so a column only accepts tasks. */
 export const TASK_DRAG_TYPE = "application/x-hulahoop-task";
 
+/** Where a split task stands in its merge order: what must merge first, or
+ *  else what waits for it. Nothing for a task with neither. */
+function MergeOrder({ issue }: { issue: IssueSummary }) {
+  const after = issue.mergeAfter ?? [];
+  const before = issue.mergeBefore ?? [];
+  if (after.length) {
+    const keys = after.join(", ");
+    return (
+      <span className="task-order" title={`Merge ${keys} first`}>
+        · after {keys}
+      </span>
+    );
+  }
+  if (before.length) {
+    const keys = before.join(", ");
+    return (
+      <span className="task-order" title={`Merge this before ${keys}`}>
+        · before {keys}
+      </span>
+    );
+  }
+  return null;
+}
+
 /** The meta line every task row shares: key, PR, files, live run, priority, due, assignee. */
 export function TaskMeta({ issue, withKey = true }: { issue: IssueSummary; withKey?: boolean }) {
   const runnerOnline = useRunnerOnline();
@@ -15,6 +39,7 @@ export function TaskMeta({ issue, withKey = true }: { issue: IssueSummary; withK
       {withKey ? <span className="task-key">{issue.key}</span> : null}
       {issue.status === "cancelled" ? <span className="task-cancelled">Cancelled</span> : null}
       {issue.prNumber ? <span className="task-pr">· PR #{issue.prNumber}</span> : null}
+      <MergeOrder issue={issue} />
       {issue.fileCount ? (
         <span className="task-files" title={`${issue.fileCount} attached file${issue.fileCount === 1 ? "" : "s"}`}>
           <Icon name="clip" size={11} />

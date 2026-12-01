@@ -154,6 +154,20 @@ export interface IssueStats {
   activeMinutes: number;
 }
 
+/** Another task of the same split, as the task panel lists it. */
+export interface Sibling {
+  id: string;
+  key: string;
+  title: string;
+  status: IssueStatus;
+  repoName: string | null;
+  mergeOrder: number;
+  prNumber: number | null;
+  prUrl: string | null;
+  /** Merged or cancelled: it no longer holds anything back. */
+  settled: boolean;
+}
+
 export interface Issue {
   id: string;
   /** `BAL-15`: the project's prefix and the number inside it. */
@@ -186,6 +200,14 @@ export interface Issue {
   repoChoice?: RepoChoice | null;
   /** The task's next turn chooses its repository: it has none and its project has several. */
   repoOpen?: boolean;
+  /** Keys of the unsettled tasks that must merge before this one. */
+  mergeAfter: string[];
+  /** Keys of the unsettled tasks that merge after this one. */
+  mergeBefore: string[];
+  /** Its place in the merge order of its split, from 1; null outside a split. */
+  mergeOrder: number | null;
+  /** The other tasks of its split, in merge order; only the detail query carries them. */
+  siblings: Sibling[];
   /** Who still owes a turn in the current status, in the workflow's order. */
   turnRemaining?: string[];
   /** Where the workflow document says this status may go. */
@@ -208,7 +230,20 @@ export interface Issue {
  *  whether a run is live. The body and the turn queue only matter to the open task. */
 export type IssueSummary = Omit<
   Issue,
-  "body" | "turnRemaining" | "turnsUsed" | "runsSinceCap" | "runsExcludedFromCap" | "runLimit" | "runs" | "reviews" | "comments" | "currentRun" | "files" | "stats"
+  | "body"
+  | "turnRemaining"
+  | "turnsUsed"
+  | "runsSinceCap"
+  | "runsExcludedFromCap"
+  | "runLimit"
+  | "runs"
+  | "reviews"
+  | "comments"
+  | "currentRun"
+  | "files"
+  | "stats"
+  | "mergeOrder"
+  | "siblings"
 > & {
   currentRun: Pick<Run, "id" | "agentId" | "status" | "waitReason"> | null;
 };
@@ -576,7 +611,7 @@ const RUN_FIELDS = `id agentId status attempt adapter flags headBookmark headRev
 export const ISSUE_SUMMARY_FIELDS = `
   id key number projectId projectPrefix milestoneId
   title status priority dueDate attempt runCount mergeRevision pinnedCommentId
-  blockedBy projectName prUrl prNumber fileCount
+  blockedBy projectName prUrl prNumber fileCount mergeAfter mergeBefore
   assignee { type id name }
   moves
   currentRun { id agentId status waitReason }
@@ -595,6 +630,8 @@ export const ISSUE_DETAIL_FIELDS = `
   title body status priority dueDate attempt runCount mergeRevision pinnedCommentId
   blockedBy projectName prUrl prNumber fileCount
   repoName repoOpen repoChoice { agent reason createdAt }
+  mergeOrder mergeAfter mergeBefore
+  siblings { id key title status repoName mergeOrder prNumber prUrl settled }
   assignee { type id name }
   stats { runs failedRuns turns toolCalls tokens apiEquivalentUsd activeMinutes }
   files { id projectId milestoneId issueId title kind filename mime size sha256 createdAt }
