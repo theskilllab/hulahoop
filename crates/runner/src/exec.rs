@@ -703,6 +703,10 @@ impl Executor {
     /// agent, and its closing message. No repository, lock, clone, workspace,
     /// setup, checks, diff, commit or push — there is nothing to change but the
     /// answer.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "longer than the limit when it was set; split it"
+    )]
     async fn execute_scratch_run(
         &self,
         run_id: &str,
@@ -944,6 +948,10 @@ impl Executor {
     /// One turn in the task's checkout, with the checkout to itself. The
     /// carried turn's scaffolding merge is left in `scaffold` until it is
     /// abandoned, so the caller abandons it on a path out that did not.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "longer than the limit when it was set; split it"
+    )]
     async fn turn_in_checkout(
         &self,
         run_id: &str,
@@ -1607,6 +1615,10 @@ impl Executor {
     /// the snapshot the server packed. The process works from an empty scratch
     /// directory — Lumi reads a snapshot and writes a reply, never the repo —
     /// while the repo's dev shell supplies the PATH the CLI lives on.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "longer than the limit when it was set; split it"
+    )]
     async fn job_lumi(&self, repo_path: &Path, spec: &Value, job_id: &str) -> Result<Value> {
         let payload = &spec["payload"];
         let adapter = Adapter::parse(payload["adapter"].as_str().unwrap_or_default())
@@ -2002,6 +2014,10 @@ impl Executor {
     /// the suite ran at. The pull request's checks run `just ci`, so a head that
     /// passes the suite and fails `fmt-check` is a head that was never finished.
     #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "longer than the limit when it was set; split it"
+    )]
     async fn spawn_and_stream(
         &self,
         run_id: &str,
@@ -4123,6 +4139,10 @@ async fn update_pull_request(
 /// Polls the checks GitHub runs on the head, and the reviews the team has left.
 /// Ready means: every check concluded without a failure, and nobody is still
 /// asking for changes.
+#[expect(
+    clippy::too_many_lines,
+    reason = "longer than the limit when it was set; split it"
+)]
 async fn job_watch_checks(spec: &Value) -> Result<Value> {
     let pull = &spec["pull_request"];
     let number = pull["number"]
@@ -6495,6 +6515,10 @@ printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"
     /// [`described_commit`] with the turn-result answer picked per lookup,
     /// and, with `mcp`, Hulahoop's tools handed to the run: `/mcp` answers
     /// its `n`th request with `mcp(n)`.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "longer than the limit when it was set; split it"
+    )]
     async fn checkout_turn(
         tag: &str,
         closing: &str,
@@ -6761,6 +6785,10 @@ printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"
     /// abandon of this one's empty commit. `direnv` and `just` are stand-ins
     /// here, so the turn needs no dev shell.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "longer than the limit when it was set; split it"
+    )]
     async fn a_turn_tidies_the_mirror_before_it_reports() {
         let mut test_env = TestEnv::new().await;
         let root = temp_root("tidy");

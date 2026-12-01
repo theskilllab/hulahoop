@@ -201,6 +201,10 @@ fn reason_in(token: &str) -> Option<String> {
 /// lines `Owner:`, `Agent:` and `Next:` are metadata. A heading that names no
 /// status, a missing owner, or a `Next` that names no status becomes an error
 /// rather than a silent default.
+#[expect(
+    clippy::too_many_lines,
+    reason = "longer than the limit when it was set; split it"
+)]
 pub fn parse(source: &str) -> Workflow {
     let mut workflow = Workflow {
         turns: DEFAULT_TURNS,

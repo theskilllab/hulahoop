@@ -46,6 +46,10 @@ pub struct Invocation {
 ///
 /// `session` pins a run turn's harness session; without it (a job, Lumi) the
 /// harness keeps none.
+#[expect(
+    clippy::too_many_lines,
+    reason = "longer than the limit when it was set; split it"
+)]
 pub fn invocation(
     adapter: Adapter,
     model: &str,

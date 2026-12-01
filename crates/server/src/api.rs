@@ -635,6 +635,10 @@ async fn build_run_spec(engine: &Engine, run: &Run) -> anyhow::Result<Value> {
 
 /// `build_run_spec`, plus the memory index it shipped so the claim can record
 /// the notes as used.
+#[expect(
+    clippy::too_many_lines,
+    reason = "longer than the limit when it was set; split it"
+)]
 async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, MemoryIndex)> {
     let issue = engine.issue(run.issue_id).await?;
     // A run on a task with no repository has no checkout: the runner gives it an
@@ -1172,6 +1176,10 @@ pub(crate) async fn run_comments(
     Ok(comments)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "longer than the limit when it was set; split it"
+)]
 async fn build_job_spec(engine: &Engine, job: &RunnerJob) -> anyhow::Result<Value> {
     let repo: Repo = sqlx::query_as("select * from repos where id = ?")
         .bind(job.repo_id)
@@ -1447,6 +1455,10 @@ mod claim_spec_tests {
     /// A turn reads the task's files and what people said since the last turn
     /// started; older comments and agent comments stay out of its input.
     #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "longer than the limit when it was set; split it"
+    )]
     async fn run_input_carries_files_and_recent_comments() {
         let directory = std::env::temp_dir().join(format!("hulahoop-input-{}", Uuid::now_v7()));
         let db = Db::open(&directory).await.unwrap();

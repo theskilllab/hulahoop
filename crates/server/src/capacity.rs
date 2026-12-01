@@ -702,6 +702,10 @@ impl Engine {
     /// below it starts before it, as long as it fits an idle runner at all:
     /// one that never fits beside others would hold it for nothing, and starts
     /// once the runner is idle instead.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "longer than the limit when it was set; split it"
+    )]
     pub async fn claim_run(
         &self,
         runner_id: &str,

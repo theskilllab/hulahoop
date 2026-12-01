@@ -2074,6 +2074,10 @@ impl Engine {
 
     /// [`Engine::start_run`], spending one of the task's turns with the run
     /// when `spend_turn` is set.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "longer than the limit when it was set; split it"
+    )]
     async fn start_run_spending(
         &self,
         issue_id: Uuid,
@@ -2591,6 +2595,10 @@ impl Engine {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "longer than the limit when it was set; split it"
+    )]
     pub async fn complete_run(&self, run_id: Uuid, mut payload: RunCompletion) -> Result<Run> {
         let run = self.run(run_id).await?;
         // What the run used is kept whatever happens below: a completion the
@@ -3341,6 +3349,10 @@ impl Engine {
     /// Records what a runner job reported and applies what its kind changes: a
     /// fetch moves the repository's base revision, a pull request job stores the
     /// number it opened, and so on. A cleanup has nothing to record.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "longer than the limit when it was set; split it"
+    )]
     pub async fn complete_job(
         &self,
         job_id: Uuid,
@@ -4584,6 +4596,10 @@ mod rework_tests {
     /// A status that has passed between the same two agents for the configured
     /// number of rounds is said out loud, once, before the turn limit blocks it.
     #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "longer than the limit when it was set; split it"
+    )]
     async fn rounds_between_two_agents_are_noticed_once() {
         let directory = std::env::temp_dir().join(format!("hulahoop-rounds-{}", Uuid::now_v7()));
         let db = Db::open(&directory).await.unwrap();

@@ -52,6 +52,10 @@ async fn main() -> Result<()> {
 /// the runner owns the mirrors, the checkouts, and the agents. `up` starts both,
 /// waits for the server's connection file, points the runner at it, and shuts the
 /// other one down when either exits.
+#[expect(
+    clippy::too_many_lines,
+    reason = "longer than the limit when it was set; split it"
+)]
 async fn up(args: &[String]) -> Result<()> {
     let mut data_dir: Option<PathBuf> = None;
     let mut listen: Option<String> = None;
@@ -435,6 +439,10 @@ async fn report_schema() -> Result<Result<()>> {
     Ok(Ok(()))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "longer than the limit when it was set; split it"
+)]
 async fn seed(args: &[String]) -> Result<()> {
     let mut repo = None;
     let mut name = None;

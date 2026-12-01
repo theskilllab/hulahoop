@@ -47,6 +47,10 @@ fn parse_agent_sandbox(value: Option<&str>) -> anyhow::Result<bool> {
 
 /// Runs the server until Ctrl-C. The caller owns the runtime and log filter,
 /// so `hulahoop serve` and any test can start this without a second main.
+#[expect(
+    clippy::too_many_lines,
+    reason = "longer than the limit when it was set; split it"
+)]
 pub async fn serve(args: Vec<String>) -> anyhow::Result<()> {
     let mut data_dir = std::env::var_os("HULAHOOP_DATA")
         .map(std::path::PathBuf::from)

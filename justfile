@@ -41,7 +41,7 @@ shell-check:
 
 # Lint with warnings as errors.
 lint:
-    cargo clippy --workspace --all-targets -- -D warnings
+    cargo clippy --workspace --all-targets -- -D warnings -D clippy::too_many_lines
 
 # The desktop sends GraphQL as strings, so nothing compiles them: this posts every
 # document to a throwaway server and fails on a field the schema dropped.

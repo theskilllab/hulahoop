@@ -400,6 +400,10 @@ impl Engine {
 
     /// One proposal item. The vocabulary is deliberately the same set of moves
     /// a person has on the screen — Lumi gets no door a human lacks.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "longer than the limit when it was set; split it"
+    )]
     async fn apply_lumi_item(&self, workspace_id: Uuid, item: &Value) -> Result<()> {
         let args = &item["args"];
         match item["action"].as_str().unwrap_or_default() {
