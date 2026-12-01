@@ -1,0 +1,1260 @@
+//! Acceptance tests for "work that spans repositories is split into linked
+//! tasks, one per repository" (see the task's plan, and the comment that made
+//! the links general).
+//!
+//! The contract these tests fix:
+//! - `choose_repository` takes an optional `others`: a list of
+//!   `{ repository, plan, merge: "before"|"after", title? }`. The call only
+//!   records; nothing exists until the turn hands the task on.
+//! - When the choice is applied, Hulahoop creates one backlog task per other
+//!   repository: same project, milestone and priority, repository set, the plan
+//!   part as its description, not started.
+//! - Order (D3): `before` entries in the order given, then this task, then the
+//!   `after` entries in the order given. Positions count from 1.
+//! - The tasks are linked by a general link between two tasks, stored in
+//!   `issue_links (issue_id, linked_id, kind, created_at)` with two kinds:
+//!   `after` ("issue_id merges after linked_id") and `split_from` ("issue_id
+//!   was split from linked_id"). Nothing about it is specific to repositories.
+//! - The order is read back through GraphQL (`mergeOrder`, `siblings`,
+//!   `mergeAfter`, `mergeBefore`), `read_task` (`merge_order`, `siblings`) and
+//!   the pull request description (a note before the task's description).
+
+use chrono::{Duration, Utc};
+use hulahoop_core::IssueStatus;
+use hulahoop_server::api::ApiState;
+use hulahoop_server::auth::CurrentUser;
+use hulahoop_server::db::Db;
+use hulahoop_server::engine::Engine;
+use hulahoop_server::tasks::NewIssue;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use uuid::Uuid;
+
+const SERVER_TOKEN: &str = "server-token-for-tests";
+
+/// The Architect plans in To do, the Developer builds in In progress, and a
+/// person reads the work in In review.
+const WORKFLOW: &str = "# Workflows\n\nTurns: 6\n\n## Backlog\n\nUsers: human\n\nNext: To do\n\n## To do\n\nUsers: @Architect\n\nNext: In progress\n\n## In progress\n\nUsers: @Developer\n\nNext: In review\n\n## Blocked\n\nUsers: human\n\nNext: To do\n\nNext: In progress\n\n## In review\n\nUsers: human\n\nNext: Done\n\nNext: To do\n\n## Done\n\nUsers: human\n\nNext: none\n";
+
+const WEB_PLAN: &str = "## Storefront\n\nAccept a plus sign in the login form's email field.\n";
+const DOCS_PLAN: &str = "## Docs\n\nSay that a plus sign is accepted.\n";
+
+struct Fixture {
+    base: String,
+    engine: Arc<Engine>,
+    http: reqwest::Client,
+    dir: std::path::PathBuf,
+    workspace: Uuid,
+    architect: Uuid,
+    /// Project "Shop": `api`, `web` and `docs`.
+    shop: Uuid,
+    api: Uuid,
+    web: Uuid,
+    docs: Uuid,
+    /// A milestone of Shop.
+    milestone: Uuid,
+    /// Project "Solo": one repository, `solo`.
+    solo_project: Uuid,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+async fn fixture() -> Fixture {
+    let dir = std::env::temp_dir().join(format!("hulahoop-task-splits-{}", Uuid::now_v7()));
+    let db = Db::open(&dir).await.unwrap();
+    let workspace = db.seed_local().await.unwrap();
+    let then = Utc::now() - Duration::minutes(10);
+    let (shop, solo_project) = (Uuid::now_v7(), Uuid::now_v7());
+    for (id, name, prefix) in [(shop, "Shop", "SHP"), (solo_project, "Solo", "SOL")] {
+        sqlx::query(
+            "insert into projects (id, workspace_id, name, prefix, created_at) values (?,?,?,?,?)",
+        )
+        .bind(id)
+        .bind(workspace)
+        .bind(name)
+        .bind(prefix)
+        .bind(then)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+    let (api, web, docs, solo) = (
+        Uuid::now_v7(),
+        Uuid::now_v7(),
+        Uuid::now_v7(),
+        Uuid::now_v7(),
+    );
+    for (minute, id, project, name, description) in [
+        (0, api, shop, "api", "The billing API."),
+        (1, web, shop, "web", "The storefront."),
+        (2, docs, shop, "docs", "The documentation."),
+        (3, solo, solo_project, "solo", "The only one."),
+    ] {
+        sqlx::query("insert into repos (id, project_id, name, remote_url, base_bookmark, contract_version, description, created_at) values (?,?,?,?,'main','1',?,?)")
+            .bind(id).bind(project).bind(name).bind(format!("/srv/{name}"))
+            .bind(description).bind(then + Duration::minutes(minute))
+            .execute(&db.pool).await.unwrap();
+    }
+    let (architect, developer) = (Uuid::now_v7(), Uuid::now_v7());
+    for (id, name) in [(architect, "Architect"), (developer, "Developer")] {
+        sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?,?,'pi','model-x',?,?)")
+            .bind(id).bind(workspace).bind(name).bind(then).bind(then)
+            .execute(&db.pool).await.unwrap();
+        for repo in [api, web, docs, solo] {
+            sqlx::query("insert into agent_preflight (agent_id, repo_id, ok, detail, checked_at) values (?,?,1,'',?)")
+                .bind(id).bind(repo).bind(then)
+                .execute(&db.pool).await.unwrap();
+        }
+    }
+    let engine = Arc::new(Engine::new(db));
+    engine.set_workflow(workspace, WORKFLOW).await.unwrap();
+    let milestone = engine
+        .create_milestone(
+            workspace,
+            Some(shop),
+            "Plus signs".into(),
+            String::new(),
+            None,
+        )
+        .await
+        .unwrap()
+        .id;
+
+    let state = Arc::new(ApiState {
+        engine: engine.clone(),
+        token: SERVER_TOKEN.into(),
+        runner_id_default: "runner-test".into(),
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = hulahoop_server::router(state);
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    Fixture {
+        base,
+        engine,
+        http: reqwest::Client::new(),
+        dir,
+        workspace,
+        architect,
+        shop,
+        api,
+        web,
+        docs,
+        milestone,
+        solo_project,
+    }
+}
+
+impl Fixture {
+    /// A task of Shop, filed as a person files it: no repository, in the
+    /// milestone, high priority.
+    async fn file(&self, title: &str, body: &str) -> Uuid {
+        let task = self
+            .engine
+            .create_issue(NewIssue {
+                workspace_id: Some(self.workspace),
+                project_id: Some(self.shop),
+                milestone_id: Some(self.milestone),
+                priority: Some("high".into()),
+                title: title.into(),
+                body: body.into(),
+                ..NewIssue::default()
+            })
+            .await
+            .unwrap()
+            .id;
+        // Step two already starts it without one; cleared again so a test
+        // here fails for its own criterion.
+        sqlx::query("update issues set repo_id = null where id = ?")
+            .bind(task)
+            .execute(&self.engine.db.pool)
+            .await
+            .unwrap();
+        task
+    }
+
+    async fn key(&self, task: Uuid) -> String {
+        self.engine.issue(task).await.unwrap().issue_key
+    }
+
+    async fn live_run(&self, task: Uuid) -> Option<Uuid> {
+        sqlx::query_scalar(
+            "select id from runs where issue_id = ? and status in ('queued', 'running') order by created_at desc limit 1",
+        )
+        .bind(task)
+        .fetch_optional(&self.engine.db.pool)
+        .await
+        .unwrap()
+    }
+
+    /// Moves the task to To do and returns the Architect's run that started.
+    async fn plan(&self, task: Uuid) -> Uuid {
+        self.engine.move_to(task, IssueStatus::Todo).await.unwrap();
+        let Some(run) = self.live_run(task).await else {
+            panic!("no run started in To do: {:?}", self.comments(task).await)
+        };
+        assert_eq!(self.engine.run(run).await.unwrap().agent_id, self.architect);
+        run
+    }
+
+    async fn spec(&self, run: Uuid) -> Value {
+        let res = self
+            .http
+            .get(format!("{}/internal/runs/{run}/spec", self.base))
+            .bearer_auth(SERVER_TOKEN)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 200);
+        res.json().await.unwrap()
+    }
+
+    async fn run_token(&self, run: Uuid) -> String {
+        let spec = self.spec(run).await;
+        spec["mcp_token"]
+            .as_str()
+            .unwrap_or_else(|| panic!("the spec carries no mcp_token: {spec}"))
+            .to_string()
+    }
+
+    async fn person_token(&self) -> String {
+        let owner = self.engine.db.local_user_id().await.unwrap();
+        hulahoop_server::auth::create_api_token(&self.engine.db, owner, "mcp")
+            .await
+            .unwrap()
+            .1
+    }
+
+    async fn rpc(&self, bearer: &str, method: &str, params: Value) -> Value {
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        let res = self
+            .http
+            .post(format!("{}/mcp", self.base))
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream")
+            .bearer_auth(bearer)
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 200);
+        res.json().await.unwrap()
+    }
+
+    /// `tools/call`: `Ok(json of the text block)` or `Err(the refusal's text)`.
+    async fn call(&self, bearer: &str, tool: &str, arguments: Value) -> Result<Value, String> {
+        let body = self
+            .rpc(
+                bearer,
+                "tools/call",
+                json!({"name": tool, "arguments": arguments}),
+            )
+            .await;
+        if body["error"].is_object() {
+            return Err(body["error"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string());
+        }
+        let result = &body["result"];
+        let text = result["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        if result["isError"] == true {
+            return Err(text);
+        }
+        Ok(serde_json::from_str(&text).unwrap_or_else(|_| panic!("{tool}: not JSON: {text}")))
+    }
+
+    async fn ok(&self, bearer: &str, tool: &str, arguments: Value) -> Value {
+        self.call(bearer, tool, arguments.clone())
+            .await
+            .unwrap_or_else(|refusal| panic!("{tool} {arguments} was refused: {refusal}"))
+    }
+
+    /// `choose_repository` with `others`, as a first turn calls it.
+    async fn choose_with(
+        &self,
+        run: Uuid,
+        repository: &str,
+        others: Value,
+    ) -> Result<Value, String> {
+        let token = self.run_token(run).await;
+        let mut arguments = json!({"repository": repository, "reason": "The work starts there."});
+        if !others.is_null() {
+            arguments["others"] = others;
+        }
+        self.call(&token, "choose_repository", arguments).await
+    }
+
+    async fn verdict(&self, run: Uuid, verdict: &str) {
+        let token = self.run_token(run).await;
+        self.ok(&token, "record_verdict", json!({"verdict": verdict}))
+            .await;
+    }
+
+    async fn complete(&self, run: Uuid, completion: Value) -> reqwest::StatusCode {
+        self.http
+            .post(format!("{}/internal/runs/{run}/complete", self.base))
+            .bearer_auth(SERVER_TOKEN)
+            .json(&completion)
+            .send()
+            .await
+            .unwrap()
+            .status()
+    }
+
+    fn planned() -> Value {
+        json!({"status": "succeeded", "body": "Planned it.", "plan": "# Plan\n\nDo it.\n"})
+    }
+
+    async fn finish_planning(&self, run: Uuid) {
+        assert_eq!(self.complete(run, Self::planned()).await, 200);
+    }
+
+    async fn finish_building(&self, run: Uuid) {
+        let status = self
+            .complete(
+                run,
+                json!({
+                    "status": "succeeded",
+                    "body": "Built it.",
+                    "commit": "0123456789abcdef0123456789abcdef01234567",
+                    "changed_paths": ["src/login.rs"],
+                    "diff": "diff --git a/src/login.rs b/src/login.rs\n--- a/src/login.rs\n+++ b/src/login.rs\n@@ -1 +1 @@\n-old\n+new\n",
+                }),
+            )
+            .await;
+        assert_eq!(status, 200);
+    }
+
+    /// Plans `task` to its end: chooses `repository`, lists `others`, hands on.
+    async fn split(&self, task: Uuid, repository: &str, others: Value) -> Uuid {
+        let run = self.plan(task).await;
+        self.choose_with(run, repository, others.clone())
+            .await
+            .unwrap_or_else(|refusal| panic!("{others} was refused: {refusal}"));
+        self.verdict(run, "done").await;
+        self.finish_planning(run).await;
+        run
+    }
+
+    /// Every task of Shop other than `task`, oldest first.
+    async fn others_than(&self, task: Uuid) -> Vec<Uuid> {
+        sqlx::query_scalar(
+            "select id from issues where project_id = ? and id <> ? order by created_at, number",
+        )
+        .bind(self.shop)
+        .bind(task)
+        .fetch_all(&self.engine.db.pool)
+        .await
+        .unwrap()
+    }
+
+    /// The one task split off `task` into `repo`.
+    async fn follow_up(&self, task: Uuid, repo: Uuid) -> Uuid {
+        let found: Vec<Uuid> = sqlx::query_scalar(
+            "select id from issues where project_id = ? and id <> ? and repo_id = ?",
+        )
+        .bind(self.shop)
+        .bind(task)
+        .bind(repo)
+        .fetch_all(&self.engine.db.pool)
+        .await
+        .unwrap();
+        assert_eq!(found.len(), 1, "one follow-up task in that repository");
+        found[0]
+    }
+
+    async fn comments(&self, task: Uuid) -> Vec<String> {
+        sqlx::query_scalar("select body from comments where issue_id = ? order by created_at")
+            .bind(task)
+            .fetch_all(&self.engine.db.pool)
+            .await
+            .unwrap()
+    }
+
+    async fn server_comments(&self, task: Uuid) -> Vec<String> {
+        sqlx::query_scalar(
+            "select body from comments where issue_id = ? and author_type = 'server' order by created_at",
+        )
+        .bind(task)
+        .fetch_all(&self.engine.db.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn gql(&self, query: String) -> Result<Value, String> {
+        let owner = self.engine.db.local_user_id().await.unwrap();
+        let request = async_graphql::Request::new(query).data(CurrentUser { id: owner });
+        let response = hulahoop_server::gql::build_schema(self.engine.clone())
+            .execute(request)
+            .await;
+        if let Some(e) = response.errors.first() {
+            return Err(e.message.clone());
+        }
+        Ok(response.data.into_json().unwrap())
+    }
+
+    /// The task's order fields through GraphQL.
+    async fn order(&self, task: Uuid) -> Value {
+        let data = self
+            .gql(format!(
+                r#"{{ issue(id: "{task}") {{ key mergeOrder mergeAfter mergeBefore
+                     siblings {{ id key title status repoName mergeOrder prNumber prUrl settled }} }} }}"#
+            ))
+            .await
+            .unwrap();
+        data["issue"].clone()
+    }
+
+    /// Marks a task merged, as a landed pull request does.
+    async fn merged(&self, task: Uuid) {
+        sqlx::query("update issues set merged_at = ?, status = 'done' where id = ?")
+            .bind(Utc::now())
+            .bind(task)
+            .execute(&self.engine.db.pool)
+            .await
+            .unwrap();
+    }
+
+    async fn set_status(&self, task: Uuid, status: &str) {
+        sqlx::query("update issues set status = ? where id = ?")
+            .bind(status)
+            .bind(task)
+            .execute(&self.engine.db.pool)
+            .await
+            .unwrap();
+    }
+
+    async fn set_pr(&self, task: Uuid, number: i64, url: &str) {
+        sqlx::query("update issues set pr_number = ?, pr_url = ? where id = ?")
+            .bind(number)
+            .bind(url)
+            .bind(task)
+            .execute(&self.engine.db.pool)
+            .await
+            .unwrap();
+    }
+
+    /// Builds the task's live Developer run to In review, then claims jobs
+    /// until its `open_pr` comes up, and returns that job's spec.
+    async fn open_pr_spec(&self, task: Uuid) -> Value {
+        let building = self
+            .live_run(task)
+            .await
+            .expect("the Developer's turn started");
+        self.verdict(building, "done").await;
+        self.finish_building(building).await;
+        for _ in 0..20 {
+            let res = self
+                .http
+                .post(format!("{}/internal/jobs/claim", self.base))
+                .bearer_auth(SERVER_TOKEN)
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(res.status(), 200);
+            let envelope: Value = res.json().await.unwrap();
+            if envelope.is_null() {
+                break;
+            }
+            if envelope["job"]["kind"] == "open_pr"
+                && envelope["job"]["issue_id"] == json!(task.to_string())
+            {
+                return envelope["spec"].clone();
+            }
+        }
+        panic!("no open_pr job was queued for the task")
+    }
+
+    /// `(kind, linked_id)` of every link from `task`, sorted.
+    async fn links_from(&self, task: Uuid) -> Vec<(String, Uuid)> {
+        sqlx::query_as(
+            "select kind, linked_id from issue_links where issue_id = ? order by kind, linked_id",
+        )
+        .bind(task)
+        .fetch_all(&self.engine.db.pool)
+        .await
+        .unwrap()
+    }
+}
+
+fn web_before() -> Value {
+    json!([{"repository": "web", "plan": WEB_PLAN, "merge": "before"}])
+}
+
+fn keys(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .unwrap_or_else(|| panic!("not a list: {value}"))
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect()
+}
+
+// --- The tool ---------------------------------------------------------------------
+
+/// `tools/list` shows `others` on `choose_repository` as an array of objects
+/// with `repository`, `plan` and `merge` required and `title` optional.
+#[tokio::test]
+async fn choose_repository_lists_others_as_an_array_of_objects() {
+    let f = fixture().await;
+    let task = f.file("Accept plus signs", "").await;
+    let run = f.plan(task).await;
+    let token = f.run_token(run).await;
+    let body = f.rpc(&token, "tools/list", json!({})).await;
+    let tool = body["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "choose_repository")
+        .unwrap_or_else(|| panic!("choose_repository is offered: {body}"))
+        .clone();
+    let schema = &tool["inputSchema"];
+    assert!(
+        !keys(&schema["required"]).contains(&"others".to_string()),
+        "others is optional: {schema}"
+    );
+    let others = &schema["properties"]["others"];
+    assert_eq!(others["type"], "array", "{schema}");
+    let items = &others["items"];
+    assert_eq!(items["type"], "object", "{others}");
+    assert_eq!(items["additionalProperties"], false, "{others}");
+    let mut required = keys(&items["required"]);
+    required.sort();
+    assert_eq!(required, vec!["merge", "plan", "repository"]);
+    for field in ["repository", "plan", "merge", "title"] {
+        assert!(items["properties"][field].is_object(), "{field}: {items}");
+    }
+    assert_eq!(
+        items["properties"]["merge"]["enum"],
+        json!(["before", "after"])
+    );
+}
+
+/// The call only records: no task exists until the turn ends. The answer
+/// names the others and still says when it takes effect.
+#[tokio::test]
+async fn a_call_alone_creates_nothing() {
+    let f = fixture().await;
+    let task = f.file("Accept plus signs", "").await;
+    let run = f.plan(task).await;
+    let answer = f.choose_with(run, "api", web_before()).await.unwrap();
+    assert_eq!(
+        answer["others"],
+        json!([{"repository": "web", "merge": "before"}]),
+        "{answer}"
+    );
+    assert!(answer["takes_effect"].is_string(), "{answer}");
+    assert!(
+        f.others_than(task).await.is_empty(),
+        "nothing is created by the call"
+    );
+}
+
+/// A later call without `others` replaces the record: the turn then splits
+/// nothing off.
+#[tokio::test]
+async fn a_later_call_without_others_clears_the_split() {
+    let f = fixture().await;
+    let task = f.file("Accept plus signs", "").await;
+    let run = f.plan(task).await;
+    f.choose_with(run, "api", web_before()).await.unwrap();
+    f.choose_with(run, "api", Value::Null).await.unwrap();
+    f.verdict(run, "done").await;
+    f.finish_planning(run).await;
+    assert_eq!(f.engine.issue(task).await.unwrap().repo_id, Some(f.api));
+    assert!(f.others_than(task).await.is_empty());
+    assert!(f.order(task).await["siblings"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+}
+
+/// Each refusal returns an error and stores nothing: neither the repository
+/// nor the split, so the turn that ends after it blocks the task without a
+/// repository and creates no task.
+#[tokio::test]
+async fn each_refusal_stores_nothing() {
+    let f = fixture().await;
+    let nine: Vec<Value> = (0..9)
+        .map(|i| json!({"repository": if i % 2 == 0 { "web" } else { "docs" }, "plan": format!("Part {i}"), "merge": "after"}))
+        .collect();
+    let cases: Vec<(&str, Value)> = vec![
+        ("more than 8 entries", Value::Array(nine)),
+        (
+            "a repository outside the project",
+            json!([{"repository": "solo", "plan": WEB_PLAN, "merge": "after"}]),
+        ),
+        (
+            "an unknown repository",
+            json!([{"repository": "mobile", "plan": WEB_PLAN, "merge": "after"}]),
+        ),
+        (
+            "this task's own choice",
+            json!([{"repository": "API", "plan": WEB_PLAN, "merge": "after"}]),
+        ),
+        (
+            "the same repository twice",
+            json!([
+                {"repository": "web", "plan": WEB_PLAN, "merge": "after"},
+                {"repository": "Web", "plan": DOCS_PLAN, "merge": "before"}
+            ]),
+        ),
+        (
+            "an empty plan",
+            json!([{"repository": "web", "plan": "  \n", "merge": "after"}]),
+        ),
+        (
+            "an oversized plan",
+            json!([{"repository": "web", "plan": "x".repeat(65537), "merge": "after"}]),
+        ),
+        (
+            "a title over 200 characters",
+            json!([{"repository": "web", "plan": WEB_PLAN, "merge": "after", "title": "t".repeat(201)}]),
+        ),
+        (
+            "an unknown merge value",
+            json!([{"repository": "web", "plan": WEB_PLAN, "merge": "first"}]),
+        ),
+        (
+            "a missing plan",
+            json!([{"repository": "web", "merge": "after"}]),
+        ),
+        (
+            "an unknown key in an entry",
+            json!([{"repository": "web", "plan": WEB_PLAN, "merge": "after", "order": 1}]),
+        ),
+        (
+            "not a list",
+            json!({"repository": "web", "plan": WEB_PLAN, "merge": "after"}),
+        ),
+    ];
+    for (case, others) in cases {
+        let task = f.file(&format!("Refused: {case}"), "").await;
+        let run = f.plan(task).await;
+        let refusal = f
+            .choose_with(run, "api", others)
+            .await
+            .expect_err(&format!("{case} must be refused"));
+        assert!(!refusal.trim().is_empty(), "{case}: the refusal says why");
+        f.verdict(run, "done").await;
+        f.finish_planning(run).await;
+        let issue = f.engine.issue(task).await.unwrap();
+        assert_eq!(
+            issue.repo_id, None,
+            "{case}: the refused call recorded a repository"
+        );
+        assert_eq!(issue.status, "blocked", "{case}");
+    }
+    let created: i64 = sqlx::query_scalar(
+        "select count(*) from issues where project_id = ? and repo_id is not null",
+    )
+    .bind(f.shop)
+    .fetch_one(&f.engine.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        created, 0,
+        "no follow-up task was created by a refused call"
+    );
+}
+
+/// A task already part of a split cannot split again (D8), even when its
+/// repository is given back and chosen anew; choosing alone still works.
+#[tokio::test]
+async fn a_task_in_a_split_cannot_split_again() {
+    let f = fixture().await;
+    let task = f.file("Accept plus signs", "").await;
+    f.split(task, "api", web_before()).await;
+    let building = f.live_run(task).await.expect("the Developer's turn");
+    f.engine.cancel_run(building).await.unwrap();
+    f.engine.move_to(task, IssueStatus::Todo).await.unwrap();
+    assert_eq!(
+        f.engine.issue(task).await.unwrap().repo_id,
+        None,
+        "the choice was given back"
+    );
+    let run = f.live_run(task).await.expect("the Architect plans again");
+    let refusal = f
+        .choose_with(
+            run,
+            "api",
+            json!([{"repository": "docs", "plan": DOCS_PLAN, "merge": "after"}]),
+        )
+        .await
+        .expect_err("a second split must be refused");
+    assert!(refusal.contains("already part of a split"), "{refusal}");
+    f.choose_with(run, "api", Value::Null).await.unwrap();
+    assert_eq!(
+        f.others_than(task).await.len(),
+        1,
+        "still the one follow-up"
+    );
+}
+
+// --- Done when ----------------------------------------------------------------
+
+/// Done when: a task that needs changes in two repositories ends its planning
+/// turn with itself assigned to one and a linked backlog task in the other.
+#[tokio::test]
+async fn a_two_repository_task_ends_planning_on_one_with_a_linked_backlog_task_on_the_other() {
+    let f = fixture().await;
+    let task = f
+        .file("Accept plus signs", "Emails with a plus sign are refused.")
+        .await;
+    f.split(task, "api", web_before()).await;
+
+    let origin = f.engine.issue(task).await.unwrap();
+    assert_eq!(
+        origin.repo_id,
+        Some(f.api),
+        "the task is assigned to the chosen one"
+    );
+    assert_eq!(origin.status, "in_progress", "the task went on as usual");
+
+    let created = f.others_than(task).await;
+    assert_eq!(created.len(), 1, "one task per other repository");
+    let follow = f.engine.issue(created[0]).await.unwrap();
+    assert_eq!(
+        follow.repo_id,
+        Some(f.web),
+        "already assigned to its repository"
+    );
+    assert_eq!(follow.project_id, Some(f.shop));
+    assert_eq!(follow.milestone_id, Some(f.milestone));
+    assert_eq!(follow.priority, origin.priority);
+    assert_eq!(follow.status, "backlog");
+    assert_eq!(follow.body, WEB_PLAN, "its part of the plan, unchanged");
+    assert_eq!(follow.title, "Accept plus signs (web)", "the default title");
+    assert_eq!(follow.assignee_id, None);
+    assert_eq!(follow.assignee_type, None);
+
+    // A person starts it: nothing runs or is queued for it.
+    let runs: i64 = sqlx::query_scalar("select count(*) from runs where issue_id = ?")
+        .bind(follow.id)
+        .fetch_one(&f.engine.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(runs, 0, "the follow-up is not started");
+    let jobs: i64 = sqlx::query_scalar("select count(*) from runner_jobs where issue_id = ?")
+        .bind(follow.id)
+        .fetch_one(&f.engine.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(jobs, 0, "no runner job for the follow-up");
+
+    // They point at each other.
+    let mine = f.order(task).await;
+    let theirs = f.order(follow.id).await;
+    assert_eq!(
+        mine["siblings"][0]["key"],
+        follow.issue_key.as_str(),
+        "{mine}"
+    );
+    assert_eq!(mine["siblings"][0]["repoName"], "web", "{mine}");
+    assert_eq!(
+        theirs["siblings"][0]["key"],
+        origin.issue_key.as_str(),
+        "{theirs}"
+    );
+    assert_eq!(theirs["siblings"][0]["repoName"], "api", "{theirs}");
+}
+
+/// A title given in the entry is the new task's title.
+#[tokio::test]
+async fn an_entry_title_names_the_new_task() {
+    let f = fixture().await;
+    let task = f.file("Accept plus signs", "").await;
+    f.split(
+        task,
+        "api",
+        json!([{"repository": "web", "plan": WEB_PLAN, "merge": "after", "title": "Storefront: accept plus signs"}]),
+    )
+    .await;
+    let follow = f.follow_up(task, f.web).await;
+    assert_eq!(
+        f.engine.issue(follow).await.unwrap().title,
+        "Storefront: accept plus signs"
+    );
+}
+
+/// Done when: both tasks show which merges first, through GraphQL (the card
+/// and the panel) and through `read_task` for both token kinds.
+#[tokio::test]
+async fn both_tasks_show_which_merges_first() {
+    let f = fixture().await;
+    let task = f.file("Accept plus signs", "").await;
+    f.split(task, "api", web_before()).await;
+    let follow = f.follow_up(task, f.web).await;
+    let (origin_key, follow_key) = (f.key(task).await, f.key(follow).await);
+
+    let first = f.order(follow).await;
+    assert_eq!(first["mergeOrder"], 1, "{first}");
+    assert_eq!(keys(&first["mergeAfter"]), Vec::<String>::new(), "{first}");
+    assert_eq!(
+        keys(&first["mergeBefore"]),
+        vec![origin_key.clone()],
+        "{first}"
+    );
+
+    let second = f.order(task).await;
+    assert_eq!(second["mergeOrder"], 2, "{second}");
+    assert_eq!(
+        keys(&second["mergeAfter"]),
+        vec![follow_key.clone()],
+        "{second}"
+    );
+    assert_eq!(
+        keys(&second["mergeBefore"]),
+        Vec::<String>::new(),
+        "{second}"
+    );
+    let sibling = &second["siblings"][0];
+    assert_eq!(sibling["mergeOrder"], 1, "{second}");
+    assert_eq!(sibling["status"], "backlog", "{second}");
+    assert_eq!(sibling["settled"], false, "{second}");
+    assert!(
+        sibling["prNumber"].is_null() && sibling["prUrl"].is_null(),
+        "{second}"
+    );
+
+    // read_task, as the run working the task reads it.
+    let building = f.live_run(task).await.expect("the Developer's turn");
+    let token = f.run_token(building).await;
+    let read = f.ok(&token, "read_task", json!({})).await;
+    assert_eq!(read["merge_order"], 2, "{read}");
+    let siblings = read["siblings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{read}"));
+    assert_eq!(siblings.len(), 1, "{read}");
+    assert_eq!(siblings[0]["key"], follow_key.as_str());
+    assert_eq!(siblings[0]["title"], "Accept plus signs (web)");
+    assert_eq!(siblings[0]["status"], "backlog");
+    assert_eq!(siblings[0]["repository"], "web");
+    assert_eq!(siblings[0]["merge_order"], 1);
+    assert!(siblings[0]["pull_request"].is_null(), "{read}");
+    assert_eq!(siblings[0]["settled"], false);
+
+    // read_task, as a person reads the follow-up.
+    let person = f.person_token().await;
+    let read = f
+        .ok(&person, "read_task", json!({"task": follow_key}))
+        .await;
+    assert_eq!(read["merge_order"], 1, "{read}");
+    assert_eq!(read["siblings"][0]["key"], origin_key.as_str(), "{read}");
+    assert_eq!(read["siblings"][0]["repository"], "api", "{read}");
+    assert_eq!(read["siblings"][0]["merge_order"], 2, "{read}");
+}
+
+/// `merge: after` puts this task first.
+#[tokio::test]
+async fn after_puts_this_task_first() {
+    let f = fixture().await;
+    let task = f.file("Accept plus signs", "").await;
+    f.split(
+        task,
+        "api",
+        json!([{"repository": "web", "plan": WEB_PLAN, "merge": "after"}]),
+    )
+    .await;
+    let follow = f.follow_up(task, f.web).await;
+    assert_eq!(f.order(task).await["mergeOrder"], 1);
+    assert_eq!(f.order(follow).await["mergeOrder"], 2);
+    assert_eq!(
+        keys(&f.order(task).await["mergeBefore"]),
+        vec![f.key(follow).await]
+    );
+    assert_eq!(
+        keys(&f.order(follow).await["mergeAfter"]),
+        vec![f.key(task).await]
+    );
+}
+
+/// Mixed entries (D3): `before` entries in the order given, this task, then
+/// the `after` entries in the order given.
+#[tokio::test]
+async fn mixed_entries_follow_the_order_given() {
+    let f = fixture().await;
+    let task = f.file("Accept plus signs", "").await;
+    f.split(
+        task,
+        "api",
+        json!([
+            {"repository": "web", "plan": WEB_PLAN, "merge": "after"},
+            {"repository": "docs", "plan": DOCS_PLAN, "merge": "before"}
+        ]),
+    )
+    .await;
+    let (web, docs) = (
+        f.follow_up(task, f.web).await,
+        f.follow_up(task, f.docs).await,
+    );
+    assert_eq!(f.order(docs).await["mergeOrder"], 1);
+    assert_eq!(f.order(task).await["mergeOrder"], 2);
+    assert_eq!(f.order(web).await["mergeOrder"], 3);
+    let siblings = f.order(task).await["siblings"].clone();
+    let order: Vec<String> = siblings
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["key"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        order,
+        vec![f.key(docs).await, f.key(web).await],
+        "siblings in merge order"
+    );
+    // The last one waits for both before it.
+    let mut after = keys(&f.order(web).await["mergeAfter"]);
+    after.sort();
+    let mut expected = vec![f.key(docs).await, f.key(task).await];
+    expected.sort();
+    assert_eq!(after, expected);
+    // Every follow-up sees all the others, not only the origin.
+    assert_eq!(f.order(web).await["siblings"].as_array().unwrap().len(), 2);
+}
+
+/// Once the task that merges first is merged, or cancelled, the next no
+/// longer waits on it, and its sibling entry says it is settled.
+#[tokio::test]
+async fn a_merged_or_cancelled_sibling_no_longer_holds_the_next_back() {
+    let f = fixture().await;
+    let merged = f.file("Merged first", "").await;
+    f.split(merged, "api", web_before()).await;
+    let first = f.follow_up(merged, f.web).await;
+    f.merged(first).await;
+    let order = f.order(merged).await;
+    assert_eq!(keys(&order["mergeAfter"]), Vec::<String>::new(), "{order}");
+    assert_eq!(order["siblings"][0]["settled"], true, "{order}");
+
+    let cancelled = f.file("Cancelled first", "").await;
+    f.split(
+        cancelled,
+        "api",
+        json!([{"repository": "docs", "plan": DOCS_PLAN, "merge": "before"}]),
+    )
+    .await;
+    let first = f.follow_up(cancelled, f.docs).await;
+    f.set_status(first, "cancelled").await;
+    let order = f.order(cancelled).await;
+    assert_eq!(keys(&order["mergeAfter"]), Vec::<String>::new(), "{order}");
+    assert_eq!(order["siblings"][0]["settled"], true, "{order}");
+}
+
+/// A task that was never split shows no order and no siblings.
+#[tokio::test]
+async fn a_task_never_split_shows_no_order() {
+    let f = fixture().await;
+    let task = f.file("Accept plus signs", "").await;
+    let run = f.plan(task).await;
+    f.choose_with(run, "api", Value::Null).await.unwrap();
+    f.verdict(run, "done").await;
+    f.finish_planning(run).await;
+    let order = f.order(task).await;
+    assert!(order["mergeOrder"].is_null(), "{order}");
+    assert_eq!(order["mergeAfter"], json!([]));
+    assert_eq!(order["mergeBefore"], json!([]));
+    assert_eq!(order["siblings"], json!([]));
+    let person = f.person_token().await;
+    let read = f
+        .ok(&person, "read_task", json!({"task": f.key(task).await}))
+        .await;
+    assert!(read["merge_order"].is_null(), "{read}");
+    assert_eq!(read["siblings"], json!([]), "{read}");
+}
+
+// --- Idempotent, and only on a handover -----------------------------------------
+
+/// Completing the same run twice creates no second task.
+#[tokio::test]
+async fn completing_the_same_run_twice_creates_one_task() {
+    let f = fixture().await;
+    let task = f.file("Accept plus signs", "").await;
+    let run = f.split(task, "api", web_before()).await;
+    let _ = f.complete(run, Fixture::planned()).await;
+    assert_eq!(f.others_than(task).await.len(), 1);
+}
+
+/// A failed or cancelled turn creates nothing, even when it recorded a split.
+#[tokio::test]
+async fn a_failed_or_cancelled_turn_creates_nothing() {
+    let f = fixture().await;
+    let failed = f.file("Failed", "").await;
+    let run = f.plan(failed).await;
+    f.choose_with(run, "api", web_before()).await.unwrap();
+    f.verdict(run, "done").await;
+    f.complete(
+        run,
+        json!({"status": "failed", "error": "the model went away", "body": ""}),
+    )
+    .await;
+    assert!(
+        f.others_than(failed).await.is_empty(),
+        "a failed turn split something off"
+    );
+
+    let cancelled = f.file("Cancelled", "").await;
+    let run = f.plan(cancelled).await;
+    f.choose_with(run, "api", web_before()).await.unwrap();
+    f.verdict(run, "done").await;
+    f.engine.cancel_run(run).await.unwrap();
+    f.finish_planning(run).await;
+    let found: i64 = sqlx::query_scalar("select count(*) from issues where project_id = ? and (title like 'Failed (%' or title like 'Cancelled (%')")
+        .bind(f.shop)
+        .fetch_one(&f.engine.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(found, 0, "a cancelled turn split something off");
+}
+
+/// A turn that asks a question instead of handing on creates nothing.
+#[tokio::test]
+async fn a_question_creates_nothing() {
+    let f = fixture().await;
+    let task = f.file("Accept plus signs", "").await;
+    let run = f.plan(task).await;
+    f.choose_with(run, "api", web_before()).await.unwrap();
+    let token = f.run_token(run).await;
+    f.ok(&token, "ask_question", json!({"question": "Which form?"}))
+        .await;
+    f.finish_planning(run).await;
+    assert!(f.others_than(task).await.is_empty());
+}
+
+// --- What each task is told ---------------------------------------------------------
+
+/// Each task has one Server comment naming the others and the merge order;
+/// the follow-up's says its description is a starting point to plan again.
+#[tokio::test]
+async fn each_task_is_told_about_the_split() {
+    let f = fixture().await;
+    let task = f.file("Accept plus signs", "").await;
+    f.split(task, "api", web_before()).await;
+    let follow = f.follow_up(task, f.web).await;
+    let (origin_key, follow_key) = (f.key(task).await, f.key(follow).await);
+    let order = format!("Merge order: {follow_key}, then {origin_key}.");
+
+    let on_origin: Vec<String> = f
+        .server_comments(task)
+        .await
+        .into_iter()
+        .filter(|c| c.contains(&follow_key))
+        .collect();
+    assert_eq!(on_origin.len(), 1, "{:?}", f.comments(task).await);
+    assert!(on_origin[0].contains("`web`"), "{}", on_origin[0]);
+    assert!(on_origin[0].contains("backlog"), "{}", on_origin[0]);
+    assert!(on_origin[0].contains(&order), "{}", on_origin[0]);
+
+    let on_follow: Vec<String> = f
+        .server_comments(follow)
+        .await
+        .into_iter()
+        .filter(|c| c.contains(&origin_key))
+        .collect();
+    assert_eq!(on_follow.len(), 1, "{:?}", f.comments(follow).await);
+    assert!(on_follow[0].contains("`api`"), "{}", on_follow[0]);
+    assert!(on_follow[0].contains("starting point"), "{}", on_follow[0]);
+    assert!(on_follow[0].contains(&order), "{}", on_follow[0]);
+}
+
+// --- The pull request ---------------------------------------------------------------
+
+/// The later task's pull request description starts with the merge order and
+/// still carries the task's description; the sibling's line shows its pull
+/// request URL.
+#[tokio::test]
+async fn the_later_pull_request_names_what_merges_first() {
+    let f = fixture().await;
+    let description = "Emails with a plus sign are refused.";
+    let task = f.file("Accept plus signs", description).await;
+    f.split(task, "api", web_before()).await;
+    let follow = f.follow_up(task, f.web).await;
+    let follow_key = f.key(follow).await;
+    let url = "https://github.com/acme/web/pull/7";
+    f.set_pr(follow, 7, url).await;
+
+    let spec = f.open_pr_spec(task).await;
+    let body = spec["pull_request"]["body"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no body: {spec}"));
+    assert!(body.starts_with("**Merge order.**"), "{body}");
+    assert!(
+        body.ends_with(description),
+        "the description follows the note: {body}"
+    );
+    assert!(body.contains("\n---\n\n"), "{body}");
+    let first = body
+        .lines()
+        .position(|line| line.starts_with("1. ") && line.contains(&follow_key))
+        .unwrap_or_else(|| panic!("the sibling is first: {body}"));
+    let line = body.lines().nth(first).unwrap();
+    assert!(line.contains("`web`") && line.contains(url), "{line}");
+    let this = body
+        .lines()
+        .position(|line| line.starts_with("2. ") && line.contains("**This pull request**"))
+        .unwrap_or_else(|| panic!("this pull request is second: {body}"));
+    assert!(body.lines().nth(this).unwrap().contains("`api`"), "{body}");
+}
+
+/// A sibling with no pull request says so; a merged or cancelled one says so.
+#[tokio::test]
+async fn the_note_says_how_each_sibling_stands() {
+    let f = fixture().await;
+    let cases = [
+        ("none", "no pull request yet"),
+        ("merged", "· merged"),
+        ("cancelled", "· cancelled"),
+    ];
+    for (state, expected) in cases {
+        let task = f.file(&format!("State {state}"), "Do it.").await;
+        f.split(task, "api", web_before()).await;
+        let follow = f.follow_up(task, f.web).await;
+        match state {
+            "merged" => {
+                f.set_pr(follow, 9, "https://github.com/acme/web/pull/9")
+                    .await;
+                f.merged(follow).await;
+            }
+            "cancelled" => f.set_status(follow, "cancelled").await,
+            _ => {}
+        }
+        let spec = f.open_pr_spec(task).await;
+        let body = spec["pull_request"]["body"].as_str().unwrap().to_string();
+        let key = f.key(follow).await;
+        let line = body
+            .lines()
+            .find(|line| line.contains(&key))
+            .unwrap_or_else(|| panic!("{state}: no line for the sibling: {body}"));
+        assert!(line.trim_end().ends_with(expected), "{state}: {line}");
+        // The next case looks its follow-up up by repository in Shop.
+        sqlx::query("update issues set project_id = ? where id = ?")
+            .bind(f.solo_project)
+            .bind(follow)
+            .execute(&f.engine.db.pool)
+            .await
+            .unwrap();
+    }
+}
+
+/// A task that is not split opens its pull request with its description,
+/// byte for byte.
+#[tokio::test]
+async fn an_unsplit_pull_request_body_is_unchanged() {
+    let f = fixture().await;
+    let description = "Emails with a plus sign are refused.\n\n- keep `+`\n";
+    let task = f.file("Accept plus signs", description).await;
+    let run = f.plan(task).await;
+    f.choose_with(run, "api", Value::Null).await.unwrap();
+    f.verdict(run, "done").await;
+    f.finish_planning(run).await;
+    let spec = f.open_pr_spec(task).await;
+    assert_eq!(spec["pull_request"]["body"], description, "{spec}");
+}
+
+// --- The links are general ------------------------------------------------------------
+
+/// The split is stored as general links between two tasks: each follow-up
+/// was `split_from` the origin, and each task merges `after` the one before it
+/// in the order.
+#[tokio::test]
+async fn the_split_is_stored_as_general_links() {
+    let f = fixture().await;
+    let task = f.file("Accept plus signs", "").await;
+    f.split(
+        task,
+        "api",
+        json!([
+            {"repository": "web", "plan": WEB_PLAN, "merge": "after"},
+            {"repository": "docs", "plan": DOCS_PLAN, "merge": "before"}
+        ]),
+    )
+    .await;
+    let (web, docs) = (
+        f.follow_up(task, f.web).await,
+        f.follow_up(task, f.docs).await,
+    );
+    // Order: docs, api (the origin), web.
+    assert_eq!(
+        f.links_from(docs).await,
+        vec![("split_from".to_string(), task)]
+    );
+    assert_eq!(f.links_from(task).await, vec![("after".to_string(), docs)]);
+    let mut web_links = f.links_from(web).await;
+    web_links.sort();
+    let mut expected = vec![
+        ("after".to_string(), task),
+        ("split_from".to_string(), task),
+    ];
+    expected.sort();
+    assert_eq!(web_links, expected);
+}
+
+/// An `after` link between two tasks of the same repository, made without any
+/// split, is read the same way: the link knows nothing about repositories.
+#[tokio::test]
+async fn an_after_link_inside_one_repository_shows_the_order() {
+    let f = fixture().await;
+    let (first, second) = (f.file("First", "").await, f.file("Second", "").await);
+    for task in [first, second] {
+        sqlx::query("update issues set repo_id = ? where id = ?")
+            .bind(f.api)
+            .bind(task)
+            .execute(&f.engine.db.pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query(
+        "insert into issue_links (issue_id, linked_id, kind, created_at) values (?, ?, 'after', ?)",
+    )
+    .bind(second)
+    .bind(first)
+    .bind(Utc::now())
+    .execute(&f.engine.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        keys(&f.order(second).await["mergeAfter"]),
+        vec![f.key(first).await]
+    );
+    assert_eq!(
+        keys(&f.order(first).await["mergeBefore"]),
+        vec![f.key(second).await]
+    );
+    f.merged(first).await;
+    assert_eq!(f.order(second).await["mergeAfter"], json!([]));
+}
+
+// --- Leaving the split ------------------------------------------------------------------
+
+/// Moving a split task to another project takes it out of the split: it and
+/// its former siblings no longer name each other.
+#[tokio::test]
+async fn moving_a_split_task_to_another_project_takes_it_out() {
+    let f = fixture().await;
+    let task = f.file("Accept plus signs", "").await;
+    f.split(task, "api", web_before()).await;
+    let follow = f.follow_up(task, f.web).await;
+    f.gql(format!(
+        r#"mutation {{ updateIssue(id: "{follow}", projectId: "{}") {{ id }} }}"#,
+        f.solo_project
+    ))
+    .await
+    .unwrap();
+    let moved = f.order(follow).await;
+    assert!(moved["mergeOrder"].is_null(), "{moved}");
+    assert_eq!(moved["siblings"], json!([]), "{moved}");
+    assert_eq!(moved["mergeBefore"], json!([]), "{moved}");
+    let origin = f.order(task).await;
+    assert_eq!(origin["siblings"], json!([]), "{origin}");
+    assert_eq!(origin["mergeAfter"], json!([]), "{origin}");
+    assert!(f.links_from(follow).await.is_empty());
+    assert!(f.links_from(task).await.is_empty());
+}

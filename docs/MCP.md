@@ -185,7 +185,10 @@ its own agent's.
 | --- | --- | --- | --- |
 | `task` | string | no | the run's own task |
 
-Result: `{"id", "key", "title", "body", "status", "priority", "project": {"id", "name"} | null, "repository": {"name", "chosen_by", "reason"} | null, "pull_request": {"number", "url"} | null, "plan": {"title", "author", "updated_at", "content"} | null}`.
+Result: `{"id", "key", "title", "body", "status", "priority", "project": {"id", "name"} | null, "repository": {"name", "chosen_by", "reason"} | null, "pull_request": {"number", "url"} | null, "plan": {"title", "author", "updated_at", "content"} | null, "merge_order": <int> | null, "siblings": [{"key", "title", "status", "repository", "merge_order", "pull_request": {"number", "url"} | null, "settled"}]}`.
+`merge_order` is the task's place in the merge order of its split, from 1, and
+`siblings` the other tasks of the split in that order; `null` and `[]` outside
+a split. `settled` is true once a sibling is merged or cancelled.
 
 ### `read_comments`
 
@@ -228,7 +231,17 @@ or more; to any other caller it does not exist ("there is no tool named").
 | --- | --- | --- | --- |
 | `repository` | string | yes | the repository's name, matched case-insensitively |
 | `reason` | string | yes | one line: why the work belongs there |
+| `others` | list of objects | no | the other repositories the work needs, at most 8; see below |
 | `task` | string | no | the run's own task |
+
+Each `others` entry, with no other key:
+
+| Field | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `repository` | string | yes | another repository of the task's project, by name, case-insensitive |
+| `plan` | string | yes | the part of the plan that belongs there, not blank, at most 65536 bytes; the new task's description, unchanged |
+| `merge` | `before` or `after` | yes | whether that repository's change merges before or after this task's |
+| `title` | string | no | the new task's title, at most 200 characters; `<this task's title> (<repository>)` by default |
 
 Result: `{"recorded": "repository", "repository": <name>, "takes_effect": "when
 the turn ends with a verdict"}`. A later call replaces an earlier one. An
@@ -238,6 +251,20 @@ and every later turn a checkout there. A turn that ends with a verdict and no
 choice blocks the task with the repositories listed; a question while choosing
 gets the list appended. Moving the task back into the status the choice was
 made in, before any turn wrote to a checkout, gives the choice back.
+
+With `others`, the result also carries `"others": [{"repository", "merge"}]` in
+the order given, and a later call without `others` clears them. A call is
+refused, and records nothing (not the repository either), for more than 8
+entries; a repository outside the project, the one this call chooses, or one
+listed twice; a blank or oversized `plan`; a `title` over 200 characters; a
+wrong shape; or a task that is already part of a split ("cannot be split
+again"; choosing without `others` still works). When the choice is applied,
+Hulahoop files one backlog task per entry in the same project and milestone,
+with the same priority and its repository already set, and starts none of
+them. The merge order is the `before` entries as given, then this task, then
+the `after` entries as given. Each task gets a Server comment naming the
+others and the order, and a split task's pull request description starts with
+the merge order. Applying it twice files nothing twice.
 
 `read_task`'s `repository` is null while the task has none; `chosen_by` and
 `reason` are null when the project supplied it.

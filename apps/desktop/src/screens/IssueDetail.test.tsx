@@ -206,3 +206,81 @@ describe("IssueDetail shows the task's repository", () => {
     expect(ISSUE_DETAIL_FIELDS).toMatch(/repoChoice \{ agent reason createdAt \}/);
   });
 });
+
+// HUL: work split across repositories. The task panel lists the linked tasks,
+// their repository and where each stands in the merge order.
+describe("IssueDetail lists the tasks it was split with", () => {
+  const term = (name: string) => Array.from(document.querySelectorAll("dt")).find((dt) => dt.textContent?.trim() === name);
+  const detail = (name: string) => term(name)?.nextElementSibling as HTMLElement | null | undefined;
+  const sibling = (over: Record<string, unknown>) => ({
+    id: "s1",
+    key: "HUL-14",
+    title: "Accept plus signs (web)",
+    status: "backlog",
+    repoName: "hulahoop-extensions",
+    mergeOrder: 1,
+    prNumber: null,
+    prUrl: null,
+    settled: false,
+    ...over,
+  });
+
+  it("lists each sibling with its repository and whether it merges first", () => {
+    setup(
+      issue({
+        key: "HUL-13",
+        mergeOrder: 2,
+        mergeAfter: ["HUL-14"],
+        mergeBefore: [],
+        siblings: [sibling({}), sibling({ id: "s2", key: "HUL-15", repoName: "docs", mergeOrder: 3 })],
+      } as never),
+    );
+    const row = detail("Linked tasks");
+    expect(row, "a Linked tasks row").toBeTruthy();
+    const text = row!.textContent ?? "";
+    expect(text).toContain("HUL-14");
+    expect(text).toContain("hulahoop-extensions");
+    expect(text).toContain("merges first");
+    expect(text).toContain("HUL-15");
+    expect(text).toContain("docs");
+    expect(text).toContain("merges after this");
+    expect(text.indexOf("HUL-14")).toBeLessThan(text.indexOf("HUL-15"));
+  });
+
+  it("links a sibling's pull request and says when it is settled", () => {
+    setup(
+      issue({
+        mergeOrder: 2,
+        mergeAfter: [],
+        mergeBefore: [],
+        siblings: [sibling({ prNumber: 7, prUrl: "https://github.com/acme/web/pull/7", settled: true, status: "done" })],
+      } as never),
+    );
+    const row = detail("Linked tasks")!;
+    const chip = row.querySelector("a[href='https://github.com/acme/web/pull/7']");
+    expect(chip, "the sibling's pull request chip").not.toBeNull();
+    expect(chip!.textContent).toContain("#7");
+    expect(row.textContent).toMatch(/merged/);
+  });
+
+  it("says a cancelled sibling is cancelled", () => {
+    setup(issue({ mergeOrder: 2, mergeAfter: [], mergeBefore: [], siblings: [sibling({ settled: true, status: "cancelled" })] } as never));
+    expect(detail("Linked tasks")!.textContent).toMatch(/cancelled/);
+  });
+
+  it("has no Linked tasks row for a task that was never split", () => {
+    setup(issue({ mergeOrder: null, mergeAfter: [], mergeBefore: [], siblings: [] } as never));
+    expect(term("Linked tasks")).toBeUndefined();
+  });
+
+  // The card reads the board's summary; the panel reads the detail query.
+  it("is fed by both queries", () => {
+    const selects = (doc: string, field: string) => new RegExp(`\\b${field}\\b`).test(doc);
+    for (const field of ["mergeAfter", "mergeBefore"]) {
+      expect(selects(ISSUE_SUMMARY_FIELDS, field), `ISSUE_SUMMARY_FIELDS selects ${field}`).toBe(true);
+      expect(selects(ISSUE_DETAIL_FIELDS, field), `ISSUE_DETAIL_FIELDS selects ${field}`).toBe(true);
+    }
+    expect(ISSUE_DETAIL_FIELDS).toMatch(/siblings \{ id key title status repoName mergeOrder prNumber prUrl settled \}/);
+    expect(selects(ISSUE_SUMMARY_FIELDS, "siblings"), "the board list does not load siblings").toBe(false);
+  });
+});

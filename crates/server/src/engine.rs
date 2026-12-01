@@ -2555,7 +2555,7 @@ impl Engine {
     /// recorded nothing.
     pub async fn turn_result(&self, run_id: Uuid) -> Result<Option<TurnResult>> {
         Ok(sqlx::query_as(
-            "select verdict, question, commit_title, repo_id, repo_reason from run_turn_results where run_id = ?",
+            "select verdict, question, commit_title, repo_id, repo_reason, split from run_turn_results where run_id = ?",
         )
         .bind(run_id)
         .fetch_optional(&self.db.pool)
@@ -4077,6 +4077,9 @@ pub struct TurnResult {
     /// The repository the turn chose through `choose_repository`.
     pub repo_id: Option<Uuid>,
     pub repo_reason: Option<String>,
+    /// The other repositories the turn listed through `choose_repository`,
+    /// as JSON; applied with the repository choice (see `splits.rs`).
+    pub split: Option<String>,
 }
 
 /// The completion payload a runner posts. `diff` is the unified diff the runner

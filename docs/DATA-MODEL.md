@@ -82,6 +82,27 @@ be attached to a repository that has no checkout on this machine.
   one repository when it is on GitHub), later runs fetch, and the loop never works
   inside a checkout the user is using.
 
+## Links between tasks
+
+A link joins two tasks: a row of `issue_links (issue_id, linked_id, kind,
+created_at)`, deleted with either task. Nothing in it names a repository.
+
+| kind | means |
+| --- | --- |
+| `after` | `issue_id` merges after `linked_id` |
+| `split_from` | `issue_id` was split from `linked_id` |
+
+A merge order is a chain of `after` links between neighbours; a task's place in
+it is derived by following the links, never stored. A task waits on the tasks
+before it that are neither merged nor cancelled.
+
+A split uses both kinds. A turn that chooses its repository may list the other
+repositories the work needs (`choose_repository`'s `others`, kept on
+`run_turn_results.split`). When the choice is applied, each becomes a backlog
+task `split_from` the task, and every task of the split is `after` the one
+before it in the order. Moving a task to another project takes it out: the
+chain is joined around it, then its links are deleted.
+
 ## Workspaces
 
 A workspace is the root of the tree: projects, milestones, artifacts and issues all

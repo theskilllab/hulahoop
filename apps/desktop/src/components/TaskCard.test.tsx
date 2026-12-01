@@ -75,6 +75,42 @@ describe("TaskMeta", () => {
   });
 });
 
+// HUL: work split across repositories. A task whose sibling must merge first
+// says so on its card; the one that goes first names what waits for it.
+describe("TaskMeta merge order", () => {
+  const split = (over: Partial<IssueSummary>): IssueSummary =>
+    ({ ...issue(null), mergeAfter: [], mergeBefore: [], ...over }) as IssueSummary;
+  const order = () => document.querySelector(".task-order");
+
+  it("says which task merges first", () => {
+    render(<TaskMeta issue={split({ mergeAfter: ["HUL-14"] } as never)} />);
+    const span = order();
+    expect(span, "a .task-order span").not.toBeNull();
+    expect(span!.textContent).toContain("after HUL-14");
+    expect(span!.getAttribute("title")).toBe("Merge HUL-14 first");
+  });
+
+  it("says which task waits for this one when nothing comes before it", () => {
+    render(<TaskMeta issue={split({ mergeBefore: ["HUL-13"] } as never)} />);
+    const span = order();
+    expect(span, "a .task-order span").not.toBeNull();
+    expect(span!.textContent).toContain("before HUL-13");
+    expect(span!.getAttribute("title")).toBe("Merge this before HUL-13");
+  });
+
+  it("names what must merge first over what waits, and joins several keys", () => {
+    render(<TaskMeta issue={split({ mergeAfter: ["HUL-14", "HUL-15"], mergeBefore: ["HUL-13"] } as never)} />);
+    expect(order()!.textContent).toContain("after HUL-14, HUL-15");
+    expect(order()!.textContent).not.toContain("before");
+  });
+
+  it("shows neither for a task with nothing to wait on", () => {
+    render(<TaskMeta issue={split({})} />);
+    expect(order()).toBeNull();
+    expect(screen.queryByText(/after HUL-|before HUL-/)).toBeNull();
+  });
+});
+
 describe("capacityLine", () => {
   it("counts the runs going out of the runner's cap, and nothing else while none waits", () => {
     expect(capacityLine({ ...capacity, waiting: 0 })).toBe("3 of 4 running");

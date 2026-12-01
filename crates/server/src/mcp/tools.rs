@@ -18,6 +18,8 @@ enum Type {
     Flag,
     Number,
     OneOf(&'static [&'static str]),
+    /// A list of objects, each with these fields.
+    Objects(&'static [Param]),
 }
 
 struct Param {
@@ -90,6 +92,14 @@ const STATUSES: [&str; 6] = [
     "done",
 ];
 const PRIORITIES: [&str; 4] = ["urgent", "high", "medium", "low"];
+const MERGES: [&str; 2] = ["before", "after"];
+/// One `choose_repository` entry for another repository the work needs.
+const OTHER_REPOSITORY: &[Param] = &[
+    required("repository", Type::Text, "Another repository of this project, by name."),
+    required("plan", Type::Text, "The part of the plan that belongs there; it becomes the new task's description. At most 65536 bytes."),
+    required("merge", Type::OneOf(&MERGES), "before or after: whether that repository's change merges before or after this task's."),
+    optional("title", Type::Text, "The new task's title, at most 200 characters; this task's title with the repository's name by default."),
+];
 
 static TOOLS: &[Tool] = &[
     // --- run token -----------------------------------------------------------
@@ -179,6 +189,7 @@ static TOOLS: &[Tool] = &[
         params: &[
             required("repository", Type::Text, "The repository's name, as listed in your instructions."),
             required("reason", Type::Text, "One line: why the work belongs there."),
+            optional("others", Type::Objects(OTHER_REPOSITORY), "When the work needs changes in other repositories too: one entry per repository, at most 8. Hulahoop files a backlog task for each when the turn ends with a verdict."),
             OWN_TASK,
         ],
     },
@@ -337,29 +348,32 @@ pub(crate) fn find(kind: Kind, name: &str, choosing: bool) -> Option<&'static To
 pub(crate) fn listed(kind: Kind, choosing: bool) -> Vec<Value> {
     offered(kind, choosing)
         .map(|tool| {
-            let properties: Map<String, Value> = tool
-                .params
-                .iter()
-                .map(|param| (param.name.to_string(), schema(param)))
-                .collect();
-            let required: Vec<&str> = tool
-                .params
-                .iter()
-                .filter(|param| param.required)
-                .map(|param| param.name)
-                .collect();
             json!({
                 "name": tool.name,
                 "description": tool.about,
-                "inputSchema": {
-                    "type": "object",
-                    "properties": properties,
-                    "required": required,
-                    "additionalProperties": false,
-                },
+                "inputSchema": object_schema(tool.params),
             })
         })
         .collect()
+}
+
+/// The schema of an object with exactly these fields.
+fn object_schema(params: &[Param]) -> Value {
+    let properties: Map<String, Value> = params
+        .iter()
+        .map(|param| (param.name.to_string(), schema(param)))
+        .collect();
+    let required: Vec<&str> = params
+        .iter()
+        .filter(|param| param.required)
+        .map(|param| param.name)
+        .collect();
+    json!({
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": false,
+    })
 }
 
 fn schema(param: &Param) -> Value {
@@ -370,6 +384,11 @@ fn schema(param: &Param) -> Value {
         Type::OneOf(values) => {
             json!({ "type": "string", "enum": values, "description": param.about })
         }
+        Type::Objects(fields) => json!({
+            "type": "array",
+            "items": object_schema(fields),
+            "description": param.about,
+        }),
     }
 }
 
@@ -382,33 +401,65 @@ pub(crate) fn validate(tool: &Tool, arguments: Option<&Value>) -> Result<Args, S
         Some(Value::Object(map)) => map.clone(),
         Some(_) => return Err("arguments must be an object".into()),
     };
+    checked(tool.name, tool.params, given).map(Args)
+}
+
+/// `given` checked against `params`: no unknown key, every required field
+/// present, each of its type. `owner` names what the fields belong to.
+fn checked(
+    owner: &str,
+    params: &[Param],
+    given: Map<String, Value>,
+) -> Result<Map<String, Value>, String> {
     let mut kept = Map::new();
     for (name, value) in given {
-        let Some(param) = tool.params.iter().find(|param| param.name == name) else {
-            return Err(format!("{} takes no argument {name:?}", tool.name));
+        let Some(param) = params.iter().find(|param| param.name == name) else {
+            return Err(format!("{owner} takes no argument {name:?}"));
         };
         if value.is_null() {
             continue;
         }
-        let fits = match param.kind {
-            Type::Text => value.is_string(),
-            Type::Flag => value.is_boolean(),
-            Type::Number => value.is_i64(),
-            Type::OneOf(values) => value.as_str().is_some_and(|v| values.contains(&v)),
+        let value = match param.kind {
+            Type::Objects(fields) => Value::Array(checked_items(&name, fields, value)?),
+            kind if fits(kind, &value) => value,
+            _ => return Err(format!("{name} has the wrong type or value")),
         };
-        if !fits {
-            return Err(format!("{name} has the wrong type or value"));
-        }
         kept.insert(name, value);
     }
-    if let Some(missing) = tool
-        .params
+    if let Some(missing) = params
         .iter()
         .find(|param| param.required && !kept.contains_key(param.name))
     {
-        return Err(format!("{} needs {}", tool.name, missing.name));
+        return Err(format!("{owner} needs {}", missing.name));
     }
-    Ok(Args(kept))
+    Ok(kept)
+}
+
+fn fits(kind: Type, value: &Value) -> bool {
+    match kind {
+        Type::Text => value.is_string(),
+        Type::Flag => value.is_boolean(),
+        Type::Number => value.is_i64(),
+        Type::OneOf(values) => value.as_str().is_some_and(|v| values.contains(&v)),
+        Type::Objects(_) => false,
+    }
+}
+
+/// Each item of the list `name`, checked as an object of `fields`.
+fn checked_items(name: &str, fields: &[Param], value: Value) -> Result<Vec<Value>, String> {
+    let Value::Array(items) = value else {
+        return Err(format!("{name} must be a list"));
+    };
+    items
+        .into_iter()
+        .enumerate()
+        .map(|(index, item)| match item {
+            Value::Object(map) => {
+                checked(&format!("{name}[{index}]"), fields, map).map(Value::Object)
+            }
+            _ => Err(format!("{name}[{index}] must be an object")),
+        })
+        .collect()
 }
 
 /// A call's checked arguments.
@@ -426,6 +477,20 @@ impl Args {
 
     pub fn flag(&self, name: &str, default: bool) -> bool {
         self.0.get(name).and_then(Value::as_bool).unwrap_or(default)
+    }
+
+    /// The checked items of a list argument; empty when it was left out.
+    pub fn items(&self, name: &str) -> Vec<Args> {
+        self.0
+            .get(name)
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_object().cloned().map(Args))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     pub fn number(&self, name: &str) -> Option<i64> {

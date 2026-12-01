@@ -4272,6 +4272,7 @@ button.link.danger-link { color: var(--bad); }
 .task-key { color: var(--muted); white-space: nowrap; }
 .task-cancelled { white-space: nowrap; }
 .task-pr { white-space: nowrap; }
+.task-order { white-space: nowrap; }
 .task-files { display: inline-flex; align-items: center; gap: 2px; }
 .task-due { white-space: nowrap; }
 .task-due.overdue { color: var(--bad); }

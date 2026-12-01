@@ -491,13 +491,20 @@ function Properties({
       <dt>Pull request</dt>
       <dd className="props-text">
         {issue.prUrl ? (
-          <a className="chip info" href={issue.prUrl} target="_blank" rel="noreferrer">
-            #{issue.prNumber ?? "PR"}
-          </a>
+          <PullRequestChip url={issue.prUrl} number={issue.prNumber} />
         ) : (
           <span className="dim">None linked</span>
         )}
       </dd>
+
+      {issue.siblings?.length ? (
+        <>
+          <dt>Linked tasks</dt>
+          <dd className="props-text">
+            <LinkedTasks issue={issue} />
+          </dd>
+        </>
+      ) : null}
 
       {issue.currentRun ? (
         <>
@@ -550,6 +557,44 @@ function RepositoryRow({ issue }: { issue: Issue }) {
           <span className="dim small">Not chosen yet · the first turn chooses</span>
         )}
       </dd>
+    </>
+  );
+}
+
+/** A pull request's chip: its number, linking to it. */
+function PullRequestChip({ url, number }: { url: string; number: number | null }) {
+  return (
+    <a className="chip info" href={url} target="_blank" rel="noreferrer">
+      #{number ?? "PR"}
+    </a>
+  );
+}
+
+/** The tasks this one was split with, in merge order: each with its
+ *  repository, whether it merges before this task, its pull request and
+ *  whether it is settled. */
+function LinkedTasks({ issue }: { issue: Issue }) {
+  const own = issue.mergeOrder ?? 0;
+  return (
+    <>
+      {issue.siblings.map((sibling) => (
+        <div key={sibling.id} className="linked-task">
+          {[sibling.key, sibling.repoName, sibling.mergeOrder < own ? "merges first" : "merges after this"]
+            .filter(Boolean)
+            .join(" · ")}
+          {sibling.prUrl ? (
+            <>
+              {" "}
+              <PullRequestChip url={sibling.prUrl} number={sibling.prNumber} />
+            </>
+          ) : null}
+          {sibling.status === "cancelled" ? (
+            <span className="dim small"> · cancelled</span>
+          ) : sibling.settled ? (
+            <span className="dim small"> · merged</span>
+          ) : null}
+        </div>
+      ))}
     </>
   );
 }

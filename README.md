@@ -156,8 +156,8 @@ host and the app on different machines, and opening the unsigned macOS app.
   the host can.
 - **No password reset**, and no rate limit on the sign-in routes.
 - **The macOS app is unsigned**, so it has to be opened by hand the first time.
-- **A project's first repository is the one a task uses.** Choosing among
-  several repositories is planned for v0.1.0.
+- **A task works in one repository.** Work that needs changes in several is
+  split into linked tasks, one per repository, and a person starts each one.
 
 ## Roadmap
 

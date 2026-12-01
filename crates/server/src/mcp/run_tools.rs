@@ -5,6 +5,7 @@ use super::tools::{Args, VERDICTS};
 use crate::engine::Engine;
 use crate::memories::Saved;
 use crate::model::{Issue, Run};
+use crate::splits::{Merge, OtherEntry};
 use anyhow::{bail, Result};
 use hulahoop_core::memory::{
     MemoryLine, KINDS, MEMORY_BODY_MAX, MEMORY_TITLE_MAX, MEMORY_WRITES_PER_RUN,
@@ -44,21 +45,50 @@ pub(super) async fn call(
         }
         "read_artifact" => read_artifact(engine, issue, args.given("id")).await,
         "read_pull_request" => read_pull_request(engine, run, issue).await,
-        "choose_repository" => {
-            let issue = engine.issue(issue.id).await?;
-            let repo = engine
-                .record_repository_choice(
-                    run,
-                    &issue,
-                    args.given("repository"),
-                    args.given("reason"),
-                )
-                .await?;
-            Ok(json!({ "recorded": "repository", "repository": repo.name,
-                       "takes_effect": "when the turn ends with a verdict" }))
-        }
+        "choose_repository" => choose_repository(engine, run, issue, args).await,
         other => bail!("no run tool {other}"),
     }
+}
+
+/// Records the repository and the other repositories the work needs; both
+/// take effect when the turn hands the task on.
+async fn choose_repository(
+    engine: &Engine,
+    run: &Run,
+    issue: &Issue,
+    args: &Args,
+) -> Result<Value> {
+    let issue = engine.issue(issue.id).await?;
+    let mut others = Vec::new();
+    for item in args.items("others") {
+        let Some(merge) = Merge::parse(item.given("merge")) else {
+            bail!("merge is before or after");
+        };
+        others.push(OtherEntry {
+            repository: item.given("repository").to_string(),
+            plan: item.given("plan").to_string(),
+            merge,
+            title: item.text("title").map(str::to_string),
+        });
+    }
+    let repo = engine
+        .record_repository_choice(
+            run,
+            &issue,
+            args.given("repository"),
+            args.given("reason"),
+            &others,
+        )
+        .await?;
+    let mut answer = json!({ "recorded": "repository", "repository": repo.name,
+                             "takes_effect": "when the turn ends with a verdict" });
+    if !others.is_empty() {
+        answer["others"] = others
+            .iter()
+            .map(|other| json!({ "repository": other.repository.trim(), "merge": other.merge.as_str() }))
+            .collect();
+    }
+    Ok(answer)
 }
 
 /// Refuses a `task` argument that names anything but the token's task.
@@ -240,6 +270,16 @@ pub(super) async fn task_json(engine: &Engine, issue: &Issue) -> Result<Value> {
         None => None,
     };
     let plan = crate::api::run_plan(engine, issue.id).await?;
+    let (merge_order, siblings) = engine.split_of(issue.id).await?;
+    let siblings: Vec<Value> = siblings
+        .into_iter()
+        .map(|s| {
+            json!({ "key": s.key, "title": s.title, "status": s.status, "repository": s.repo_name,
+                    "merge_order": s.merge_order,
+                    "pull_request": s.pr_number.map(|number| json!({ "number": number, "url": s.pr_url })),
+                    "settled": s.settled })
+        })
+        .collect();
     let repository = match issue.repo_id {
         Some(repo_id) => {
             let name: String = sqlx::query_scalar("select name from repos where id = ?")
@@ -264,6 +304,8 @@ pub(super) async fn task_json(engine: &Engine, issue: &Issue) -> Result<Value> {
         "pull_request": issue.pr_number.map(|number| json!({ "number": number, "url": issue.pr_url })),
         "plan": plan.map(|plan| json!({ "title": plan.title, "author": plan.author,
                                          "updated_at": plan.updated_at, "content": plan.content })),
+        "merge_order": merge_order,
+        "siblings": siblings,
     }))
 }
 

@@ -494,6 +494,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(directory);
     }
 
+    /// A task moved to another project keeps its key, so the project it left
+    /// files its next task under a key nobody holds.
+    #[tokio::test]
+    async fn a_key_left_behind_by_a_moved_task_is_not_reused() {
+        let fixture = Fixture::new().await;
+        let moved = fixture.issue(1, "backlog", &[]).await;
+        sqlx::query("update issues set project_id = null where id = ?")
+            .bind(moved)
+            .execute(&fixture.engine.db.pool)
+            .await
+            .unwrap();
+        let (number, key) = fixture
+            .engine
+            .next_issue_key(fixture.workspace, Some(fixture.project))
+            .await
+            .unwrap();
+        let prefix = key.split('-').next().unwrap().to_string();
+        assert_eq!(
+            (number, key),
+            (1, format!("{prefix}-1")),
+            "nothing collides yet"
+        );
+        sqlx::query("update issues set issue_key = ? where id = ?")
+            .bind(format!("{prefix}-1"))
+            .bind(moved)
+            .execute(&fixture.engine.db.pool)
+            .await
+            .unwrap();
+        let (number, key) = fixture
+            .engine
+            .next_issue_key(fixture.workspace, Some(fixture.project))
+            .await
+            .unwrap();
+        assert_eq!((number, key), (2, format!("{prefix}-2")));
+        fixture.done();
+    }
+
     #[test]
     fn priorities_are_the_four_rungs() {
         assert_eq!(crate::engine::priority(None).unwrap(), "medium");

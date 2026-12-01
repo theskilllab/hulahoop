@@ -8,6 +8,7 @@
 
 use crate::engine::{Engine, CLEANUP_MOVED};
 use crate::model::{Issue, Repo, Run};
+use crate::splits::{recorded_split, OtherEntry};
 use anyhow::{bail, Result};
 use hulahoop_core::{IssueEvent, IssueStatus};
 use uuid::Uuid;
@@ -79,14 +80,16 @@ impl Engine {
         Ok(if repos.len() >= 2 { repos } else { vec![] })
     }
 
-    /// `choose_repository`: records the repository `run` named, to be applied
-    /// when the turn hands the task on. A later call replaces an earlier one.
+    /// `choose_repository`: records the repository `run` named, and the other
+    /// repositories it listed, to be applied when the turn hands the task on.
+    /// A later call replaces an earlier one; a refused call records nothing.
     pub(crate) async fn record_repository_choice(
         &self,
         run: &Run,
         issue: &Issue,
         name: &str,
         reason: &str,
+        others: &[OtherEntry],
     ) -> Result<Repo> {
         let repos = self.open_repository_choice(issue).await?;
         if repos.is_empty() {
@@ -113,14 +116,20 @@ impl Engine {
                 "more than one repository is named \"{wanted}\"; ask a person with ask_question"
             ),
         };
+        let split = recorded_split(issue, &repos, &repo, others)?;
+        if split.is_some() && self.in_split(issue.id).await? {
+            bail!("this task is already part of a split and cannot be split again; choose without others");
+        }
         sqlx::query(
-            "insert into run_turn_results (run_id, repo_id, repo_reason, updated_at) values (?, ?, ?, ?)
+            "insert into run_turn_results (run_id, repo_id, repo_reason, split, updated_at) values (?, ?, ?, ?, ?)
              on conflict(run_id) do update set repo_id = excluded.repo_id,
-               repo_reason = excluded.repo_reason, updated_at = excluded.updated_at",
+               repo_reason = excluded.repo_reason, split = excluded.split,
+               updated_at = excluded.updated_at",
         )
         .bind(run.id)
         .bind(repo.id)
         .bind(&reason)
+        .bind(split)
         .bind(crate::db::now_rfc3339())
         .execute(&self.db.pool)
         .await?;
@@ -133,6 +142,9 @@ impl Engine {
     pub(crate) async fn settle_repository(&self, issue: &Issue, run: &Run) -> Result<bool> {
         let repos = self.open_repository_choice(issue).await?;
         if repos.is_empty() {
+            // Chosen already, perhaps by this very run in a completion that
+            // was interrupted: finish its split.
+            self.apply_split(issue.id, run).await?;
             return Ok(true);
         }
         let choice = self.turn_result(run.id).await?.and_then(|result| {
@@ -182,6 +194,7 @@ impl Engine {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
+        self.apply_split(issue.id, run).await?;
         Ok(true)
     }
 

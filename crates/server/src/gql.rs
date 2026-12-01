@@ -2196,6 +2196,30 @@ impl Issue {
         Ok(engine(ctx).repository_choice(self.id).await?)
     }
 
+    /// The task's place in the merge order of its split, from 1; none
+    /// outside a split.
+    async fn merge_order(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<i64>> {
+        Ok(engine(ctx).split_of(self.id).await?.0)
+    }
+
+    /// The other tasks of its split, in merge order.
+    async fn siblings(
+        &self,
+        ctx: &Context<'_>,
+    ) -> async_graphql::Result<Vec<crate::splits::Sibling>> {
+        Ok(engine(ctx).split_of(self.id).await?.1)
+    }
+
+    /// Keys of the unsettled tasks that merge before this one.
+    async fn merge_after(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<String>> {
+        Ok(engine(ctx).merge_keys(self.id, true).await?)
+    }
+
+    /// Keys of the unsettled tasks that merge after this one.
+    async fn merge_before(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<String>> {
+        Ok(engine(ctx).merge_keys(self.id, false).await?)
+    }
+
     /// Whether the task's next turn chooses its repository: it has none and
     /// its project has several.
     async fn repo_open(&self, ctx: &Context<'_>) -> async_graphql::Result<bool> {
@@ -2618,6 +2642,8 @@ async fn set_issue_project(
         .bind(issue.id)
         .execute(pool)
         .await?;
+    // Nor does a split: the task leaves it, and the order closes around it.
+    engine.unlink_issue(issue.id).await?;
     if let Err(error) = engine
         .queue_cleanup(issue, crate::engine::CLEANUP_MOVED)
         .await
