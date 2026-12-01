@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import {
   loadRecentRuns,
@@ -85,6 +85,8 @@ export function Projects({
   workspace,
   onChanged,
   onOpenTasks,
+  createRequested = false,
+  onCreateHandled,
 }: {
   projects: Project[];
   issues: Issue[];
@@ -93,8 +95,16 @@ export function Projects({
   onChanged: () => Promise<void>;
   /** Open Tasks filtered to a project id, or to "none" for tasks without one. */
   onOpenTasks: (filter: string) => void;
+  /** File → New Project… asks for the create dialog; it opens once. */
+  createRequested?: boolean;
+  onCreateHandled?: () => void;
 }) {
   const [managing, setManaging] = useState<string | null>(null);
+  useEffect(() => {
+    if (!createRequested) return;
+    setManaging("new");
+    onCreateHandled?.();
+  }, [createRequested, onCreateHandled]);
   const [toast, notify] = useToast();
   const unassigned = projectStats(null, issues);
   const unassignedTasks = issues.some((issue) => issue.projectId === null);

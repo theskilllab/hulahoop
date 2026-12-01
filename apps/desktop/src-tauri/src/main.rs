@@ -7,6 +7,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{Manager, State};
 
+mod menu;
+
 struct Shell {
     server: Mutex<Option<Child>>,
     runner: Mutex<Option<Child>>,
@@ -169,7 +171,10 @@ fn main() {
             start_drag,
             set_traffic_lights,
             open_url,
+            menu::set_theme_menu,
         ])
+        .menu(menu::build)
+        .on_menu_event(menu::on_event)
         .setup(|app| {
             let dir = data_dir();
             std::fs::create_dir_all(&dir)?;

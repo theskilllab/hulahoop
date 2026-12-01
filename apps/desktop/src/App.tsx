@@ -45,6 +45,8 @@ import { Activity, Inbox, Projects } from "./screens/Misc";
 import PullRequests from "./screens/PullRequests";
 import Cost from "./screens/Cost";
 import { touches, useReloadOnChange, watchWorkspace } from "./changes";
+import { commandForKey, GO_VIEWS, hasShell, syncThemeMenu, type MenuCommand } from "./menu";
+import { applyTheme, THEMES } from "./theme";
 
 /** The tables behind what the rail and the board draw: tasks, runs, shelves and counts. */
 const SHELL_TABLES = [
@@ -80,6 +82,9 @@ type View =
   | { name: "connect" };
 
 const RAIL_KEY = "hulahoop.rail";
+
+/** Where the Go menu can take the person. */
+const GO_TARGETS: ReadonlySet<string> = new Set([...GO_VIEWS, "skills", "workflow", "connectors"]);
 
 /** The mark: a filled circle in the brand indigo, the same everywhere. */
 /** True when a key press belongs to a field the person is typing in. */
@@ -126,6 +131,15 @@ export default function App() {
   /** Every task, done ones too, fetched when the palette opens so it can find them. */
   const [paletteIssues, setPaletteIssues] = useState<IssueSummary[] | null>(null);
   const [collapsed, setCollapsed] = useState(localStorage.getItem(RAIL_KEY) === "collapsed");
+  const toggleRail = useCallback(() => {
+    setCollapsed((was) => {
+      localStorage.setItem(RAIL_KEY, was ? "expanded" : "collapsed");
+      return !was;
+    });
+  }, []);
+  /** File → New Project… / New Milestone…: the screen opens its own dialog, once. */
+  const [pendingCreate, setPendingCreate] = useState<"project" | "milestone" | null>(null);
+  const clearPendingCreate = useCallback(() => setPendingCreate(null), []);
 
   /// On macOS the traffic lights sit inside the folded rail's 56px, so they go
   /// with the labels. Everywhere else this is a no-op.
@@ -271,48 +285,83 @@ export default function App() {
   }, [refresh]);
   useReloadOnChange(refresh, (change) => touches(change, SHELL_TABLES));
 
-  /** ⌘, opens settings, ⌥⌘S folds the rail — the two the prototype promises. */
+  /**
+   * Every menu command, from the native menu or its shortcut in a browser tab.
+   * A theme always applies; the rest wait for the workspace, and while Settings
+   * is open nothing else changes. New and Go also wait for an open dialog.
+   */
+  const runCommand = (id: MenuCommand) => {
+    if (id.startsWith("theme:")) {
+      const theme = id.slice("theme:".length);
+      if (THEMES.some((entry) => entry.id === theme)) applyTheme(theme);
+      // A native click toggles its own check mark, so put the right one back.
+      syncThemeMenu();
+      return;
+    }
+    if (!workspace || !connected || view.name === "connect" || settingsTab) return;
+    if (id === "settings") return openSettings();
+    if (id === "view.sidebar") return toggleRail();
+    if (id === "view.search") return setPalette((was) => !was);
+    if (id === "view.lumi") return setLumi((was) => !was);
+    if (document.querySelector("dialog[open]")) return;
+    if (id === "new.task") return setCreatingTask(true);
+    if (id === "new.artifact") return setNewArtifact({});
+    if (id === "new.project") {
+      setView({ name: "projects" });
+      return setPendingCreate("project");
+    }
+    if (id === "new.milestone") {
+      setView({ name: "milestones" });
+      return setPendingCreate("milestone");
+    }
+    const target = id.startsWith("go.") ? id.slice("go.".length) : null;
+    if (target && GO_TARGETS.has(target)) {
+      setPalette(false);
+      setView({ name: target } as View);
+    }
+  };
+  // Listeners subscribe once and always run the latest closure.
+  const runCommandRef = useRef(runCommand);
+  runCommandRef.current = runCommand;
+
+  useEffect(() => {
+    const onMenu = (event: Event) => {
+      const id = (event as CustomEvent<unknown>).detail;
+      if (typeof id === "string") runCommandRef.current(id);
+    };
+    window.addEventListener("hulahoop:menu", onMenu);
+    return () => window.removeEventListener("hulahoop:menu", onMenu);
+  }, []);
+
+  // The Theme submenu is filled from theme.ts and follows every change, Settings' too.
+  useEffect(() => {
+    syncThemeMenu();
+    window.addEventListener("hulahoop:theme", syncThemeMenu);
+    return () => window.removeEventListener("hulahoop:theme", syncThemeMenu);
+  }, []);
+
+  /** Menu shortcuts belong to the native menu under the shell, and to this handler in a browser tab. */
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      const meta = event.metaKey || event.ctrlKey;
-      if (settingsTab) {
-        if (meta && [",", "k", "n", "j", "s"].includes(event.key.toLowerCase())) event.preventDefault();
+      const id = commandForKey(event);
+      if (id) {
+        if (hasShell()) return;
+        event.preventDefault();
+        runCommandRef.current(id);
         return;
       }
-      if (meta && event.key === ",") {
-        event.preventDefault();
-        openSettings();
-      }
-      if (meta && event.altKey && event.key.toLowerCase() === "s") {
-        event.preventDefault();
-        setCollapsed((was) => {
-          localStorage.setItem(RAIL_KEY, was ? "expanded" : "collapsed");
-          return !was;
-        });
-      }
-      if (meta && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        setPalette((was) => !was);
-      }
-      if (meta && event.key.toLowerCase() === "n") {
-        event.preventDefault();
-        setCreatingTask(true);
-      }
       // A bare `c` files a task too, unless the person is typing somewhere.
+      const meta = event.metaKey || event.ctrlKey;
       if (!meta && !event.altKey && !event.shiftKey && event.key === "c" && !event.defaultPrevented && !isTyping(event.target)) {
         if (!document.querySelector("dialog[open]")) {
           event.preventDefault();
           setCreatingTask(true);
         }
       }
-      if (meta && event.key.toLowerCase() === "j") {
-        event.preventDefault();
-        setLumi((was) => !was);
-      }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [openSettings, settingsTab]);
+  }, []);
 
   const reload = useCallback(async () => {
     const loaded = await loadWorkspace();
@@ -423,12 +472,7 @@ export default function App() {
           {collapsed ? null : <span className="name">Hulahoop</span>}
           <button
             className="ghost small rail-toggle"
-            onClick={() => {
-              setCollapsed((was) => {
-                localStorage.setItem(RAIL_KEY, was ? "expanded" : "collapsed");
-                return !was;
-              });
-            }}
+            onClick={toggleRail}
             title={collapsed ? "Show the sidebar (⌥⌘S)" : "Hide the sidebar (⌥⌘S)"}
             aria-label={collapsed ? "Show the sidebar" : "Hide the sidebar"}
           >
@@ -531,6 +575,8 @@ export default function App() {
             milestones={milestones}
             workspace={workspace}
             onChanged={reload}
+            createRequested={pendingCreate === "project"}
+            onCreateHandled={clearPendingCreate}
             onOpenTasks={(filter) => {
               setProjectFilter([filter]);
               setView({ name: "tasks" });
@@ -635,6 +681,8 @@ export default function App() {
             onOpenIssue={(id) => setView({ name: "issue", id })}
             onOpenArtifacts={() => setView({ name: "artifacts" })}
             onNewArtifact={(milestoneId) => setNewArtifact({ milestoneId })}
+            createRequested={pendingCreate === "milestone"}
+            onCreateHandled={clearPendingCreate}
           />
         )}
 

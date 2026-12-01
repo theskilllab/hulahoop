@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Icon from "../Icon";
 import { gql, type Artifact, type IssueSummary as Issue, type Milestone, type Project } from "../api";
 import PageHeader from "../PageHeader";
@@ -18,6 +18,9 @@ interface Props {
   onOpenIssue: (id: string) => void;
   onOpenArtifacts: () => void;
   onNewArtifact: (milestoneId: string) => void;
+  /** File → New Milestone… asks for the create dialog; it opens once. */
+  createRequested?: boolean;
+  onCreateHandled?: () => void;
 }
 
 const DAY = 864e5;
@@ -82,11 +85,16 @@ function progressOf(members: Issue[]) {
  * that an issue contributes to one — the milestone is a label for humans, and the
  * loop keeps its own state machine on the issue.
  */
-export default function Milestones({ workspaceId, projects, milestones, issues, artifacts, columns = FALLBACK_COLUMNS, onChanged, onOpenIssue, onOpenArtifacts, onNewArtifact }: Props) {
+export default function Milestones({ workspaceId, projects, milestones, issues, artifacts, columns = FALLBACK_COLUMNS, onChanged, onOpenIssue, onOpenArtifacts, onNewArtifact, createRequested = false, onCreateHandled }: Props) {
   const order = statusOrder(columns);
   const [busy, setBusy] = useState(false);
   const [linking, setLinking] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  useEffect(() => {
+    if (!createRequested) return;
+    setCreating(true);
+    onCreateHandled?.();
+  }, [createRequested, onCreateHandled]);
   const [actionError, setActionError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
 

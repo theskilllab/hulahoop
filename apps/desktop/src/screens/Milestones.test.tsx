@@ -32,9 +32,10 @@ const milestone = (over: Partial<Milestone>): Milestone => ({
   ...over,
 });
 
-function setup(milestones: Milestone[]) {
+function setup(milestones: Milestone[], extra: Record<string, unknown> = {}) {
   return render(
     <Milestones
+      {...extra}
       onNewArtifact={() => {}}
       workspaceId="w1"
       projects={[]}
@@ -74,5 +75,37 @@ describe("Milestones page", () => {
     expect(meta.textContent).toContain("Mar 5, 2999");
     expect(meta.textContent).toContain("left");
     expect(meta.textContent).not.toMatch(/No due date/);
+  });
+
+  it("opens New milestone once when the menu asks for it", () => {
+    const onCreateHandled = vi.fn();
+    const view = setup([milestone({})], { createRequested: true, onCreateHandled });
+    expect(screen.getByRole("dialog", { name: "New milestone" })).toBeTruthy();
+    expect(onCreateHandled).toHaveBeenCalledTimes(1);
+    // App clears the request; the dialog stays open and is not asked for again.
+    view.rerender(
+      <Milestones
+        createRequested={false}
+        onCreateHandled={onCreateHandled}
+        onNewArtifact={() => {}}
+        workspaceId="w1"
+        projects={[]}
+        milestones={[milestone({})]}
+        issues={[]}
+        artifacts={[]}
+        onChanged={() => {}}
+        onOpenIssue={() => {}}
+        onOpenArtifacts={() => {}}
+      />,
+    );
+    expect(screen.getByRole("dialog", { name: "New milestone" })).toBeTruthy();
+    expect(onCreateHandled).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not open New milestone without a request", () => {
+    const onCreateHandled = vi.fn();
+    setup([milestone({})], { createRequested: false, onCreateHandled });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(onCreateHandled).not.toHaveBeenCalled();
   });
 });
