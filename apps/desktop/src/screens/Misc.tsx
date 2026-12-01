@@ -31,49 +31,6 @@ function number(value: number): string {
   return value.toLocaleString("en-US");
 }
 
-/* ---------------------------------------------------------------- Inbox --- */
-
-/// What waits for a person. An agent that asks a question blocks its task; a task
-/// in review holds a pull request whose checks are green. Both are one click away
-/// from the decision they need, which is the whole point of the screen.
-export function Inbox({ issues, onOpen }: { issues: Issue[]; onOpen: (id: string) => void }) {
-  const blocked = issues.filter((issue) => issue.status === "blocked");
-  const review = issues.filter((issue) => issue.status === "in_review");
-  const rows = [...blocked, ...review];
-
-  return (
-    <section className="screen inbox">
-      <PageHeader
-        title="Inbox"
-        subtitle={`${blocked.length} blocked · ${review.length} waiting on a merge`}
-      />
-
-      {rows.length === 0 ? (
-        <div className="empty-inbox">
-          <Icon name="inbox" size={28} />
-          <strong>Inbox zero</strong>
-          <span className="dim">Agents and reviewers show up here when they need a person.</span>
-        </div>
-      ) : (
-        <ul className="inbox-list">
-          {rows.map((issue) => (
-            <li key={issue.id}>
-              <button className="inbox-row" onClick={() => onOpen(issue.id)}>
-                <span className="mono key">{issue.key}</span>
-                <span className="title">{issue.title}</span>
-                <span className={`chip ${issue.status}`}>
-                  {issue.status === "blocked" ? "blocked" : "waiting for you"}
-                </span>
-                <Icon name="chevron" size={14} />
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
-  );
-}
-
 /* ------------------------------------------------------------- Projects --- */
 
 const NO_PROJECT = "none";

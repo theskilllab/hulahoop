@@ -14,6 +14,7 @@ use crate::pulls::{
     DiffSide, GithubAccount, MergeMethod, PullRequest, PullRequestComment, PullRequestDetail,
     PullRequestFilter, ReviewEvent, RunDiff,
 };
+use crate::services::comments;
 use crate::workflows::WorkflowDoc;
 
 pub type HulahoopSchema = Schema<Query, Mutation, SubscriptionRoot>;
@@ -2304,6 +2305,16 @@ impl Issue {
                 .fetch_optional(&engine(ctx).db.pool)
                 .await?,
         )
+    }
+
+    /// The comment pinned to the task: an agent's question, or the server's
+    /// reason for stopping it. Kept after the task moves on, so the caller
+    /// decides from the status whether the pin still matters.
+    async fn pinned_comment(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<Comment>> {
+        let Some(id) = self.pinned_comment_id else {
+            return Ok(None);
+        };
+        Ok(comments::find(&engine(ctx).db, id).await?)
     }
 
     /// The project's name, so a drawer can show where the task lives in one query.

@@ -41,11 +41,13 @@ import Settings from "./screens/Settings";
 import CreateWorkspace from "./screens/CreateWorkspace";
 import WorkspaceMenu from "./components/WorkspaceMenu";
 import { Connectors } from "./screens/Connectors";
-import { Activity, Inbox, Projects } from "./screens/Misc";
+import Inbox from "./screens/Inbox";
+import { Activity, Projects } from "./screens/Misc";
 import PullRequests from "./screens/PullRequests";
 import Cost from "./screens/Cost";
 import { touches, useReloadOnChange, watchWorkspace } from "./changes";
 import { commandForKey, GO_VIEWS, hasShell, syncThemeMenu, type MenuCommand } from "./menu";
+import { inboxItems } from "./inbox";
 import { applyTheme, THEMES } from "./theme";
 
 /** The tables behind what the rail and the board draw: tasks, runs, shelves and counts. */
@@ -434,7 +436,7 @@ export default function App() {
     );
   }
 
-  const inboxCount = issues.filter((issue) => ["blocked", "in_review"].includes(issue.status)).length;
+  const inboxCount = inboxItems(issues).length;
   const openTasks = issues.filter((issue) => !["done", "cancelled"].includes(issue.status)).length;
   const running = runners.filter((run) => run.status === "running").length;
 
@@ -565,7 +567,13 @@ export default function App() {
         )}
 
         {view.name === "inbox" && (
-          <Inbox issues={issues} onOpen={(id) => setView({ name: "issue", id })} />
+          <Inbox
+            issues={issues}
+            workflow={workflow}
+            onOpenTask={(id) => setView({ name: "issue", id })}
+            onOpenSettings={openPersonalSettings}
+            onChanged={refreshQuietly}
+          />
         )}
 
         {view.name === "projects" && (

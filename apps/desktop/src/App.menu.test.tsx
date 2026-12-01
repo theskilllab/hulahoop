@@ -32,8 +32,9 @@ vi.mock("./screens/Tasks", async () => ({ default: (await import("./test/screenS
 vi.mock("./screens/Milestones", async () => ({ default: (await import("./test/screenStubs")).creating("milestones") }));
 vi.mock("./screens/Misc", async () => {
   const { stub, creating } = await import("./test/screenStubs");
-  return { Inbox: stub("inbox"), Projects: creating("projects"), Activity: stub("activity") };
+  return { Projects: creating("projects"), Activity: stub("activity") };
 });
+vi.mock("./screens/Inbox", async () => ({ default: (await import("./test/screenStubs")).stub("inbox") }));
 vi.mock("./screens/Artifacts", async () => ({ default: (await import("./test/screenStubs")).stub("artifacts") }));
 vi.mock("./screens/Agents", async () => ({ default: (await import("./test/screenStubs")).stub("agents") }));
 vi.mock("./screens/Skills", async () => ({ default: (await import("./test/screenStubs")).stub("skills") }));
@@ -425,5 +426,46 @@ describe("shortcuts", () => {
     press("1");
     expect(screen.queryByTestId("screen-palette")).toBeNull();
     expect(screen.getByTestId("screen-tasks")).toBeTruthy();
+  });
+});
+
+describe("the Inbox count in the sidebar", () => {
+  const task = (number: number, status: string, over: Record<string, unknown> = {}) => ({
+    id: `t${number}`,
+    key: `HUL-${number}`,
+    number,
+    title: `Task ${number}`,
+    status,
+    priority: "medium",
+    projectId: null,
+    milestoneId: null,
+    dueDate: null,
+    assignee: null,
+    currentRun: null,
+    blockedBy: null,
+    pinnedCommentId: null,
+    pinnedComment: null,
+    moves: [],
+    updatedAt: new Date().toISOString(),
+    ...over,
+  });
+  const inboxTally = () => screen.getByRole("button", { name: /^Inbox/ }).querySelector(".tally")?.textContent ?? null;
+
+  it("counts every item the Inbox lists", async () => {
+    api.loadWorkspaceIssues.mockResolvedValue([
+      task(1, "blocked", { pinnedComment: { id: "c1", author: "Architect", authorType: "agent", body: "?", pinned: true, createdAt: "" } }),
+      task(2, "blocked"),
+      task(3, "in_review"),
+      task(4, "in_progress", { pinnedComment: { id: "c4", author: "Architect", authorType: "agent", body: "?", pinned: true, createdAt: "" } }),
+      task(5, "todo"),
+    ]);
+    await boot();
+    await waitFor(() => expect(inboxTally()).toBe("3"));
+  });
+
+  it("is absent when nothing waits", async () => {
+    api.loadWorkspaceIssues.mockResolvedValue([task(1, "todo"), task(2, "in_progress")]);
+    await boot();
+    expect(inboxTally()).toBeNull();
   });
 });

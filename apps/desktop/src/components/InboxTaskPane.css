@@ -1,0 +1,11 @@
+.inbox-task {
+  display: grid;
+  align-content: start;
+  gap: var(--s4);
+  max-width: 880px;
+  padding: var(--s5) var(--s6) var(--s6);
+  overflow-y: auto;
+}
+.inbox-task h2 { margin: 0; font-size: var(--fs-xl); }
+.inbox-task-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }
+.inbox-task-moves { display: flex; flex-wrap: wrap; gap: var(--s2); }

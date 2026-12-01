@@ -1,0 +1,15 @@
+.screen > .split-pane { padding: 0; }
+.split-pane {
+  flex: 1 1 0;
+  display: grid;
+  grid-template-columns: minmax(300px, 380px) minmax(0, 1fr);
+  min-height: 0;
+  border-top: 1px solid var(--line);
+}
+.split-pane-list { overflow-y: auto; min-height: 0; border-right: 1px solid var(--line); }
+.split-pane-detail { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+
+@media (max-width: 900px) {
+  .split-pane { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .split-pane-list { max-height: 36vh; border-right: 0; border-bottom: 1px solid var(--line); }
+}

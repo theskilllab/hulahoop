@@ -1,0 +1,150 @@
+import { describe, expect, it } from "vitest";
+import type { Comment, IssueSummary } from "./api";
+import { inboxItems, selectionAfter } from "./inbox";
+
+const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+
+const pin = (authorType: "agent" | "server" | "human", over: Partial<Comment> = {}): Comment => ({
+  id: `c-${authorType}`,
+  author: authorType === "agent" ? "Architect" : authorType === "server" ? "server" : "you",
+  authorType,
+  body: authorType === "agent" ? "Postgres or SQLite?" : "The task reached its turn limit.",
+  pinned: true,
+  createdAt: minutesAgo(5),
+  ...over,
+});
+
+const task = (number: number, over: Partial<IssueSummary> = {}): IssueSummary =>
+  ({
+    id: `t${number}`,
+    key: `HUL-${number}`,
+    number,
+    title: `Task ${number}`,
+    status: "todo",
+    priority: "medium",
+    projectId: "p1",
+    milestoneId: null,
+    dueDate: null,
+    assignee: null,
+    currentRun: null,
+    blockedBy: null,
+    pinnedCommentId: null,
+    pinnedComment: null,
+    updatedAt: minutesAgo(10),
+    moves: [],
+    ...over,
+  }) as unknown as IssueSummary;
+
+const agent = (name: string) => ({ type: "agent" as const, id: `a-${name}`, name });
+
+describe("inboxItems: what is listed and as what", () => {
+  it("lists a blocked task whose pin is an agent's comment as a question raised by that agent", () => {
+    const issue = task(1, { status: "blocked", pinnedCommentId: "c-agent", pinnedComment: pin("agent"), assignee: agent("Developer") });
+    const [item] = inboxItems([issue]);
+    expect(item.kind).toBe("question");
+    expect(item.issue.id).toBe("t1");
+    expect(item.raisedBy).toBe("Architect");
+    expect(item.since).toBe(issue.updatedAt);
+  });
+
+  it("lists a blocked task the server stopped as stopped, raised by Hulahoop", () => {
+    const issue = task(2, { status: "blocked", pinnedComment: pin("server"), assignee: agent("Developer") });
+    expect(inboxItems([issue]).map((item) => [item.kind, item.raisedBy])).toEqual([["stopped", "Hulahoop"]]);
+  });
+
+  it("lists a blocked task with no pin as stopped, raised by its assignee or by nobody", () => {
+    const assigned = task(3, { status: "blocked", assignee: agent("Developer") });
+    const unassigned = task(4, { status: "blocked", updatedAt: minutesAgo(1) });
+    expect(inboxItems([assigned, unassigned]).map((item) => [item.issue.key, item.kind, item.raisedBy])).toEqual([
+      ["HUL-3", "stopped", "Developer"],
+      ["HUL-4", "stopped", null],
+    ]);
+  });
+
+  it("treats a person's pinned comment on a blocked task as stopped, not a question", () => {
+    const issue = task(5, { status: "blocked", pinnedComment: pin("human") });
+    expect(inboxItems([issue])[0].kind).toBe("stopped");
+  });
+
+  it("lists a task in review as a review, raised by its assignee", () => {
+    const issue = task(6, { status: "in_review", assignee: agent("Reviewer"), prNumber: 12 });
+    expect(inboxItems([issue]).map((item) => [item.kind, item.raisedBy])).toEqual([["review", "Reviewer"]]);
+  });
+
+  it("ignores a question still pinned after the task left Blocked", () => {
+    const answered = task(7, { status: "in_progress", pinnedComment: pin("agent") });
+    expect(inboxItems([answered])).toEqual([]);
+  });
+
+  it("lists nothing for tasks that wait on no person", () => {
+    const statuses = ["backlog", "todo", "in_progress", "done", "cancelled"] as const;
+    expect(inboxItems(statuses.map((status, index) => task(index + 1, { status })))).toEqual([]);
+  });
+
+  it("lists every blocked or in-review task exactly once", () => {
+    const issues = [
+      task(1, { status: "blocked", pinnedComment: pin("agent") }),
+      task(2, { status: "blocked" }),
+      task(3, { status: "in_review" }),
+      task(4, { status: "todo" }),
+    ];
+    expect(inboxItems(issues).map((item) => item.issue.id).sort()).toEqual(["t1", "t2", "t3"]);
+  });
+});
+
+describe("inboxItems: order", () => {
+  it("puts questions first, then stopped tasks, then reviews, the longest-waiting first in each", () => {
+    const issues = [
+      task(1, { status: "in_review", updatedAt: minutesAgo(5) }),
+      task(2, { status: "in_review", updatedAt: minutesAgo(50) }),
+      task(3, { status: "blocked", updatedAt: minutesAgo(1) }),
+      task(4, { status: "blocked", pinnedComment: pin("agent"), updatedAt: minutesAgo(2) }),
+      task(5, { status: "blocked", pinnedComment: pin("server"), updatedAt: minutesAgo(30) }),
+      task(6, { status: "blocked", pinnedComment: pin("agent"), updatedAt: minutesAgo(90) }),
+    ];
+    expect(inboxItems(issues).map((item) => `${item.kind}:${item.issue.key}`)).toEqual([
+      "question:HUL-6",
+      "question:HUL-4",
+      "stopped:HUL-5",
+      "stopped:HUL-3",
+      "review:HUL-2",
+      "review:HUL-1",
+    ]);
+  });
+
+  it("breaks a tie in waiting time by task number", () => {
+    const at = minutesAgo(10);
+    const issues = [task(9, { status: "in_review", updatedAt: at }), task(3, { status: "in_review", updatedAt: at })];
+    expect(inboxItems(issues).map((item) => item.issue.key)).toEqual(["HUL-3", "HUL-9"]);
+  });
+});
+
+describe("selectionAfter", () => {
+  const items = inboxItems([
+    task(1, { status: "blocked", pinnedComment: pin("agent"), updatedAt: minutesAgo(30) }),
+    task(2, { status: "blocked", updatedAt: minutesAgo(20) }),
+    task(3, { status: "in_review", updatedAt: minutesAgo(10) }),
+  ]);
+
+  it("keeps the selected item while it is still listed", () => {
+    expect(selectionAfter(items, "t2", 1)).toBe("t2");
+  });
+
+  it("moves to the item that took the handled one's place", () => {
+    const after = items.filter((item) => item.issue.id !== "t1");
+    expect(selectionAfter(after, "t1", 0)).toBe("t2");
+  });
+
+  it("moves to the last item when the handled one was last", () => {
+    const after = items.filter((item) => item.issue.id !== "t3");
+    expect(selectionAfter(after, "t3", 2)).toBe("t2");
+  });
+
+  it("selects the first item when nothing was selected yet", () => {
+    expect(selectionAfter(items, null, 0)).toBe("t1");
+  });
+
+  it("selects nothing in an empty inbox", () => {
+    expect(selectionAfter([], "t1", 0)).toBeNull();
+  });
+});

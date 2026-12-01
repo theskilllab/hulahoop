@@ -24,6 +24,7 @@ pub mod pulls;
 pub mod rank;
 pub mod repo_choice;
 pub mod resume;
+pub mod services;
 pub mod signin;
 pub mod skills;
 pub mod splits;
