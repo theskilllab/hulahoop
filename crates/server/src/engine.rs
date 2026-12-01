@@ -666,6 +666,12 @@ impl Engine {
         let _ = self.reset_turns(issue_id, target).await;
         self.record_status_event(issue_id, issue_before.status_enum(), target, actor)
             .await?;
+        // Back where its repository was chosen, before anything was written
+        // there, a task chooses again.
+        let issue = self.issue(issue_id).await?;
+        if let Err(error) = self.reopen_repository_choice(&issue, target).await {
+            tracing::warn!(issue = %issue_id, %error, "could not give the repository choice back");
+        }
         let issue = self.issue(issue_id).await?;
         self.retire_checkout_when_finished(&issue, issue_before.status_enum())
             .await;
@@ -2549,7 +2555,7 @@ impl Engine {
     /// recorded nothing.
     pub async fn turn_result(&self, run_id: Uuid) -> Result<Option<TurnResult>> {
         Ok(sqlx::query_as(
-            "select verdict, question, commit_title from run_turn_results where run_id = ?",
+            "select verdict, question, commit_title, repo_id, repo_reason from run_turn_results where run_id = ?",
         )
         .bind(run_id)
         .fetch_optional(&self.db.pool)
@@ -2845,11 +2851,22 @@ impl Engine {
         }
 
         if let Some(question) = payload.question.as_deref().filter(|q| !q.trim().is_empty()) {
+            // A turn that had to choose a repository and asked instead leaves
+            // the list beside its question, for the person who answers.
+            let choosing = self.open_repository_choice(&issue).await?;
+            let question = if choosing.is_empty() {
+                question.to_string()
+            } else {
+                format!(
+                    "{question}\n\nThe repositories of this project:\n{}",
+                    crate::repo_choice::repository_lines(&choosing)
+                )
+            };
             self.comment_on_run(
                 run.issue_id,
                 hulahoop_core::AuthorType::Agent,
                 Some(&run.agent_id.to_string()),
-                question,
+                &question,
                 true,
                 Some(run.id),
             )
@@ -2898,6 +2915,9 @@ impl Engine {
                 // again: the document's first agent reworks, the reviewer judges
                 // the new head. `Turns:` is what stops the loop.
                 if verdict == "approved" {
+                    if !self.settle_repository(&issue, &run).await? {
+                        return self.run(run_id).await;
+                    }
                     self.advance_after_turn(run.issue_id, run.agent_id).await?;
                 } else {
                     self.hand_back_for_rework(run.issue_id).await?;
@@ -2920,6 +2940,11 @@ impl Engine {
                     // The turn is spent. If the status names another agent who has
                     // not worked it yet, the task stays here and the queue moves on;
                     // only a status nobody is owed a turn in hands the task over.
+                    // A turn that had to choose a repository hands over only
+                    // with one.
+                    if !self.settle_repository(&issue, &run).await? {
+                        return self.run(run_id).await;
+                    }
                     self.advance_after_turn(run.issue_id, run.agent_id).await?;
                 }
                 _ => {
@@ -4049,6 +4074,9 @@ pub struct TurnResult {
     pub verdict: Option<String>,
     pub question: Option<String>,
     pub commit_title: Option<String>,
+    /// The repository the turn chose through `choose_repository`.
+    pub repo_id: Option<Uuid>,
+    pub repo_reason: Option<String>,
 }
 
 /// The completion payload a runner posts. `diff` is the unified diff the runner

@@ -878,8 +878,9 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
     let input_path = std::path::Path::new(&run.artifact_dir).join("input.json");
     spec.write(&input_path)?;
     let prompt_path = std::path::Path::new(&run.artifact_dir).join("prompt.md");
+    let choose_from = engine.open_repository_choice(&issue).await?;
     let prompt = engine
-        .compose_prompt(&agent, repo.is_some(), &memory.index)
+        .compose_prompt(&agent, repo.is_some(), &choose_from, &memory.index)
         .await?;
     std::fs::write(&prompt_path, &prompt)?;
 

@@ -185,7 +185,7 @@ its own agent's.
 | --- | --- | --- | --- |
 | `task` | string | no | the run's own task |
 
-Result: `{"id", "key", "title", "body", "status", "priority", "project": {"id", "name"} | null, "pull_request": {"number", "url"} | null, "plan": {"title", "author", "updated_at", "content"} | null}`.
+Result: `{"id", "key", "title", "body", "status", "priority", "project": {"id", "name"} | null, "repository": {"name", "chosen_by", "reason"} | null, "pull_request": {"number", "url"} | null, "plan": {"title", "author", "updated_at", "content"} | null}`.
 
 ### `read_comments`
 
@@ -218,6 +218,29 @@ No arguments. Result: `{"pull_request": <the same object as `pull_request` in
 `input.json`> | null}`: the failing checks and unresolved review comments.
 `null` when the task has no repository or no pull request; a GitHub error is
 `isError: true`.
+
+### `choose_repository`
+
+Offered only to a run whose task has no repository while its project has two
+or more; to any other caller it does not exist ("there is no tool named").
+
+| Argument | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `repository` | string | yes | the repository's name, matched case-insensitively |
+| `reason` | string | yes | one line: why the work belongs there |
+| `task` | string | no | the run's own task |
+
+Result: `{"recorded": "repository", "repository": <name>, "takes_effect": "when
+the turn ends with a verdict"}`. A later call replaces an earlier one. An
+unknown name is refused with every valid name. The choice is applied only when
+the turn succeeds with a verdict and no question: the task gets the repository,
+and every later turn a checkout there. A turn that ends with a verdict and no
+choice blocks the task with the repositories listed; a question while choosing
+gets the list appended. Moving the task back into the status the choice was
+made in, before any turn wrote to a checkout, gives the choice back.
+
+`read_task`'s `repository` is null while the task has none; `chosen_by` and
+`reason` are null when the project supplied it.
 
 ## Person tools
 

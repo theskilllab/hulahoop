@@ -44,6 +44,19 @@ pub(super) async fn call(
         }
         "read_artifact" => read_artifact(engine, issue, args.given("id")).await,
         "read_pull_request" => read_pull_request(engine, run, issue).await,
+        "choose_repository" => {
+            let issue = engine.issue(issue.id).await?;
+            let repo = engine
+                .record_repository_choice(
+                    run,
+                    &issue,
+                    args.given("repository"),
+                    args.given("reason"),
+                )
+                .await?;
+            Ok(json!({ "recorded": "repository", "repository": repo.name,
+                       "takes_effect": "when the turn ends with a verdict" }))
+        }
         other => bail!("no run tool {other}"),
     }
 }
@@ -227,6 +240,18 @@ pub(super) async fn task_json(engine: &Engine, issue: &Issue) -> Result<Value> {
         None => None,
     };
     let plan = crate::api::run_plan(engine, issue.id).await?;
+    let repository = match issue.repo_id {
+        Some(repo_id) => {
+            let name: String = sqlx::query_scalar("select name from repos where id = ?")
+                .bind(repo_id)
+                .fetch_one(&engine.db.pool)
+                .await?;
+            let choice = engine.repository_choice(issue.id).await?;
+            json!({ "name": name, "chosen_by": choice.as_ref().map(|c| &c.agent),
+                    "reason": choice.as_ref().map(|c| &c.reason) })
+        }
+        None => Value::Null,
+    };
     Ok(json!({
         "id": issue.id,
         "key": issue.issue_key,
@@ -235,6 +260,7 @@ pub(super) async fn task_json(engine: &Engine, issue: &Issue) -> Result<Value> {
         "status": issue.status,
         "priority": issue.priority,
         "project": project.map(|(id, name)| json!({ "id": id, "name": name })),
+        "repository": repository,
         "pull_request": issue.pr_number.map(|number| json!({ "number": number, "url": issue.pr_url })),
         "plan": plan.map(|plan| json!({ "title": plan.title, "author": plan.author,
                                          "updated_at": plan.updated_at, "content": plan.content })),
