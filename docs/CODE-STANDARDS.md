@@ -15,11 +15,11 @@ These rules describe the target. Measured on `main` on 2026-12-01:
 
 | | |
 | --- | --- |
-| `crates/runner/src/exec.rs` | 8,532 lines, 3,800 of them tests |
-| `crates/server/src/engine.rs` | 7,529 lines, 3,864 of them tests |
+| `crates/runner/src/exec.rs` | 374 lines; it was 8,532 before its tests and subjects moved out |
+| `crates/server/src/engine.rs` | 678 lines; it was 7,529 |
 | SQL call sites in the server | about 750, across 20 files |
 | `apps/desktop/src/styles.css` | 5,124 lines |
-| `crates/server/src/services/` | does not exist yet |
+| `crates/server/src/services/` | two services so far: `comments`, `milestones` |
 
 So the rules bind new and edited code now. Existing code moves over in this
 order, one small change at a time:
@@ -90,6 +90,44 @@ services::tasks::set_priority(&db, task.id, priority).await?;
 
 A service function takes plain arguments and returns plain values. It does not
 know whether GraphQL or MCP called it.
+
+`services/milestones.rs` is the reference. A new service follows its shape:
+
+- **Free functions that take `&Db` first.** Not methods on `Engine`: a service
+  needs the database and nothing else, and a caller that has only a `Db` can
+  use it.
+- **Named for the domain, not the table operation.** `milestones::create`,
+  not `insert_milestone`. The module name already says what it is about.
+- **`find` and `get`.** `find` returns `None` when the row is missing; `get`
+  returns an error. A caller picks the one that matches what a missing row
+  means to it.
+- **The rules live with the write.** "A milestone is open or closed" is
+  checked in `update`, so every caller gets it.
+- **Its tests sit beside it,** in `services/milestones/tests/`, and use a
+  database of their own.
+
+A write that touches another domain's table belongs to that domain's service.
+Putting a task under a milestone changes the task, so it will live in the tasks
+service and call `milestones::get` for its check.
+
+### GraphQL
+
+`gql.rs` holds every query and every mutation in two types. It will be split
+by entity, with queries and mutations in separate files, and the types merged
+into the schema:
+
+```
+crates/server/src/gql/
+    milestones/
+        query.rs       # MilestoneQuery
+        mutation.rs    # MilestoneMutation
+    tasks/
+        query.rs
+        mutation.rs
+```
+
+A resolver checks who is asking, calls a service, and shapes the answer. It
+contains no SQL and no business rule.
 
 ### Queries use sqlx for now
 
