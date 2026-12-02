@@ -9,7 +9,7 @@ use anyhow::Result;
 use chrono::Utc;
 use serde::Serialize;
 use sqlx::sqlite::SqliteRow;
-use sqlx::{FromRow, Row};
+use sqlx::{FromRow, Row, SqliteConnection};
 use uuid::Uuid;
 
 /// Which runs a report counts: a workspace's, finished (or for task effort,
@@ -450,6 +450,30 @@ impl<'a> CostService<'a> {
         .bind(fee)
         .bind(allowance)
         .execute(&self.db.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Set the label and fee of a connector's plan, inside the transaction
+    /// that chooses the plan. An allowance a person recorded is kept.
+    pub async fn save_plan_fee_in(
+        connection: &mut SqliteConnection,
+        workspace_id: Uuid,
+        connector: &str,
+        label: &str,
+        fee: f64,
+    ) -> Result<()> {
+        sqlx::query(
+            "insert into cost_plans (workspace_id, connector_id, label, monthly_fee_usd, allowance_tokens)
+             values (?, ?, ?, ?, null)
+             on conflict(workspace_id, connector_id) do update set
+                 label = excluded.label, monthly_fee_usd = excluded.monthly_fee_usd",
+        )
+        .bind(workspace_id)
+        .bind(connector)
+        .bind(label)
+        .bind(fee)
+        .execute(connection)
         .await?;
         Ok(())
     }

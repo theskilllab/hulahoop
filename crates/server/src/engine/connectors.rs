@@ -3,7 +3,7 @@
 //! description as its host gives it.
 
 use super::*;
-use crate::services::{ConnectorService, RepoService, WorkspaceService};
+use crate::services::{ConnectorService, CostService, RepoService, WorkspaceService};
 
 impl Engine {
     /// Every provider the screen offers, stored or not. "Available" and
@@ -682,18 +682,8 @@ impl Engine {
             let label = format!("{} · {}", entry.name, plan.name);
             let workspaces = WorkspaceService::ids_in(&mut transaction).await?;
             for workspace in workspaces {
-                sqlx::query(
-                    "insert into cost_plans (workspace_id, connector_id, label, monthly_fee_usd, allowance_tokens)
-                     values (?, ?, ?, ?, null)
-                     on conflict(workspace_id, connector_id) do update set
-                         label = excluded.label, monthly_fee_usd = excluded.monthly_fee_usd",
-                )
-                .bind(workspace)
-                .bind(entry.id)
-                .bind(&label)
-                .bind(fee)
-                .execute(&mut *transaction)
-                .await?;
+                CostService::save_plan_fee_in(&mut transaction, workspace, entry.id, &label, fee)
+                    .await?;
             }
         }
         transaction.commit().await?;

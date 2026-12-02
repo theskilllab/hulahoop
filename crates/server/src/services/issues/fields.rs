@@ -383,4 +383,22 @@ impl IssueService<'_> {
         }
         Ok(())
     }
+
+    /// The tasks that have sat untouched since `settled` with no run live and
+    /// none finished since then, longest untouched first. Blocked, done and
+    /// cancelled tasks are left out: they can never take a turn.
+    pub async fn idle_since(&self, settled: &str) -> Result<Vec<Uuid>> {
+        Ok(sqlx::query_scalar(
+            "select i.id from issues i
+              where i.status not in ('blocked', 'done', 'cancelled')
+                and i.updated_at < ?
+                and not exists (select 1 from runs r where r.issue_id = i.id and r.status in ('queued', 'running'))
+                and not exists (select 1 from runs r where r.issue_id = i.id and coalesce(r.finished_at, r.created_at) >= ?)
+              order by i.updated_at",
+        )
+        .bind(settled)
+        .bind(settled)
+        .fetch_all(&self.db.pool)
+        .await?)
+    }
 }

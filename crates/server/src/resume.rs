@@ -12,7 +12,7 @@ use chrono::{Duration, Utc};
 use uuid::Uuid;
 
 use crate::engine::Engine;
-use crate::services::RunService;
+use crate::services::{IssueService, RunService};
 
 /// How often the sweep looks again.
 pub const RESUME_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
@@ -48,21 +48,10 @@ impl Engine {
         let settled = (Utc::now() - Duration::seconds(SETTLE_SECS)).to_rfc3339();
         // Statuses a person owns are filtered by `dispatch_if_agent_owns`; the
         // ones that can never take a turn are left out here.
-        let candidates: Vec<(Uuid,)> = sqlx::query_as(
-            "select i.id from issues i
-              where i.status not in ('blocked', 'done', 'cancelled')
-                and i.updated_at < ?
-                and not exists (select 1 from runs r where r.issue_id = i.id and r.status in ('queued', 'running'))
-                and not exists (select 1 from runs r where r.issue_id = i.id and coalesce(r.finished_at, r.created_at) >= ?)
-              order by i.updated_at",
-        )
-        .bind(&settled)
-        .bind(&settled)
-        .fetch_all(&self.db.pool)
-        .await?;
+        let candidates = IssueService::new(&self.db).idle_since(&settled).await?;
 
         let mut started = Vec::new();
-        for (issue_id,) in candidates {
+        for issue_id in candidates {
             match self.resume_one(issue_id).await {
                 Ok(true) => started.push(issue_id),
                 Ok(false) => {}
@@ -85,18 +74,9 @@ impl Engine {
             return Ok(false);
         }
 
-        let newest: Vec<(Uuid, String, bool)> = sqlx::query_as(
-            "select agent_id, status,
-                    coalesce(error, '') like ? or coalesce(error, '') like ?
-                    or coalesce(error, '') like ? from runs
-              where issue_id = ? order by created_at desc limit 2",
-        )
-        .bind(LOST_RUN)
-        .bind(OUT_OF_MEMORY)
-        .bind(TOOLS_UNREACHABLE)
-        .bind(issue_id)
-        .fetch_all(&self.db.pool)
-        .await?;
+        let newest = RunService::new(&self.db)
+            .newest_two_with_loss(issue_id, [LOST_RUN, OUT_OF_MEMORY, TOOLS_UNREACHABLE])
+            .await?;
         let lost = match newest.first() {
             None => false,
             Some((_, status, _)) if status == "succeeded" => false,

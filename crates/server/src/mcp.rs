@@ -12,7 +12,8 @@ use crate::api::ApiState;
 use crate::auth::{self, Authenticator};
 use crate::engine::Engine;
 use crate::model::{Issue, Run};
-use crate::services::SettingService;
+use crate::services::mcp_calls::NewMcpCall;
+use crate::services::{McpCallService, SettingService};
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{header, HeaderMap, StatusCode};
@@ -290,22 +291,16 @@ async fn record(
         }
         arguments.truncate(cut);
     }
-    sqlx::query(
-        "insert into mcp_calls (id, workspace_id, run_id, issue_id, user_id, caller, tool, arguments, ok, error, created_at)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    )
-    .bind(Uuid::now_v7())
-    .bind(touched.workspace)
-    .bind(run)
-    .bind(touched.issue)
-    .bind(user)
-    .bind(kind)
-    .bind(tool)
-    .bind(arguments)
-    .bind(error.is_none())
-    .bind(error)
-    .bind(crate::db::now_rfc3339())
-    .execute(&engine.db.pool)
-    .await?;
-    Ok(())
+    McpCallService::new(&engine.db)
+        .record(NewMcpCall {
+            workspace_id: touched.workspace,
+            run_id: run,
+            issue_id: touched.issue,
+            user_id: user,
+            caller: kind,
+            tool,
+            arguments: &arguments,
+            error,
+        })
+        .await
 }

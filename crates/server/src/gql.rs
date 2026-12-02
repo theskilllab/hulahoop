@@ -19,9 +19,9 @@ use crate::services::projects::{check_color, NewProject};
 use crate::services::repos::NewRepo;
 use crate::services::users::UserName;
 use crate::services::{
-    AgentService, ApiTokenService, ArtifactService, CommentService, IssueService, MemberService,
-    MemoryService, MilestoneService, ProjectService, RepoService, ReviewService, RunService,
-    RunnerJobService, SkillService, UserService, WorkspaceService,
+    AgentService, ApiTokenService, ArtifactService, CommentService, IssueService, McpCallService,
+    MemberService, MemoryService, MilestoneService, ProjectService, RepoService, ReviewService,
+    RunService, RunnerJobService, SkillService, UserService, WorkspaceService,
 };
 use crate::workflows::WorkflowDoc;
 
@@ -482,19 +482,9 @@ impl Query {
         if issue_id.is_none() && run_id.is_none() {
             return Err(async_graphql::Error::new("pass issueId or runId"));
         }
-        Ok(sqlx::query_as(
-            "select id, run_id, issue_id, user_id, caller, tool, arguments, ok, error, created_at
-               from mcp_calls
-              where (? is null or issue_id = ?) and (? is null or run_id = ?)
-              order by created_at desc, rowid desc limit ?",
-        )
-        .bind(issue_id)
-        .bind(issue_id)
-        .bind(run_id)
-        .bind(run_id)
-        .bind(limit.clamp(1, 1000))
-        .fetch_all(&engine(ctx).db.pool)
-        .await?)
+        Ok(McpCallService::new(&engine(ctx).db)
+            .list(issue_id, run_id, limit.clamp(1, 1000))
+            .await?)
     }
 
     /// What the workspace's agents remember, newest change first. `scope` and

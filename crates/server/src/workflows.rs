@@ -3,10 +3,10 @@
 use async_graphql::SimpleObject;
 use hulahoop_core::workflow::{self, Owner, Workflow};
 use hulahoop_core::IssueStatus;
-use sqlx::Row;
 use uuid::Uuid;
 
 use crate::engine::Engine;
+use crate::services::WorkflowService;
 
 /// One section, shaped for the screen.
 #[derive(Debug, Clone, SimpleObject)]
@@ -94,17 +94,10 @@ impl Engine {
     /// The workspace's document. A workspace that never saved one reads the
     /// default, so the board is never empty on a fresh install.
     pub async fn workflow(&self, workspace_id: Uuid) -> anyhow::Result<WorkflowDoc> {
-        let row = sqlx::query("select source, updated_at from workflows where workspace_id = ?")
-            .bind(workspace_id)
-            .fetch_optional(&self.db.pool)
-            .await?;
-        let (source, updated_at) = match row {
-            Some(row) => (
-                row.get::<String, _>("source"),
-                row.get::<Option<String>, _>("updated_at"),
-            ),
-            None => (workflow::DEFAULT_SOURCE.to_string(), None),
-        };
+        let (source, updated_at) = WorkflowService::new(&self.db)
+            .find(workspace_id)
+            .await?
+            .unwrap_or_else(|| (workflow::DEFAULT_SOURCE.to_string(), None));
         let parsed = workflow::parse(&source);
         Ok(WorkflowDoc {
             sections: shape(&parsed),
@@ -130,16 +123,9 @@ impl Engine {
         // typed, and a document that cannot drive the board yet is a normal
         // state to be in while you are editing it: the board refuses, the
         // editor says why.
-        sqlx::query(
-            "insert into workflows (workspace_id, source, updated_at) values (?, ?, ?) \
-             on conflict (workspace_id) do update set source = excluded.source, \
-             updated_at = excluded.updated_at",
-        )
-        .bind(workspace_id)
-        .bind(source)
-        .bind(crate::db::now_rfc3339())
-        .execute(&self.db.pool)
-        .await?;
+        WorkflowService::new(&self.db)
+            .save(workspace_id, source)
+            .await?;
         self.workflow(workspace_id).await
     }
 
