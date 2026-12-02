@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use crate::engine::Engine;
 use crate::model::Issue;
-use crate::services::MilestoneService;
+use crate::services::{AgentService, MilestoneService};
 
 /// What a task has cost so far, summed over every run it has had.
 #[derive(Debug, Clone, Default, PartialEq, async_graphql::SimpleObject)]
@@ -286,12 +286,10 @@ impl Engine {
                 let Some(agent_id) = id.and_then(|raw| Uuid::parse_str(raw.trim()).ok()) else {
                     bail!("an agent assignee needs the agent's id");
                 };
-                let known: Option<i64> =
-                    sqlx::query_scalar("select 1 from agents where id = ? and workspace_id = ?")
-                        .bind(agent_id)
-                        .bind(issue.workspace_id)
-                        .fetch_optional(&self.db.pool)
-                        .await?;
+                let known = AgentService::new(&self.db)
+                    .find(agent_id)
+                    .await?
+                    .filter(|agent| agent.workspace_id == issue.workspace_id);
                 if known.is_none() {
                     bail!("agent {agent_id} is not in this workspace");
                 }

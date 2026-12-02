@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::services::comments::NewComment;
-use crate::services::CommentService;
+use crate::services::{AgentService, CommentService};
 
 impl Engine {
     pub async fn issue(&self, id: Uuid) -> Result<Issue> {
@@ -694,7 +694,7 @@ impl Engine {
     /// to the moment a command line changes, not to the moment work arrives: an
     /// agent saved with a working harness should never make a task wait on one.
     pub async fn probe_everywhere(&self, agent_id: Uuid) -> Result<usize> {
-        let agent = self.agent(agent_id).await?;
+        let agent = AgentService::new(&self.db).get(agent_id).await?;
         sqlx::query("delete from agent_preflight where agent_id = ?")
             .bind(agent_id)
             .execute(&self.db.pool)
@@ -784,14 +784,10 @@ impl Engine {
             if !name.eq_ignore_ascii_case("any") {
                 // `@TestAuthor`, `test author` and `TestAuthor` are the same
                 // person; spaces and the `@` are how people write, not identity.
-                let found: Option<(Uuid,)> = sqlx::query_as(
-                    "select id from agents where workspace_id = ? and lower(replace(name, ' ', '')) = lower(replace(?, ' ', '')) limit 1",
-                )
-                .bind(workspace_id)
-                .bind(name)
-                .fetch_optional(&self.db.pool)
-                .await?;
-                if let Some((id,)) = found {
+                let found = AgentService::new(&self.db)
+                    .find_by_name(workspace_id, name)
+                    .await?;
+                if let Some(id) = found {
                     return Ok(Some(id));
                 }
             }

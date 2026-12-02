@@ -4,6 +4,7 @@ use uuid::Uuid;
 
 use crate::engine::Engine;
 use crate::model::{Skill, SkillUsage};
+use crate::services::AgentService;
 
 /// The contract every turn has to read: what the server hands over, the
 /// tools a turn ends through, and how a turn ends. It is the server's own text and part
@@ -288,14 +289,11 @@ impl Engine {
         agent_id: Uuid,
         skill_ids: &[Uuid],
     ) -> anyhow::Result<Vec<Skill>> {
-        let workspace: Option<(Uuid,)> =
-            sqlx::query_as("select workspace_id from agents where id = ?")
-                .bind(agent_id)
-                .fetch_optional(&self.db.pool)
-                .await?;
-        let Some((workspace_id,)) = workspace else {
+        let agent = AgentService::new(&self.db).find(agent_id).await?;
+        let Some(agent) = agent else {
             anyhow::bail!("no agent {agent_id}");
         };
+        let workspace_id = agent.workspace_id;
         // One transaction: a skill from another workspace must not be able to leave
         // an agent carrying nothing at all.
         let mut tx = self.db.pool.begin().await?;
@@ -330,13 +328,9 @@ impl Engine {
         agent_id: Uuid,
         agents_md: &str,
     ) -> anyhow::Result<()> {
-        sqlx::query("update agents set agents_md = ?, updated_at = ? where id = ?")
-            .bind(agents_md)
-            .bind(crate::db::now_rfc3339())
-            .bind(agent_id)
-            .execute(&self.db.pool)
-            .await?;
-        Ok(())
+        AgentService::new(&self.db)
+            .set_instructions(agent_id, agents_md)
+            .await
     }
 
     /// The skills that have to be written into a checkout before a run.

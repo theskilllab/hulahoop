@@ -2,7 +2,7 @@
 //! completion, and what a completed turn sets off.
 
 use super::*;
-use crate::services::CommentService;
+use crate::services::{AgentService, CommentService};
 
 impl Engine {
     pub async fn queue_job(
@@ -663,10 +663,10 @@ impl Engine {
         if live.is_some() {
             return Ok(());
         }
-        let finished: String = sqlx::query_scalar("select name from agents where id = ?")
-            .bind(agent_id)
-            .fetch_optional(&self.db.pool)
+        let finished = AgentService::new(&self.db)
+            .find(agent_id)
             .await?
+            .map(|agent| agent.name)
             .unwrap_or_else(|| "The last agent".to_string());
         let next = next.trim().trim_start_matches('@');
         let judged = match (

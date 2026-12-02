@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::engine::Engine;
 use crate::model::{Issue, Run};
+use crate::services::AgentService;
 
 /// A memory to save, with whose it is and where it came from.
 #[derive(Debug, Clone)]
@@ -99,10 +100,7 @@ impl Engine {
         issue: &Issue,
         line: MemoryLine,
     ) -> Result<NewMemory> {
-        let agent: String = sqlx::query_scalar("select name from agents where id = ?")
-            .bind(run.agent_id)
-            .fetch_one(&self.db.pool)
-            .await?;
+        let agent = AgentService::new(&self.db).get(run.agent_id).await?.name;
         let (base, named) = match line.scope.split_once(':') {
             Some((base, name)) => (base, Some(name)),
             None => (line.scope.as_str(), None),

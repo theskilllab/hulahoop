@@ -14,7 +14,8 @@ use crate::pulls::{
     DiffSide, GithubAccount, MergeMethod, PullRequest, PullRequestComment, PullRequestDetail,
     PullRequestFilter, ReviewEvent, RunDiff,
 };
-use crate::services::{CommentService, MilestoneService};
+use crate::services::agents::{AgentChanges, NewAgent};
+use crate::services::{AgentService, CommentService, MilestoneService};
 use crate::workflows::WorkflowDoc;
 
 pub type HulahoopSchema = Schema<Query, Mutation, SubscriptionRoot>;
@@ -348,12 +349,9 @@ impl Query {
         ctx: &Context<'_>,
         workspace_id: Uuid,
     ) -> async_graphql::Result<Vec<Agent>> {
-        Ok(sqlx::query_as::<_, Agent>(
-            "select * from agents where workspace_id = ? order by created_at",
-        )
-        .bind(workspace_id)
-        .fetch_all(&engine(ctx).db.pool)
-        .await?)
+        Ok(AgentService::new(&engine(ctx).db)
+            .list(workspace_id)
+            .await?)
     }
 
     /// What a harness can run, read from the harness's own catalogue: pi reports the
@@ -1669,23 +1667,18 @@ impl Mutation {
         connector: Option<String>,
     ) -> async_graphql::Result<Agent> {
         owner_only(ctx).await?;
-        let id = Uuid::now_v7();
-        let now = crate::db::now_rfc3339();
         let connector = connector.filter(|id| !id.is_empty());
-        sqlx::query(
-            "insert into agents (id, workspace_id, name, adapter, model, connector, created_at, updated_at)
-             values (?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(id)
-        .bind(workspace_id)
-        .bind(&name)
-        .bind(&adapter)
-        .bind(&model)
-        .bind(&connector)
-        .bind(&now)
-        .bind(&now)
-        .execute(&engine(ctx).db.pool)
-        .await?;
+        let agents = AgentService::new(&engine(ctx).db);
+        let id = agents
+            .create(NewAgent {
+                workspace_id,
+                name: &name,
+                adapter: &adapter,
+                model: &model,
+                connector: connector.as_deref(),
+            })
+            .await?
+            .id;
         // A new agent starts with the workspace's house rules, while it has any.
         let _ = engine(ctx)
             .seed_starter_skills(workspace_id, Some(id))
@@ -1693,30 +1686,14 @@ impl Mutation {
         // Probe straight away: an agent that has never been used should not make
         // the first task that names it wait for a probe.
         let _ = engine(ctx).probe_everywhere(id).await;
-        Ok(sqlx::query_as("select * from agents where id = ?")
-            .bind(id)
-            .fetch_one(&engine(ctx).db.pool)
-            .await?)
+        Ok(agents.get(id).await?)
     }
 
     /// Remove an agent. Its runs keep their history; a workflow that names it
     /// refuses to dispatch until another agent is chosen.
     async fn delete_agent(&self, ctx: &Context<'_>, id: Uuid) -> async_graphql::Result<bool> {
         owner_only(ctx).await?;
-        let engine = engine(ctx);
-        sqlx::query("delete from agent_preflight where agent_id = ?")
-            .bind(id)
-            .execute(&engine.db.pool)
-            .await?;
-        sqlx::query("delete from agent_skills where agent_id = ?")
-            .bind(id)
-            .execute(&engine.db.pool)
-            .await?;
-        let done = sqlx::query("delete from agents where id = ?")
-            .bind(id)
-            .execute(&engine.db.pool)
-            .await?;
-        Ok(done.rows_affected() > 0)
+        Ok(AgentService::new(&engine(ctx).db).delete(id).await?)
     }
 
     async fn update_agent(
@@ -1731,31 +1708,23 @@ impl Mutation {
     ) -> async_graphql::Result<Agent> {
         owner_only(ctx).await?;
         let engine = engine(ctx);
-        for (column, value) in [
-            ("name", name),
-            ("adapter", adapter),
-            ("model", model),
-            ("connector", connector),
-        ] {
-            if let Some(value) = value {
-                sqlx::query(&format!(
-                    "update agents set {column} = ?, updated_at = ? where id = ?"
-                ))
-                .bind(value)
-                .bind(crate::db::now_rfc3339())
-                .bind(id)
-                .execute(&engine.db.pool)
-                .await?;
-            }
-        }
+        let agents = AgentService::new(&engine.db);
+        agents
+            .update(
+                id,
+                AgentChanges {
+                    name,
+                    adapter,
+                    model,
+                    connector,
+                },
+            )
+            .await?;
         // A changed adapter or model makes the old probe meaningless: it answered a
         // question about a command line that no longer exists. Ask it again now,
         // so an agent nobody has used yet is ready before work arrives.
         engine.probe_everywhere(id).await?;
-        Ok(sqlx::query_as("select * from agents where id = ?")
-            .bind(id)
-            .fetch_one(&engine.db.pool)
-            .await?)
+        Ok(agents.get(id).await?)
     }
 
     async fn run_preflight(
@@ -1765,7 +1734,7 @@ impl Mutation {
         repo_id: Uuid,
     ) -> async_graphql::Result<bool> {
         owner_only(ctx).await?;
-        let agent = engine(ctx).agent(agent_id).await?;
+        let agent = AgentService::new(&engine(ctx).db).get(agent_id).await?;
         engine(ctx)
             .queue_job(
                 repo_id,
@@ -2250,15 +2219,11 @@ impl Issue {
         }
         let mut left = Vec::new();
         for name in queue {
-            let found: Option<(uuid::Uuid,)> = sqlx::query_as(
-                "select id from agents where workspace_id = ? and lower(replace(name, ' ', '')) = lower(replace(?, ' ', '')) limit 1",
-            )
-            .bind(self.workspace_id)
-            .bind(name.trim_start_matches('@'))
-            .fetch_optional(&engine(ctx).db.pool)
-            .await?;
+            let found = AgentService::new(&engine(ctx).db)
+                .find_by_name(self.workspace_id, name.trim_start_matches('@'))
+                .await?;
             match found {
-                Some((id,)) if served.iter().any(|done| *done == id.to_string()) => {}
+                Some(id) if served.iter().any(|done| *done == id.to_string()) => {}
                 Some(_) => left.push(name),
                 None => {}
             }
@@ -2504,10 +2469,10 @@ impl Run {
         if let Some(adapter) = &self.adapter_snapshot {
             return Ok(adapter.clone());
         }
-        let adapter: Option<String> = sqlx::query_scalar("select adapter from agents where id = ?")
-            .bind(self.agent_id)
-            .fetch_optional(&engine(ctx).db.pool)
-            .await?;
+        let adapter = AgentService::new(&engine(ctx).db)
+            .find(self.agent_id)
+            .await?
+            .map(|agent| agent.adapter);
         Ok(adapter.unwrap_or_else(|| "unknown".to_string()))
     }
 }

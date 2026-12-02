@@ -8,10 +8,9 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::engine::Engine;
-use crate::model::{Issue, LumiMessage, Workspace};
+use crate::model::{Agent, Issue, LumiMessage, Workspace};
 use crate::services::comments::NewComment;
-use crate::services::CommentService;
-use crate::services::MilestoneService;
+use crate::services::{AgentService, CommentService, MilestoneService};
 
 /// The system prompt: what Hulahoop is, what Lumi may propose, and the output
 /// contract. Shipped with the server so every workspace speaks the same one.
@@ -212,13 +211,16 @@ impl Engine {
             })
             .collect();
         let milestones = MilestoneService::new(&self.db).list(workspace_id).await?;
-        let agents: Vec<(Uuid, String, String, String)> =
-            sqlx::query_as("select id, name, adapter, model from agents where workspace_id = ?")
-                .bind(workspace_id)
-                .fetch_all(&self.db.pool)
-                .await?;
+        let agents = AgentService::new(&self.db).list(workspace_id).await?;
         let mut agent_rows = Vec::new();
-        for (id, name, adapter, model) in &agents {
+        for Agent {
+            id,
+            name,
+            adapter,
+            model,
+            ..
+        } in &agents
+        {
             let last: Option<(String, Option<String>)> = sqlx::query_as(
                 "select status, finished_at from runs where agent_id = ? order by created_at desc limit 1",
             )

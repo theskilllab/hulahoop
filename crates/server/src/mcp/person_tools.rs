@@ -7,7 +7,7 @@ use super::Touched;
 use crate::auth;
 use crate::engine::Engine;
 use crate::model::Issue;
-use crate::services::CommentService;
+use crate::services::{AgentService, CommentService};
 use crate::tasks::NewIssue;
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
@@ -341,10 +341,10 @@ async fn retry_run(
         );
     }
     let run = engine.start_run(issue.id, Some(agent), None).await?;
-    let name: Option<String> = sqlx::query_scalar("select name from agents where id = ?")
-        .bind(agent)
-        .fetch_optional(&engine.db.pool)
-        .await?;
+    let name = AgentService::new(&engine.db)
+        .find(agent)
+        .await?
+        .map(|agent| agent.name);
     Ok(json!({ "key": issue.issue_key, "run": run.id, "agent": name, "status": run.status }))
 }
 

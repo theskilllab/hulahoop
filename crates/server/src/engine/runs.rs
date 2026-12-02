@@ -1,6 +1,7 @@
 //! Starting, cancelling and reading runs.
 
 use super::*;
+use crate::services::AgentService;
 
 impl Engine {
     pub(crate) async fn live_run_on_issue(&self, issue_id: Uuid) -> Result<Option<Run>> {
@@ -10,25 +11,6 @@ impl Engine {
         .bind(issue_id)
         .fetch_optional(&self.db.pool)
         .await?)
-    }
-
-    /// Any agent in this workspace: the one whose last run is oldest, so a status
-    /// that says `any` gets a rotation through the roster instead of one
-    /// favourite. The workflow names people by name; this is what `any` means
-    /// when there is no name to look up.
-    pub async fn any_agent(&self, workspace_id: Uuid) -> Result<Option<Uuid>> {
-        let row: Option<(Uuid,)> = sqlx::query_as(
-            "select a.id from agents a
-               left join (select agent_id, max(created_at) as ran_at from runs group by agent_id) r
-                 on r.agent_id = a.id
-              where a.workspace_id = ?
-              order by coalesce(r.ran_at, '') asc, a.name asc
-              limit 1",
-        )
-        .bind(workspace_id)
-        .fetch_optional(&self.db.pool)
-        .await?;
-        Ok(row.map(|(agent_id,)| agent_id))
     }
 
     pub async fn start_run(
@@ -76,7 +58,9 @@ impl Engine {
             .await?;
         let by_name = match (by_name, named.as_deref()) {
             (None, Some(name)) if name.eq_ignore_ascii_case("any") => {
-                self.any_agent(issue.workspace_id).await?
+                AgentService::new(&self.db)
+                    .least_recently_run(issue.workspace_id)
+                    .await?
             }
             (found, _) => found,
         };
@@ -124,7 +108,7 @@ impl Engine {
         };
         match (preflight, issue.repo_id) {
             (None, Some(repo_id)) => {
-                let agent = self.agent(agent_id).await?;
+                let agent = AgentService::new(&self.db).get(agent_id).await?;
                 self.queue_job(
                     repo_id,
                     Some(issue_id),
@@ -167,7 +151,7 @@ impl Engine {
 
         // The model is frozen onto the run: a roster edit later must not rewrite
         // what a past run cost.
-        let run_agent = self.agent(agent_id).await?;
+        let run_agent = AgentService::new(&self.db).get(agent_id).await?;
 
         // A turn starts where the turn before it ended. The parent is the run the
         // workflow handed over from, so its head is the base; with no parent the
@@ -269,14 +253,6 @@ impl Engine {
         // The old pipeline advanced on Start; with turns that would skip the rest
         // of a status's team.
         self.run(run_id).await
-    }
-
-    pub async fn agent(&self, id: Uuid) -> Result<crate::model::Agent> {
-        sqlx::query_as::<_, crate::model::Agent>("select * from agents where id = ?")
-            .bind(id)
-            .fetch_optional(&self.db.pool)
-            .await?
-            .ok_or_else(|| anyhow!("agent {id} not found"))
     }
 
     pub async fn run(&self, id: Uuid) -> Result<Run> {
