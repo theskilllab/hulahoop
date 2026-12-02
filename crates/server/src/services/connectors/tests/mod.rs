@@ -49,11 +49,11 @@ async fn a_secret_is_swapped_only_for_the_one_that_was_read() {
     let db = database().await;
     let connectors = ConnectorService::new(&db);
     connectors
-        .store("pi", "subscription", "old", None)
+        .store("opencode_go", "api_key", "old", None)
         .await
         .unwrap();
     let row = connectors
-        .find("pi", "subscription")
+        .find("opencode_go", "api_key")
         .await
         .unwrap()
         .unwrap();
@@ -74,7 +74,7 @@ async fn a_secret_is_swapped_only_for_the_one_that_was_read() {
         "it moved on"
     );
     let after = connectors
-        .find("pi", "subscription")
+        .find("opencode_go", "api_key")
         .await
         .unwrap()
         .unwrap();
@@ -87,7 +87,7 @@ async fn a_plan_and_a_label_belong_to_a_stored_row_and_go_with_it() {
     let connectors = ConnectorService::new(&db);
     let mut tx = db.pool.begin().await.unwrap();
     assert!(
-        !ConnectorService::set_plan_in(&mut tx, "pi", "subscription", Some("pro"))
+        !ConnectorService::set_plan_in(&mut tx, "opencode_go", "api_key", Some("pro"))
             .await
             .unwrap(),
         "nothing is stored to take a plan"
@@ -95,22 +95,22 @@ async fn a_plan_and_a_label_belong_to_a_stored_row_and_go_with_it() {
     tx.commit().await.unwrap();
 
     connectors
-        .store("pi", "subscription", "sealed", None)
+        .store("opencode_go", "api_key", "sealed", None)
         .await
         .unwrap();
     let mut tx = db.pool.begin().await.unwrap();
     assert!(
-        ConnectorService::set_plan_in(&mut tx, "pi", "subscription", Some("pro"))
+        ConnectorService::set_plan_in(&mut tx, "opencode_go", "api_key", Some("pro"))
             .await
             .unwrap()
     );
     tx.commit().await.unwrap();
     connectors
-        .set_label("pi", "subscription", "work")
+        .set_label("opencode_go", "api_key", "work")
         .await
         .unwrap();
     let row = connectors
-        .find("pi", "subscription")
+        .find("opencode_go", "api_key")
         .await
         .unwrap()
         .unwrap();
@@ -119,10 +119,12 @@ async fn a_plan_and_a_label_belong_to_a_stored_row_and_go_with_it() {
         (Some("pro"), Some("work"))
     );
 
-    connectors.delete("pi", "subscription").await.unwrap();
+    connectors.delete("opencode_go", "api_key").await.unwrap();
     assert!(connectors
-        .find("pi", "subscription")
+        .find("opencode_go", "api_key")
         .await
         .unwrap()
         .is_none());
 }
+
+mod pi_login_removed;

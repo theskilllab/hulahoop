@@ -75,7 +75,6 @@ const connections = (): ConnectorRow[] => [
   entry("claude-api", "Claude API key", ["claude_code", "pi"]),
   entry("codex-sub", "Codex subscription", ["pi"]),
   entry("opencode-go", "OpenCode Go key", ["pi"], false),
-  entry("pi", "Pi login", ["pi"]),
 ];
 
 const model = (id: string): ModelOption => ({
@@ -191,7 +190,7 @@ describe("roster", () => {
 
   it("sets each card's text lines like a skill card on the Skills list", async () => {
     // Only Pi is signed in, so a Claude Code agent's harness line warns.
-    api.loadConnections.mockImplementation(async () => [entry("pi", "Pi login", ["pi"])]);
+    api.loadConnections.mockImplementation(async () => [entry("codex-sub", "Codex subscription", ["pi"])]);
     open([agent(), agent({ id: "a2", name: "Lost", adapter: "claude_code" })], { issues: [issue()], runs: [run()] });
     await screen.findByText("Claude Code · not connected");
     const task = screen.getByText("HUL-1 · First task");
@@ -313,14 +312,20 @@ describe("agent dialog", () => {
 });
 
 describe("Pi agent connector", () => {
-  it("offers Automatic, the connected entries for the model's provider, and the Pi login", async () => {
+  it("offers Automatic and the connected entries for the model's provider, and no Pi login", async () => {
     open();
     const dialog = await editAgent();
     await waitFor(async () => {
       const pop = await openSelect(dialog, "Signs in with");
-      expect(optionsOf(pop)).toEqual(["Automatic", "Claude subscription", "Claude API key", "Pi login"]);
+      expect(optionsOf(pop)).toEqual(["Automatic", "Claude subscription", "Claude API key"]);
     });
     expect(valueOf(dialog, "Signs in with")).toContain("Automatic");
+    expect(
+      within(dialog).getByText(
+        "Lists the connectors for this model's provider. Automatic uses a subscription before a key.",
+      ),
+    ).toBeTruthy();
+    expect(within(dialog).queryByText(/Pi login/)).toBeNull();
   });
 
   it("follows the model to another provider and lets go of a choice that no longer applies", async () => {
@@ -331,7 +336,7 @@ describe("Pi agent connector", () => {
 
     await userEvent.click(await within(await openSelect(dialog, "Model")).findByRole("option", { name: /gpt-5/ }));
     const pop = await openSelect(dialog, "Signs in with");
-    expect(optionsOf(pop)).toEqual(["Automatic", "Codex subscription", "Pi login"]);
+    expect(optionsOf(pop)).toEqual(["Automatic", "Codex subscription"]);
     await userEvent.keyboard("{Escape}");
     expect(valueOf(dialog, "Signs in with")).toContain("Automatic");
   });
@@ -341,9 +346,53 @@ describe("Pi agent connector", () => {
     const dialog = await editAgent();
     await waitFor(async () => {
       const pop = await openSelect(dialog, "Signs in with");
-      expect(optionsOf(pop)).toEqual(["Automatic", "Pi login", "OpenCode Go key (not connected) [disabled]"]);
+      expect(optionsOf(pop)).toEqual(["Automatic", "OpenCode Go key (not connected) [disabled]"]);
       await userEvent.keyboard("{Escape}");
     });
+  });
+
+  it("says which connector to add when none serves the Pi model, and links to Connectors", async () => {
+    const onOpenConnectors = vi.fn();
+    render(
+      <Agents
+        workspaceId="w1"
+        agents={[agent({ model: "opencode-go/kimi-k2" })]}
+        skills={[]}
+        issues={[]}
+        runs={[]}
+        repoId={null}
+        projectId={null}
+        onChanged={vi.fn()}
+        onOpenSkills={vi.fn()}
+        onOpenIssue={vi.fn()}
+        onOpenConnectors={onOpenConnectors}
+      />,
+    );
+    const dialog = await editAgent();
+    const notice = (await within(dialog).findByText(
+      /No connector serves opencode-go\/kimi-k2\. Connect OpenCode Go key to run it\./,
+    )) as HTMLElement;
+    expect(notice.classList.contains("err")).toBe(true);
+    await userEvent.click(within(notice).getByRole("button", { name: "Open Connectors" }));
+    expect(onOpenConnectors).toHaveBeenCalled();
+  });
+
+  it("asks for a model from a connected provider when no connector serves its provider at all", async () => {
+    api.loadModels.mockImplementation(async (harness: string) =>
+      harness === "pi" ? [...PI_MODELS, model("kimi-coding/k2")] : [model("claude/sonnet")],
+    );
+    open([agent({ model: "kimi-coding/k2" })]);
+    const dialog = await editAgent();
+    expect(
+      await within(dialog).findByText(/No connector serves kimi-coding\/k2\. Pick a model from a connected provider\./),
+    ).toBeTruthy();
+  });
+
+  it("shows no missing-key notice when a connected entry serves the model", async () => {
+    open();
+    const dialog = await editAgent();
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: /Signs in with/ })).toBeTruthy());
+    expect(within(dialog).queryByText(/No connector serves/)).toBeNull();
   });
 
   it("says so when Claude Code lists no models, and takes a typed name", async () => {

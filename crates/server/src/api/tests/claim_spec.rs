@@ -358,16 +358,16 @@ async fn a_claim_records_the_credential_the_run_used() {
     let workspace = db.seed_local().await.unwrap();
     let now = Utc::now() - Duration::seconds(3);
     let mut runs = Vec::new();
-    for (number, model) in [
-        (1, "anthropic/claude-sonnet-4-5"),
-        (2, "openai-codex/gpt-5.1"),
+    for (number, adapter, model) in [
+        (1, "pi", "anthropic/claude-sonnet-4-5"),
+        (2, "claude_code", "sonnet"),
     ] {
         let (agent, issue, run) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
         sqlx::query("insert into issues (id, workspace_id, project_id, repo_id, issue_key, number, title, status, created_at, updated_at) values (?,?,null,null,?,?,'Task','in_progress',?,?)")
                 .bind(issue).bind(workspace).bind(format!("TSK-{number}")).bind(number).bind(now).bind(now)
                 .execute(&db.pool).await.unwrap();
-        sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?,?,'pi',?,?,?)")
-                .bind(agent).bind(workspace).bind(model).bind(model).bind(now).bind(now)
+        sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?,?,?,?,?,?)")
+                .bind(agent).bind(workspace).bind(model).bind(adapter).bind(model).bind(now).bind(now)
                 .execute(&db.pool).await.unwrap();
         let artifacts = directory.join(run.to_string());
         std::fs::create_dir_all(&artifacts).unwrap();
@@ -378,10 +378,6 @@ async fn a_claim_records_the_credential_the_run_used() {
         runs.push(run);
     }
     let engine = Engine::new(db);
-    engine
-        .set_agent_key("claude-api", "sk-ant-api03-a-test-key")
-        .await
-        .unwrap();
 
     let claim = |run_id: Uuid| {
         let engine = &engine;
@@ -400,6 +396,15 @@ async fn a_claim_records_the_credential_the_run_used() {
             (spec, run)
         }
     };
+    // Claude Code with nothing stored runs on the host's own login.
+    let (_, run) = claim(runs[1]).await;
+    assert_eq!(run.credential_source.as_deref(), Some("host login"));
+    assert_eq!(run.billing_source.as_deref(), Some("unknown"));
+
+    engine
+        .set_agent_key("claude-api", "sk-ant-api03-a-test-key")
+        .await
+        .unwrap();
     let (spec, run) = claim(runs[0]).await;
     assert_eq!(run.credential_source.as_deref(), Some("Claude API key"));
     assert_eq!(run.connector_id.as_deref(), Some("claude-api"));
@@ -409,10 +414,6 @@ async fn a_claim_records_the_credential_the_run_used() {
         .is_some_and(|files| !files.is_empty()));
     let (_, again) = claim(runs[0]).await;
     assert_eq!(again.credential_source, run.credential_source);
-
-    let (_, run) = claim(runs[1]).await;
-    assert_eq!(run.credential_source.as_deref(), Some("host login"));
-    assert_eq!(run.billing_source.as_deref(), Some("unknown"));
 
     let _ = std::fs::remove_dir_all(directory);
 }

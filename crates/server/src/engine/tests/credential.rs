@@ -76,16 +76,63 @@ fn auth_file(credential: &crate::connectors::Credential) -> Value {
     serde_json::from_str(&credential.files[0].1).unwrap()
 }
 
+/// The refusal a Pi launch gets when no connector serves its model, as text.
+async fn refusal(engine: &Engine, connector: Option<&str>, model: Option<&str>) -> String {
+    match engine.agent_credential(Adapter::Pi, connector, model).await {
+        Ok(credential) => panic!(
+            "{connector:?} {model:?} was given a credential from {}",
+            credential.source()
+        ),
+        Err(error) => error.to_string(),
+    }
+}
+
+/// Pi has no login of its own and never falls back to the host's: with
+/// nothing stored for the model's provider the launch is refused, naming
+/// the connectors that would serve it.
 #[tokio::test]
-async fn nothing_stored_leaves_a_pi_run_on_the_host_login() {
+async fn nothing_stored_refuses_a_pi_run_and_names_the_connector() {
     let (engine, directory) = engine().await;
-    let credential = engine
-        .agent_credential(Adapter::Pi, None, Some("anthropic/claude-sonnet-4-5"))
+    let model = "anthropic/claude-sonnet-4-5";
+    assert_eq!(
+        refusal(&engine, None, Some(model)).await,
+        format!(
+            "Pi cannot run {model}: no Claude subscription or Claude API key is connected. \
+             Connect one in Connectors, then start the run again."
+        )
+    );
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+/// A model whose provider no connector serves, or a model with no provider,
+/// is refused with the list of providers that can be used.
+#[tokio::test]
+async fn a_provider_without_an_entry_is_refused() {
+    let (engine, directory) = engine().await;
+    engine
+        .set_agent_key("claude-api", "sk-ant-api-key")
         .await
         .unwrap();
-    assert!(credential.is_empty());
-    assert_eq!(credential.source(), "host login");
-    assert_eq!(credential.billing(), "unknown");
+    for model in ["kimi-coding/k2", "no-provider"] {
+        assert_eq!(
+            refusal(&engine, None, Some(model)).await,
+            format!(
+                "Pi cannot run {model}: no connector serves its provider. Pick a model served by \
+                 Claude subscription, Claude API key, Codex subscription or OpenCode Go key, \
+                 or connect one in Connectors."
+            )
+        );
+    }
+    let no_model = refusal(&engine, None, None).await;
+    assert!(no_model.starts_with("Pi cannot run : "), "{no_model}");
+
+    // A connected entry for another provider does not serve the model.
+    let chosen = refusal(&engine, Some("claude-api"), Some("opencode-go/glm-5")).await;
+    assert_eq!(
+        chosen,
+        "Pi cannot run opencode-go/glm-5: no OpenCode Go key is connected. \
+         Connect one in Connectors, then start the run again."
+    );
     let _ = std::fs::remove_dir_all(directory);
 }
 
@@ -149,13 +196,6 @@ async fn a_choice_for_another_provider_is_ignored_and_the_file_holds_one_entry()
         .set_agent_oauth("codex-sub", &oauth("codex-access", 10), "signed in")
         .await
         .unwrap();
-    engine
-        .set_agent_subscription(
-            "pi",
-            r#"{"opencode-go":{"type":"api_key","key":"pi-login"}}"#,
-        )
-        .await
-        .unwrap();
 
     let credential = engine
         .agent_credential(Adapter::Pi, Some("claude-api"), Some("opencode-go/glm-5"))
@@ -177,38 +217,6 @@ async fn a_choice_for_another_provider_is_ignored_and_the_file_holds_one_entry()
         auth_file(&codex),
         json!({"openai-codex": oauth("codex-access", 10)})
     );
-    let _ = std::fs::remove_dir_all(directory);
-}
-
-/// With no entry for the model's provider, the stored Pi login is next, and
-/// choosing the Pi login always gets it.
-#[tokio::test]
-async fn a_provider_without_an_entry_falls_back_to_the_pi_login() {
-    let (engine, directory) = engine().await;
-    let login = r#"{"kimi-coding":{"type":"api_key","key":"k"}}"#;
-    engine.set_agent_subscription("pi", login).await.unwrap();
-    engine
-        .set_agent_key("claude-api", "sk-ant-api-key")
-        .await
-        .unwrap();
-
-    for (connector, model) in [
-        (None, "kimi-coding/k2"),
-        (Some("claude-api"), "opencode-go/glm-5"),
-        (Some("pi"), "anthropic/claude-sonnet-4-5"),
-        (None, "no-provider"),
-    ] {
-        let credential = engine
-            .agent_credential(Adapter::Pi, connector, Some(model))
-            .await
-            .unwrap();
-        assert_eq!(credential.source(), "Pi login", "{connector:?} {model}");
-        assert_eq!(
-            credential.files,
-            vec![(".pi/agent/auth.json".to_string(), login.to_string())]
-        );
-        assert_eq!(credential.billing(), "unknown");
-    }
     let _ = std::fs::remove_dir_all(directory);
 }
 

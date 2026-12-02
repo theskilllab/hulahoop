@@ -322,6 +322,14 @@ pub fn database_file(data_dir: &Path) -> PathBuf {
 mod tests {
     use super::*;
 
+    /// Pi has no login of its own: the host's `PI_API_KEY` is not a
+    /// credential a run may inherit.
+    #[test]
+    fn the_hosts_pi_key_is_not_a_run_credential() {
+        assert!(!CREDENTIAL_ENV.contains(&"PI_API_KEY"));
+        assert!(CREDENTIAL_ENV.contains(&"ANTHROPIC_API_KEY"));
+    }
+
     /// The model is text a person typed. It reaches the scripted adapter's
     /// probe as an argument, so the shell prints it and never runs it.
     #[test]

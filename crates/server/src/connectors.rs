@@ -593,8 +593,19 @@ mod tests {
         assert_eq!(harnesses("claude-api"), ["claude_code", "pi"]);
         assert_eq!(harnesses("codex-sub"), ["pi"]);
         assert_eq!(harnesses("opencode-go"), ["pi"]);
-        assert_eq!(harnesses("pi"), ["pi"]);
         assert!(harnesses("github").is_empty());
+    }
+
+    /// Pi has no login of its own: it signs in through the per-provider
+    /// entries only.
+    #[test]
+    fn there_is_no_pi_login_entry() {
+        assert!(entry("pi").is_none());
+        assert!(ENTRIES.iter().all(|entry| entry.provider != "pi"));
+        assert!(harnesses("pi").is_empty());
+        assert!(for_adapter(Adapter::Pi)
+            .iter()
+            .all(|entry| entry.pi_provider.is_some()));
     }
 
     #[test]
