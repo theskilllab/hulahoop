@@ -398,12 +398,10 @@ async fn refreshed_run_credential(
     Json(body): Json<RefreshedCredential>,
 ) -> ApiResult<Value> {
     authorize(&state, &headers).map_err(|s| fail(s, "bad token"))?;
-    let issued: Option<(String, Option<String>)> =
-        sqlx::query_as("select status, credential_refresh from runs where id = ?")
-            .bind(id)
-            .fetch_optional(&state.engine.db.pool)
-            .await
-            .map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let issued = RunService::new(&state.engine.db)
+        .issued_login(id)
+        .await
+        .map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let Some((status, issued)) = issued else {
         return Err(fail(StatusCode::NOT_FOUND, "no run with that id"));
     };
@@ -605,22 +603,18 @@ async fn previous_review(engine: &Engine, run: &Run) -> anyhow::Result<Option<Pr
     let Some(review) = review else {
         return Ok(None);
     };
-    let handover: Option<(Option<String>,)> = sqlx::query_as(
-        "select summary from runs
-          where issue_id = ? and agent_id != ? and status = 'succeeded'
-            and created_at > ? and created_at < ?
-          order by created_at desc limit 1",
-    )
-    .bind(run.issue_id)
-    .bind(run.agent_id)
-    .bind(review.created_at)
-    .bind(run.created_at)
-    .fetch_optional(&engine.db.pool)
-    .await?;
+    let handover = RunService::new(&engine.db)
+        .summary_by_another(
+            run.issue_id,
+            run.agent_id,
+            review.created_at,
+            run.created_at,
+        )
+        .await?;
     Ok(Some(PreviousReview {
         verdict: review.verdict,
         body: review.body,
-        handover: handover.and_then(|(summary,)| summary).unwrap_or_default(),
+        handover: handover.flatten().unwrap_or_default(),
     }))
 }
 
@@ -967,12 +961,9 @@ async fn run_pull_request(
 /// The run row says what the spec told the runner, so the card can warn while the
 /// sandbox is off even before the runner reports its own fingerprint.
 async fn record_sandbox(engine: &Engine, run: &Run) -> anyhow::Result<()> {
-    sqlx::query("update runs set sandbox = ? where id = ? and status = 'running'")
-        .bind(engine.sandbox_mode())
-        .bind(run.id)
-        .execute(&engine.db.pool)
-        .await?;
-    Ok(())
+    RunService::new(&engine.db)
+        .set_sandbox_while_running(run.id, engine.sandbox_mode())
+        .await
 }
 
 async fn record_credential(
@@ -990,10 +981,8 @@ async fn record_credential(
     }
     // Every claim issues the login it builds, so only that one can be handed
     // back: a re-claim after the row was replaced issues the new row.
-    sqlx::query("update runs set credential_refresh = ? where id = ?")
-        .bind(issued_refresh(credential))
-        .bind(run.id)
-        .execute(&engine.db.pool)
+    RunService::new(&engine.db)
+        .set_issued_login(run.id, issued_refresh(credential))
         .await?;
     if run.billing_source.is_some() {
         return Ok(());
@@ -1002,17 +991,9 @@ async fn record_credential(
         .entry
         .filter(|_| !credential.is_empty())
         .map(|entry| entry.id);
-    sqlx::query(
-        "update runs set billing_source = ?, connector_id = ?, credential_source = ?
-          where id = ? and status = 'running' and billing_source is null",
-    )
-    .bind(billing)
-    .bind(used)
-    .bind(credential.source())
-    .bind(run.id)
-    .execute(&engine.db.pool)
-    .await?;
-    Ok(())
+    RunService::new(&engine.db)
+        .set_billing(run.id, billing, used, credential.source())
+        .await
 }
 
 /// The task's files, as paths into the artifact store the runner can read.
@@ -1109,16 +1090,9 @@ pub(crate) async fn run_comments(
     issue_id: Uuid,
     run_id: Uuid,
 ) -> anyhow::Result<Vec<CommentInput>> {
-    let since: Option<String> = sqlx::query_scalar(
-        "select started_at from runs
-          where issue_id = ? and id <> ? and started_at is not null
-          order by julianday(started_at) desc limit 1",
-    )
-    .bind(issue_id)
-    .bind(run_id)
-    .fetch_optional(&engine.db.pool)
-    .await?
-    .flatten();
+    let since = RunService::new(&engine.db)
+        .last_start_before(issue_id, run_id)
+        .await?;
     let rows = CommentService::new(&engine.db)
         .from_people_since(
             issue_id,

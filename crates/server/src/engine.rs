@@ -6,6 +6,8 @@ use crate::db::{kill_process_group, sha256_hex, Db};
 use crate::github::StoredApp;
 use crate::model::ConnectorRow;
 use crate::model::*;
+use crate::services::runs::RunMetrics;
+use crate::services::RunService;
 use anyhow::{anyhow, bail, Result};
 use chrono::Utc;
 use hulahoop_core::contract;
@@ -575,14 +577,24 @@ async fn persist_run_metrics(
             "other"
         }
     });
-    sqlx::query("update runs set tokens_in = ?, tokens_out = ?, cache_read_tokens = ?, cache_write_tokens = ?, model_turns = ?, tool_calls = ?, actual_model = ?, api_equivalent_usd = ?, actual_cost_usd = ?, cost_source = ?, failure_category = ? where id = ?")
-        .bind(usage.input_total()).bind(usage.output)
-        .bind(usage.measured.then_some(usage.cache_read.unwrap_or(0)))
-        .bind(usage.measured.then_some(usage.cache_write.unwrap_or(0)))
-        .bind(usage.turns).bind(usage.tool_calls).bind(&actual_model)
-        .bind(cost).bind(cash).bind(source).bind(failure).bind(run.id)
-        .execute(&db.pool).await?;
-    Ok(())
+    RunService::new(db)
+        .record_metrics(
+            run.id,
+            RunMetrics {
+                tokens_in: usage.input_total(),
+                tokens_out: usage.output,
+                cache_read_tokens: usage.measured.then_some(usage.cache_read.unwrap_or(0)),
+                cache_write_tokens: usage.measured.then_some(usage.cache_write.unwrap_or(0)),
+                model_turns: usage.turns,
+                tool_calls: usage.tool_calls,
+                actual_model: actual_model.as_deref(),
+                api_equivalent_usd: cost,
+                actual_cost_usd: cash,
+                cost_source: source,
+                failure_category: failure,
+            },
+        )
+        .await
 }
 
 /// A run's turn results recorded through MCP, read when the turn ends.

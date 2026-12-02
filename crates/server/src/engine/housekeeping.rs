@@ -1,7 +1,7 @@
 //! Periodic upkeep: runs and Lumi jobs whose runner went away.
 
 use super::*;
-use crate::services::RunnerJobService;
+use crate::services::{RunService, RunnerJobService};
 
 impl Engine {
     /// A crashed runner cannot acknowledge its claimed question. Allow the
@@ -24,12 +24,7 @@ impl Engine {
     /// is the one process that sees every heartbeat, so it declares them dead.
     pub async fn reap_dead_runs(&self) -> Result<Vec<Run>> {
         let threshold = Utc::now() - chrono::Duration::seconds(hulahoop_core::HEARTBEAT_DEAD_SECS);
-        let dead: Vec<Run> = sqlx::query_as(
-            "select * from runs where status = 'running' and (last_heartbeat_at is null or last_heartbeat_at < ?)",
-        )
-        .bind(threshold.to_rfc3339())
-        .fetch_all(&self.db.pool)
-        .await?;
+        let dead = RunService::new(&self.db).silent_since(threshold).await?;
         for run in &dead {
             if let Some(pgid) = run.pgid {
                 kill_process_group(pgid as i32);
@@ -38,12 +33,13 @@ impl Engine {
             // the stream says, so the row carries those tokens rather than zero.
             let usage = self.run_usage(run, None).await;
             let (tokens_in, tokens_out) = (usage.input_total(), usage.output);
-            sqlx::query("update runs set status = 'failed', finished_at = ?, error = 'the runner stopped heartbeating, so the run was declared dead', tokens_in = ?, tokens_out = ? where id = ?")
-                .bind(crate::db::now_rfc3339())
-                .bind(tokens_in)
-                .bind(tokens_out)
-                .bind(run.id)
-                .execute(&self.db.pool)
+            RunService::new(&self.db)
+                .end_without_report(
+                    run.id,
+                    "failed",
+                    "the runner stopped heartbeating, so the run was declared dead",
+                    Some((tokens_in, tokens_out)),
+                )
                 .await?;
             persist_run_metrics(
                 &self.db,

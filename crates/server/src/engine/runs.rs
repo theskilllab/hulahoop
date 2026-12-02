@@ -1,6 +1,7 @@
 //! Starting, cancelling and reading runs.
 
 use super::*;
+use crate::services::runs::NewRun;
 use crate::services::{AgentService, IssueService, RepoService, RunService, RunnerJobService};
 
 impl Engine {
@@ -174,37 +175,33 @@ impl Engine {
 
         let price = crate::models::price_per_token(&run_agent.model);
         let mut write = self.db.pool.begin().await?;
-        sqlx::query(
-            "insert into runs (id, issue_id, repo_id, agent_id, model, adapter_snapshot, connector_id,
-                chosen_connector, price_in_per_million, price_out_per_million, attempt, base_bookmark,
-                base_revision, prompt_revision, artifact_dir, parent_run_id, status, created_at)
-             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)",
+        RunService::create_in(
+            &mut write,
+            NewRun {
+                id: run_id,
+                issue_id,
+                repo_id: issue.repo_id,
+                agent_id,
+                model: &run_agent.model,
+                adapter: &run_agent.adapter,
+                connector: run_agent.connector.as_deref(),
+                price_in_per_million: price.map(|(input, _)| input * 1_000_000.0),
+                price_out_per_million: price.map(|(_, output)| output * 1_000_000.0),
+                attempt,
+                base_bookmark: &base_bookmark,
+                // The base is a revision expression, not a frozen hash: a turn starts on the
+                // bookmark its predecessor published, and resolving it here would mean a
+                // second process to ask jj. Storing the bookmark keeps the run on the head
+                // that was reviewed, even after another attempt moves it. A repo-less run
+                // has no revision to start from.
+                base_revision: repo.as_ref().map(|_| base_bookmark.as_str()),
+                prompt_revision: &prompt_revision,
+                artifact_dir: &artifact_dir.display().to_string(),
+                // The parent is how the next turn reads the one before it (a review's
+                // findings, a handover); dropping it left reworks without the review.
+                parent_run_id,
+            },
         )
-        .bind(run_id)
-        .bind(issue_id)
-        .bind(issue.repo_id)
-        .bind(agent_id)
-        .bind(&run_agent.model)
-        .bind(&run_agent.adapter)
-        .bind(&run_agent.connector)
-        .bind(&run_agent.connector)
-        .bind(price.map(|(input, _)| input * 1_000_000.0))
-        .bind(price.map(|(_, output)| output * 1_000_000.0))
-        .bind(attempt)
-        .bind(&base_bookmark)
-        // The base is a revision expression, not a frozen hash: a turn starts on the
-        // bookmark its predecessor published, and resolving it here would mean a
-        // second process to ask jj. Storing the bookmark keeps the run on the head
-        // that was reviewed, even after another attempt moves it. A repo-less run
-        // has no revision to start from.
-        .bind(repo.as_ref().map(|_| &base_bookmark))
-        .bind(&prompt_revision)
-        .bind(artifact_dir.display().to_string())
-        // The parent is how the next turn reads the one before it (a review's
-        // findings, a handover); dropping it left reworks without the review.
-        .bind(parent_run_id)
-        .bind(crate::db::now_rfc3339())
-        .execute(&mut *write)
         .await?;
 
         // The agent that picks a task up assigns itself, so the board shows who
@@ -246,12 +243,13 @@ impl Engine {
         // cancelled run reports it instead of reading as a run that spent nothing.
         let usage = self.run_usage(&run, None).await;
         let (tokens_in, tokens_out) = (usage.input_total(), usage.output);
-        sqlx::query("update runs set status = 'cancelled', finished_at = ?, error = 'cancelled by a human', tokens_in = ?, tokens_out = ? where id = ?")
-            .bind(crate::db::now_rfc3339())
-            .bind(tokens_in)
-            .bind(tokens_out)
-            .bind(run_id)
-            .execute(&self.db.pool)
+        RunService::new(&self.db)
+            .end_without_report(
+                run_id,
+                "cancelled",
+                "cancelled by a human",
+                Some((tokens_in, tokens_out)),
+            )
             .await?;
         persist_run_metrics(&self.db, &run, &usage, Some("cancelled by a human")).await?;
         self.publish_diff(run_id);
