@@ -1,4 +1,4 @@
-import { Editor, Node, type Extensions } from "@tiptap/core";
+import { Editor, Extension, Node, type Extensions } from "@tiptap/core";
 import Image from "@tiptap/extension-image";
 import Mention from "@tiptap/extension-mention";
 import { TaskItem, TaskList } from "@tiptap/extension-list";
@@ -22,11 +22,40 @@ export function markdownExtensions(options: { placeholder?: string } = {}): Exte
     Image.configure({ inline: true }),
     TaskList,
     TaskItem.configure({ nested: true }),
+    taskListTight,
     TableKit.configure({ table: { resizable: false } }),
     Placeholder.configure({ placeholder: options.placeholder ?? "" }),
     Markdown.configure({ html: false, tightLists: true, linkify: true, breaks: false }),
   ];
 }
+
+/**
+ * The `tight` attribute for task lists. tiptap-markdown gives it to bullet and
+ * ordered lists only, so a task list was always written loose, with a blank line
+ * between items. This mirrors its rule: tight when the HTML says so or holds no
+ * `<p>`, and tight by default for a list made in the editor.
+ */
+const taskListTight = Extension.create({
+  name: "taskListTight",
+  addGlobalAttributes() {
+    return [
+      {
+        types: ["taskList"],
+        attributes: {
+          tight: {
+            default: true,
+            parseHTML: (element: HTMLElement) =>
+              element.getAttribute("data-tight") === "true" || !element.querySelector("p"),
+            renderHTML: (attributes: { tight?: boolean }) => ({
+              class: attributes.tight ? "tight" : null,
+              "data-tight": attributes.tight ? "true" : null,
+            }),
+          },
+        },
+      },
+    ];
+  },
+});
 
 /**
  * How a run of plain text goes out as markdown. tiptap-markdown escapes `<` and
@@ -225,5 +254,7 @@ export function paintMentions(root: HTMLElement, names?: string[]) {
 /** Read the markdown back out of an editor built on `markdownExtensions`. */
 export function editorMarkdown(editor: { storage: unknown }): string {
   const storage = editor.storage as { markdown: { getMarkdown: () => string } };
-  return storage.markdown.getMarkdown();
+  // tiptap-markdown's table serializer ends its last row with a newline; no other
+  // block ends the output with one, so a table last in a body would gain one.
+  return storage.markdown.getMarkdown().replace(/\n+$/, "");
 }
