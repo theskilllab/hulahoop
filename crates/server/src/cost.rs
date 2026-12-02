@@ -2,160 +2,12 @@
 //! is attributed to the period its issue merged, including earlier failed runs.
 use async_graphql::Json;
 use chrono::{DateTime, Datelike, Duration, TimeZone, Utc};
-use serde::Serialize;
 use serde_json::{json, Value};
-use sqlx::{sqlite::SqliteRow, FromRow, Row};
 use uuid::Uuid;
 
 use crate::db::Db;
-
-#[derive(Debug, Default, FromRow, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Totals {
-    runs: i64,
-    succeeded: i64,
-    failed: i64,
-    cancelled: i64,
-    tokens_in: i64,
-    tokens_out: i64,
-    cache_read: i64,
-    cache_write: i64,
-    known_cost_runs: i64,
-    equivalent_usd: f64,
-    known_cash_runs: i64,
-    cash_usd: f64,
-    active_runs: i64,
-    active_minutes: f64,
-    known_turn_runs: i64,
-    turns: i64,
-    known_tool_runs: i64,
-    tools: i64,
-}
-
-/// The model a run is counted under: the name the run reported. A run that died
-/// before its model answered reported none, and its agent may name the model by
-/// a short alias (`sonnet`), so it takes the name other runs with the same
-/// setting reported most often. Only when none ever did does the setting stand.
-const MODEL: &str = "coalesce(r.actual_model, (select named.actual_model from runs named
- where named.model = r.model and named.actual_model is not null
- group by named.actual_model order by count(*) desc, named.actual_model limit 1), r.model)";
-
-/// Fills `{MODEL}` in a query that is not built with `format!`.
-fn named(sql: &str) -> String {
-    sql.replace("{MODEL}", MODEL)
-}
-
-const TOTALS: &str = "count(*) as runs,
- sum(case when r.status = 'succeeded' then 1 else 0 end) as succeeded,
- sum(case when r.status in ('failed', 'timed_out') then 1 else 0 end) as failed,
- sum(case when r.status = 'cancelled' then 1 else 0 end) as cancelled,
- coalesce(sum(r.tokens_in),0) as tokens_in, coalesce(sum(r.tokens_out),0) as tokens_out,
- coalesce(sum(r.cache_read_tokens),0) as cache_read,
- coalesce(sum(r.cache_write_tokens),0) as cache_write,
- count(r.api_equivalent_usd) as known_cost_runs,
- coalesce(sum(r.api_equivalent_usd),0.0) as equivalent_usd,
- count(r.actual_cost_usd) as known_cash_runs,
- coalesce(sum(r.actual_cost_usd),0.0) as cash_usd,
- count(case when r.started_at is not null and r.finished_at is not null then 1 end) as active_runs,
- coalesce(sum(case when r.started_at is not null and r.finished_at is not null
-   then max(0.0,(julianday(r.finished_at)-julianday(r.started_at))*1440) end),0.0) as active_minutes,
- count(r.model_turns) as known_turn_runs, coalesce(sum(r.model_turns),0) as turns,
- count(r.tool_calls) as known_tool_runs, coalesce(sum(r.tool_calls),0) as tools";
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Breakdown {
-    label: String,
-    #[serde(flatten)]
-    totals: Totals,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct DailyModel {
-    day: String,
-    model: String,
-    #[serde(flatten)]
-    totals: Totals,
-}
-
-impl<'r> FromRow<'r, SqliteRow> for Breakdown {
-    fn from_row(row: &'r SqliteRow) -> sqlx::Result<Self> {
-        Ok(Self {
-            label: row.try_get("label")?,
-            totals: Totals::from_row(row)?,
-        })
-    }
-}
-
-impl<'r> FromRow<'r, SqliteRow> for DailyModel {
-    fn from_row(row: &'r SqliteRow) -> sqlx::Result<Self> {
-        Ok(Self {
-            day: row.try_get("day")?,
-            model: row.try_get("model")?,
-            totals: Totals::from_row(row)?,
-        })
-    }
-}
-
-#[derive(Debug, Default, FromRow, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Cohort {
-    tasks: i64,
-    runs: i64,
-    failed_runs: i64,
-    succeeded_runs: i64,
-    tokens_in: i64,
-    tokens_out: i64,
-    active_runs: i64,
-    active_minutes: f64,
-    known_cost_runs: i64,
-    equivalent_usd: f64,
-    known_turn_runs: i64,
-    turns: i64,
-    known_tool_runs: i64,
-    tools: i64,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ModelCohort {
-    label: String,
-    #[serde(flatten)]
-    cohort: Cohort,
-}
-
-impl<'r> FromRow<'r, SqliteRow> for ModelCohort {
-    fn from_row(row: &'r SqliteRow) -> sqlx::Result<Self> {
-        Ok(Self {
-            label: row.try_get("label")?,
-            cohort: Cohort::from_row(row)?,
-        })
-    }
-}
-
-/// An agent and a model it has run with, so each filter can offer only what
-/// goes with the other.
-#[derive(Debug, FromRow, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Pair {
-    agent_id: Uuid,
-    model: String,
-}
-
-#[derive(Debug, FromRow, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Failure {
-    id: Uuid,
-    issue_id: Uuid,
-    issue_key: String,
-    issue_title: String,
-    agent: String,
-    model: String,
-    reason: String,
-    finished_at: String,
-    api_equivalent_usd: Option<f64>,
-}
+use crate::services::costs::{By, Scope};
+use crate::services::CostService;
 
 fn window(period: &str) -> async_graphql::Result<(DateTime<Utc>, DateTime<Utc>)> {
     let end = Utc::now();
@@ -199,131 +51,6 @@ fn prior_window(
     }
 }
 
-async fn totals(
-    db: &Db,
-    workspace: Uuid,
-    start: i64,
-    end: i64,
-    agent: Option<Uuid>,
-    model: Option<&str>,
-) -> sqlx::Result<Totals> {
-    let sql = format!(
-        "select {TOTALS} from runs r join issues i on i.id = r.issue_id
-        where i.workspace_id = ? and unixepoch(r.finished_at) >= ? and unixepoch(r.finished_at) < ?
-        and (? is null or r.agent_id = ?) and (? is null or {MODEL} = ?)"
-    );
-    sqlx::query_as(&sql)
-        .bind(workspace)
-        .bind(start)
-        .bind(end)
-        .bind(agent)
-        .bind(agent)
-        .bind(model)
-        .bind(model)
-        .fetch_one(&db.pool)
-        .await
-}
-
-async fn breakdown(
-    db: &Db,
-    workspace: Uuid,
-    start: i64,
-    end: i64,
-    agent: Option<Uuid>,
-    model: Option<&str>,
-    dimension: &str,
-) -> sqlx::Result<Vec<Breakdown>> {
-    // All three dimensions are fixed SQL expressions supplied only by this module.
-    let status = if dimension == "coalesce(r.failure_category, 'uncategorized')" {
-        "and r.status in ('failed', 'timed_out')"
-    } else {
-        ""
-    };
-    let sql = format!("select {dimension} as label, {TOTALS} from runs r join issues i on i.id = r.issue_id left join agents a on a.id = r.agent_id
-        where i.workspace_id = ? and unixepoch(r.finished_at) >= ? and unixepoch(r.finished_at) < ?
-        and (? is null or r.agent_id = ?) and (? is null or {MODEL} = ?) {status}
-        group by {dimension} order by equivalent_usd desc, runs desc");
-    sqlx::query_as(&sql)
-        .bind(workspace)
-        .bind(start)
-        .bind(end)
-        .bind(agent)
-        .bind(agent)
-        .bind(model)
-        .bind(model)
-        .fetch_all(&db.pool)
-        .await
-}
-
-/// The runs behind tasks merged in the window. Only the runs that match the
-/// agent and model count, so choosing an agent shows that agent's share of each
-/// task; a task none of them touched is left out. Runs after the merge are not
-/// part of the task.
-const COHORT: &str = "count(distinct i.id) as tasks, count(r.id) as runs,
- coalesce(sum(case when r.status in ('failed', 'timed_out') then 1 else 0 end),0) as failed_runs,
- coalesce(sum(case when r.status = 'succeeded' then 1 else 0 end),0) as succeeded_runs,
- coalesce(sum(r.tokens_in),0) as tokens_in, coalesce(sum(r.tokens_out),0) as tokens_out,
- count(case when r.started_at is not null then 1 end) as active_runs,
- coalesce(sum(case when r.started_at is not null
-   then max(0.0,(julianday(r.finished_at)-julianday(r.started_at))*1440) end),0.0) as active_minutes,
- count(r.api_equivalent_usd) as known_cost_runs,
- coalesce(sum(r.api_equivalent_usd),0.0) as equivalent_usd,
- count(r.model_turns) as known_turn_runs, coalesce(sum(r.model_turns),0) as turns,
- count(r.tool_calls) as known_tool_runs, coalesce(sum(r.tool_calls),0) as tools
- from issues i join runs r on r.issue_id = i.id
-   and r.finished_at is not null and julianday(r.finished_at) <= julianday(i.merged_at)
- where i.workspace_id = ? and i.merged_at is not null
-   and unixepoch(i.merged_at) >= ? and unixepoch(i.merged_at) < ?
-   and (? is null or r.agent_id = ?) and (? is null or {MODEL} = ?)";
-
-async fn cohort(
-    db: &Db,
-    workspace: Uuid,
-    start: i64,
-    end: i64,
-    agent: Option<Uuid>,
-    model: Option<&str>,
-) -> sqlx::Result<Cohort> {
-    sqlx::query_as(&named(&format!("select {COHORT}")))
-        .bind(workspace)
-        .bind(start)
-        .bind(end)
-        .bind(agent)
-        .bind(agent)
-        .bind(model)
-        .bind(model)
-        .fetch_one(&db.pool)
-        .await
-}
-
-/// The same cohort split by model: what each model spent on the merged tasks
-/// it worked on.
-async fn model_cohorts(
-    db: &Db,
-    workspace: Uuid,
-    start: i64,
-    end: i64,
-    agent: Option<Uuid>,
-    model: Option<&str>,
-) -> sqlx::Result<Vec<ModelCohort>> {
-    sqlx::query_as(&named(&format!(
-        "select {MODEL} as label, {COHORT} group by label order by label"
-    )))
-    .bind(workspace)
-    .bind(start)
-    .bind(end)
-    .bind(agent)
-    .bind(agent)
-    .bind(model)
-    .bind(model)
-    .fetch_all(&db.pool)
-    .await
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "longer than the limit when it was set; split it"
-)]
 pub async fn report(
     db: &Db,
     workspace: Uuid,
@@ -331,138 +58,43 @@ pub async fn report(
     agent: Option<Uuid>,
     model: Option<&str>,
 ) -> async_graphql::Result<Json<Value>> {
+    let costs = CostService::new(db);
     let (start, end) = window(period)?;
     let (prior, prior_end) = prior_window(period, start, end);
-    let current = totals(
-        db,
-        workspace,
-        start.timestamp(),
-        end.timestamp(),
-        agent,
+    let scope = Scope {
+        workspace_id: workspace,
+        start: start.timestamp(),
+        end: end.timestamp(),
+        agent_id: agent,
         model,
-    )
-    .await?;
-    let previous = totals(
-        db,
-        workspace,
-        prior.timestamp(),
-        prior_end.timestamp(),
-        agent,
-        model,
-    )
-    .await?;
-    let tasks = cohort(
-        db,
-        workspace,
-        start.timestamp(),
-        end.timestamp(),
-        agent,
-        model,
-    )
-    .await?;
-    let prior_tasks = cohort(
-        db,
-        workspace,
-        prior.timestamp(),
-        prior_end.timestamp(),
-        agent,
-        model,
-    )
-    .await?;
-    let model_tasks = model_cohorts(
-        db,
-        workspace,
-        start.timestamp(),
-        end.timestamp(),
-        agent,
-        model,
-    )
-    .await?;
-    let pairs: Vec<Pair> = sqlx::query_as(&named(
-        "select distinct r.agent_id, {MODEL} as model
-        from runs r join issues i on i.id = r.issue_id
-        where i.workspace_id = ? and r.agent_id is not null and r.finished_at is not null
-        order by model",
-    ))
-    .bind(workspace)
-    .fetch_all(&db.pool)
-    .await?;
-    let daily = breakdown(
-        db,
-        workspace,
-        start.timestamp(),
-        end.timestamp(),
-        agent,
-        model,
-        "date(r.finished_at)",
-    )
-    .await?;
-    let daily_models: Vec<DailyModel> = sqlx::query_as(&format!(
-        "select date(r.finished_at) as day, {MODEL} as model, {TOTALS}
-        from runs r join issues i on i.id = r.issue_id where i.workspace_id = ?
-        and unixepoch(r.finished_at) >= ? and unixepoch(r.finished_at) < ?
-        and (? is null or r.agent_id = ?) and (? is null or {MODEL} = ?)
-        group by day, model order by day, model"
-    ))
-    .bind(workspace)
-    .bind(start.timestamp())
-    .bind(end.timestamp())
-    .bind(agent)
-    .bind(agent)
-    .bind(model)
-    .bind(model)
-    .fetch_all(&db.pool)
-    .await?;
-    let agents = breakdown(
-        db,
-        workspace,
-        start.timestamp(),
-        end.timestamp(),
-        agent,
-        model,
-        "coalesce(a.name, 'unknown')",
-    )
-    .await?;
-    let models = breakdown(
-        db,
-        workspace,
-        start.timestamp(),
-        end.timestamp(),
-        agent,
-        model,
-        MODEL,
-    )
-    .await?;
-    let reasons = breakdown(
-        db,
-        workspace,
-        start.timestamp(),
-        end.timestamp(),
-        agent,
-        model,
-        "coalesce(r.failure_category, 'uncategorized')",
-    )
-    .await?;
+    };
+    let before = Scope {
+        start: prior.timestamp(),
+        end: prior_end.timestamp(),
+        ..scope
+    };
+    let current = costs.totals(scope).await?;
+    let previous = costs.totals(before).await?;
+    let tasks = costs.cohort(scope).await?;
+    let prior_tasks = costs.cohort(before).await?;
+    let model_tasks = costs.model_cohorts(scope).await?;
+    let pairs = costs.pairs(workspace).await?;
+    let daily = costs.breakdown(scope, By::Day).await?;
+    let daily_models = costs.daily_models(scope).await?;
+    let agents = costs.breakdown(scope, By::Agent).await?;
+    let models = costs.breakdown(scope, By::Model).await?;
+    let reasons = costs.breakdown(scope, By::FailureReason).await?;
+    // The month so far, for every agent and model: budgets and plans are not
+    // filtered.
     let (month_start, _) = window("mtd")?;
-    let month = totals(
-        db,
-        workspace,
-        month_start.timestamp(),
-        end.timestamp(),
-        None,
-        None,
-    )
-    .await?;
-    let plan_usage = breakdown(
-        db,
-        workspace,
-        month_start.timestamp(),
-        end.timestamp(),
-        None,
-        None,
-        "coalesce(r.connector_id, 'unknown')",
-    )
-    .await?;
+    let this_month = Scope {
+        start: month_start.timestamp(),
+        agent_id: None,
+        model: None,
+        ..scope
+    };
+    let month = costs.totals(this_month).await?;
+    let plan_usage = costs.breakdown(this_month, By::Connector).await?;
     let next_month = if end.month() == 12 {
         Utc.with_ymd_and_hms(end.year() + 1, 1, 1, 0, 0, 0)
     } else {
@@ -470,55 +102,24 @@ pub async fn report(
     }
     .single()
     .expect("valid UTC month");
-    let unsuccessful_tasks: (i64,) = sqlx::query_as(&named(
-        "select count(distinct i.id) from issues i join runs r on r.issue_id = i.id
-        where i.workspace_id = ? and i.merged_at is null and i.abandon_reason is null and r.status in ('failed', 'timed_out')
-        and unixepoch(r.finished_at) >= ? and unixepoch(r.finished_at) < ?
-        and (? is null or r.agent_id = ?) and (? is null or {MODEL} = ?)",
-    ))
-    .bind(workspace)
-    .bind(start.timestamp())
-    .bind(end.timestamp())
-    .bind(agent)
-    .bind(agent)
-    .bind(model)
-    .bind(model)
-    .fetch_one(&db.pool)
-    .await?;
-    let failures: Vec<Failure> = sqlx::query_as(&named("select r.id, i.id as issue_id,
-        i.issue_key, i.title as issue_title,
-        coalesce(a.name,'unknown') as agent, {MODEL} as model, coalesce(r.failure_category,'uncategorized') as reason,
-        r.finished_at, r.api_equivalent_usd
-        from runs r join issues i on i.id = r.issue_id
-        left join agents a on a.id = r.agent_id
-        where i.workspace_id = ? and r.status in ('failed', 'timed_out')
-        and unixepoch(r.finished_at) >= ? and unixepoch(r.finished_at) < ?
-        and (? is null or r.agent_id = ?) and (? is null or {MODEL} = ?)
-        order by r.finished_at desc limit 15"))
-        .bind(workspace).bind(start.timestamp()).bind(end.timestamp())
-        .bind(agent).bind(agent).bind(model).bind(model).fetch_all(&db.pool).await?;
-    let settings: Option<(Option<f64>, Option<f64>)> = sqlx::query_as(
-        "select api_budget_usd, success_target_percent from cost_settings where workspace_id = ?",
-    )
-    .bind(workspace)
-    .fetch_optional(&db.pool)
-    .await?;
-    let plans: Vec<(String, String, f64, Option<i64>)> = sqlx::query_as(
-        "select connector_id, label, monthly_fee_usd, allowance_tokens from cost_plans where workspace_id = ? order by label")
-        .bind(workspace).fetch_all(&db.pool).await?;
+    let unsuccessful_tasks = costs.unsuccessful_tasks(scope).await?;
+    let failures = costs.failures(scope, 15).await?;
+    let settings = costs.settings(workspace).await?;
+    let plans = costs.plans(workspace).await?;
     Ok(Json(json!({
         "period": period, "start": start, "end": end, "priorStart": prior,
         "current": current, "previous": previous, "tasks": tasks, "priorTasks": prior_tasks,
         "modelTasks": model_tasks, "pairs": pairs,
         "month": month, "planUsage": plan_usage, "monthElapsedDays": (end - month_start).num_seconds() as f64 / 86_400.0,
-        "monthTotalDays": (next_month - month_start).num_days(), "unsuccessfulTasks": unsuccessful_tasks.0,
+        "monthTotalDays": (next_month - month_start).num_days(), "unsuccessfulTasks": unsuccessful_tasks,
         "daily": daily, "dailyModels": daily_models, "agents": agents, "models": models,
         "failureReasons": reasons,
         "failures": failures,
         "settings": {"apiBudgetUsd": settings.as_ref().and_then(|s| s.0),
                      "successTargetPercent": settings.as_ref().and_then(|s| s.1)},
-        "plans": plans.into_iter().map(|(connector, label, fee, allowance)| json!({
-            "connectorId": connector, "label": label, "monthlyFeeUsd": fee, "allowanceTokens": allowance
+        "plans": plans.into_iter().map(|plan| json!({
+            "connectorId": plan.connector_id, "label": plan.label,
+            "monthlyFeeUsd": plan.monthly_fee_usd, "allowanceTokens": plan.allowance_tokens
         })).collect::<Vec<_>>()
     })))
 }
@@ -534,11 +135,9 @@ pub async fn save_settings(
     {
         return Err("budget must be nonnegative and success target between 0 and 100".into());
     }
-    sqlx::query("insert into cost_settings (workspace_id,api_budget_usd,success_target_percent,updated_at)
-        values (?,?,?,?) on conflict(workspace_id) do update set api_budget_usd=excluded.api_budget_usd,
-        success_target_percent=excluded.success_target_percent, updated_at=excluded.updated_at")
-        .bind(workspace).bind(budget).bind(target).bind(Utc::now().to_rfc3339())
-        .execute(&db.pool).await?;
+    CostService::new(db)
+        .save_settings(workspace, budget, target)
+        .await?;
     Ok(true)
 }
 
@@ -561,11 +160,9 @@ pub async fn save_plan(
     {
         return Err("invalid plan, fee, or allowance".into());
     }
-    sqlx::query("insert into cost_plans (workspace_id,connector_id,label,monthly_fee_usd,allowance_tokens)
-        values (?,?,?,?,?) on conflict(workspace_id,connector_id) do update set
-        label=excluded.label, monthly_fee_usd=excluded.monthly_fee_usd, allowance_tokens=excluded.allowance_tokens")
-        .bind(workspace).bind(connector).bind(label.trim()).bind(fee).bind(allowance)
-        .execute(&db.pool).await?;
+    CostService::new(db)
+        .save_plan(workspace, connector, label.trim(), fee, allowance)
+        .await?;
     Ok(true)
 }
 
