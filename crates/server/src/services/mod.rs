@@ -14,6 +14,8 @@ pub mod repos;
 pub mod reviews;
 pub mod runner_jobs;
 pub mod skills;
+#[cfg(test)]
+pub mod testing;
 pub mod workspaces;
 
 pub use agents::AgentService;

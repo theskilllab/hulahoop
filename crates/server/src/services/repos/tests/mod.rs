@@ -1,14 +1,12 @@
 use super::*;
 use crate::services::projects::NewProject;
+use crate::services::testing::TestDb;
 use crate::services::ProjectService;
 use crate::tenancy::PROJECT_COLORS;
-use std::env;
 
 /// An empty database with one project to attach repositories to.
-async fn project() -> (Db, Uuid) {
-    let directory = env::temp_dir().join(format!("hulahoop-repos-{}", Uuid::now_v7()));
-    let db = Db::open(&directory).await.unwrap();
-    let workspace_id = db.seed_local().await.unwrap();
+async fn project() -> (TestDb, Uuid) {
+    let (db, workspace_id) = TestDb::new("repos").await;
     let id = Uuid::now_v7();
     let mut tx = db.pool.begin().await.unwrap();
     ProjectService::create_in(

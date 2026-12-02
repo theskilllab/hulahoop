@@ -1,16 +1,14 @@
 use super::*;
 use crate::services::projects::NewProject;
 use crate::services::repos::NewRepo;
+use crate::services::testing::TestDb;
 use crate::services::{ProjectService, RepoService, RunnerJobService};
 use crate::tenancy::PROJECT_COLORS;
 use serde_json::json;
-use std::env;
 
 /// An empty database with its local workspace.
-async fn workspace() -> (Db, Uuid) {
-    let directory = env::temp_dir().join(format!("hulahoop-lumi-{}", Uuid::now_v7()));
-    let db = Db::open(&directory).await.unwrap();
-    let workspace = db.seed_local().await.unwrap();
+async fn workspace() -> (TestDb, Uuid) {
+    let (db, workspace) = TestDb::new("lumi").await;
     (db, workspace)
 }
 
