@@ -109,11 +109,15 @@ export default function AgentDialog({
   }, []);
 
   // The connected entries the server would use for this harness and, on Pi, for
-  // this model's provider (the Pi login serves any model).
+  // this model's provider.
   const offered = (connectors ?? []).filter(
     (row) =>
       row.connected && row.harnesses.includes(adapter) && (adapter !== "pi" || servesPiModel(row.id, model)),
   );
+  // The server refuses a Pi run whose model no connected entry serves; say so
+  // here, naming the entries that would serve it.
+  const piUnserved = adapter === "pi" && connectors !== null && model !== "" && offered.length === 0;
+  const piServing = (connectors ?? []).filter((row) => servesPiModel(row.id, model)).map((row) => row.name);
   // A stored choice that is not on offer stays visible, disabled, instead of reading as Automatic.
   const stored = connectors?.find((row) => row.id === connector);
   const stale = connectors !== null && connector !== "" && !offered.some((row) => row.id === connector);
@@ -283,6 +287,16 @@ export default function AgentDialog({
               </button>
             </p>
           )}
+          {piUnserved ? (
+            <p className="err">
+              {piServing.length
+                ? `No connector serves ${model}. Connect ${piServing.join(" or ")} to run it. `
+                : `No connector serves ${model}. Pick a model from a connected provider. `}
+              <button type="button" className="linkbtn" onClick={onOpenConnectors}>
+                Open Connectors
+              </button>
+            </p>
+          ) : null}
 
           {showConnector ? (
             <div className="field">
@@ -290,7 +304,7 @@ export default function AgentDialog({
               <Select label="Signs in with" value={connector} options={connectorOptions} onChange={setConnector} />
               <p className="dim small">
                 {adapter === "pi"
-                  ? "Lists the connectors for this model's provider and your Pi login. Automatic uses the provider's connector, then your Pi login."
+                  ? "Lists the connectors for this model's provider. Automatic uses a subscription before a key."
                   : `${harness.name} can act on a plan login or a billed key. This chooses which.`}
               </p>
             </div>

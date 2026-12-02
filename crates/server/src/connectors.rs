@@ -1,8 +1,7 @@
 //! Every credential the loop can act with, in one place.
 //!
 //! An *entry* is one thing a person connects: a GitHub app, a Claude subscription,
-//! a Claude API key, a Codex subscription, an OpenCode Go key, a Pi login. Two
-//! entries can share a provider — Claude accepts a plan login or a billed key, and
+//! a Claude API key, a Codex subscription, an OpenCode Go key. Two entries can share a provider — Claude accepts a plan login or a billed key, and
 //! they are separate rows because they are separate purchases. Keeping them in one
 //! table means the screen has one list, and adding the next entry is a match arm
 //! rather than a migration.
@@ -19,7 +18,6 @@ pub const GITHUB: &str = "github";
 pub const CLAUDE_CODE: &str = "claude_code";
 pub const OPENAI_CODEX: &str = "openai_codex";
 pub const OPENCODE_GO: &str = "opencode_go";
-pub const PI: &str = "pi";
 
 /// What the secret is. The kind decides which field the payload carries.
 pub const KIND_GITHUB_APP: &str = "github_app";
@@ -45,7 +43,7 @@ pub struct Entry {
     /// The line under the description: what this makes possible.
     pub enables: &'static str,
     /// The key of this entry in Pi's `auth.json`, for entries that serve one
-    /// provider's models in Pi. The Pi login is a whole file, so it has none.
+    /// provider's models in Pi.
     pub pi_provider: Option<&'static str>,
 }
 
@@ -55,7 +53,7 @@ pub const GROUP_DECISION: &str = "Decision model";
 
 /// Every entry the screen offers, connected or not: "available" and "connected"
 /// are two different answers, and only a complete list can show the first.
-pub const ENTRIES: [Entry; 7] = [
+pub const ENTRIES: [Entry; 6] = [
     Entry {
         id: "github",
         provider: GITHUB,
@@ -110,17 +108,6 @@ pub const ENTRIES: [Entry; 7] = [
         desc: "Paste the API key from your OpenCode Go plan.",
         enables: "OpenCode Go models in Pi",
         pi_provider: Some("opencode-go"),
-    },
-    Entry {
-        id: "pi",
-        provider: PI,
-        kind: KIND_SUBSCRIPTION,
-        group: GROUP_AGENT,
-        name: "Pi login",
-        icon: "bot",
-        desc: "Paste a Pi auth.json for providers without their own connector.",
-        enables: "Enables Pi",
-        pi_provider: None,
     },
     Entry {
         id: crate::decision::ENTRY,
@@ -208,7 +195,7 @@ pub fn for_adapter(adapter: Adapter) -> Vec<&'static Entry> {
     ENTRIES
         .iter()
         .filter(|entry| match adapter {
-            Adapter::Pi => entry.provider == PI || entry.pi_provider.is_some(),
+            Adapter::Pi => entry.pi_provider.is_some(),
             Adapter::ClaudeCode => entry.provider == CLAUDE_CODE,
             Adapter::Fake => false,
         })
@@ -246,22 +233,11 @@ pub fn for_pi_provider(provider: &str) -> Vec<&'static Entry> {
         .collect()
 }
 
-/// The environment variable an API key travels in. A subscription does not use it:
-/// the CLI reads its own file, which is why the two kinds exist.
-pub fn api_key_env(provider: &str) -> Option<&'static str> {
-    match provider {
-        CLAUDE_CODE => Some("ANTHROPIC_API_KEY"),
-        PI => Some("PI_API_KEY"),
-        _ => None,
-    }
-}
-
 /// Where the CLI expects its own credentials file, relative to `HOME`. The runner
 /// writes what was pasted there, into the run's scratch home, never the user's.
 pub fn credentials_file(provider: &str) -> Option<&'static str> {
     match provider {
         CLAUDE_CODE => Some(CLAUDE_CREDENTIALS_FILE),
-        PI => Some(PI_AUTH_FILE),
         _ => None,
     }
 }
@@ -400,7 +376,8 @@ pub fn merge_oauth(stored: Option<&Value>, refreshed: serde_json::Map<String, Va
 }
 
 /// A credential as the runner needs it: environment for a key, files for a
-/// login. Both empty means nothing is stored and the run uses the host login.
+/// login. Both empty means nothing is stored: a Claude Code run then uses the
+/// host login, and a Pi run does not start.
 #[derive(Debug, Clone, Default)]
 pub struct Credential {
     pub env: Vec<(String, String)>,
@@ -426,16 +403,11 @@ impl Credential {
         }
     }
 
-    /// How a run's cost is paid: a billed key is cash, a plan is not. The Pi
-    /// login may hold either, so it stays unknown, as it always has.
+    /// How a run's cost is paid: a billed key is cash, a plan is not.
     pub fn billing(&self) -> &'static str {
         let Some(entry) = self.entry.filter(|_| !self.is_empty()) else {
             return "unknown";
         };
-        if entry.provider == PI {
-            let keyed = self.env.iter().any(|(name, _)| name == "PI_API_KEY");
-            return if keyed { "api" } else { "unknown" };
-        }
         // OpenCode Go is a monthly plan even though it connects with a key.
         if entry.kind == KIND_API_KEY && entry.provider != OPENCODE_GO {
             "api"
@@ -521,25 +493,6 @@ pub fn pi_credential(entry: &'static Entry, secrets: &Secrets) -> Credential {
                 format: FORMAT_PI.to_string(),
             });
         }
-    }
-    credential
-}
-
-/// What a run gets from the Pi login row: the pasted file as it is.
-pub fn pi_login_credential(entry: &'static Entry, secrets: &Secrets) -> Credential {
-    let mut credential = Credential {
-        entry: Some(entry),
-        ..Credential::default()
-    };
-    if let Some(secret) = &secrets.secret {
-        credential
-            .env
-            .push(("PI_API_KEY".to_string(), secret.clone()));
-    }
-    if let Some(contents) = &secrets.contents {
-        credential
-            .files
-            .push((PI_AUTH_FILE.to_string(), contents.clone()));
     }
     credential
 }

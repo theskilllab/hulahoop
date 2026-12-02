@@ -19,7 +19,7 @@ import {
 import { useToast } from "../components/Toast";
 import Icon from "../Icon";
 import PageHeader from "../PageHeader";
-import { PI_LOGIN, PI_PROVIDERS } from "../piProviders";
+import { PI_PROVIDERS } from "../piProviders";
 
 /** Which harness each entry powers, for the summary at the top. */
 const HARNESSES: { adapter: string; name: string }[] = [
@@ -97,15 +97,16 @@ export function Connectors({ onOpenSettings }: { onOpenSettings?: () => void } =
 
   /**
    * What the summary chip says after the harness name, or null when nothing
-   * powers it. Pi with only some providers' entries (and no Pi login) is ready
-   * for those providers' models only.
+   * powers it. Pi with only some providers' entries is ready for those
+   * providers' models only.
    */
   const readiness = (adapter: string): string | null => {
     const serving = rows.filter((row) => row.harnesses.includes(adapter));
     const on = serving.filter((row) => row.connected);
     if (!on.length) return null;
-    if (adapter !== "pi" || on.some((row) => row.id === PI_LOGIN)) return "ready";
+    if (adapter !== "pi") return "ready";
     const have = piModels(on);
+    if (!have.length) return null;
     return have.length === piModels(serving).length ? "ready" : `ready for ${listed(have)} models`;
   };
 
@@ -656,35 +657,7 @@ function ConnectDialog({
       );
     }
 
-    return (
-      <>
-        <p className="dim small">
-          Sign in on the host with <code>pi</code> and paste the file it writes, or run
-          <code> pi /login</code> for the provider you use. The login stays on this machine.
-        </p>
-        <label className="field">
-          <span className="field-label">~/.pi/agent/auth.json</span>
-          <textarea
-            className="textarea mono"
-            rows={4}
-            value={contents}
-            onChange={(event) => setContents(event.target.value)}
-          />
-        </label>
-        <button
-          className="primary"
-          disabled={busy || !contents.trim()}
-          onClick={() =>
-            run(`mutation ($id: String!, $contents: String!) { setAgentSubscription(id: $id, contents: $contents) { id connected } }`, {
-              id: row.id,
-              contents,
-            })
-          }
-        >
-          Save
-        </button>
-      </>
-    );
+    return null;
   };
 
   return (

@@ -90,7 +90,7 @@ async fn fixture() -> Fixture {
     let (developer, reviewer) = (Uuid::now_v7(), Uuid::now_v7());
     let then = Utc::now() - Duration::seconds(30);
     for (id, name) in [(developer, "Developer"), (reviewer, "Reviewer")] {
-        sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?,?,'pi','model-x',?,?)")
+        sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?,?,'pi','opencode-go/model-x',?,?)")
             .bind(id).bind(workspace).bind(name).bind(then).bind(then)
             .execute(&db.pool).await.unwrap();
     }
@@ -109,6 +109,7 @@ async fn fixture() -> Fixture {
         .bind(dir.join("runs/dev").to_string_lossy().to_string()).bind(then).bind(then)
         .execute(&db.pool).await.unwrap();
     let engine = Arc::new(Engine::new(db));
+    engine.set_agent_key("opencode-go", "k").await.unwrap();
     engine.set_workflow(workspace, WORKFLOW).await.unwrap();
     let run = engine
         .start_run(tasks[0], Some(reviewer), None)

@@ -50,11 +50,13 @@ async fn fixture(tag: &str) -> Fixture {
                 .bind(description).bind(now + Duration::minutes(minute))
                 .execute(&db.pool).await.unwrap();
     }
-    sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?, 'builder','pi','model-x',?,?)")
+    sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?, 'builder','pi','opencode-go/model-x',?,?)")
             .bind(agent).bind(workspace).bind(now).bind(now).execute(&db.pool).await.unwrap();
+    let engine = Engine::new(db);
+    engine.set_agent_key("opencode-go", "k").await.unwrap();
     Fixture {
         directory,
-        engine: Engine::new(db),
+        engine,
         workspace,
         agent,
         shop,
@@ -80,7 +82,7 @@ async fn run_in(fixture: &Fixture, project: Uuid, repo: Option<Uuid>) -> Run {
             .bind(now).bind(now).execute(pool).await.unwrap();
     let artifacts = fixture.directory.join(format!("artifacts-{run_id}"));
     std::fs::create_dir_all(&artifacts).unwrap();
-    sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, created_at) values (?,?,?,?,1,'main','prompt',?,'running','model-x',?)")
+    sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, created_at) values (?,?,?,?,1,'main','prompt',?,'running','opencode-go/model-x',?)")
             .bind(run_id).bind(issue).bind(repo).bind(fixture.agent)
             .bind(artifacts.to_string_lossy().to_string()).bind(now)
             .execute(pool).await.unwrap();

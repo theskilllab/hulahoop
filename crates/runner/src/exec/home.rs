@@ -217,12 +217,12 @@ impl HostLogin {
             // The shared home of an older runner may hold a connector's login;
             // that is no host login to start a run on.
             if cache.join(CONNECTOR_MARKER).exists() {
-                for relative in LOGIN_FILES {
+                for relative in HOST_LOGIN_FILES {
                     let _ = remove_home_file(cache, relative);
                 }
                 let _ = std::fs::remove_file(cache.join(CONNECTOR_MARKER));
             }
-            for relative in LOGIN_FILES {
+            for relative in HOST_LOGIN_FILES {
                 // Without a host login the run has none: a cached one would
                 // outlive the person signing out.
                 let Some(host_time) = host
@@ -247,7 +247,7 @@ impl HostLogin {
                 }
             }
         }
-        let seeded = LOGIN_FILES
+        let seeded = HOST_LOGIN_FILES
             .iter()
             .map(|relative| (*relative, read_home_file(home, relative).ok()))
             .collect();
@@ -340,6 +340,8 @@ pub(super) const CONNECTOR_MARKER: &str = ".hulahoop-connector-login";
 
 /// The only files a credential may write, relative to `HOME`.
 pub(super) const LOGIN_FILES: [&str; 2] = [PI_AUTH_FILE, CLAUDE_CREDENTIALS_FILE];
+/// The files a host-login run takes from the host. Pi has no host login.
+pub(super) const HOST_LOGIN_FILES: [&str; 1] = [CLAUDE_CREDENTIALS_FILE];
 
 /// A login file is a few hundred bytes; anything this big is not one.
 pub(super) const LOGIN_FILE_CAP: u64 = 64 * 1024;
@@ -381,6 +383,8 @@ pub(super) fn apply_credential_from(
     home: &Path,
     host_home: Option<&Path>,
 ) -> Result<()> {
+    // Pi's login comes from the credential below or not at all.
+    remove_home_file(home, PI_AUTH_FILE)?;
     if credential_supplied(spec) {
         // A chosen connector must not silently fall back to a different host
         // subscription when the CLI sees an old login in this reused home.
@@ -393,7 +397,7 @@ pub(super) fn apply_credential_from(
         // marker `seed_home` already kept the newer of host and home, which
         // keeps a refresh an earlier host-login run made.
         let leftover = home.join(CONNECTOR_MARKER).exists();
-        for relative in LOGIN_FILES.iter().filter(|_| leftover) {
+        for relative in HOST_LOGIN_FILES.iter().filter(|_| leftover) {
             remove_home_file(home, relative)?;
             let Some(source) = host_home.map(|host| host.join(relative)) else {
                 continue;
@@ -552,8 +556,8 @@ pub(crate) fn write_private_file(path: &Path, contents: &str) -> Result<()> {
     Ok(())
 }
 
-/// What a harness may keep in its home under `.pi/agent`: the login and Pi's
-/// model catalogue. Settings, packages, extensions, skills, prompts and MCP
+/// What a harness may keep in its home under `.pi/agent`: a connector's login
+/// for the run and Pi's model catalogue. Settings, packages, extensions, skills, prompts and MCP
 /// configuration are the user's own setup and stay on the host.
 pub(super) const PI_HOME_KEEPS: [&str; 2] = ["auth.json", "models-store.json"];
 
@@ -586,14 +590,10 @@ pub(super) fn seed_home_from(home: &Path, real_home: Option<&Path>) {
     let Some(real_home) = real_home else {
         return;
     };
-    let pi_src = real_home.join(".pi/agent");
-    if pi_src.exists() {
-        let _ = std::fs::create_dir_all(&pi_dst);
-        for name in PI_HOME_KEEPS {
-            refresh_login(&pi_src.join(name), &pi_dst.join(name), home);
-        }
-    } else {
-        let _ = std::fs::remove_file(pi_dst.join("auth.json"));
+    // Only the catalogue: the host's own `auth.json` never reaches a run.
+    let pi_src = real_home.join(".pi/agent/models-store.json");
+    if pi_src.exists() && std::fs::create_dir_all(&pi_dst).is_ok() {
+        refresh_login(&pi_src, &pi_dst.join("models-store.json"), home);
     }
     // `nix-direnv` lives in the user's direnv config; without it the agent's fresh
     // home re-evaluates every flake and hammers the GitHub API instead of reusing the

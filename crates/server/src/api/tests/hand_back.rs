@@ -133,8 +133,9 @@ async fn the_agent_that_asked_is_told_the_answer_is_its_own() {
     let fixture = fixture().await;
     let engine = &fixture.state.engine;
     let pool = &engine.db.pool;
-    let asker = running_run(&fixture, "model-x", None).await;
-    let other = running_run(&fixture, "model-x", None).await;
+    engine.set_agent_key("opencode-go", "k").await.unwrap();
+    let asker = running_run(&fixture, "opencode-go/model-x", None).await;
+    let other = running_run(&fixture, "opencode-go/model-x", None).await;
     for (reader, expects_note) in [(asker, true), (other, false)] {
         let (issue,): (Uuid,) = sqlx::query_as("select issue_id from runs where id = ?")
             .bind(reader)

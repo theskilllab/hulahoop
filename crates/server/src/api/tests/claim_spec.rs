@@ -32,19 +32,20 @@ async fn claim_spec_carries_the_agent_skills() {
     .unwrap();
     sqlx::query("insert into repos (id, project_id, name, remote_url, contract_version, created_at) values (?,?, 'repo','/tmp/repo','1',?)")
             .bind(repo).bind(project).bind(now).execute(&db.pool).await.unwrap();
-    sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?, 'builder','pi','model-x',?,?)")
+    sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?, 'builder','pi','opencode-go/model-x',?,?)")
             .bind(agent).bind(workspace).bind(now).bind(now).execute(&db.pool).await.unwrap();
     sqlx::query("insert into issues (id, workspace_id, project_id, repo_id, issue_key, number, title, status, created_at, updated_at) values (?,?,?,?, 'CLM-1',1,'Task','in_progress',?,?)")
             .bind(issue).bind(workspace).bind(project).bind(repo)
             .bind(now).bind(now).execute(&db.pool).await.unwrap();
     let artifacts = directory.join("claim-artifacts");
     std::fs::create_dir_all(&artifacts).unwrap();
-    sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, created_at) values (?,?,?,?,1,'main','prompt',?,'running','model-x',?)")
+    sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, created_at) values (?,?,?,?,1,'main','prompt',?,'running','opencode-go/model-x',?)")
             .bind(run_id).bind(issue).bind(repo).bind(agent)
             .bind(artifacts.to_string_lossy().to_string()).bind(now)
             .execute(&db.pool).await.unwrap();
 
     let engine = Engine::new(db);
+    engine.set_agent_key("opencode-go", "k").await.unwrap();
     let skill = SkillService::new(&engine.db)
         .create(
             workspace,
@@ -110,7 +111,7 @@ async fn run_input_carries_files_and_recent_comments() {
     .unwrap();
     sqlx::query("insert into repos (id, project_id, name, remote_url, contract_version, created_at) values (?,?, 'repo','/tmp/repo','1',?)")
             .bind(repo).bind(project).bind(now).execute(&db.pool).await.unwrap();
-    sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?, 'builder','pi','model-x',?,?)")
+    sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?, 'builder','pi','opencode-go/model-x',?,?)")
             .bind(agent).bind(workspace).bind(now).bind(now).execute(&db.pool).await.unwrap();
     sqlx::query("insert into issues (id, workspace_id, project_id, repo_id, issue_key, number, title, status, created_at, updated_at) values (?,?,?,?, 'INP-1',1,'Task','in_progress',?,?)")
             .bind(issue).bind(workspace).bind(project).bind(repo)
@@ -122,7 +123,7 @@ async fn run_input_carries_files_and_recent_comments() {
         (previous, "succeeded", Some(started)),
         (run_id, "running", None),
     ] {
-        sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, created_at, started_at) values (?,?,?,?,1,'main','prompt',?,?,'model-x',?,?)")
+        sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, created_at, started_at) values (?,?,?,?,1,'main','prompt',?,?,'opencode-go/model-x',?,?)")
                 .bind(id).bind(issue).bind(repo).bind(agent)
                 .bind(artifacts.to_string_lossy().to_string()).bind(status).bind(now).bind(started_at)
                 .execute(&db.pool).await.unwrap();
@@ -145,6 +146,7 @@ async fn run_input_carries_files_and_recent_comments() {
     }
 
     let engine = Engine::new(db);
+    engine.set_agent_key("opencode-go", "k").await.unwrap();
     let file = ArtifactService::new(&engine.db)
         .store(
             workspace,
@@ -291,18 +293,19 @@ async fn a_repo_less_claim_spec_names_no_repository() {
     let workspace = db.seed_local().await.unwrap();
     let (agent, issue, run_id) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
     let now = Utc::now() - Duration::seconds(3);
-    sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?, 'writer','pi','model-x',?,?)")
+    sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?, 'writer','pi','opencode-go/model-x',?,?)")
             .bind(agent).bind(workspace).bind(now).bind(now).execute(&db.pool).await.unwrap();
     sqlx::query("insert into issues (id, workspace_id, project_id, repo_id, issue_key, number, title, status, created_at, updated_at) values (?,?,null,null, 'TSK-1',1,'Task','in_progress',?,?)")
             .bind(issue).bind(workspace).bind(now).bind(now).execute(&db.pool).await.unwrap();
     let artifacts = directory.join("scratch-artifacts");
     std::fs::create_dir_all(&artifacts).unwrap();
-    sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, created_at) values (?,?,null,?,1,'','prompt',?,'running','model-x',?)")
+    sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, created_at) values (?,?,null,?,1,'','prompt',?,'running','opencode-go/model-x',?)")
             .bind(run_id).bind(issue).bind(agent)
             .bind(artifacts.to_string_lossy().to_string()).bind(now)
             .execute(&db.pool).await.unwrap();
 
     let engine = Engine::new(db);
+    engine.set_agent_key("opencode-go", "k").await.unwrap();
     let skill = SkillService::new(&engine.db)
         .create(
             workspace,
@@ -433,7 +436,7 @@ async fn a_rework_reads_the_review_its_parent_wrote() {
         Uuid::now_v7(),
     );
     let now = Utc::now() - Duration::seconds(3);
-    sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?, 'Developer','pi','model-x',?,?)")
+    sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?, 'Developer','pi','opencode-go/model-x',?,?)")
             .bind(agent).bind(workspace).bind(now).bind(now).execute(&db.pool).await.unwrap();
     sqlx::query("insert into issues (id, workspace_id, project_id, repo_id, issue_key, number, title, status, created_at, updated_at) values (?,?,null,null, 'TSK-1',1,'Task','in_progress',?,?)")
             .bind(issue).bind(workspace).bind(now).bind(now).execute(&db.pool).await.unwrap();
@@ -444,7 +447,7 @@ async fn a_rework_reads_the_review_its_parent_wrote() {
         (review, None, "succeeded"),
         (rework, Some(review), "running"),
     ] {
-        sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, parent_run_id, created_at) values (?,?,null,?,1,'','prompt',?,?,'model-x',?,?)")
+        sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, parent_run_id, created_at) values (?,?,null,?,1,'','prompt',?,?,'opencode-go/model-x',?,?)")
                 .bind(id).bind(issue).bind(agent)
                 .bind(artifacts.to_string_lossy().to_string()).bind(status).bind(parent).bind(now)
                 .execute(&db.pool).await.unwrap();
@@ -454,6 +457,7 @@ async fn a_rework_reads_the_review_its_parent_wrote() {
             .execute(&db.pool).await.unwrap();
 
     let engine = Engine::new(db);
+    engine.set_agent_key("opencode-go", "k").await.unwrap();
     let run: Run = sqlx::query_as("select * from runs where id = ?")
         .bind(rework)
         .fetch_one(&engine.db.pool)
@@ -487,7 +491,7 @@ async fn a_second_review_carries_the_first_review_and_its_handover() {
     let t0 = Utc::now() - Duration::seconds(60);
     let at = |n: i64| t0 + Duration::seconds(n);
     for (id, name) in [(dev, "Dev"), (rev, "Checker"), (other, "Second opinion")] {
-        sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?,?,'pi','model-x',?,?)")
+        sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?,?,'pi','opencode-go/model-x',?,?)")
                 .bind(id).bind(workspace).bind(name).bind(t0).bind(t0).execute(&db.pool).await.unwrap();
     }
     sqlx::query("insert into issues (id, workspace_id, project_id, repo_id, issue_key, number, title, status, created_at, updated_at) values (?,?,null,null, 'TSK-1',1,'Task','in_review',?,?)")
@@ -510,7 +514,7 @@ async fn a_second_review_carries_the_first_review_and_its_handover() {
         (third, rev, "failed", None, 0),
         (outsider, other, "failed", None, 5),
     ] {
-        sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, summary, created_at) values (?,?,null,?,1,'','prompt',?,?,'model-x',?,?)")
+        sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, summary, created_at) values (?,?,null,?,1,'','prompt',?,?,'opencode-go/model-x',?,?)")
                 .bind(id).bind(issue).bind(agent)
                 .bind(artifacts.to_string_lossy().to_string()).bind(status).bind(summary).bind(at(n))
                 .execute(&db.pool).await.unwrap();
@@ -520,6 +524,7 @@ async fn a_second_review_carries_the_first_review_and_its_handover() {
             .execute(&db.pool).await.unwrap();
 
     let engine = Engine::new(db);
+    engine.set_agent_key("opencode-go", "k").await.unwrap();
     let input_of = |id: Uuid| {
         let engine = &engine;
         async move {
@@ -578,7 +583,7 @@ async fn plan_fixture(
         Uuid::now_v7(),
     );
     let now = Utc::now() - Duration::minutes(10);
-    sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?, 'builder','pi','model-x',?,?)")
+    sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?, 'builder','pi','opencode-go/model-x',?,?)")
             .bind(agent).bind(workspace).bind(now).bind(now).execute(&db.pool).await.unwrap();
     sqlx::query("insert into issues (id, workspace_id, project_id, repo_id, issue_key, number, title, status, created_at, updated_at) values (?,?,null,null, 'PLN-1',1,'Task','in_progress',?,?)")
             .bind(issue).bind(workspace).bind(now).bind(now).execute(&db.pool).await.unwrap();
@@ -590,19 +595,14 @@ async fn plan_fixture(
         (5, developer, "running"),
     ] {
         let started = now + Duration::minutes(minute);
-        sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, created_at, started_at) values (?,?,null,?,1,'','prompt',?,?,'model-x',?,?)")
+        sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, created_at, started_at) values (?,?,null,?,1,'','prompt',?,?,'opencode-go/model-x',?,?)")
                 .bind(id).bind(issue).bind(agent)
                 .bind(artifacts.to_string_lossy().to_string()).bind(status).bind(now).bind(started)
                 .execute(&db.pool).await.unwrap();
     }
-    (
-        directory,
-        Engine::new(db),
-        workspace,
-        issue,
-        developer,
-        artifacts,
-    )
+    let engine = Engine::new(db);
+    engine.set_agent_key("opencode-go", "k").await.unwrap();
+    (directory, engine, workspace, issue, developer, artifacts)
 }
 
 /// Claim the run and read the `input.json` it was handed.
@@ -719,17 +719,18 @@ async fn the_spec_carries_the_sandbox_switch_and_the_run_row_records_it() {
     let workspace = db.seed_local().await.unwrap();
     let (agent, issue, run_id) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
     let now = Utc::now() - Duration::seconds(3);
-    sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?, 'writer','pi','model-x',?,?)")
+    sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?, 'writer','pi','opencode-go/model-x',?,?)")
             .bind(agent).bind(workspace).bind(now).bind(now).execute(&db.pool).await.unwrap();
     sqlx::query("insert into issues (id, workspace_id, project_id, repo_id, issue_key, number, title, status, created_at, updated_at) values (?,?,null,null, 'TSK-1',1,'Task','in_progress',?,?)")
             .bind(issue).bind(workspace).bind(now).bind(now).execute(&db.pool).await.unwrap();
     let artifacts = directory.join("scratch-artifacts");
     std::fs::create_dir_all(&artifacts).unwrap();
-    sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, created_at) values (?,?,null,?,1,'','prompt',?,'running','model-x',?)")
+    sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, created_at) values (?,?,null,?,1,'','prompt',?,'running','opencode-go/model-x',?)")
             .bind(run_id).bind(issue).bind(agent)
             .bind(artifacts.to_string_lossy().to_string()).bind(now)
             .execute(&db.pool).await.unwrap();
     let mut engine = Engine::new(db);
+    engine.set_agent_key("opencode-go", "k").await.unwrap();
     let load = |engine: &Engine| {
         let pool = engine.db.pool.clone();
         async move {

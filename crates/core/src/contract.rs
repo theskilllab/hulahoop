@@ -95,13 +95,12 @@ pub const HULAHOOP_ENV: [&str; 9] = [
 ];
 
 /// Adapter credentials that must survive the clean environment.
-pub const CREDENTIAL_ENV: [&str; 8] = [
+pub const CREDENTIAL_ENV: [&str; 7] = [
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
     "ANTHROPIC_BASE_URL",
     "OPENAI_API_KEY",
     "OPENAI_BASE_URL",
-    "PI_API_KEY",
     "PI_MODEL",
     "CLAUDE_CONFIG_DIR",
 ];
