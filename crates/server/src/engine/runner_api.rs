@@ -2,7 +2,7 @@
 //! completion, and what a completed turn sets off.
 
 use super::*;
-use crate::services::{AgentService, CommentService, RepoService};
+use crate::services::{AgentService, ArtifactService, CommentService, RepoService};
 
 impl Engine {
     pub async fn queue_job(
@@ -358,7 +358,7 @@ impl Engine {
                 let author = self
                     .author_name("agent", Some(&run.agent_id.to_string()))
                     .await?;
-                let stored = self
+                let stored = ArtifactService::new(&self.db)
                     .store_plan(&issue, content.to_string(), author, true)
                     .await?;
                 Some(format!(

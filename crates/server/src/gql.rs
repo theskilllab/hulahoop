@@ -17,8 +17,8 @@ use crate::services::agents::{AgentChanges, NewAgent};
 use crate::services::projects::{check_color, NewProject};
 use crate::services::repos::NewRepo;
 use crate::services::{
-    AgentService, CommentService, MemoryService, MilestoneService, ProjectService, RepoService,
-    SkillService, WorkspaceService,
+    AgentService, ArtifactService, CommentService, MemoryService, MilestoneService, ProjectService,
+    RepoService, SkillService, WorkspaceService,
 };
 use crate::workflows::WorkflowDoc;
 
@@ -550,7 +550,9 @@ impl Query {
         workspace_id: Uuid,
         milestone_id: Option<Uuid>,
     ) -> async_graphql::Result<Vec<Artifact>> {
-        Ok(engine(ctx).artifacts(workspace_id, milestone_id).await?)
+        Ok(ArtifactService::new(&engine(ctx).db)
+            .list(workspace_id, milestone_id)
+            .await?)
     }
 
     async fn artifact(
@@ -558,12 +560,7 @@ impl Query {
         ctx: &Context<'_>,
         id: Uuid,
     ) -> async_graphql::Result<Option<Artifact>> {
-        Ok(
-            sqlx::query_as::<_, Artifact>("select * from artifacts where id = ?")
-                .bind(id)
-                .fetch_optional(&engine(ctx).db.pool)
-                .await?,
-        )
+        Ok(ArtifactService::new(&engine(ctx).db).find(id).await?)
     }
 
     async fn preflight(
@@ -1300,8 +1297,8 @@ impl Mutation {
                 "that file is larger than the artifact limit (500 MB)",
             ));
         }
-        Ok(engine(ctx)
-            .store_artifact(
+        Ok(ArtifactService::new(&engine(ctx).db)
+            .store(
                 workspace_id,
                 project_id,
                 milestone_id,
@@ -1330,8 +1327,8 @@ impl Mutation {
         author: Option<String>,
         author_is_agent: Option<bool>,
     ) -> async_graphql::Result<Artifact> {
-        Ok(engine(ctx)
-            .create_artifact_document(
+        Ok(ArtifactService::new(&engine(ctx).db)
+            .create_document(
                 workspace_id,
                 title,
                 artifact_type,
@@ -1352,8 +1349,8 @@ impl Mutation {
         #[graphql(name = "type")] artifact_type: Option<String>,
         content: Option<String>,
     ) -> async_graphql::Result<Artifact> {
-        Ok(engine(ctx)
-            .update_artifact(id, title, artifact_type, content)
+        Ok(ArtifactService::new(&engine(ctx).db)
+            .update(id, title, artifact_type, content)
             .await?)
     }
 
@@ -1365,8 +1362,8 @@ impl Mutation {
         issue_id: Option<Uuid>,
         milestone_id: Option<Uuid>,
     ) -> async_graphql::Result<Artifact> {
-        Ok(engine(ctx)
-            .move_artifact(id, issue_id, milestone_id)
+        Ok(ArtifactService::new(&engine(ctx).db)
+            .move_to(id, issue_id, milestone_id)
             .await?)
     }
 
@@ -1387,8 +1384,8 @@ impl Mutation {
                 "that file is larger than the artifact limit (500 MB)",
             ));
         }
-        Ok(engine(ctx)
-            .add_artifact_file(artifact_id, filename, mime, &bytes)
+        Ok(ArtifactService::new(&engine(ctx).db)
+            .add_file(artifact_id, filename, mime, &bytes)
             .await?)
     }
 
@@ -1397,12 +1394,14 @@ impl Mutation {
         ctx: &Context<'_>,
         id: Uuid,
     ) -> async_graphql::Result<bool> {
-        Ok(engine(ctx).remove_artifact_file(id).await?)
+        Ok(ArtifactService::new(&engine(ctx).db)
+            .remove_file(id)
+            .await?)
     }
 
     async fn delete_artifact(&self, ctx: &Context<'_>, id: Uuid) -> async_graphql::Result<bool> {
         owner_only(ctx).await?;
-        Ok(engine(ctx).delete_artifact(id).await?)
+        Ok(ArtifactService::new(&engine(ctx).db).delete(id).await?)
     }
 
     /// Store a GitHub app so the loop can commit as it. Replaceable: pasting a
@@ -2069,7 +2068,7 @@ struct NewRepoInput {
 #[ComplexObject]
 impl Artifact {
     async fn files(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<ArtifactFile>> {
-        Ok(engine(ctx).artifact_files(self.id).await?)
+        Ok(ArtifactService::new(&engine(ctx).db).files(self.id).await?)
     }
 }
 
@@ -2277,16 +2276,15 @@ impl Issue {
 
     /// The files attached to the task; its runs read them.
     async fn files(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Artifact>> {
-        Ok(engine(ctx).issue_files(self.id).await?)
+        Ok(ArtifactService::new(&engine(ctx).db)
+            .files_of_issue(self.id)
+            .await?)
     }
 
     async fn file_count(&self, ctx: &Context<'_>) -> async_graphql::Result<i64> {
-        Ok(sqlx::query_scalar(
-            "select count(*) from artifacts where issue_id = ? and filename <> ''",
-        )
-        .bind(self.id)
-        .fetch_one(&engine(ctx).db.pool)
-        .await?)
+        Ok(ArtifactService::new(&engine(ctx).db)
+            .count_files_of_issue(self.id)
+            .await?)
     }
 
     async fn runs(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Run>> {

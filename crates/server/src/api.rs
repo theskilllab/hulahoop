@@ -5,7 +5,9 @@ use crate::engine::Engine;
 use crate::model::*;
 use crate::services::comments::Said;
 use crate::services::memories::MemoryIndex;
-use crate::services::{AgentService, CommentService, MemoryService, ProjectService, RepoService};
+use crate::services::{
+    AgentService, ArtifactService, CommentService, MemoryService, ProjectService, RepoService,
+};
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -1031,15 +1033,15 @@ async fn record_credential(
 
 /// The task's files, as paths into the artifact store the runner can read.
 async fn run_files(engine: &Engine, issue_id: Uuid) -> anyhow::Result<Vec<FileInput>> {
-    Ok(engine
-        .issue_files(issue_id)
+    Ok(ArtifactService::new(&engine.db)
+        .files_of_issue(issue_id)
         .await?
         .iter()
         .map(|artifact| FileInput {
             id: artifact.id,
             title: artifact.title.clone(),
             filename: artifact.filename.clone(),
-            path: engine.artifact_path(artifact),
+            path: ArtifactService::new(&engine.db).path(artifact),
         })
         .collect())
 }
@@ -1056,12 +1058,7 @@ async fn run_project_files(
     let Some(project) = issue.project_id else {
         return Ok(Vec::new());
     };
-    let artifacts: Vec<crate::model::Artifact> = sqlx::query_as(
-        "select * from artifacts where project_id = ? and issue_id is null order by created_at, id",
-    )
-    .bind(project)
-    .fetch_all(&engine.db.pool)
-    .await?;
+    let artifacts = ArtifactService::new(&engine.db).of_project(project).await?;
     let mut out = Vec::new();
     for artifact in artifacts {
         if !artifact.content.trim().is_empty() {
@@ -1080,20 +1077,20 @@ async fn run_project_files(
                 });
             }
         }
-        let files = engine.artifact_files(artifact.id).await?;
+        let files = ArtifactService::new(&engine.db).files(artifact.id).await?;
         if files.is_empty() && !artifact.filename.is_empty() {
             out.push(FileInput {
                 id: artifact.id,
                 title: artifact.title.clone(),
                 filename: artifact.filename.clone(),
-                path: engine.artifact_path(&artifact),
+                path: ArtifactService::new(&engine.db).path(&artifact),
             });
         }
         for file in files {
             out.push(FileInput {
                 id: file.id,
                 title: artifact.title.clone(),
-                path: engine.artifact_file_path(&file),
+                path: ArtifactService::new(&engine.db).file_path(&file),
                 filename: file.filename,
             });
         }
@@ -1104,7 +1101,9 @@ async fn run_project_files(
 /// The task's plan artifact, read at claim time so a person's edit is what the
 /// next turn gets.
 pub(crate) async fn run_plan(engine: &Engine, issue_id: Uuid) -> anyhow::Result<Option<PlanInput>> {
-    let plan = engine.issue_plan(issue_id).await?;
+    let plan = ArtifactService::new(&engine.db)
+        .plan_of_issue(issue_id)
+        .await?;
     // A plan a person cleared is no plan: it would be binding and say nothing.
     Ok(plan
         .filter(|plan| !plan.content.trim().is_empty())
@@ -1314,12 +1313,12 @@ async fn artifact_download(
     engine: &crate::engine::Engine,
     id: Uuid,
 ) -> anyhow::Result<(String, String, std::path::PathBuf)> {
-    if let Ok(file) = engine.artifact_file(id).await {
-        let path = engine.artifact_file_path(&file);
+    if let Ok(file) = ArtifactService::new(&engine.db).file(id).await {
+        let path = ArtifactService::new(&engine.db).file_path(&file);
         return Ok((file.filename, file.mime, path));
     }
-    let artifact = engine.artifact(id).await?;
-    let path = engine.artifact_path(&artifact);
+    let artifact = ArtifactService::new(&engine.db).get(id).await?;
+    let path = ArtifactService::new(&engine.db).path(&artifact);
     Ok((artifact.filename, artifact.mime, path))
 }
 
