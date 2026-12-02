@@ -4,8 +4,8 @@
 use super::*;
 use crate::services::reviews::NewReview;
 use crate::services::{
-    AgentService, ArtifactService, CommentService, RepoService, ReviewService, RunnerJobService,
-    SettingService,
+    AgentService, ArtifactService, CommentService, IssueService, RepoService, ReviewService,
+    RunnerJobService, SettingService,
 };
 
 impl Engine {
@@ -504,13 +504,7 @@ impl Engine {
     /// agent the workflow was waiting on starts now instead of on the next
     /// event, which may never come.
     pub async fn clear_run_cap(&self, issue_id: Uuid) -> Result<Issue> {
-        let now = crate::db::now_rfc3339();
-        sqlx::query("update issues set run_cap_cleared_at = ?, updated_at = ? where id = ?")
-            .bind(&now)
-            .bind(&now)
-            .bind(issue_id)
-            .execute(&self.db.pool)
-            .await?;
+        IssueService::new(&self.db).clear_run_cap(issue_id).await?;
         let issue = self.issue(issue_id).await?;
         Box::pin(self.dispatch_if_agent_owns(&issue)).await?;
         self.issue(issue_id).await
@@ -519,9 +513,8 @@ impl Engine {
     /// A review asked for changes: everybody in the status is owed a turn again,
     /// in the document's order, and the first of them starts now.
     pub(super) async fn hand_back_for_rework(&self, issue_id: Uuid) -> Result<()> {
-        sqlx::query("update issues set turn_served = '[]' where id = ?")
-            .bind(issue_id)
-            .execute(&self.db.pool)
+        IssueService::new(&self.db)
+            .clear_turn_served(issue_id)
             .await?;
         let issue = self.issue(issue_id).await?;
         if let Err(error) = Box::pin(self.dispatch_if_agent_owns(&issue)).await {
@@ -571,15 +564,8 @@ impl Engine {
         if target == IssueStatus::InReview {
             // A repo-less task publishes no heads; its newest finished turn is
             // the work a reviewer reads.
-            let query = if issue.repo_id.is_some() {
-                "update issues set current_run_id = (select id from runs where issue_id = ? and status = 'succeeded' and head_bookmark is not null order by created_at desc limit 1) where id = ?"
-            } else {
-                "update issues set current_run_id = (select id from runs where issue_id = ? and status = 'succeeded' order by created_at desc limit 1) where id = ?"
-            };
-            sqlx::query(query)
-                .bind(issue_id)
-                .bind(issue_id)
-                .execute(&self.db.pool)
+            IssueService::new(&self.db)
+                .point_at_newest_run(issue_id, issue.repo_id.is_some())
                 .await?;
         }
         // Moving into In review opens the pull request (`move_to`).
@@ -618,10 +604,8 @@ impl Engine {
         // trip through review: the reviewer would judge stale work, or be held
         // back as having judged it.
         if commit.is_some() || issue.repo_id.is_none() {
-            sqlx::query("update issues set current_run_id = ? where id = ?")
-                .bind(run.id)
-                .bind(issue.id)
-                .execute(&self.db.pool)
+            IssueService::new(&self.db)
+                .set_current_run(issue.id, run.id)
                 .await?;
         }
         Ok(())
@@ -972,15 +956,14 @@ impl Engine {
                     job.issue_id,
                 ) {
                     let before = self.issue(issue_id).await?.pr_number;
-                    sqlx::query(
-                        "update issues set pr_number = ?, pr_url = ?, pr_branch = ? where id = ?",
-                    )
-                    .bind(number)
-                    .bind(payload.get("pr_url").and_then(|v| v.as_str()))
-                    .bind(payload.get("pr_branch").and_then(|v| v.as_str()))
-                    .bind(issue_id)
-                    .execute(&self.db.pool)
-                    .await?;
+                    IssueService::new(&self.db)
+                        .set_pull_request(
+                            issue_id,
+                            number,
+                            payload.get("pr_url").and_then(|v| v.as_str()),
+                            payload.get("pr_branch").and_then(|v| v.as_str()),
+                        )
+                        .await?;
                     // A rework pushes to the same pull request; only a new one
                     // is news worth a comment.
                     if before != Some(number) {

@@ -1,7 +1,7 @@
 //! A blocked task: the answer to its question, and where the task resumes.
 
 use super::*;
-use crate::services::{CommentService, MemoryService};
+use crate::services::{CommentService, IssueService, MemoryService};
 
 impl Engine {
     pub async fn resume_issue(&self, issue_id: Uuid, answer: &str) -> Result<Issue> {
@@ -56,10 +56,7 @@ impl Engine {
             // Nothing was asked and nothing was said, so there is no pair for the
             // next turn to read. The pin goes now: left in place, the next run
             // would be handed the server's reason beside some older comment.
-            sqlx::query("update issues set pinned_comment_id = null where id = ?")
-                .bind(issue_id)
-                .execute(&self.db.pool)
-                .await?;
+            IssueService::new(&self.db).unpin_comment(issue_id).await?;
         } else {
             let body = if question.is_empty() {
                 format!("Answer: {answer}")
@@ -88,11 +85,8 @@ impl Engine {
         // The question stays pinned until a turn carries it: the pin is what puts
         // the pair in the next run's input, so it retires with the run that reads
         // it (`build_run_spec`), not with the answer that is only half of it.
-        sqlx::query("update issues set status = ?, status_before_blocked = null, updated_at = ? where id = ?")
-            .bind(restored.as_str())
-            .bind(crate::db::now_rfc3339())
-            .bind(issue_id)
-            .execute(&self.db.pool)
+        IssueService::new(&self.db)
+            .set_status(issue_id, restored.as_str(), None, &crate::db::now_rfc3339())
             .await?;
         // An answer is a person's act, the same as a move: the status the task
         // returns to brings its own round of turns, so the queue belongs to that
