@@ -50,10 +50,14 @@ const TASK_TABLES = [
 /**
  * One task with everything the detail view draws, kept fresh while it is open.
  * The board only carries summaries; this is the one place the full task loads.
+ * `goneId` is the id whose load found the task deleted, so the caller can drop
+ * what it keeps for that task; it is an id, not a flag, because it must never
+ * be mistaken for the task opened next.
  */
 export function useIssueDetail(id: string | null) {
   const [issue, setIssue] = useState<Issue | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [goneId, setGoneId] = useState<string | null>(null);
   const current = useRef(id);
   current.current = id;
   // Only the newest request may land: a poll that started before a save must
@@ -69,11 +73,15 @@ export function useIssueDetail(id: string | null) {
       if (ticket !== latest.current || current.current !== wanted) return;
       setIssue(next);
       setError(null);
+      setGoneId(null);
     } catch (cause) {
       if (ticket !== latest.current || current.current !== wanted) return;
       // A task deleted while open must not keep looking editable: every action
       // on it would fail. Other errors (a dropped connection) keep the last copy.
-      if (cause instanceof IssueGoneError) setIssue(null);
+      if (cause instanceof IssueGoneError) {
+        setIssue(null);
+        setGoneId(wanted);
+      }
       setError(cause instanceof Error ? cause.message : String(cause));
     }
   }, []);
@@ -81,6 +89,7 @@ export function useIssueDetail(id: string | null) {
   useEffect(() => {
     setIssue((previous) => (previous && previous.id === id ? previous : null));
     setError(null);
+    setGoneId(null);
     if (!id) return;
     void reload();
   }, [id, reload]);
@@ -93,7 +102,7 @@ export function useIssueDetail(id: string | null) {
     Boolean(id),
   );
 
-  return { issue, error, reload };
+  return { issue, error, reload, goneId };
 }
 
 /** What a person has typed on a task and not sent yet. The task screen keeps

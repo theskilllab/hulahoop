@@ -126,6 +126,18 @@ export default function Tasks({
       return copy;
     });
   }, []);
+  const forgetDraft = useCallback((id: string) => {
+    setDrafts((all) => {
+      if (!(id in all)) return all;
+      const copy = { ...all };
+      delete copy[id];
+      return copy;
+    });
+  }, []);
+  // A deleted task's id never comes back, so its drafts could never be sent.
+  useEffect(() => {
+    if (detail.goneId) forgetDraft(detail.goneId);
+  }, [detail.goneId, forgetDraft]);
 
   useEffect(() => localStorage.setItem(LAYOUT_KEY, layout), [layout]);
   useEffect(() => localStorage.setItem(PANEL_KEY, docked ? "docked" : "floating"), [docked]);
