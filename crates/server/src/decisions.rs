@@ -12,7 +12,8 @@ use uuid::Uuid;
 use crate::decision::{self, Asked, Model, Reading, Source};
 use crate::engine::Engine;
 use crate::model::Run;
-use crate::services::{ConnectorService, SettingService};
+use crate::services::decisions::NewDecision;
+use crate::services::{ConnectorService, DecisionService, SettingService};
 
 /// One question a decision model was asked about a run, and what came of it.
 #[derive(Debug, Clone, serde::Serialize, async_graphql::SimpleObject, sqlx::FromRow)]
@@ -380,34 +381,25 @@ impl Engine {
         cost_usd: Option<f64>,
         error: Option<&str>,
     ) -> Result<Uuid> {
-        let id = Uuid::now_v7();
-        sqlx::query(
-            "insert into decisions (id, run_id, issue_id, kind, answer, probability, marker, used, model, latency_ms, cost_usd, error, created_at)
-             values (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)",
-        )
-        .bind(id)
-        .bind(run.id)
-        .bind(run.issue_id)
-        .bind(kind)
-        .bind(reading.map(|reading| reading.answer.as_str()))
-        .bind(reading.map(|reading| reading.probability))
-        .bind(marker)
-        .bind(model)
-        .bind(latency_ms)
-        .bind(cost_usd)
-        .bind(error)
-        .bind(crate::db::now_rfc3339())
-        .execute(&self.db.pool)
-        .await?;
-        Ok(id)
+        DecisionService::new(&self.db)
+            .record(NewDecision {
+                run_id: run.id,
+                issue_id: run.issue_id,
+                kind,
+                answer: reading.map(|reading| reading.answer.as_str()),
+                probability: reading.map(|reading| reading.probability),
+                marker,
+                model,
+                latency_ms,
+                cost_usd,
+                error,
+            })
+            .await
     }
 
     /// Records that Hulahoop acted on a decision.
     pub(crate) async fn use_decision(&self, id: Uuid) {
-        let _ = sqlx::query("update decisions set used = 1 where id = ?")
-            .bind(id)
-            .execute(&self.db.pool)
-            .await;
+        let _ = DecisionService::new(&self.db).mark_used(id).await;
     }
 
     /// Reads how a turn ended from its closing message. Both answers are
@@ -497,13 +489,7 @@ impl Engine {
 
     /// Every question a decision model was asked about a run, oldest first.
     pub async fn run_decisions(&self, run_id: Uuid) -> Result<Vec<Decision>> {
-        Ok(sqlx::query_as::<_, Decision>(
-            "select id, run_id, kind, answer, probability, marker, used, model, latency_ms, cost_usd, error, created_at
-               from decisions where run_id = ? order by created_at, rowid",
-        )
-        .bind(run_id)
-        .fetch_all(&self.db.pool)
-        .await?)
+        DecisionService::new(&self.db).of_run(run_id).await
     }
 }
 

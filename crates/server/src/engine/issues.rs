@@ -478,15 +478,8 @@ impl Engine {
         if issue.turns_used != rounds * 2 || issue.turns_used >= cap {
             return Ok(());
         }
-        let names: Vec<(String,)> = sqlx::query_as(
-            "select agents.name from runs join agents on agents.id = runs.agent_id
-              where runs.issue_id = ? and runs.status in ('succeeded', 'failed', 'cancelled', 'timed_out')
-              order by runs.created_at desc limit 2",
-        )
-        .bind(issue.id)
-        .fetch_all(&self.db.pool)
-        .await?;
-        let [(latest,), (before,)] = names.as_slice() else {
+        let names = RunService::new(&self.db).last_two_agents(issue.id).await?;
+        let [latest, before] = names.as_slice() else {
             return Ok(());
         };
         if latest == before {

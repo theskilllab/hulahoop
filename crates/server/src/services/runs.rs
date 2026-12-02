@@ -150,6 +150,40 @@ impl<'a> RunService<'a> {
         .await?)
     }
 
+    /// A task's two newest runs, newest first: `(agent, status, lost)`, where
+    /// `lost` says the run's error contains one of the three phrases.
+    pub async fn newest_two_with_loss(
+        &self,
+        issue_id: Uuid,
+        phrases: [&str; 3],
+    ) -> Result<Vec<(Uuid, String, bool)>> {
+        Ok(sqlx::query_as(
+            "select agent_id, status,
+                    coalesce(error, '') like ? or coalesce(error, '') like ?
+                    or coalesce(error, '') like ? from runs
+              where issue_id = ? order by created_at desc limit 2",
+        )
+        .bind(phrases[0])
+        .bind(phrases[1])
+        .bind(phrases[2])
+        .bind(issue_id)
+        .fetch_all(&self.db.pool)
+        .await?)
+    }
+
+    /// The names of the agents behind a task's two newest ended runs, newest
+    /// first.
+    pub async fn last_two_agents(&self, issue_id: Uuid) -> Result<Vec<String>> {
+        Ok(sqlx::query_scalar(
+            "select agents.name from runs join agents on agents.id = runs.agent_id
+              where runs.issue_id = ? and runs.status in ('succeeded', 'failed', 'cancelled', 'timed_out')
+              order by runs.created_at desc limit 2",
+        )
+        .bind(issue_id)
+        .fetch_all(&self.db.pool)
+        .await?)
+    }
+
     /// When a run was created, as stored.
     pub async fn created_at(&self, id: Uuid) -> Result<Option<String>> {
         Ok(
