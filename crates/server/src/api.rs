@@ -8,7 +8,7 @@ use crate::services::memories::MemoryIndex;
 use crate::services::runner_jobs::IssuedLogin;
 use crate::services::{
     AgentService, ArtifactService, CommentService, MemoryService, ProjectService, RepoService,
-    RunnerJobService,
+    ReviewService, RunnerJobService,
 };
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -599,17 +599,9 @@ async fn unlock_repo(
 /// The run's own agent's newest earlier review of this task and the handover
 /// that answers it. Keyed by agent identity, so it holds for any agent name.
 async fn previous_review(engine: &Engine, run: &Run) -> anyhow::Result<Option<PreviousReview>> {
-    let review: Option<Review> = sqlx::query_as(
-        "select r.* from reviews r join runs rr on rr.id = r.reviewer_run_id
-          where r.issue_id = ? and rr.agent_id = ? and rr.id != ? and r.created_at < ?
-          order by r.created_at desc limit 1",
-    )
-    .bind(run.issue_id)
-    .bind(run.agent_id)
-    .bind(run.id)
-    .bind(run.created_at)
-    .fetch_optional(&engine.db.pool)
-    .await?;
+    let review = ReviewService::new(&engine.db)
+        .previous_by_agent(run.issue_id, run.agent_id, run.id, run.created_at)
+        .await?;
     let Some(review) = review else {
         return Ok(None);
     };
@@ -694,15 +686,9 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
                     // The parent is usually the reviewer's own run (the turn
                     // before this one), so the review it wrote counts first; a
                     // review of the parent's work is the older way in.
-                    let review: Option<Review> = sqlx::query_as(
-                        "select * from reviews where reviewer_run_id = ? or reviewed_run_id = ?
-                          order by reviewer_run_id = ? desc, created_at desc limit 1",
-                    )
-                    .bind(parent_run.id)
-                    .bind(parent_run.id)
-                    .bind(parent_run.id)
-                    .fetch_optional(&engine.db.pool)
-                    .await?;
+                    let review = ReviewService::new(&engine.db)
+                        .by_or_of_run(parent_run.id)
+                        .await?;
                     // A reviewer's verdict is the handover when there is one. Any
                     // other turn hands over through the message it left behind, so
                     // the next agent reads what was decided instead of guessing.
@@ -1221,12 +1207,9 @@ async fn build_job_spec(engine: &Engine, job: &RunnerJob) -> anyhow::Result<Valu
                 };
                 let review: Option<String> = match run.as_ref() {
                     Some(run) => {
-                        sqlx::query_scalar::<_, String>(
-                            "select body from reviews where reviewed_run_id = ? order by created_at desc limit 1",
-                        )
-                        .bind(run.id)
-                        .fetch_optional(&engine.db.pool)
-                        .await?
+                        ReviewService::new(&engine.db)
+                            .latest_body_of_run(run.id)
+                            .await?
                     }
                     None => None,
                 };

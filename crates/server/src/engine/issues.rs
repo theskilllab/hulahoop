@@ -3,7 +3,10 @@
 
 use super::*;
 use crate::services::comments::NewComment;
-use crate::services::{AgentService, CommentService, IssueService, RepoService, RunnerJobService};
+use crate::services::reviews::Judgement;
+use crate::services::{
+    AgentService, CommentService, IssueService, RepoService, ReviewService, RunnerJobService,
+};
 
 impl Engine {
     pub async fn issue(&self, id: Uuid) -> Result<Issue> {
@@ -477,16 +480,8 @@ impl Engine {
         // With nobody named, there is no telling who would judge, so any verdict
         // on the head holds the turn as before.
         if let Some(head) = issue.current_run_id {
-            let reviewed: Option<(Uuid,)> = sqlx::query_as(
-                "select reviews.id from reviews join runs on runs.id = reviews.reviewer_run_id
-                  where reviews.reviewed_run_id = ? and (? is null or runs.agent_id = ?) limit 1",
-            )
-            .bind(head)
-            .bind(agent)
-            .bind(agent)
-            .fetch_optional(&self.db.pool)
-            .await?;
-            if reviewed.is_some() {
+            let reviewed = ReviewService::new(&self.db).judged(head, agent).await?;
+            if reviewed {
                 return Ok(());
             }
         }
@@ -721,16 +716,13 @@ impl Engine {
     /// Otherwise it is the last turn that was finished, whoever took it.
     async fn turn_to_answer(&self, issue: &Issue, agent: Option<Uuid>) -> Result<Option<Uuid>> {
         if let Some(head) = issue.current_run_id {
-            let newest: Option<(String, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
-                "select reviews.verdict, reviews.reviewer_run_id, runs.agent_id
-                   from reviews left join runs on runs.id = reviews.reviewer_run_id
-                  where reviews.reviewed_run_id = ?
-                  order by reviews.created_at desc limit 1",
-            )
-            .bind(head)
-            .fetch_optional(&self.db.pool)
-            .await?;
-            if let Some((verdict, Some(review), reviewer)) = newest {
+            let newest = ReviewService::new(&self.db).newest_judgement(head).await?;
+            if let Some(Judgement {
+                verdict,
+                reviewer_run_id: Some(review),
+                reviewer_agent_id: reviewer,
+            }) = newest
+            {
                 if verdict == "changes_requested" && reviewer != agent {
                     return Ok(Some(review));
                 }

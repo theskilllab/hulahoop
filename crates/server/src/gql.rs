@@ -18,7 +18,7 @@ use crate::services::projects::{check_color, NewProject};
 use crate::services::repos::NewRepo;
 use crate::services::{
     AgentService, ArtifactService, CommentService, MemoryService, MilestoneService, ProjectService,
-    RepoService, RunnerJobService, SkillService, WorkspaceService,
+    RepoService, ReviewService, RunnerJobService, SkillService, WorkspaceService,
 };
 use crate::workflows::WorkflowDoc;
 
@@ -430,12 +430,9 @@ impl Query {
         ctx: &Context<'_>,
         issue_id: Uuid,
     ) -> async_graphql::Result<Vec<Review>> {
-        Ok(sqlx::query_as::<_, Review>(
-            "select * from reviews where issue_id = ? order by created_at desc",
-        )
-        .bind(issue_id)
-        .fetch_all(&engine(ctx).db.pool)
-        .await?)
+        Ok(ReviewService::new(&engine(ctx).db)
+            .of_issue(issue_id)
+            .await?)
     }
 
     async fn comments(
@@ -2328,12 +2325,9 @@ impl Issue {
     }
 
     async fn reviews(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Review>> {
-        Ok(sqlx::query_as::<_, Review>(
-            "select * from reviews where issue_id = ? order by created_at desc",
-        )
-        .bind(self.id)
-        .fetch_all(&engine(ctx).db.pool)
-        .await?)
+        Ok(ReviewService::new(&engine(ctx).db)
+            .of_issue(self.id)
+            .await?)
     }
 
     /// The thread, newest first unless asked otherwise. Comments written in
@@ -2407,12 +2401,7 @@ impl Run {
     }
 
     async fn reviews(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Review>> {
-        Ok(sqlx::query_as::<_, Review>(
-            "select * from reviews where reviewed_run_id = ? order by created_at desc",
-        )
-        .bind(self.id)
-        .fetch_all(&engine(ctx).db.pool)
-        .await?)
+        Ok(ReviewService::new(&engine(ctx).db).of_run(self.id).await?)
     }
 
     /// Which adapter ran the turn, so a run list can say `pi` or `claude_code`
