@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use crate::engine::Engine;
 use crate::model::Issue;
-use crate::services::{AgentService, MilestoneService};
+use crate::services::{AgentService, MilestoneService, ProjectService};
 
 /// What a task has cost so far, summed over every run it has had.
 #[derive(Debug, Clone, Default, PartialEq, async_graphql::SimpleObject)]
@@ -127,10 +127,10 @@ impl Engine {
     ) -> Result<Uuid> {
         let derived: Option<Uuid> = match (project_id, repo_id) {
             (Some(project), _) => {
-                sqlx::query_scalar("select workspace_id from projects where id = ?")
-                    .bind(project)
-                    .fetch_optional(&self.db.pool)
+                ProjectService::new(&self.db)
+                    .find(project)
                     .await?
+                    .map(|found| found.workspace_id)
             }
             (None, Some(repo_id)) => {
                 sqlx::query_scalar(

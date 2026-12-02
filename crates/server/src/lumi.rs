@@ -10,7 +10,9 @@ use uuid::Uuid;
 use crate::engine::Engine;
 use crate::model::{Agent, Issue, LumiMessage, Workspace};
 use crate::services::comments::NewComment;
-use crate::services::{AgentService, CommentService, MemoryService, MilestoneService};
+use crate::services::{
+    AgentService, CommentService, MemoryService, MilestoneService, ProjectService,
+};
 
 /// The system prompt: what Hulahoop is, what Lumi may propose, and the output
 /// contract. Shipped with the server so every workspace speaks the same one.
@@ -235,16 +237,12 @@ impl Engine {
             }));
         }
         let workflow = self.workflow(workspace_id).await?;
-        let projects: Vec<(String,)> =
-            sqlx::query_as("select name from projects where workspace_id = ?")
-                .bind(workspace_id)
-                .fetch_all(&self.db.pool)
-                .await?;
+        let projects = ProjectService::new(&self.db).list(workspace_id).await?;
         let memories = MemoryService::new(&self.db)
             .list(workspace_id, None, None, false)
             .await?;
         Ok(json!({
-            "projects": projects.iter().map(|(name,)| name).collect::<Vec<_>>(),
+            "projects": projects.iter().map(|project| &project.name).collect::<Vec<_>>(),
             "memories": memories.iter().take(LUMI_MEMORIES).map(|m| json!({
                 "scope": m.scope, "kind": m.kind, "title": m.title, "body": m.body,
             })).collect::<Vec<_>>(),
@@ -401,10 +399,6 @@ impl Engine {
 
     /// One proposal item. The vocabulary is deliberately the same set of moves
     /// a person has on the screen — Lumi gets no door a human lacks.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "longer than the limit when it was set; split it"
-    )]
     async fn apply_lumi_item(&self, workspace_id: Uuid, item: &Value) -> Result<()> {
         let args = &item["args"];
         match item["action"].as_str().unwrap_or_default() {
@@ -412,26 +406,12 @@ impl Engine {
                 let title = args["title"]
                     .as_str()
                     .ok_or_else(|| anyhow!("create_issue needs a title"))?;
-                let project: Option<(Uuid,)> = match args["project"].as_str() {
-                    Some(name) => {
-                        sqlx::query_as(
-                            "select id from projects where workspace_id = ? and name = ?",
-                        )
-                        .bind(workspace_id)
-                        .bind(name)
-                        .fetch_optional(&self.db.pool)
-                        .await?
-                    }
-                    None => {
-                        sqlx::query_as(
-                            "select id from projects where workspace_id = ? order by created_at limit 1",
-                        )
-                        .bind(workspace_id)
-                        .fetch_optional(&self.db.pool)
-                        .await?
-                    }
+                let projects = ProjectService::new(&self.db);
+                let project = match args["project"].as_str() {
+                    Some(name) => projects.find_by_name(workspace_id, name).await?,
+                    None => projects.list(workspace_id).await?.into_iter().next(),
                 };
-                let project_id = project.map(|(id,)| id);
+                let project_id = project.map(|project| project.id);
                 // A project with exactly one repository supplies it; with none
                 // the task is repo-less, and with several its first turn chooses.
                 let repo_id = match project_id {

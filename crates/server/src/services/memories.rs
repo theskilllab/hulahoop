@@ -4,7 +4,7 @@
 
 use crate::db::{now_rfc3339, Db};
 use crate::model::{Issue, Memory, Run};
-use crate::services::AgentService;
+use crate::services::{AgentService, ProjectService};
 use anyhow::{anyhow, bail, Result};
 use hulahoop_core::memory::{
     fts_query, normalize_tokens, one_line, similarity, MemoryLine, KINDS, MEMORY_BODY_MAX,
@@ -144,12 +144,13 @@ impl<'a> MemoryService<'a> {
             bail!("a {scope} memory needs to say whose it is");
         }
         if scope == "project" {
-            let found: Option<Uuid> =
-                sqlx::query_scalar("select id from projects where id = ? and workspace_id = ?")
-                    .bind(scope_ref)
-                    .bind(workspace_id)
-                    .fetch_optional(&self.db.pool)
-                    .await?;
+            let found = match Uuid::parse_str(scope_ref) {
+                Ok(id) => ProjectService::new(self.db)
+                    .find(id)
+                    .await?
+                    .filter(|project| project.workspace_id == workspace_id),
+                Err(_) => None,
+            };
             if found.is_none() {
                 bail!("Project not found");
             }

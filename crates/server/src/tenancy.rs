@@ -7,7 +7,7 @@
 use crate::db::sha256_hex;
 use crate::engine::Engine;
 use crate::model::*;
-use crate::services::MilestoneService;
+use crate::services::{MilestoneService, ProjectService};
 use anyhow::{anyhow, bail, Context, Result};
 use uuid::Uuid;
 
@@ -150,13 +150,11 @@ impl Engine {
         };
         // A project in this workspace must not already use the new workspace prefix,
         // or two different sets of issues would share one key space.
-        let clash: Option<(String,)> =
-            sqlx::query_as("select name from projects where workspace_id = ? and prefix = ?")
-                .bind(id)
-                .bind(&prefix)
-                .fetch_optional(&self.db.pool)
-                .await?;
-        if let Some((project,)) = clash {
+        let clash = ProjectService::new(&self.db)
+            .find_by_prefix(id, &prefix)
+            .await?
+            .map(|project| project.name);
+        if let Some(project) = clash {
             bail!("the project {project} already uses {prefix}; pick another workspace prefix");
         }
         sqlx::query("update workspaces set name = ?, default_prefix = ? where id = ?")
@@ -186,56 +184,6 @@ impl Engine {
         .bind(workspace_id)
         .fetch_all(&self.db.pool)
         .await?)
-    }
-
-    pub fn check_project_color(color: &str) -> Result<()> {
-        if !PROJECT_COLORS.contains(&color) {
-            bail!("a project colour is one of the eight project colours");
-        }
-        Ok(())
-    }
-
-    /// The first palette colour no project in the workspace wears, or the
-    /// palette's next turn once every colour is taken.
-    pub async fn next_project_color(&self, workspace_id: Uuid) -> Result<&'static str> {
-        let used: Vec<String> =
-            sqlx::query_scalar("select color from projects where workspace_id = ?")
-                .bind(workspace_id)
-                .fetch_all(&self.db.pool)
-                .await?;
-        Ok(PROJECT_COLORS
-            .iter()
-            .find(|color| !used.iter().any(|u| u == *color))
-            .copied()
-            .unwrap_or(PROJECT_COLORS[used.len() % PROJECT_COLORS.len()]))
-    }
-
-    /// Change a project's name and/or colour. The prefix has its own mutation.
-    pub async fn update_project(
-        &self,
-        id: Uuid,
-        name: Option<&str>,
-        color: Option<&str>,
-    ) -> Result<Project> {
-        if let Some(color) = color {
-            Self::check_project_color(color)?;
-        }
-        if let Some(name) = name {
-            self.rename_project(id, name).await?;
-        }
-        if let Some(color) = color {
-            sqlx::query("update projects set color = ? where id = ?")
-                .bind(color)
-                .bind(id)
-                .execute(&self.db.pool)
-                .await?;
-        }
-        Ok(
-            sqlx::query_as::<_, Project>("select * from projects where id = ?")
-                .bind(id)
-                .fetch_one(&self.db.pool)
-                .await?,
-        )
     }
 
     /// Unlink a repository from its project. Open tasks still work in it, and
@@ -289,30 +237,7 @@ impl Engine {
             self.queue_job(*last, None, "fetch", serde_json::json!({}))
                 .await?;
         }
-        Ok(
-            sqlx::query_as::<_, Project>("select * from projects where id = ?")
-                .bind(project_id)
-                .fetch_one(&self.db.pool)
-                .await?,
-        )
-    }
-
-    pub async fn rename_project(&self, id: Uuid, name: &str) -> Result<Project> {
-        let name = name.trim();
-        if name.len() < 2 {
-            bail!("a project needs a name");
-        }
-        sqlx::query("update projects set name = ? where id = ?")
-            .bind(name)
-            .bind(id)
-            .execute(&self.db.pool)
-            .await?;
-        Ok(
-            sqlx::query_as::<_, Project>("select * from projects where id = ?")
-                .bind(id)
-                .fetch_one(&self.db.pool)
-                .await?,
-        )
+        ProjectService::new(&self.db).get(project_id).await
     }
 
     // ---- projects, milestones, artifacts -------------------------------------
@@ -349,19 +274,12 @@ impl Engine {
 
     pub async fn set_project_prefix(&self, project_id: Uuid, prefix: &str) -> Result<Project> {
         let prefix = Self::normalise_prefix(prefix)?;
-        let project: Project = sqlx::query_as("select * from projects where id = ?")
-            .bind(project_id)
-            .fetch_optional(&self.db.pool)
+        let projects = ProjectService::new(&self.db);
+        let project = projects.get(project_id).await?;
+        let taken = projects
+            .find_by_prefix(project.workspace_id, &prefix)
             .await?
-            .ok_or_else(|| anyhow!("project {project_id} not found"))?;
-        let taken: Option<(String,)> = sqlx::query_as(
-            "select id from projects where workspace_id = ? and prefix = ? and id <> ?",
-        )
-        .bind(project.workspace_id)
-        .bind(&prefix)
-        .bind(project_id)
-        .fetch_optional(&self.db.pool)
-        .await?;
+            .filter(|other| other.id != project_id);
         if taken.is_some() {
             bail!("the prefix {prefix} is already used by another project in this workspace");
         }
@@ -376,11 +294,7 @@ impl Engine {
                 "{prefix} is the workspace prefix, used by issues filed with no project. Pick another one."
             );
         }
-        sqlx::query("update projects set prefix = ? where id = ?")
-            .bind(&prefix)
-            .bind(project_id)
-            .execute(&self.db.pool)
-            .await?;
+        projects.set_prefix(project_id, &prefix).await?;
         // Keys are stored, so renaming a prefix is a decision about the past too:
         // rewrite this project's keys and leave every other project's alone.
         sqlx::query("update issues set issue_key = ? || '-' || number where project_id = ?")
@@ -388,10 +302,7 @@ impl Engine {
             .bind(project_id)
             .execute(&self.db.pool)
             .await?;
-        Ok(sqlx::query_as("select * from projects where id = ?")
-            .bind(project_id)
-            .fetch_one(&self.db.pool)
-            .await?)
+        projects.get(project_id).await
     }
 
     /// The next number and the key that carries it, scoped to the project — or to
@@ -403,10 +314,7 @@ impl Engine {
     ) -> Result<(i64, String)> {
         let prefix = match project_id {
             Some(id) => {
-                let project: Project = sqlx::query_as("select * from projects where id = ?")
-                    .bind(id)
-                    .fetch_one(&self.db.pool)
-                    .await?;
+                let project = ProjectService::new(&self.db).get(id).await?;
                 match project.prefix {
                     Some(prefix) => prefix,
                     None => Self::derive_prefix(&project.name),

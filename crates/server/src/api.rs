@@ -5,7 +5,7 @@ use crate::engine::Engine;
 use crate::model::*;
 use crate::services::comments::Said;
 use crate::services::memories::MemoryIndex;
-use crate::services::{AgentService, CommentService, MemoryService};
+use crate::services::{AgentService, CommentService, MemoryService, ProjectService};
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -666,9 +666,8 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
         Some(repo) => {
             // A task attached to a repository before projects were required may
             // still have none; the repository's own project names the checkout.
-            let project: Project = sqlx::query_as("select * from projects where id = ?")
-                .bind(issue.project_id.unwrap_or(repo.project_id))
-                .fetch_one(&engine.db.pool)
+            let project = ProjectService::new(&engine.db)
+                .get(issue.project_id.unwrap_or(repo.project_id))
                 .await?;
             // One checkout per task, shared by its turns. The runner derives the
             // same path from the project and the task itself; this one is for
