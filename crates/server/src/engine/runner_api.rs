@@ -2,32 +2,11 @@
 //! completion, and what a completed turn sets off.
 
 use super::*;
-use crate::services::{AgentService, ArtifactService, CommentService, RepoService};
+use crate::services::{
+    AgentService, ArtifactService, CommentService, RepoService, RunnerJobService,
+};
 
 impl Engine {
-    pub async fn queue_job(
-        &self,
-        repo_id: Uuid,
-        issue_id: Option<Uuid>,
-        kind: &str,
-        payload: serde_json::Value,
-    ) -> Result<Uuid> {
-        let id = Uuid::now_v7();
-        sqlx::query(
-            "insert into runner_jobs (id, repo_id, issue_id, kind, payload, status, created_at)
-             values (?, ?, ?, ?, ?, 'queued', ?)",
-        )
-        .bind(id)
-        .bind(repo_id)
-        .bind(issue_id)
-        .bind(kind)
-        .bind(payload.to_string())
-        .bind(crate::db::now_rfc3339())
-        .execute(&self.db.pool)
-        .await?;
-        Ok(id)
-    }
-
     /// Keeps a run alive and answers with its status, so a runner still
     /// working on a run the server has cancelled or declared dead stops it. A
     /// pid or pgid of zero says the agent has exited: a cancel must not
@@ -723,25 +702,11 @@ impl Engine {
         };
         // One push at a time: a job pushes the head it was queued with, and its
         // completion asks again, so a head published meanwhile follows it.
-        let pending: i64 = sqlx::query_scalar(
-            "select count(*) from runner_jobs
-              where issue_id = ? and kind = 'open_pr' and status in ('queued', 'running')",
-        )
-        .bind(issue.id)
-        .fetch_one(&self.db.pool)
-        .await?;
-        if pending > 0 {
+        let jobs = RunnerJobService::new(&self.db);
+        if jobs.open_pr_pending(issue.id).await? {
             return Ok(());
         }
-        let pushed: Option<String> = sqlx::query_scalar(
-            "select json_extract(payload, '$.run_id') from runner_jobs
-              where issue_id = ? and kind = 'open_pr' and status = 'succeeded'
-              order by created_at desc limit 1",
-        )
-        .bind(issue.id)
-        .fetch_optional(&self.db.pool)
-        .await?
-        .flatten();
+        let pushed = jobs.last_pushed_run(issue.id).await?;
         let head: Option<Uuid> = sqlx::query_scalar(
             "select id from runs
               where issue_id = ? and status = 'succeeded' and head_bookmark is not null
@@ -764,13 +729,14 @@ impl Engine {
         if pushed.as_deref() == Some(run_id.to_string().as_str()) {
             return Ok(());
         }
-        self.queue_job(
-            repo_id,
-            Some(issue.id),
-            "open_pr",
-            serde_json::json!({ "run_id": run_id }),
-        )
-        .await?;
+        RunnerJobService::new(&self.db)
+            .queue(
+                repo_id,
+                Some(issue.id),
+                "open_pr",
+                serde_json::json!({ "run_id": run_id }),
+            )
+            .await?;
         Ok(())
     }
 
@@ -864,17 +830,18 @@ impl Engine {
         // The pull request exists before the review does, so the verdict is posted
         // where a human reads it, not only inside Hulahoop.
         if let (Some(number), Some(repo_id)) = (issue.pr_number, issue.repo_id) {
-            self.queue_job(
-                repo_id,
-                Some(issue.id),
-                "review_pr",
-                serde_json::json!({
-                    "number": number,
-                    "verdict": verdict,
-                    "body": payload.body,
-                }),
-            )
-            .await?;
+            RunnerJobService::new(&self.db)
+                .queue(
+                    repo_id,
+                    Some(issue.id),
+                    "review_pr",
+                    serde_json::json!({
+                        "number": number,
+                        "verdict": verdict,
+                        "body": payload.body,
+                    }),
+                )
+                .await?;
         }
 
         if verdict == "approved" {
@@ -909,11 +876,7 @@ impl Engine {
         payload: serde_json::Value,
         error: Option<String>,
     ) -> Result<()> {
-        let job: RunnerJob = sqlx::query_as("select * from runner_jobs where id = ?")
-            .bind(job_id)
-            .fetch_optional(&self.db.pool)
-            .await?
-            .ok_or_else(|| anyhow!("job {job_id} not found"))?;
+        let job = RunnerJobService::new(&self.db).get(job_id).await?;
 
         let status = if error.is_some() {
             "failed"
@@ -921,15 +884,10 @@ impl Engine {
             "succeeded"
         };
         let mut tx = self.db.pool.begin().await?;
-        let updated = sqlx::query("update runner_jobs set status = ?, result = ?, error = ?, finished_at = ? where id = ? and status = 'running'")
-            .bind(status)
-            .bind(payload.to_string())
-            .bind(&error)
-            .bind(crate::db::now_rfc3339())
-            .bind(job_id)
-            .execute(&mut *tx)
-            .await?;
-        if updated.rows_affected() == 0 {
+        let finished =
+            RunnerJobService::finish_in(&mut tx, job_id, status, &payload, error.as_deref())
+                .await?;
+        if !finished {
             return Ok(());
         }
         if job.kind == "lumi" {
@@ -1101,52 +1059,5 @@ impl Engine {
             }
         }
         Ok(())
-    }
-
-    pub async fn claim_job(&self, lumi: bool) -> Result<Option<RunnerJob>> {
-        let candidate: Option<RunnerJob> = sqlx::query_as(
-            // A cleanup waits while a run of its task is still live or was just
-            // cancelled, so a turn never loses its checkout halfway; and the
-            // cleanup of a finished task waits for the task to be finished.
-            // Forgetting a mirror waits for every live run of the repository,
-            // whose checkouts are workspaces of it.
-            "select * from runner_jobs where status = 'queued' and (kind = 'lumi') = ?
-               and not (kind = 'forget_mirror' and exists (
-                 select 1 from runs where runs.repo_id = runner_jobs.repo_id
-                   and runs.status in ('queued', 'running')))
-               and not (kind = 'cleanup' and (
-                 exists (
-                   select 1 from runs where runs.issue_id = runner_jobs.issue_id
-                     and (runs.status in ('queued', 'running')
-                       or (runs.status = 'cancelled' and runs.finished_at > ?)))
-                 or (json_extract(payload, '$.reason') is not ?
-                   and not exists (
-                     select 1 from issues where issues.id = runner_jobs.issue_id
-                       and issues.status in ('done', 'cancelled')))))
-             order by created_at limit 1",
-        )
-        .bind(lumi)
-        .bind((Utc::now() - chrono::Duration::seconds(CLEANUP_AFTER_CANCEL_SECS)).to_rfc3339())
-        .bind(CLEANUP_MOVED)
-        .fetch_optional(&self.db.pool)
-        .await?;
-        let Some(job) = candidate else {
-            return Ok(None);
-        };
-        let updated = sqlx::query(
-            "update runner_jobs set status = 'running', claimed_at = ? where id = ? and status = 'queued'",
-        )
-        .bind(crate::db::now_rfc3339())
-        .bind(job.id)
-        .execute(&self.db.pool)
-        .await?;
-        if updated.rows_affected() == 0 {
-            return Ok(None);
-        }
-        sqlx::query_as::<_, RunnerJob>("select * from runner_jobs where id = ?")
-            .bind(job.id)
-            .fetch_optional(&self.db.pool)
-            .await
-            .map_err(Into::into)
     }
 }

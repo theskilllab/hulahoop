@@ -12,6 +12,7 @@ use uuid::Uuid;
 use crate::decision::{self, Asked, Model, Reading, Source};
 use crate::engine::Engine;
 use crate::model::Run;
+use crate::services::ConnectorService;
 
 /// One question a decision model was asked about a run, and what came of it.
 #[derive(Debug, Clone, serde::Serialize, async_graphql::SimpleObject, sqlx::FromRow)]
@@ -146,13 +147,10 @@ impl Engine {
             Source::OpenRouter => decision::PROVIDER,
             Source::OpenCodeGo => crate::connectors::OPENCODE_GO,
         };
-        let payload: Option<String> = sqlx::query_scalar(
-            "select secret_ciphertext from connectors where provider = ? and kind = ?",
-        )
-        .bind(provider)
-        .bind(crate::connectors::KIND_API_KEY)
-        .fetch_optional(&self.db.pool)
-        .await?;
+        let payload = ConnectorService::new(&self.db)
+            .find(provider, crate::connectors::KIND_API_KEY)
+            .await?
+            .map(|row| row.secret_ciphertext);
         let Some(payload) = payload else {
             return Ok(None);
         };
@@ -162,14 +160,10 @@ impl Engine {
     /// The model chosen for a source, if one was.
     async fn decision_choice(&self, source: Source) -> Result<Option<String>> {
         let chosen: Option<String> = match source {
-            Source::OpenRouter => {
-                sqlx::query_scalar("select plan from connectors where provider = ? and kind = ?")
-                    .bind(decision::PROVIDER)
-                    .bind(crate::connectors::KIND_API_KEY)
-                    .fetch_optional(&self.db.pool)
-                    .await?
-                    .flatten()
-            }
+            Source::OpenRouter => ConnectorService::new(&self.db)
+                .find(decision::PROVIDER, crate::connectors::KIND_API_KEY)
+                .await?
+                .and_then(|row| row.plan),
             Source::OpenCodeGo => {
                 sqlx::query_scalar("select value from meta where key = 'decision_go_model'")
                     .fetch_optional(&self.db.pool)

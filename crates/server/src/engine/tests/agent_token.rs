@@ -1,5 +1,6 @@
 use super::*;
 use crate::db::Db;
+use crate::services::{ConnectorService, RunnerJobService};
 
 async fn engine() -> (Engine, std::path::PathBuf) {
     let directory = std::env::temp_dir().join(format!("hulahoop-agenttoken-{}", Uuid::now_v7()));
@@ -78,8 +79,8 @@ async fn engine_with_app(status: u16) -> (Engine, std::path::PathBuf) {
         ("app_id", vault.seal_string("123").unwrap()),
         ("private_key", vault.seal_string(KEY).unwrap()),
     ]);
-    engine
-        .write_connector(
+    ConnectorService::new(&engine.db)
+        .store(
             crate::github::PROVIDER,
             crate::connectors::KIND_GITHUB_APP,
             &payload,
@@ -166,8 +167,8 @@ async fn a_fetch_seeds_the_description_from_github() {
     sqlx::query("insert into repos (id, project_id, name, remote_url, contract_version, created_at) values (?,?, 'widgets','https://github.com/acme/widgets','1',?)")
             .bind(repo).bind(project).bind(chrono::Utc::now())
             .execute(&engine.db.pool).await.unwrap();
-    let job = engine
-        .queue_job(repo, None, "fetch", serde_json::json!({}))
+    let job = RunnerJobService::new(&engine.db)
+        .queue(repo, None, "fetch", serde_json::json!({}))
         .await
         .unwrap();
     sqlx::query("update runner_jobs set status = 'running' where id = ?")

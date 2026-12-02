@@ -6,7 +6,9 @@
 
 use crate::engine::Engine;
 use crate::model::*;
-use crate::services::{MilestoneService, ProjectService, RepoService, WorkspaceService};
+use crate::services::{
+    MilestoneService, ProjectService, RepoService, RunnerJobService, WorkspaceService,
+};
 use anyhow::{anyhow, bail, Result};
 use uuid::Uuid;
 
@@ -165,7 +167,8 @@ impl Engine {
         // of the last one tells the runner to drop it.
         let left = RepoService::new(&self.db).of_project(project_id).await?;
         if let [last] = left.as_slice() {
-            self.queue_job(last.id, None, "fetch", serde_json::json!({}))
+            RunnerJobService::new(&self.db)
+                .queue(last.id, None, "fetch", serde_json::json!({}))
                 .await?;
         }
         ProjectService::new(&self.db).get(project_id).await
@@ -369,13 +372,14 @@ impl Engine {
         // and that landing records the new base. Recording it here first would
         // let the next fetch, which still sees the old remote, contradict it.
         if let Some(repo_id) = issue.repo_id {
-            self.queue_job(
-                repo_id,
-                Some(issue.id),
-                "land",
-                serde_json::json!({ "revision": revision }),
-            )
-            .await?;
+            RunnerJobService::new(&self.db)
+                .queue(
+                    repo_id,
+                    Some(issue.id),
+                    "land",
+                    serde_json::json!({ "revision": revision }),
+                )
+                .await?;
         }
         self.comment(
             issue.id,
@@ -498,8 +502,8 @@ impl Engine {
         let Some(repo_id) = repo_id else {
             return;
         };
-        if let Err(error) = self
-            .queue_job(repo_id, None, "fetch", serde_json::json!({}))
+        if let Err(error) = RunnerJobService::new(&self.db)
+            .queue(repo_id, None, "fetch", serde_json::json!({}))
             .await
         {
             tracing::warn!(repo = %repo_id, %error, "could not queue the fetch after a merge");

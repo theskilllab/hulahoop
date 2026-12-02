@@ -6,6 +6,7 @@
 use crate::engine::Engine;
 use crate::model::Run;
 use crate::rank::{self, Rank, Standing};
+use crate::services::RunnerJobService;
 use anyhow::Result;
 use async_graphql::SimpleObject;
 use chrono::{DateTime, NaiveDate, Utc};
@@ -534,13 +535,9 @@ impl Engine {
         let Some(latest) = latest else {
             return Ok(false);
         };
-        let (cleaned,): (i64,) = sqlx::query_as(
-            "select count(*) from runner_jobs where kind = 'cleanup' and issue_id = ? and created_at > ?",
-        )
-        .bind(run.issue_id)
-        .bind(latest)
-        .fetch_one(&self.db.pool)
-        .await?;
+        let cleaned = RunnerJobService::new(&self.db)
+            .cleanups_since(run.issue_id, &latest)
+            .await?;
         if cleaned > 0 {
             return Ok(false);
         }

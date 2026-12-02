@@ -11,8 +11,8 @@ use crate::engine::Engine;
 use crate::model::{Agent, Issue, LumiMessage, Workspace};
 use crate::services::comments::NewComment;
 use crate::services::{
-    AgentService, CommentService, MemoryService, MilestoneService, ProjectService, RepoService,
-    WorkspaceService,
+    AgentService, CommentService, LumiMessageService, MemoryService, MilestoneService,
+    ProjectService, RepoService, RunnerJobService, WorkspaceService,
 };
 
 /// The system prompt: what Hulahoop is, what Lumi may propose, and the output
@@ -27,12 +27,7 @@ const LUMI_MEMORIES: usize = 40;
 
 impl Engine {
     pub async fn lumi_messages(&self, workspace_id: Uuid) -> Result<Vec<LumiMessage>> {
-        Ok(sqlx::query_as(
-            "select * from lumi_messages where workspace_id = ? order by created_at, id",
-        )
-        .bind(workspace_id)
-        .fetch_all(&self.db.pool)
-        .await?)
+        LumiMessageService::new(&self.db).list(workspace_id).await
     }
 
     pub async fn set_workspace_lumi(
@@ -92,27 +87,9 @@ impl Engine {
             bail!("Lumi runs inside a repository's dev shell, and this workspace has none. Add a repository to a project first.");
         };
 
-        let history: Vec<LumiMessage> = sqlx::query_as(
-            "select * from (select * from lumi_messages where workspace_id = ?
-             order by created_at desc, id desc limit ?) order by created_at, id",
-        )
-        .bind(workspace_id)
-        .bind(LUMI_HISTORY)
-        .fetch_all(&self.db.pool)
-        .await?;
-
-        let id = Uuid::now_v7();
-        sqlx::query(
-            "insert into lumi_messages (id, workspace_id, role, body, context, created_at)
-             values (?, ?, 'user', ?, ?, ?)",
-        )
-        .bind(id)
-        .bind(workspace_id)
-        .bind(text)
-        .bind(context)
-        .bind(crate::db::now_rfc3339())
-        .execute(&self.db.pool)
-        .await?;
+        let messages = LumiMessageService::new(&self.db);
+        let history = messages.latest(workspace_id, LUMI_HISTORY).await?;
+        let id = messages.ask(workspace_id, text, context).await?;
 
         let snapshot = self.lumi_snapshot(workspace_id).await?;
         let system_prompt = format!(
@@ -131,25 +108,23 @@ impl Engine {
             message = format!("{}\n\n{message}", self.lumi_task_brief(issue_id).await?);
         }
 
-        self.queue_job(
-            repo_id,
-            issue_id,
-            "lumi",
-            json!({
-                "workspace_id": workspace_id,
-                "adapter": harness,
-                "model": model,
-                "system_prompt": system_prompt,
-                "message": message,
-                "history": conversation,
-                "issue_id": issue_id,
-            }),
-        )
-        .await?;
-        Ok(sqlx::query_as("select * from lumi_messages where id = ?")
-            .bind(id)
-            .fetch_one(&self.db.pool)
-            .await?)
+        RunnerJobService::new(&self.db)
+            .queue(
+                repo_id,
+                issue_id,
+                "lumi",
+                json!({
+                    "workspace_id": workspace_id,
+                    "adapter": harness,
+                    "model": model,
+                    "system_prompt": system_prompt,
+                    "message": message,
+                    "history": conversation,
+                    "issue_id": issue_id,
+                }),
+            )
+            .await?;
+        messages.get(id).await
     }
 
     /// The task a mention came from, written out for Lumi: what it is and what
@@ -275,20 +250,10 @@ impl Engine {
                 }
             }
         };
-        let inserted = sqlx::query(
-            "insert into lumi_messages (id, workspace_id, role, body, context, proposal, proposal_state, created_at, job_id)
-             values (?, ?, 'lumi', ?, null, ?, ?, ?, ?)
-             on conflict do nothing",
-        )
-        .bind(Uuid::now_v7())
-        .bind(workspace_id)
-        .bind(&body)
-        .bind(proposal.as_ref().map(|p| p.to_string()))
-        .bind(proposal.as_ref().map(|_| "open"))
-        .bind(crate::db::now_rfc3339())
-        .bind(job_id)
-        .execute(&mut **tx)
-        .await?;
+        let proposal_text = proposal.as_ref().map(ToString::to_string);
+        let stored =
+            LumiMessageService::reply_in(tx, workspace_id, &body, proposal_text.as_deref(), job_id)
+                .await?;
 
         // A question asked on a task is answered on the task. Only the first
         // reply for a job is posted, so a retried job cannot answer twice. The
@@ -297,7 +262,7 @@ impl Engine {
         let issue_id = job_payload["issue_id"]
             .as_str()
             .and_then(|raw| Uuid::parse_str(raw).ok());
-        if let (Some(issue_id), 1) = (issue_id, inserted.rows_affected()) {
+        if let (Some(issue_id), true) = (issue_id, stored) {
             let body = if proposal.is_some() {
                 format!("{body}\n\n_Lumi also proposed changes; review them in the Lumi panel._")
             } else {
@@ -326,10 +291,8 @@ impl Engine {
         message_id: Uuid,
         items: &[usize],
     ) -> Result<LumiMessage> {
-        let message: LumiMessage = sqlx::query_as("select * from lumi_messages where id = ?")
-            .bind(message_id)
-            .fetch_one(&self.db.pool)
-            .await?;
+        let messages = LumiMessageService::new(&self.db);
+        let message = messages.get(message_id).await?;
         if message.proposal_state.as_deref() != Some("open") {
             bail!("this proposal is not open any more");
         }
@@ -353,27 +316,11 @@ impl Engine {
                     )
                 })?;
         }
-        sqlx::query("update lumi_messages set proposal_state = 'applied' where id = ?")
-            .bind(message_id)
-            .execute(&self.db.pool)
-            .await?;
-        Ok(sqlx::query_as("select * from lumi_messages where id = ?")
-            .bind(message_id)
-            .fetch_one(&self.db.pool)
-            .await?)
+        messages.mark_applied(message_id).await
     }
 
     pub async fn dismiss_lumi_proposal(&self, message_id: Uuid) -> Result<LumiMessage> {
-        sqlx::query(
-            "update lumi_messages set proposal_state = 'dismissed' where id = ? and proposal_state = 'open'",
-        )
-        .bind(message_id)
-        .execute(&self.db.pool)
-        .await?;
-        Ok(sqlx::query_as("select * from lumi_messages where id = ?")
-            .bind(message_id)
-            .fetch_one(&self.db.pool)
-            .await?)
+        LumiMessageService::new(&self.db).dismiss(message_id).await
     }
 
     async fn lumi_issue(&self, workspace_id: Uuid, args: &Value) -> Result<Issue> {

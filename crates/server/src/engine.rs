@@ -116,7 +116,7 @@ pub const CLEANUP_MOVED: &str = "moved";
 /// How long a cleanup waits after a run of its task was cancelled. The runner
 /// learns of the cancel only when the agent dies, and still formats, diffs and
 /// reports in the checkout after that.
-const CLEANUP_AFTER_CANCEL_SECS: i64 = 5 * 60;
+pub(crate) const CLEANUP_AFTER_CANCEL_SECS: i64 = 5 * 60;
 
 /// The priority ladder, highest first. A fixed set, so a board can sort by it
 /// and a filter can name every value.

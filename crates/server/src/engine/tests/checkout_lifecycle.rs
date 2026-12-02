@@ -1,5 +1,6 @@
 use super::Engine;
 use crate::db::Db;
+use crate::services::RunnerJobService;
 use chrono::Utc;
 use hulahoop_core::IssueEvent;
 use uuid::Uuid;
@@ -58,7 +59,11 @@ async fn base_revision(engine: &Engine, repo: Uuid) -> Option<String> {
 /// Claims queued jobs until one of `kind` comes up.
 async fn claim(engine: &Engine, kind: &str) -> Uuid {
     loop {
-        let job = engine.claim_job(false).await.unwrap().expect(kind);
+        let job = RunnerJobService::new(&engine.db)
+            .claim(false)
+            .await
+            .unwrap()
+            .expect(kind);
         if job.kind == kind {
             return job.id;
         }
@@ -85,8 +90,8 @@ async fn a_rework_pushes_its_head_to_the_open_pull_request() {
         .execute(&engine.db.pool)
         .await
         .unwrap();
-    let pushed = engine
-        .queue_job(
+    let pushed = RunnerJobService::new(&engine.db)
+        .queue(
             repo,
             Some(issue),
             "open_pr",
@@ -255,8 +260,8 @@ async fn a_failed_landing_is_reported_on_the_task() {
 #[tokio::test]
 async fn a_fetch_never_replaces_a_newer_base() {
     let (engine, _, repo, _) = task_in_review("fetch-newer").await;
-    let fetch = engine
-        .queue_job(repo, None, "fetch", serde_json::json!({}))
+    let fetch = RunnerJobService::new(&engine.db)
+        .queue(repo, None, "fetch", serde_json::json!({}))
         .await
         .unwrap();
     assert_eq!(claim(&engine, "fetch").await, fetch);
@@ -276,8 +281,8 @@ async fn a_fetch_never_replaces_a_newer_base() {
         .unwrap();
     assert_eq!(base_revision(&engine, repo).await.as_deref(), Some(HEAD));
 
-    let behind = engine
-        .queue_job(repo, None, "fetch", serde_json::json!({}))
+    let behind = RunnerJobService::new(&engine.db)
+        .queue(repo, None, "fetch", serde_json::json!({}))
         .await
         .unwrap();
     claim(&engine, "fetch").await;
@@ -291,8 +296,8 @@ async fn a_fetch_never_replaces_a_newer_base() {
         .unwrap();
     assert_eq!(base_revision(&engine, repo).await.as_deref(), Some(HEAD));
 
-    let ahead = engine
-        .queue_job(repo, None, "fetch", serde_json::json!({}))
+    let ahead = RunnerJobService::new(&engine.db)
+        .queue(repo, None, "fetch", serde_json::json!({}))
         .await
         .unwrap();
     claim(&engine, "fetch").await;
@@ -331,14 +336,22 @@ async fn a_cancelled_task_is_cleaned_up_after_its_last_run() {
     let cancelled = engine.transition(issue, IssueEvent::Abandon).await.unwrap();
     assert_eq!(cancelled.status, "cancelled");
     assert_eq!(jobs(&engine, "cleanup").await.len(), 1);
-    assert!(engine.claim_job(false).await.unwrap().is_none());
+    assert!(RunnerJobService::new(&engine.db)
+        .claim(false)
+        .await
+        .unwrap()
+        .is_none());
 
     sqlx::query("update runs set status = 'cancelled' where issue_id = ?")
         .bind(issue)
         .execute(&engine.db.pool)
         .await
         .unwrap();
-    let claimed = engine.claim_job(false).await.unwrap().expect("cleanup");
+    let claimed = RunnerJobService::new(&engine.db)
+        .claim(false)
+        .await
+        .unwrap()
+        .expect("cleanup");
     assert_eq!(claimed.kind, "cleanup");
     // Moving a finished task again queues nothing more.
     assert!(engine.transition(issue, IssueEvent::Abandon).await.is_err());
@@ -353,8 +366,8 @@ const WORKFLOWS_REFUSAL: &str = "git could not push hulahoop/KEP-1: To github.co
 /// Queues a job of `kind` for the task and marks it running, as a runner
 /// that claimed it would.
 async fn running_job(engine: &Engine, repo: Uuid, issue: Uuid, kind: &str) -> Uuid {
-    let job = engine
-        .queue_job(repo, Some(issue), kind, serde_json::json!({}))
+    let job = RunnerJobService::new(&engine.db)
+        .queue(repo, Some(issue), kind, serde_json::json!({}))
         .await
         .unwrap();
     sqlx::query("update runner_jobs set status = 'running' where id = ?")

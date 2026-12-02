@@ -1,5 +1,6 @@
 use super::*;
 use crate::db::Db;
+use crate::services::RunnerJobService;
 
 /// An engine with one project and one repository whose url is not on
 /// GitHub, so a description can only come from the README.
@@ -25,8 +26,8 @@ async fn fixture(description: Option<&str>) -> (Engine, Uuid, std::path::PathBuf
 
 /// Complete a fetch of `repo` whose README's first line is `readme`.
 async fn fetched(engine: &Engine, repo: Uuid, readme: Option<&str>) {
-    let job = engine
-        .queue_job(repo, None, "fetch", serde_json::json!({}))
+    let job = RunnerJobService::new(&engine.db)
+        .queue(repo, None, "fetch", serde_json::json!({}))
         .await
         .unwrap();
     sqlx::query("update runner_jobs set status = 'running' where id = ?")

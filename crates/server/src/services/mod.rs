@@ -4,21 +4,27 @@
 pub mod agents;
 pub mod artifacts;
 pub mod comments;
+pub mod connectors;
 pub mod issues;
+pub mod lumi_messages;
 pub mod memories;
 pub mod milestones;
 pub mod projects;
 pub mod repos;
+pub mod runner_jobs;
 pub mod skills;
 pub mod workspaces;
 
 pub use agents::AgentService;
 pub use artifacts::ArtifactService;
 pub use comments::CommentService;
+pub use connectors::ConnectorService;
 pub use issues::IssueService;
+pub use lumi_messages::LumiMessageService;
 pub use memories::MemoryService;
 pub use milestones::MilestoneService;
 pub use projects::ProjectService;
 pub use repos::RepoService;
+pub use runner_jobs::RunnerJobService;
 pub use skills::SkillService;
 pub use workspaces::WorkspaceService;
