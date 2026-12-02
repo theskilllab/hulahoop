@@ -24,6 +24,7 @@ const api = vi.hoisted(() => ({
   gql: vi.fn(),
 }));
 const focusRequests = vi.hoisted(() => [] as string[]);
+const focusTabs = vi.hoisted(() => [] as (string | undefined)[]);
 vi.mock("./api", async (importOriginal) => ({ ...(await importOriginal<typeof import("./api")>()), ...api }));
 vi.mock("./changes", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./changes")>()),
@@ -31,20 +32,35 @@ vi.mock("./changes", async (importOriginal) => ({
 }));
 
 vi.mock("./screens/Tasks", async () => ({
-  default: function TasksStub({ openId }: { openId?: string | null }) {
-    return <div data-testid="screen-tasks" data-open={openId ?? ""} />;
+  default: function TasksStub({ openId, onOpenAgent }: { openId?: string | null; onOpenAgent?: (agentId: string) => void }) {
+    return (
+      <div data-testid="screen-tasks" data-open={openId ?? ""}>
+        <button type="button" onClick={() => onOpenAgent?.("a2")}>
+          stub open live view
+        </button>
+      </div>
+    );
   },
 }));
 vi.mock("./screens/Agents", async () => {
   const { useEffect } = await import("react");
   return {
-    default: function AgentsStub({ focusAgentId, onFocusHandled }: { focusAgentId?: string | null; onFocusHandled?: () => void }) {
+    default: function AgentsStub({
+      focusAgentId,
+      focusTab,
+      onFocusHandled,
+    }: {
+      focusAgentId?: string | null;
+      focusTab?: string;
+      onFocusHandled?: () => void;
+    }) {
       useEffect(() => {
         if (focusAgentId) {
           focusRequests.push(focusAgentId);
+          focusTabs.push(focusTab);
           onFocusHandled?.();
         }
-      }, [focusAgentId, onFocusHandled]);
+      }, [focusAgentId, focusTab, onFocusHandled]);
       return <div data-testid="screen-agents" />;
     },
   };
@@ -169,6 +185,7 @@ const flush = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)))
 beforeEach(() => {
   localStorage.clear();
   focusRequests.length = 0;
+  focusTabs.length = 0;
   delete shellWindow.__TAURI_INTERNALS__;
   forgetSentStatus();
   primeApi();
@@ -207,6 +224,7 @@ describe("status menu clicks", () => {
     menu("status.agent:a1");
     expect(screen.getByTestId("screen-agents")).toBeTruthy();
     await waitFor(() => expect(focusRequests).toEqual(["a1"]));
+    expect(focusTabs).toEqual(["tx"]);
     menu("status.go.inbox");
     menu("status.go.agents");
     await flush();
@@ -316,5 +334,22 @@ describe("the summary sent to the shell", () => {
     await boot();
     await flush();
     expect(api.loadCostReport).not.toHaveBeenCalled();
+  });
+});
+
+// The task panel's agent box: "Open live view" goes to that agent on the
+// Agents screen with its Diff tab showing.
+describe("Open live view from the task panel", () => {
+  it("opens Agents with that agent on the Diff tab, asking once", async () => {
+    withShell();
+    await boot();
+    menu("status.go.inbox");
+    menu("status.task:t1");
+    await act(async () => {
+      screen.getByRole("button", { name: "stub open live view" }).click();
+    });
+    expect(screen.getByTestId("screen-agents")).toBeTruthy();
+    await waitFor(() => expect(focusRequests).toEqual(["a2"]));
+    expect(focusTabs).toEqual(["diff"]);
   });
 });

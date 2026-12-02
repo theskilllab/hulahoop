@@ -2186,6 +2186,13 @@ impl Issue {
         Ok(left)
     }
 
+    /// The agent a start without `agentId` would run now: the next in the
+    /// status's turn queue, or the least recently run agent when the workflow
+    /// says `any`. Null when the workflow names nobody who can take a turn.
+    async fn next_agent(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<Agent>> {
+        Ok(engine(ctx).next_agent(self).await?)
+    }
+
     /// The milestone this issue was filed under, if any.
     async fn milestone(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<Milestone>> {
         let Some(id) = self.milestone_id else {

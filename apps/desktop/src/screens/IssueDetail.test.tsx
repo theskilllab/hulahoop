@@ -46,9 +46,10 @@ const projects = [
 ] as unknown as Project[];
 const milestones = [{ id: "m1", projectId: "p1", title: "0.1.0", status: "open" }] as unknown as Milestone[];
 
-function setup(value: Issue = issue(), agents: Agent[] = []) {
+function setup(value: Issue = issue(), agents: Agent[] = [], onOpenLiveView?: (agentId: string) => void) {
   const onChanged = vi.fn();
   const onClose = vi.fn();
+  const onSaved = vi.fn();
   render(
     <IssueDetail
       issue={value}
@@ -64,11 +65,12 @@ function setup(value: Issue = issue(), agents: Agent[] = []) {
       onOpenArtifact={() => {}}
       onChanged={onChanged}
       onOpenTranscript={() => {}}
-      onSaved={() => {}}
+      onSaved={onSaved}
       onError={() => {}}
+      {...(onOpenLiveView ? { onOpenLiveView } : {})}
     />,
   );
-  return { onChanged, onClose };
+  return { onChanged, onClose, onSaved };
 }
 
 beforeEach(() => {
@@ -282,5 +284,71 @@ describe("IssueDetail lists the tasks it was split with", () => {
     }
     expect(ISSUE_DETAIL_FIELDS).toMatch(/siblings \{ id key title status repoName mergeOrder prNumber prUrl settled \}/);
     expect(selects(ISSUE_SUMMARY_FIELDS, "siblings"), "the board list does not load siblings").toBe(false);
+  });
+});
+
+// The prototype's agent box sits in the side column: it follows a live run,
+// or starts the agent the workflow names next. It is the panel's one way to
+// start an agent.
+describe("IssueDetail's agent box", () => {
+  const agents = [
+    { id: "a1", name: "Developer" },
+    { id: "a2", name: "Reviewer" },
+  ] as unknown as Agent[];
+  const aside = () => screen.getByRole("complementary", { name: "Task properties" });
+  const startRuns = () => api.gql.mock.calls.filter(([doc]) => String(doc).includes("startRun"));
+
+  it("sits in the Task properties column", () => {
+    setup(issue({ nextAgent: { id: "a1", name: "Developer" } } as never), agents);
+    const box = screen.getByRole("region", { name: "Agent" });
+    expect(aside().contains(box)).toBe(true);
+    expect(box.textContent).toContain("The workflow names Developer next.");
+  });
+
+  it("starts the next agent once, with no agent chosen, and says so", async () => {
+    const { onSaved, onChanged } = setup(issue({ nextAgent: { id: "a1", name: "Developer" } } as never), agents);
+    await userEvent.click(screen.getByRole("button", { name: /Start agent/ }));
+    expect(startRuns()).toHaveLength(1);
+    const [doc, variables] = startRuns()[0];
+    expect(doc).toMatch(/startRun\(issueId: \$id\)/);
+    expect(doc).not.toMatch(/agentId/);
+    expect(variables).toEqual({ id: "i1" });
+    expect(onChanged).toHaveBeenCalled();
+    expect(onSaved).toHaveBeenCalledWith("Agent started");
+  });
+
+  it("has no Start an agent now button any more", () => {
+    setup(issue({ nextAgent: { id: "a1", name: "Developer" } } as never), agents);
+    expect(screen.queryByRole("button", { name: "Start an agent now" })).toBeNull();
+    expect(screen.getAllByRole("button", { name: /Start agent/ })).toHaveLength(1);
+  });
+
+  it("offers no start when the workflow names nobody next", () => {
+    setup(issue({ nextAgent: null } as never), agents);
+    expect(screen.queryByRole("region", { name: "Agent" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Start an? agent/ })).toBeNull();
+  });
+
+  it("follows a live run to its agent, and still offers to cancel it", async () => {
+    const onOpenLiveView = vi.fn();
+    setup(
+      issue({
+        status: "in_progress",
+        currentRun: { id: "r1", agentId: "a2", status: "running", waitReason: null },
+        nextAgent: null,
+      } as never),
+      agents,
+      onOpenLiveView,
+    );
+    expect(screen.getByRole("region", { name: "Agent" }).textContent).toContain("Reviewer");
+    expect(screen.getByRole("button", { name: "Cancel the run" })).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: /Open live view/ }));
+    expect(onOpenLiveView).toHaveBeenCalledWith("a2");
+  });
+
+  // Only the open task's panel needs who is next; the board does not pay for it.
+  it("is fed by the task panel's query, and costs the board list nothing", () => {
+    expect(ISSUE_DETAIL_FIELDS).toMatch(/nextAgent \{ id name \}/);
+    expect(/\bnextAgent\b/.test(ISSUE_SUMMARY_FIELDS)).toBe(false);
   });
 });

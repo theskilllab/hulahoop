@@ -19,6 +19,7 @@ mod connectors;
 mod gate;
 mod housekeeping;
 mod issues;
+mod next_agent;
 mod runner_api;
 mod runs;
 

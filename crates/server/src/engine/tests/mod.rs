@@ -8,6 +8,7 @@ mod checkout_lifecycle;
 mod cost_counting;
 mod credential;
 mod lumi_claim;
+mod next_agent;
 mod pull_request_comment;
 mod repo_description;
 mod repo_less;
