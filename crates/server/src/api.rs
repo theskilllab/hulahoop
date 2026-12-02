@@ -5,7 +5,7 @@ use crate::engine::Engine;
 use crate::memories::MemoryIndex;
 use crate::model::*;
 use crate::services::comments::Said;
-use crate::services::CommentService;
+use crate::services::{AgentService, CommentService};
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -654,10 +654,7 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
         ),
         None => None,
     };
-    let mut agent: Agent = sqlx::query_as("select * from agents where id = ?")
-        .bind(run.agent_id)
-        .fetch_one(&engine.db.pool)
-        .await?;
+    let mut agent = AgentService::new(&engine.db).get(run.agent_id).await?;
     // The queued run owns the execution identity and its price snapshot.
     // Agent edits after dispatch affect only future runs.
     agent.adapter = run.adapter_snapshot.clone().unwrap_or(agent.adapter);

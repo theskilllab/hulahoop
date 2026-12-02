@@ -6,7 +6,7 @@ use crate::engine::Engine;
 use crate::memories::Saved;
 use crate::model::{Issue, Run};
 use crate::services::comments::Said;
-use crate::services::CommentService;
+use crate::services::{AgentService, CommentService};
 use crate::splits::{Merge, OtherEntry};
 use anyhow::{bail, Result};
 use hulahoop_core::memory::{
@@ -233,10 +233,7 @@ async fn search_notes(engine: &Engine, run: &Run, issue: &Issue, args: &Args) ->
         .number("limit")
         .unwrap_or(SEARCH_LIMIT)
         .clamp(1, SEARCH_LIMIT_MAX);
-    let agent: String = sqlx::query_scalar("select name from agents where id = ?")
-        .bind(run.agent_id)
-        .fetch_one(&engine.db.pool)
-        .await?;
+    let agent = AgentService::new(&engine.db).get(run.agent_id).await?.name;
     let project = issue
         .project_id
         .map(|id| id.to_string())

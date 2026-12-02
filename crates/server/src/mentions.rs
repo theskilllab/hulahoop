@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::engine::Engine;
 use crate::model::Issue;
-use crate::services::CommentService;
+use crate::services::{AgentService, CommentService};
 
 /// One person a comment names. `kind` is `agent` or `lumi`; `id` is the
 /// agent's uuid, or `lumi`.
@@ -111,12 +111,9 @@ impl Engine {
             return Ok("Lumi".into());
         }
         if let Some(id) = author_id.and_then(|raw| Uuid::parse_str(raw).ok()) {
-            let name: Option<String> = sqlx::query_scalar("select name from agents where id = ?")
-                .bind(id)
-                .fetch_optional(&self.db.pool)
-                .await?;
-            if let Some(name) = name {
-                return Ok(name);
+            let agent = AgentService::new(&self.db).find(id).await?;
+            if let Some(agent) = agent {
+                return Ok(agent.name);
             }
         }
         Ok(author_type.to_string())
@@ -124,11 +121,12 @@ impl Engine {
 
     /// The agents and Lumi a comment names, each once, in the order written.
     pub async fn parse_mentions(&self, workspace_id: Uuid, text: &str) -> Result<Vec<Mention>> {
-        let agents: Vec<(Uuid, String)> =
-            sqlx::query_as("select id, name from agents where workspace_id = ?")
-                .bind(workspace_id)
-                .fetch_all(&self.db.pool)
-                .await?;
+        let agents: Vec<(Uuid, String)> = AgentService::new(&self.db)
+            .list(workspace_id)
+            .await?
+            .into_iter()
+            .map(|agent| (agent.id, agent.name))
+            .collect();
         let mut mentions: Vec<Mention> = Vec::new();
         for candidates in mention_candidates(text) {
             let found = candidates.iter().find_map(|candidate| {
