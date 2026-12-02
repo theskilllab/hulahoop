@@ -1,8 +1,9 @@
 //! Tasks. The code and the table call a task an issue.
 //!
-//! The service is three files: this one reads a task, `workflow.rs` holds what
-//! the workflow writes on a task, and `fields.rs` holds what a person does to
-//! one, the keys tasks are named by, and the lists.
+//! The service is four files: this one reads a task, `workflow.rs` holds what
+//! the workflow writes on a task, `fields.rs` holds what a person does to one,
+//! the keys tasks are named by, and the lists, and `repo_choice.rs` holds the
+//! repository an agent chose for it.
 
 use crate::db::Db;
 use crate::model::Issue;
@@ -39,9 +40,11 @@ impl<'a> IssueService<'a> {
 }
 
 mod fields;
+mod repo_choice;
 mod workflow;
 
 pub use fields::{IssueRecord, TextField};
+pub use repo_choice::NewRepoChoice;
 
 #[cfg(test)]
 mod tests;

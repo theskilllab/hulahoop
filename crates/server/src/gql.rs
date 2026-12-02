@@ -2462,7 +2462,6 @@ async fn set_issue_project(
     issue: &Issue,
     project_id: Option<Uuid>,
 ) -> async_graphql::Result<()> {
-    let pool = &engine.db.pool;
     let live = RunService::new(&engine.db).live_on(issue.id).await?;
     if live.is_some() {
         return Err(async_graphql::Error::new(
@@ -2488,9 +2487,8 @@ async fn set_issue_project(
         .move_to(issue.id, project_id, repo_id)
         .await?;
     // A choice made in the old project means nothing in the new one.
-    sqlx::query("delete from issue_repo_choices where issue_id = ?")
-        .bind(issue.id)
-        .execute(pool)
+    IssueService::new(&engine.db)
+        .forget_repo_choice(issue.id)
         .await?;
     // Nor does a split: the task leaves it, and the order closes around it.
     engine.unlink_issue(issue.id).await?;

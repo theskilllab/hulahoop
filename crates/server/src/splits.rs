@@ -10,7 +10,9 @@
 
 use crate::engine::Engine;
 use crate::model::{Issue, Repo, Run};
-use crate::services::RepoService;
+use crate::services::issue_links::Member;
+pub use crate::services::issue_links::Sibling;
+use crate::services::{IssueLinkService, RepoService};
 use anyhow::{bail, Result};
 use hulahoop_core::AuthorType;
 use serde::{Deserialize, Serialize};
@@ -69,24 +71,6 @@ struct Recorded {
 #[derive(Debug, Serialize, Deserialize)]
 struct Split {
     others: Vec<Recorded>,
-}
-
-/// Another task in the same split, as the card, the panel and `read_task`
-/// read it.
-#[derive(Debug, Clone, async_graphql::SimpleObject, sqlx::FromRow)]
-pub struct Sibling {
-    pub id: Uuid,
-    pub key: String,
-    pub title: String,
-    pub status: String,
-    pub repo_name: Option<String>,
-    /// Its place in the merge order, from 1.
-    #[sqlx(default)]
-    pub merge_order: i64,
-    pub pr_number: Option<i64>,
-    pub pr_url: Option<String>,
-    /// Merged or cancelled: it no longer holds anything back.
-    pub settled: bool,
 }
 
 /// The entries checked against the project's repositories, as stored in
@@ -190,41 +174,16 @@ fn note_line(member: &Sibling, own: bool) -> String {
     format!("{}{repo} · {pull}{standing}", member.key)
 }
 
-/// A task with the ids of the tasks it reaches through `after` links.
-const REACH: &str = "with recursive reach(id) as (
-        select linked_id from issue_links where issue_id = ?1 and kind = 'after'
-        union
-        select l.linked_id from issue_links l join reach r on l.issue_id = r.id where l.kind = 'after'
-    )";
-
-/// The same, walking the links backwards.
-const REACH_BACK: &str = "with recursive reach(id) as (
-        select issue_id from issue_links where linked_id = ?1 and kind = 'after'
-        union
-        select l.issue_id from issue_links l join reach r on l.linked_id = r.id where l.kind = 'after'
-    )";
-
-const SETTLED: &str = "(i.merged_at is not null or i.status = 'cancelled')";
-
 impl Engine {
     /// The root of the split `issue_id` is in: the task it was split from, or
     /// itself when another task was split from it. `None` outside a split.
     async fn split_root(&self, issue_id: Uuid) -> Result<Option<Uuid>> {
-        let from: Option<Uuid> = sqlx::query_scalar(
-            "select linked_id from issue_links where issue_id = ? and kind = 'split_from' limit 1",
-        )
-        .bind(issue_id)
-        .fetch_optional(&self.db.pool)
-        .await?;
+        let links = IssueLinkService::new(&self.db);
+        let from = links.split_from(issue_id).await?;
         if from.is_some() {
             return Ok(from);
         }
-        let origin: bool = sqlx::query_scalar(
-            "select exists(select 1 from issue_links where linked_id = ? and kind = 'split_from')",
-        )
-        .bind(issue_id)
-        .fetch_one(&self.db.pool)
-        .await?;
+        let origin = links.has_splits(issue_id).await?;
         Ok(origin.then_some(issue_id))
     }
 
@@ -233,30 +192,12 @@ impl Engine {
         Ok(self.split_root(issue_id).await?.is_some())
     }
 
-    /// The ids every `after` link from `issue_id` reaches, any number of
-    /// steps, settled tasks included: the tasks before it (`before`), or
-    /// those after it.
-    async fn reach(&self, issue_id: Uuid, before: bool) -> Result<Vec<Uuid>> {
-        let walk = if before { REACH } else { REACH_BACK };
-        Ok(
-            sqlx::query_scalar(&format!("{walk} select id from reach where id <> ?1"))
-                .bind(issue_id)
-                .fetch_all(&self.db.pool)
-                .await?,
-        )
-    }
-
     /// Keys of the unsettled tasks before (`true`) or after (`false`) the
     /// task in the merge order, oldest first.
     pub async fn merge_keys(&self, issue_id: Uuid, before: bool) -> Result<Vec<String>> {
-        let walk = if before { REACH } else { REACH_BACK };
-        Ok(sqlx::query_scalar(&format!(
-            "{walk} select i.issue_key from issues i join reach r on r.id = i.id
-              where i.id <> ?1 and not {SETTLED} order by i.created_at, i.id"
-        ))
-        .bind(issue_id)
-        .fetch_all(&self.db.pool)
-        .await?)
+        IssueLinkService::new(&self.db)
+            .unsettled_keys(issue_id, before)
+            .await
     }
 
     /// Every member of the split the task is in, the task included, in merge
@@ -265,24 +206,16 @@ impl Engine {
         let Some(root) = self.split_root(issue_id).await? else {
             return Ok(vec![]);
         };
-        let rows: Vec<MemberRow> = sqlx::query_as(&format!(
-            "select i.id, i.issue_key as key, i.title, i.status, r.name as repo_name,
-                    i.pr_number, i.pr_url, {SETTLED} as settled, i.created_at
-               from issues i left join repos r on r.id = i.repo_id
-              where i.id = ?1
-                 or i.id in (select issue_id from issue_links where linked_id = ?1 and kind = 'split_from')"
-        ))
-        .bind(root)
-        .fetch_all(&self.db.pool)
-        .await?;
+        let links = IssueLinkService::new(&self.db);
+        let rows = links.members(root).await?;
         let ids: Vec<Uuid> = rows.iter().map(|row| row.sibling.id).collect();
         let mut ranked = Vec::with_capacity(rows.len());
-        for MemberRow {
+        for Member {
             sibling: member,
             created_at,
         } in rows
         {
-            let before = self.reach(member.id, true).await?;
+            let before = links.reach(member.id, true).await?;
             let count = before.iter().filter(|id| ids.contains(id)).count();
             ranked.push((count, created_at, member));
         }
@@ -347,12 +280,10 @@ impl Engine {
         if issue.repo_id.is_none() || issue.repo_id != result.repo_id {
             return Ok(());
         }
-        let from: bool = sqlx::query_scalar(
-            "select exists(select 1 from issue_links where issue_id = ? and kind = 'split_from')",
-        )
-        .bind(issue.id)
-        .fetch_one(&self.db.pool)
-        .await?;
+        let from = IssueLinkService::new(&self.db)
+            .split_from(issue.id)
+            .await?
+            .is_some();
         if from {
             return Ok(());
         }
@@ -401,14 +332,9 @@ impl Engine {
         else {
             return Ok(None);
         };
-        let existing: Option<(Uuid, String)> = sqlx::query_as(
-            "select i.id, i.issue_key from issue_links l join issues i on i.id = l.issue_id
-              where l.linked_id = ? and l.kind = 'split_from' and i.repo_id = ? limit 1",
-        )
-        .bind(issue.id)
-        .bind(entry.repo_id)
-        .fetch_optional(&self.db.pool)
-        .await?;
+        let existing = IssueLinkService::new(&self.db)
+            .split_for_repo(issue.id, entry.repo_id)
+            .await?;
         if let Some((id, key)) = existing {
             return Ok(Some((id, key, repo, false)));
         }
@@ -430,16 +356,9 @@ impl Engine {
     }
 
     async fn link(&self, issue_id: Uuid, linked_id: Uuid, kind: &str, now: &str) -> Result<()> {
-        sqlx::query(
-            "insert or ignore into issue_links (issue_id, linked_id, kind, created_at) values (?, ?, ?, ?)",
-        )
-        .bind(issue_id)
-        .bind(linked_id)
-        .bind(kind)
-        .bind(now)
-        .execute(&self.db.pool)
-        .await?;
-        Ok(())
+        IssueLinkService::new(&self.db)
+            .link(issue_id, linked_id, kind, now)
+            .await
     }
 
     /// One Server comment on the origin and one on each task filed now.
@@ -483,31 +402,8 @@ impl Engine {
     /// Takes a task out of every link: the `after` chain is bridged around it
     /// first, so the task after it still waits on the one before it.
     pub(crate) async fn unlink_issue(&self, issue_id: Uuid) -> Result<()> {
-        let mut tx = self.db.pool.begin().await?;
-        sqlx::query(
-            "insert or ignore into issue_links (issue_id, linked_id, kind, created_at)
-             select a.issue_id, b.linked_id, 'after', ?2
-               from issue_links a join issue_links b
-                 on a.linked_id = ?1 and b.issue_id = ?1 and a.kind = 'after' and b.kind = 'after'",
-        )
-        .bind(issue_id)
-        .bind(crate::db::now_rfc3339())
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query("delete from issue_links where issue_id = ?1 or linked_id = ?1")
-            .bind(issue_id)
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await?;
-        Ok(())
+        IssueLinkService::new(&self.db).unlink(issue_id).await
     }
-}
-
-#[derive(sqlx::FromRow)]
-struct MemberRow {
-    #[sqlx(flatten)]
-    sibling: Sibling,
-    created_at: String,
 }
 
 #[cfg(test)]
