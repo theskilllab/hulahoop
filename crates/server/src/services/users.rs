@@ -1,0 +1,114 @@
+//! Users: the people who can sign in to the server.
+//!
+//! This is storage. A password arrives here already hashed and leaves as the
+//! stored hash; hashing and checking are done in `auth`.
+
+use crate::db::{now_rfc3339, Db};
+use anyhow::Result;
+use sqlx::error::Error;
+use sqlx::SqliteConnection;
+use uuid::Uuid;
+
+/// What a person is shown as.
+pub struct UserName {
+    pub name: String,
+    pub email: Option<String>,
+}
+
+/// The account behind an email address, with its stored password hash. The
+/// hash is `None` for an account nobody has set a password on yet.
+pub struct Login {
+    pub id: Uuid,
+    pub password_hash: Option<String>,
+}
+
+/// Every read and write of a user. It holds the database; what it returns is
+/// plain data.
+pub struct UserService<'a> {
+    db: &'a Db,
+}
+
+impl<'a> UserService<'a> {
+    pub fn new(db: &'a Db) -> Self {
+        Self { db }
+    }
+
+    /// A person's name and email, or `None` when there is no such user.
+    pub async fn find(&self, id: Uuid) -> Result<Option<UserName>> {
+        let row: Option<(String, Option<String>)> =
+            sqlx::query_as("select name, email from users where id = ?")
+                .bind(id)
+                .fetch_optional(&self.db.pool)
+                .await?;
+        Ok(row.map(|(name, email)| UserName { name, email }))
+    }
+
+    /// The account that signs in with `email`, as it is stored: lower case.
+    pub async fn login(&self, email: &str) -> Result<Option<Login>> {
+        let row: Option<(Uuid, Option<String>)> =
+            sqlx::query_as("select id, password_hash from users where email = ?")
+                .bind(email)
+                .fetch_optional(&self.db.pool)
+                .await?;
+        Ok(row.map(|(id, password_hash)| Login { id, password_hash }))
+    }
+
+    /// Whether anybody has a password yet. Until somebody does, the server is
+    /// waiting for its owner.
+    pub async fn any_with_password(&self) -> Result<bool> {
+        let with_password: i64 =
+            sqlx::query_scalar("select count(*) from users where password_hash is not null")
+                .fetch_one(&self.db.pool)
+                .await?;
+        Ok(with_password > 0)
+    }
+
+    /// Give an existing user a name, an email and a password, inside the
+    /// transaction that spends the setup link.
+    pub async fn set_profile_in(
+        connection: &mut SqliteConnection,
+        id: Uuid,
+        name: &str,
+        email: &str,
+        password_hash: &str,
+    ) -> Result<()> {
+        sqlx::query("update users set name = ?, email = ?, password_hash = ? where id = ?")
+            .bind(name)
+            .bind(email)
+            .bind(password_hash)
+            .bind(id)
+            .execute(connection)
+            .await?;
+        Ok(())
+    }
+
+    /// Create a user inside the transaction that signs them up. Returns
+    /// `None` when the email already belongs to someone, so the caller can
+    /// answer without saying who.
+    pub async fn create_in(
+        connection: &mut SqliteConnection,
+        name: &str,
+        email: &str,
+        password_hash: &str,
+    ) -> Result<Option<Uuid>> {
+        let id = Uuid::now_v7();
+        let inserted = sqlx::query(
+            "insert into users (id, name, email, password_hash, created_at) values (?, ?, ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(name)
+        .bind(email)
+        .bind(password_hash)
+        .bind(now_rfc3339())
+        .execute(connection)
+        .await;
+        match inserted {
+            Ok(_) => Ok(Some(id)),
+            Err(Error::Database(error)) if error.is_unique_violation() => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

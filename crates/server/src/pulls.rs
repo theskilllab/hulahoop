@@ -31,8 +31,9 @@ use uuid::Uuid;
 use crate::engine::Engine;
 use crate::github::{split_remote, Github};
 use crate::model::{Issue, Run};
+use crate::services::personal_tokens::{NewPersonalToken, PersonalToken};
 use crate::services::pull_requests::{CachedPull, PendingComment, PullRecord};
-use crate::services::{PullRequestService, RepoService, SettingService};
+use crate::services::{PersonalTokenService, PullRequestService, RepoService, SettingService};
 
 /// How often the background sync runs.
 pub const SYNC_INTERVAL: Duration = Duration::from_secs(120);
@@ -968,17 +969,6 @@ impl CachedPull {
     }
 }
 
-#[derive(sqlx::FromRow)]
-struct TokenRow {
-    secret_ciphertext: String,
-    login: String,
-    name: Option<String>,
-    avatar_url: Option<String>,
-    token_hint: String,
-    problems: String,
-    validated_at: DateTime<Utc>,
-}
-
 /// A repository linked to a project that lives on GitHub.
 #[derive(Debug, Clone)]
 struct LinkedRepo {
@@ -1077,27 +1067,22 @@ impl Engine {
         };
         let sealed = self.vault()?.seal_string(token)?;
         let user_id = self.db.local_user_id().await?;
-        sqlx::query(
-            "insert into personal_tokens
-               (user_id, provider, secret_ciphertext, login, name, avatar_url, token_hint, problems, validated_at)
-             values (?, ?, ?, ?, ?, ?, ?, ?, ?)
-             on conflict (user_id, provider) do update set
-               secret_ciphertext = excluded.secret_ciphertext, login = excluded.login,
-               name = excluded.name, avatar_url = excluded.avatar_url,
-               token_hint = excluded.token_hint, problems = excluded.problems,
-               validated_at = excluded.validated_at",
-        )
-        .bind(user_id)
-        .bind(PROVIDER)
-        .bind(&sealed)
-        .bind(&account.login)
-        .bind(&account.name)
-        .bind(&account.avatar_url)
-        .bind(&account.token_hint)
-        .bind(serde_json::to_string(&account.problems)?)
-        .bind(account.validated_at.to_rfc3339())
-        .execute(&self.db.pool)
-        .await?;
+        let problems = serde_json::to_string(&account.problems)?;
+        PersonalTokenService::new(&self.db)
+            .store(
+                user_id,
+                PROVIDER,
+                NewPersonalToken {
+                    secret_ciphertext: &sealed,
+                    login: &account.login,
+                    name: account.name.as_deref(),
+                    avatar_url: account.avatar_url.as_deref(),
+                    token_hint: &account.token_hint,
+                    problems: &problems,
+                    validated_at: &account.validated_at.to_rfc3339(),
+                },
+            )
+            .await?;
         // Pending comments keep the name they were written under; with a token
         // they are the person's, not an anonymous "you".
         PullRequestService::new(&self.db)
@@ -1110,24 +1095,16 @@ impl Engine {
     /// Forgets the person's token. Returns whether there was one.
     pub async fn clear_github_token(&self) -> Result<bool> {
         let user_id = self.db.local_user_id().await?;
-        let done = sqlx::query("delete from personal_tokens where user_id = ? and provider = ?")
-            .bind(user_id)
-            .bind(PROVIDER)
-            .execute(&self.db.pool)
-            .await?;
-        Ok(done.rows_affected() > 0)
+        PersonalTokenService::new(&self.db)
+            .delete(user_id, PROVIDER)
+            .await
     }
 
-    async fn token_row(&self) -> Result<Option<TokenRow>> {
+    async fn token_row(&self) -> Result<Option<PersonalToken>> {
         let user_id = self.db.local_user_id().await?;
-        Ok(sqlx::query_as::<_, TokenRow>(
-            "select secret_ciphertext, login, name, avatar_url, token_hint, problems, validated_at
-               from personal_tokens where user_id = ? and provider = ?",
-        )
-        .bind(user_id)
-        .bind(PROVIDER)
-        .fetch_optional(&self.db.pool)
-        .await?)
+        PersonalTokenService::new(&self.db)
+            .find(user_id, PROVIDER)
+            .await
     }
 
     /// The person's token and login, opened from the vault.

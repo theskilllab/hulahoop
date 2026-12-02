@@ -13,7 +13,11 @@
 use crate::api::{same_token, ApiState};
 use crate::db::{sha256_hex, Db};
 use crate::engine::Engine;
-use crate::services::{MemberService, SettingService, WorkspaceService};
+use crate::services::users::Login;
+use crate::services::{
+    ApiTokenService, InviteService, MemberService, SessionService, SettingService, UserService,
+    WorkspaceService,
+};
 use axum::extract::{Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
@@ -121,27 +125,9 @@ impl Authenticator {
         let hash = sha256_hex(bearer.as_bytes());
         // A person who is no longer in any workspace has no access, whatever
         // credential they still hold.
-        let session: Option<Uuid> = sqlx::query_scalar(
-            "select s.user_id from sessions s \
-             where s.token_hash = ? and s.expires_at > ? \
-             and exists (select 1 from workspace_members m where m.user_id = s.user_id)",
-        )
-        .bind(&hash)
-        .bind(unix_now())
-        .fetch_optional(&db.pool)
-        .await?;
-        let user = match session {
+        let user = match SessionService::new(db).user_of(&hash, unix_now()).await? {
             Some(id) => Some(id),
-            None => {
-                sqlx::query_scalar(
-                    "select t.user_id from api_tokens t \
-                     where t.token_hash = ? and t.revoked_at is null \
-                     and exists (select 1 from workspace_members m where m.user_id = t.user_id)",
-                )
-                .bind(&hash)
-                .fetch_optional(&db.pool)
-                .await?
-            }
+            None => ApiTokenService::new(db).user_of(&hash).await?,
         };
         Ok(user.map(|id| CurrentUser { id }))
     }
@@ -226,11 +212,7 @@ fn profile(name: &str, email: &str, password: &str) -> Result<Profile, AuthError
 
 /// True until somebody has a password: the server is waiting for its owner.
 pub async fn needs_setup(db: &Db) -> anyhow::Result<bool> {
-    let with_password: i64 =
-        sqlx::query_scalar("select count(*) from users where password_hash is not null")
-            .fetch_one(&db.pool)
-            .await?;
-    Ok(with_password == 0)
+    Ok(!UserService::new(db).any_with_password().await?)
 }
 
 /// Mints the single-use setup token (replacing any earlier one) and returns it.
@@ -284,13 +266,7 @@ async fn complete_setup(
         return Err(AuthError::Forbidden("the setup link was just used".into()));
     }
     let user = db.local_user_id().await?;
-    sqlx::query("update users set name = ?, email = ?, password_hash = ? where id = ?")
-        .bind(&person.name)
-        .bind(&person.email)
-        .bind(password_hash)
-        .bind(user)
-        .execute(&mut *tx)
-        .await?;
+    UserService::set_profile_in(&mut tx, user, &person.name, &person.email, &password_hash).await?;
     tx.commit().await?;
     let session = create_session(db, user).await?;
     Ok((user, session))
@@ -320,15 +296,13 @@ pub async fn create_owner(
 
 async fn create_session(db: &Db, user: Uuid) -> anyhow::Result<String> {
     let token = new_token("hs_");
-    sqlx::query(
-        "insert into sessions (token_hash, user_id, created_at, expires_at) values (?, ?, ?, ?)",
-    )
-    .bind(sha256_hex(token.as_bytes()))
-    .bind(user)
-    .bind(crate::db::now_rfc3339())
-    .bind(unix_now() + SESSION_TTL_SECONDS)
-    .execute(&db.pool)
-    .await?;
+    SessionService::new(db)
+        .create(
+            &sha256_hex(token.as_bytes()),
+            user,
+            unix_now() + SESSION_TTL_SECONDS,
+        )
+        .await?;
     Ok(token)
 }
 
@@ -338,18 +312,16 @@ async fn login(db: &Db, email: &str, password: &str) -> Result<String, AuthError
             "that email or password is too long".into(),
         ));
     }
-    let row: Option<(Uuid, Option<String>)> =
-        sqlx::query_as("select id, password_hash from users where email = ?")
-            .bind(email.trim().to_lowercase())
-            .fetch_optional(&db.pool)
-            .await?;
-    let stored = row
+    let account = UserService::new(db)
+        .login(&email.trim().to_lowercase())
+        .await?;
+    let stored = account
         .as_ref()
-        .and_then(|(_, hash)| hash.clone())
+        .and_then(|account| account.password_hash.clone())
         .unwrap_or_else(|| DUMMY_HASH.clone());
     let verified = verify_password_off_thread(password.to_string(), stored).await?;
-    match row {
-        Some((id, _)) if verified => Ok(create_session(db, id).await?),
+    match account {
+        Some(account) if verified => Ok(create_session(db, account.id).await?),
         _ => Err(AuthError::Unauthorized),
     }
 }
@@ -421,12 +393,11 @@ async fn signup(db: &Db, person: Profile, invite: Option<&str>) -> Result<String
 /// The existing account behind `person`'s email, when they proved it with the
 /// password. A wrong password gets the same answer as a taken email.
 async fn returning_user(db: &Db, person: &Profile) -> Result<Option<Uuid>, AuthError> {
-    let row: Option<(Uuid, Option<String>)> =
-        sqlx::query_as("select id, password_hash from users where email = ?")
-            .bind(&person.email)
-            .fetch_optional(&db.pool)
-            .await?;
-    let Some((id, hash)) = row else {
+    let Some(Login {
+        id,
+        password_hash: hash,
+    }) = UserService::new(db).login(&person.email).await?
+    else {
         return Ok(None);
     };
     let known = match hash {
@@ -451,22 +422,9 @@ async fn insert_user(
     person: &Profile,
     password_hash: String,
 ) -> Result<Uuid, AuthError> {
-    let id = Uuid::now_v7();
-    let inserted = sqlx::query(
-        "insert into users (id, name, email, password_hash, created_at) values (?, ?, ?, ?, ?)",
-    )
-    .bind(id)
-    .bind(&person.name)
-    .bind(&person.email)
-    .bind(password_hash)
-    .bind(crate::db::now_rfc3339())
-    .execute(&mut *tx)
-    .await;
-    match inserted {
-        Ok(_) => Ok(id),
-        Err(sqlx::Error::Database(error)) if error.is_unique_violation() => Err(taken_email()),
-        Err(error) => Err(error.into()),
-    }
+    UserService::create_in(tx, &person.name, &person.email, &password_hash)
+        .await?
+        .ok_or_else(taken_email)
 }
 
 // --- invites ---------------------------------------------------------------
@@ -478,16 +436,14 @@ pub async fn create_invite(db: &Db, owner: Uuid, role: &str) -> Result<String, A
         return Err(AuthError::Invalid("a role is owner or member".into()));
     }
     let token = new_token("hinv_");
-    sqlx::query(
-        "insert into invites (token_hash, role, created_by, created_at, expires_at) values (?, ?, ?, ?, ?)",
-    )
-    .bind(sha256_hex(token.as_bytes()))
-    .bind(role)
-    .bind(owner)
-    .bind(crate::db::now_rfc3339())
-    .bind(unix_now() + INVITE_TTL_SECONDS)
-    .execute(&db.pool)
-    .await?;
+    InviteService::new(db)
+        .create(
+            &sha256_hex(token.as_bytes()),
+            role,
+            owner,
+            unix_now() + INVITE_TTL_SECONDS,
+        )
+        .await?;
     Ok(token)
 }
 
@@ -495,14 +451,7 @@ pub async fn create_invite(db: &Db, owner: Uuid, role: &str) -> Result<String, A
 /// condition makes the spend atomic, so two sign-ups cannot share one invite.
 async fn spend_invite(tx: &mut sqlx::SqliteConnection, invite: &str) -> Result<String, AuthError> {
     let hash = sha256_hex(invite.as_bytes());
-    let role: Option<String> = sqlx::query_scalar(
-        "update invites set used_at = ? where token_hash = ? and used_at is null and expires_at > ? returning role",
-    )
-    .bind(crate::db::now_rfc3339())
-    .bind(&hash)
-    .bind(unix_now())
-    .fetch_optional(&mut *tx)
-    .await?;
+    let role = InviteService::spend_in(tx, &hash, unix_now()).await?;
     role.ok_or_else(|| AuthError::Forbidden("the invite is invalid, used or expired".into()))
 }
 
@@ -574,34 +523,21 @@ async fn refused_change(db: &Db, workspace: Uuid, user: Uuid) -> anyhow::Result<
 /// Ends every session and personal token of `user`, so leaving the workspace
 /// takes effect now and not when a credential happens to expire.
 async fn revoke_credentials(db: &Db, user: Uuid) -> anyhow::Result<()> {
-    sqlx::query("delete from sessions where user_id = ?")
-        .bind(user)
-        .execute(&db.pool)
-        .await?;
-    sqlx::query("update api_tokens set revoked_at = ? where user_id = ? and revoked_at is null")
-        .bind(crate::db::now_rfc3339())
-        .bind(user)
-        .execute(&db.pool)
-        .await?;
+    SessionService::new(db).end_all_of(user).await?;
+    ApiTokenService::new(db).revoke_all_of(user).await?;
     Ok(())
 }
 
 /// Signs out: forgets the session `bearer` names. Anything else changes nothing.
 pub async fn sign_out(db: &Db, bearer: &str) -> anyhow::Result<()> {
-    sqlx::query("delete from sessions where token_hash = ?")
-        .bind(sha256_hex(bearer.as_bytes()))
-        .execute(&db.pool)
-        .await?;
-    Ok(())
+    SessionService::new(db)
+        .end(&sha256_hex(bearer.as_bytes()))
+        .await
 }
 
 /// Drops sessions past their expiry, so the table does not grow for ever.
 pub async fn purge_expired_sessions(db: &Db) -> anyhow::Result<u64> {
-    let purged = sqlx::query("delete from sessions where expires_at <= ?")
-        .bind(unix_now())
-        .execute(&db.pool)
-        .await?;
-    Ok(purged.rows_affected())
+    SessionService::new(db).purge_expired(unix_now()).await
 }
 
 /// Creates a personal API token; the raw value is shown once, only its hash is kept.
@@ -617,32 +553,16 @@ pub async fn create_api_token(
     if name.chars().count() > MAX_NAME_LENGTH {
         return Err(AuthError::Invalid("that token name is too long".into()));
     }
-    let id = Uuid::now_v7();
     let token = new_token("hat_");
-    sqlx::query(
-        "insert into api_tokens (id, user_id, name, token_hash, created_at) values (?, ?, ?, ?, ?)",
-    )
-    .bind(id)
-    .bind(user)
-    .bind(name)
-    .bind(sha256_hex(token.as_bytes()))
-    .bind(crate::db::now_rfc3339())
-    .execute(&db.pool)
-    .await?;
+    let id = ApiTokenService::new(db)
+        .create(user, name, &sha256_hex(token.as_bytes()))
+        .await?;
     Ok((id, token))
 }
 
 /// Revokes one of the user's own tokens; someone else's id changes nothing.
 pub async fn revoke_api_token(db: &Db, user: Uuid, id: Uuid) -> Result<bool, AuthError> {
-    let revoked = sqlx::query(
-        "update api_tokens set revoked_at = ? where id = ? and user_id = ? and revoked_at is null",
-    )
-    .bind(crate::db::now_rfc3339())
-    .bind(id)
-    .bind(user)
-    .execute(&db.pool)
-    .await?;
-    Ok(revoked.rows_affected() == 1)
+    Ok(ApiTokenService::new(db).revoke(id, user).await?)
 }
 
 // --- HTTP ------------------------------------------------------------------

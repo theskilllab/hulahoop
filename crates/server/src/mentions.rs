@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::engine::Engine;
 use crate::model::Issue;
-use crate::services::{AgentService, CommentService};
+use crate::services::{AgentService, CommentService, UserService};
 
 /// One person a comment names. `kind` is `agent` or `lumi`; `id` is the
 /// agent's uuid, or `lumi`.
@@ -95,10 +95,10 @@ impl Engine {
             Some(id) => id,
             None => self.db.local_user_id().await?,
         };
-        let name: Option<String> = sqlx::query_scalar("select name from users where id = ?")
-            .bind(id)
-            .fetch_optional(&self.db.pool)
-            .await?;
+        let name = UserService::new(&self.db)
+            .find(id)
+            .await?
+            .map(|user| user.name);
         Ok(name.unwrap_or_else(|| "you".into()))
     }
 
