@@ -8,7 +8,7 @@
 
 use crate::engine::{Engine, CLEANUP_MOVED};
 use crate::model::{Issue, Repo, Run};
-use crate::services::RepoService;
+use crate::services::{IssueService, RepoService};
 use crate::splits::{recorded_split, OtherEntry};
 use anyhow::{bail, Result};
 use hulahoop_core::{IssueEvent, IssueStatus};
@@ -155,12 +155,7 @@ impl Engine {
         };
         let now = crate::db::now_rfc3339();
         let mut tx = self.db.pool.begin().await?;
-        sqlx::query("update issues set repo_id = ?, updated_at = ? where id = ?")
-            .bind(repo_id)
-            .bind(&now)
-            .bind(issue.id)
-            .execute(&mut *tx)
-            .await?;
+        IssueService::set_repo_in(&mut tx, issue.id, Some(repo_id), &now).await?;
         sqlx::query(
             "insert or replace into issue_repo_choices (issue_id, repo_id, run_id, agent_id, reason, status, created_at)
              values (?, ?, ?, ?, ?, ?, ?)",
@@ -213,11 +208,7 @@ impl Engine {
         }
         let repo = RepoService::new(&self.db).get(repo_id).await?.name;
         let mut tx = self.db.pool.begin().await?;
-        sqlx::query("update issues set repo_id = null, updated_at = ? where id = ?")
-            .bind(crate::db::now_rfc3339())
-            .bind(issue.id)
-            .execute(&mut *tx)
-            .await?;
+        IssueService::set_repo_in(&mut tx, issue.id, None, &crate::db::now_rfc3339()).await?;
         sqlx::query("delete from issue_repo_choices where issue_id = ?")
             .bind(issue.id)
             .execute(&mut *tx)

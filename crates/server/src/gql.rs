@@ -14,13 +14,14 @@ use crate::pulls::{
     PullRequestFilter, ReviewEvent, RunDiff,
 };
 use crate::services::agents::{AgentChanges, NewAgent};
+use crate::services::issues::TextField;
 use crate::services::projects::{check_color, NewProject};
 use crate::services::repos::NewRepo;
 use crate::services::users::UserName;
 use crate::services::{
-    AgentService, ApiTokenService, ArtifactService, CommentService, MemberService, MemoryService,
-    MilestoneService, ProjectService, RepoService, ReviewService, RunnerJobService, SkillService,
-    UserService, WorkspaceService,
+    AgentService, ApiTokenService, ArtifactService, CommentService, IssueService, MemberService,
+    MemoryService, MilestoneService, ProjectService, RepoService, ReviewService, RunnerJobService,
+    SkillService, UserService, WorkspaceService,
 };
 use crate::workflows::WorkflowDoc;
 
@@ -398,12 +399,7 @@ impl Query {
     }
 
     async fn issue(&self, ctx: &Context<'_>, id: Uuid) -> async_graphql::Result<Option<Issue>> {
-        Ok(
-            sqlx::query_as::<_, Issue>("select * from issues where id = ?")
-                .bind(id)
-                .fetch_optional(&engine(ctx).db.pool)
-                .await?,
-        )
+        Ok(IssueService::new(&engine(ctx).db).find(id).await?)
     }
 
     async fn runs(&self, ctx: &Context<'_>, issue_id: Uuid) -> async_graphql::Result<Vec<Run>> {
@@ -1797,16 +1793,15 @@ impl Mutation {
                 .await
                 .map_err(|e| async_graphql::Error::new(e.to_string()))?,
         }
-        for (column, value) in [("title", title), ("body", body), ("priority", priority)] {
+        for (field, value) in [
+            (TextField::Title, title),
+            (TextField::Body, body),
+            (TextField::Priority, priority),
+        ] {
             if let Some(value) = value {
-                sqlx::query(&format!(
-                    "update issues set {column} = ?, updated_at = ? where id = ?"
-                ))
-                .bind(value)
-                .bind(crate::db::now_rfc3339())
-                .bind(id)
-                .execute(&engine.db.pool)
-                .await?;
+                IssueService::new(&engine.db)
+                    .set_text(id, field, &value)
+                    .await?;
             }
         }
         Ok(engine.issue(id).await?)
@@ -1965,10 +1960,8 @@ impl Mutation {
         reason: String,
     ) -> async_graphql::Result<Issue> {
         let engine = engine(ctx);
-        sqlx::query("update issues set abandon_reason = ? where id = ?")
-            .bind(&reason)
-            .bind(issue_id)
-            .execute(&engine.db.pool)
+        IssueService::new(&engine.db)
+            .set_abandon_reason(issue_id, &reason)
             .await?;
         engine
             .comment(
@@ -2528,12 +2521,8 @@ async fn set_issue_project(
         }
         None => None,
     };
-    sqlx::query("update issues set project_id = ?, repo_id = ?, updated_at = ? where id = ?")
-        .bind(project_id)
-        .bind(repo_id)
-        .bind(crate::db::now_rfc3339())
-        .bind(issue.id)
-        .execute(pool)
+    IssueService::new(&engine.db)
+        .move_to(issue.id, project_id, repo_id)
         .await?;
     // A choice made in the old project means nothing in the new one.
     sqlx::query("delete from issue_repo_choices where issue_id = ?")

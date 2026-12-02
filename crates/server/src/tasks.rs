@@ -9,12 +9,12 @@
 //! assignee when it starts a turn.
 
 use anyhow::{bail, Result};
-use hulahoop_core::IssueStatus;
 use uuid::Uuid;
 
 use crate::engine::Engine;
 use crate::model::Issue;
-use crate::services::{AgentService, MilestoneService, ProjectService, RepoService};
+use crate::services::issues::IssueRecord;
+use crate::services::{AgentService, IssueService, MilestoneService, ProjectService, RepoService};
 
 /// What a task has cost so far, summed over every run it has had.
 #[derive(Debug, Clone, Default, PartialEq, async_graphql::SimpleObject)]
@@ -57,9 +57,6 @@ pub struct Assignee {
     pub name: String,
 }
 
-/// The statuses the Active view hides: the work is over either way.
-const FINISHED: [IssueStatus; 2] = [IssueStatus::Done, IssueStatus::Cancelled];
-
 /// The id the local person is stored under. There is one person per install,
 /// so the id carries no information; it only marks the assignment as human.
 pub const LOCAL_HUMAN: &str = "me";
@@ -89,27 +86,20 @@ impl Engine {
             }
         }
         let (number, issue_key) = self.next_issue_key(workspace_id, new.project_id).await?;
-        let id = Uuid::now_v7();
-        let now = crate::db::now_rfc3339();
-        sqlx::query(
-            "insert into issues (id, workspace_id, project_id, repo_id, milestone_id, number, issue_key, title, body, status, priority, due_date, created_at, updated_at)
-             values (?, ?, ?, ?, ?, ?, ?, ?, ?, 'backlog', ?, ?, ?, ?)",
-        )
-        .bind(id)
-        .bind(workspace_id)
-        .bind(new.project_id)
-        .bind(repo_id)
-        .bind(new.milestone_id)
-        .bind(number)
-        .bind(&issue_key)
-        .bind(&new.title)
-        .bind(&new.body)
-        .bind(priority)
-        .bind(due_date)
-        .bind(&now)
-        .bind(&now)
-        .execute(&self.db.pool)
-        .await?;
+        let id = IssueService::new(&self.db)
+            .create(IssueRecord {
+                workspace_id,
+                project_id: new.project_id,
+                repo_id,
+                milestone_id: new.milestone_id,
+                number,
+                issue_key: &issue_key,
+                title: &new.title,
+                body: &new.body,
+                priority,
+                due_date,
+            })
+            .await?;
         if new.assignee_type.is_some() {
             self.assign_issue(id, new.assignee_type.as_deref(), new.assignee_id.as_deref())
                 .await?;
@@ -157,25 +147,9 @@ impl Engine {
         status: Option<&str>,
         include_done: bool,
     ) -> Result<Vec<Issue>> {
-        let rows = sqlx::query_as::<_, Issue>(
-            "select * from issues
-              where workspace_id = ?
-                and (? is null or project_id = ?)
-                and (? is null or status = ?)
-                and (? or status not in (?, ?))
-              order by created_at desc",
-        )
-        .bind(workspace_id)
-        .bind(project_id)
-        .bind(project_id)
-        .bind(status)
-        .bind(status)
-        .bind(include_done)
-        .bind(FINISHED[0].as_str())
-        .bind(FINISHED[1].as_str())
-        .fetch_all(&self.db.pool)
-        .await?;
-        Ok(rows)
+        IssueService::new(&self.db)
+            .list(workspace_id, project_id, status, include_done)
+            .await
     }
 
     /// How many finished tasks the Active view is hiding. No projects and
@@ -187,33 +161,9 @@ impl Engine {
         project_ids: &[Uuid],
         no_project: bool,
     ) -> Result<i64> {
-        let mut query =
-            sqlx::QueryBuilder::new("select count(*) from issues where workspace_id = ");
-        query.push_bind(workspace_id);
-        query.push(" and status in (");
-        query.push_bind(FINISHED[0].as_str());
-        query.push(", ");
-        query.push_bind(FINISHED[1].as_str());
-        query.push(")");
-        if !project_ids.is_empty() || no_project {
-            query.push(" and (");
-            if no_project {
-                query.push("project_id is null");
-            }
-            if !project_ids.is_empty() {
-                if no_project {
-                    query.push(" or ");
-                }
-                query.push("project_id in (");
-                let mut ids = query.separated(", ");
-                for id in project_ids {
-                    ids.push_bind(*id);
-                }
-                query.push(")");
-            }
-            query.push(")");
-        }
-        Ok(query.build_query_scalar().fetch_one(&self.db.pool).await?)
+        IssueService::new(&self.db)
+            .finished_count(workspace_id, project_ids, no_project)
+            .await
     }
 
     /// One aggregate over the task's runs. A run that never reported a metric
@@ -295,28 +245,17 @@ impl Engine {
             }
             Some(other) => bail!("assignee type must be human or agent, not {other:?}"),
         };
-        sqlx::query(
-            "update issues set assignee_type = ?, assignee_id = ?, updated_at = ? where id = ?",
-        )
-        .bind(kind)
-        .bind(id)
-        .bind(crate::db::now_rfc3339())
-        .bind(issue_id)
-        .execute(&self.db.pool)
-        .await?;
-        Ok(())
+        IssueService::new(&self.db)
+            .set_assignee(issue_id, kind, id)
+            .await
     }
 
     /// Set or clear the due date. A blank value clears it.
     pub async fn set_due_date(&self, issue_id: Uuid, value: &str) -> Result<()> {
         let due = crate::engine::due_date(value)?;
-        sqlx::query("update issues set due_date = ?, updated_at = ? where id = ?")
-            .bind(due)
-            .bind(crate::db::now_rfc3339())
-            .bind(issue_id)
-            .execute(&self.db.pool)
-            .await?;
-        Ok(())
+        IssueService::new(&self.db)
+            .set_due_date(issue_id, due)
+            .await
     }
 }
 

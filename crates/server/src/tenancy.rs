@@ -7,7 +7,7 @@
 use crate::engine::Engine;
 use crate::model::*;
 use crate::services::{
-    MemberService, MilestoneService, ProjectService, RepoService, RunnerJobService,
+    IssueService, MemberService, MilestoneService, ProjectService, RepoService, RunnerJobService,
     WorkspaceService,
 };
 use anyhow::{anyhow, bail, Result};
@@ -104,13 +104,9 @@ impl Engine {
         }
         workspaces.rename(id, &name, &prefix).await?;
         if prefix != workspace.default_prefix {
-            sqlx::query(
-                "update issues set issue_key = ? || '-' || number where workspace_id = ? and project_id is null",
-            )
-            .bind(&prefix)
-            .bind(id)
-            .execute(&self.db.pool)
-            .await?;
+            IssueService::new(&self.db)
+                .rekey_workspace(id, &prefix)
+                .await?;
         }
         workspaces.get(id).await
     }
@@ -121,12 +117,9 @@ impl Engine {
     /// runs just lose the link.
     pub async fn unlink_repo(&self, repo_id: Uuid) -> Result<Project> {
         let project_id = RepoService::new(&self.db).get(repo_id).await?.project_id;
-        let open: i64 = sqlx::query_scalar(
-            "select count(*) from issues where repo_id = ? and status not in ('done', 'cancelled')",
-        )
-        .bind(repo_id)
-        .fetch_one(&self.db.pool)
-        .await?;
+        let open = IssueService::new(&self.db)
+            .unfinished_in_repo(repo_id)
+            .await?;
         if open > 0 {
             let (noun, verb) = if open == 1 {
                 ("task", "uses")
@@ -143,10 +136,7 @@ impl Engine {
             bail!("This repository has run history, which unlinking would delete.");
         }
         let mut tx = self.db.pool.begin().await?;
-        sqlx::query("update issues set repo_id = null where repo_id = ?")
-            .bind(repo_id)
-            .execute(&mut *tx)
-            .await?;
+        IssueService::leave_repo_in(&mut tx, repo_id).await?;
         RepoService::delete_in(&mut tx, repo_id).await?;
         tx.commit().await?;
         // A project left with one repository keeps no reference copy: a fetch
@@ -216,10 +206,8 @@ impl Engine {
         projects.set_prefix(project_id, &prefix).await?;
         // Keys are stored, so renaming a prefix is a decision about the past too:
         // rewrite this project's keys and leave every other project's alone.
-        sqlx::query("update issues set issue_key = ? || '-' || number where project_id = ?")
-            .bind(&prefix)
-            .bind(project_id)
-            .execute(&self.db.pool)
+        IssueService::new(&self.db)
+            .rekey_project(project_id, &prefix)
             .await?;
         projects.get(project_id).await
     }
@@ -244,31 +232,14 @@ impl Engine {
                 workspace.default_prefix
             }
         };
-        let highest: Option<(i64,)> =
-            match project_id {
-                Some(id) => {
-                    sqlx::query_as("select max(number) from issues where project_id = ?")
-                        .bind(id)
-                        .fetch_optional(&self.db.pool)
-                        .await?
-                }
-                None => sqlx::query_as(
-                    "select max(number) from issues where workspace_id = ? and project_id is null",
-                )
-                .bind(workspace_id)
-                .fetch_optional(&self.db.pool)
-                .await?,
-            };
+        let issues = IssueService::new(&self.db);
+        let highest = issues.highest_number(workspace_id, project_id).await?;
         // A task moved to another project keeps its key, so the next number
         // here may already be taken; skip past it.
-        let mut number = highest.map(|(n,)| n).unwrap_or(0) + 1;
+        let mut number = highest.unwrap_or(0) + 1;
         loop {
             let key = format!("{prefix}-{number}");
-            let taken: bool =
-                sqlx::query_scalar("select exists(select 1 from issues where issue_key = ?)")
-                    .bind(&key)
-                    .fetch_one(&self.db.pool)
-                    .await?;
+            let taken = issues.key_taken(&key).await?;
             if !taken {
                 return Ok((number, key));
             }
@@ -288,11 +259,8 @@ impl Engine {
                 bail!("that milestone belongs to another workspace");
             }
         }
-        sqlx::query("update issues set milestone_id = ?, updated_at = ? where id = ?")
-            .bind(milestone_id)
-            .bind(crate::db::now_rfc3339())
-            .bind(issue_id)
-            .execute(&self.db.pool)
+        IssueService::new(&self.db)
+            .set_milestone(issue_id, milestone_id)
             .await?;
         self.issue(issue_id).await
     }
@@ -306,11 +274,8 @@ impl Engine {
         &self,
         issue: &crate::model::Issue,
     ) -> anyhow::Result<crate::model::Issue> {
-        sqlx::query("update issues set merged_at = ?, updated_at = ? where id = ?")
-            .bind(crate::db::now_rfc3339())
-            .bind(crate::db::now_rfc3339())
-            .bind(issue.id)
-            .execute(&self.db.pool)
+        IssueService::new(&self.db)
+            .set_merged(issue.id, None, &crate::db::now_rfc3339())
             .await?;
         self.comment(
             issue.id,
@@ -344,15 +309,9 @@ impl Engine {
             anyhow::anyhow!("nothing was published on this task, so there is nothing to merge yet")
         })?;
 
-        sqlx::query(
-            "update issues set merge_revision = ?, merged_at = ?, updated_at = ? where id = ?",
-        )
-        .bind(&revision)
-        .bind(crate::db::now_rfc3339())
-        .bind(crate::db::now_rfc3339())
-        .bind(issue.id)
-        .execute(&self.db.pool)
-        .await?;
+        IssueService::new(&self.db)
+            .set_merged(issue.id, Some(&revision), &crate::db::now_rfc3339())
+            .await?;
         // The base only becomes the merged head once the remote has it: a
         // runner moves the base bookmark forward in the mirror and pushes it,
         // and that landing records the new base. Recording it here first would
@@ -450,15 +409,13 @@ impl Engine {
         merge_revision: &str,
         merged_at: Option<String>,
     ) -> anyhow::Result<crate::model::Issue> {
-        sqlx::query(
-            "update issues set merge_revision = ?, merged_at = ?, updated_at = ? where id = ?",
-        )
-        .bind(merge_revision)
-        .bind(merged_at.unwrap_or_else(crate::db::now_rfc3339))
-        .bind(crate::db::now_rfc3339())
-        .bind(issue_id)
-        .execute(&self.db.pool)
-        .await?;
+        IssueService::new(&self.db)
+            .set_merged(
+                issue_id,
+                Some(merge_revision),
+                &merged_at.unwrap_or_else(crate::db::now_rfc3339),
+            )
+            .await?;
         RepoService::new(&self.db)
             .set_base_revision(repo_id, merge_revision)
             .await?;

@@ -10,9 +10,10 @@ use uuid::Uuid;
 use crate::engine::Engine;
 use crate::model::{Agent, Issue, LumiMessage, Workspace};
 use crate::services::comments::NewComment;
+use crate::services::issues::{IssueRecord, TextField};
 use crate::services::{
-    AgentService, CommentService, LumiMessageService, MemoryService, MilestoneService,
-    ProjectService, RepoService, RunnerJobService, WorkspaceService,
+    AgentService, CommentService, IssueService, LumiMessageService, MemoryService,
+    MilestoneService, ProjectService, RepoService, RunnerJobService, WorkspaceService,
 };
 
 /// The system prompt: what Hulahoop is, what Lumi may propose, and the output
@@ -157,12 +158,9 @@ impl Engine {
     /// workflow document. Assembled server-side so the model never touches the
     /// database.
     pub async fn lumi_snapshot(&self, workspace_id: Uuid) -> Result<Value> {
-        let issues: Vec<Issue> = sqlx::query_as(
-            "select * from issues where workspace_id = ? order by created_at desc limit 200",
-        )
-        .bind(workspace_id)
-        .fetch_all(&self.db.pool)
-        .await?;
+        let issues = IssueService::new(&self.db)
+            .recent(workspace_id, 200)
+            .await?;
         let issue_rows: Vec<Value> = issues
             .iter()
             .map(|issue| {
@@ -327,10 +325,8 @@ impl Engine {
         let key = args["issue"]
             .as_str()
             .ok_or_else(|| anyhow!("the item names no issue"))?;
-        sqlx::query_as("select * from issues where workspace_id = ? and issue_key = ?")
-            .bind(workspace_id)
-            .bind(key)
-            .fetch_optional(&self.db.pool)
+        IssueService::new(&self.db)
+            .find_by_key(workspace_id, key)
             .await?
             .ok_or_else(|| anyhow!("there is no issue {key} in this workspace"))
     }
@@ -358,25 +354,20 @@ impl Engine {
                 };
                 let priority = crate::engine::priority(args["priority"].as_str())?;
                 let (number, issue_key) = self.next_issue_key(workspace_id, project_id).await?;
-                let id = Uuid::now_v7();
-                let now = crate::db::now_rfc3339();
-                sqlx::query(
-                    "insert into issues (id, workspace_id, project_id, repo_id, number, issue_key, title, body, status, priority, created_at, updated_at)
-                     values (?, ?, ?, ?, ?, ?, ?, ?, 'backlog', ?, ?, ?)",
-                )
-                .bind(id)
-                .bind(workspace_id)
-                .bind(project_id)
-                .bind(repo_id)
-                .bind(number)
-                .bind(&issue_key)
-                .bind(title)
-                .bind(args["body"].as_str().unwrap_or_default())
-                .bind(priority)
-                .bind(&now)
-                .bind(&now)
-                .execute(&self.db.pool)
-                .await?;
+                IssueService::new(&self.db)
+                    .create(IssueRecord {
+                        workspace_id,
+                        project_id,
+                        repo_id,
+                        milestone_id: None,
+                        number,
+                        issue_key: &issue_key,
+                        title,
+                        body: args["body"].as_str().unwrap_or_default(),
+                        priority,
+                        due_date: None,
+                    })
+                    .await?;
             }
             "update_issue" => {
                 let issue = self.lumi_issue(workspace_id, args).await?;
@@ -384,20 +375,15 @@ impl Engine {
                     Some(value) => Some(crate::engine::priority(Some(value))?),
                     None => None,
                 };
-                for (column, value) in [
-                    ("title", args["title"].as_str()),
-                    ("body", args["body"].as_str()),
-                    ("priority", priority),
+                for (field, value) in [
+                    (TextField::Title, args["title"].as_str()),
+                    (TextField::Body, args["body"].as_str()),
+                    (TextField::Priority, priority),
                 ] {
                     if let Some(value) = value {
-                        sqlx::query(&format!(
-                            "update issues set {column} = ?, updated_at = ? where id = ?"
-                        ))
-                        .bind(value)
-                        .bind(crate::db::now_rfc3339())
-                        .bind(issue.id)
-                        .execute(&self.db.pool)
-                        .await?;
+                        IssueService::new(&self.db)
+                            .set_text(issue.id, field, value)
+                            .await?;
                     }
                 }
             }

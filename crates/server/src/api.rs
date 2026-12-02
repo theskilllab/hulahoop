@@ -1196,12 +1196,7 @@ async fn build_job_spec(engine: &Engine, job: &RunnerJob) -> anyhow::Result<Valu
                     .fetch_optional(&engine.db.pool)
                     .await?;
                 let issue: Option<crate::model::Issue> = match run.as_ref() {
-                    Some(run) => {
-                        sqlx::query_as("select * from issues where id = ?")
-                            .bind(run.issue_id)
-                            .fetch_optional(&engine.db.pool)
-                            .await?
-                    }
+                    Some(run) => IssueService::new(&engine.db).find(run.issue_id).await?,
                     None => None,
                 };
                 let review: Option<String> = match run.as_ref() {
