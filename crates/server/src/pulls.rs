@@ -31,7 +31,8 @@ use uuid::Uuid;
 use crate::engine::Engine;
 use crate::github::{split_remote, Github};
 use crate::model::{Issue, Run};
-use crate::services::RepoService;
+use crate::services::pull_requests::{CachedPull, PendingComment, PullRecord};
+use crate::services::{PullRequestService, RepoService};
 
 /// How often the background sync runs.
 pub const SYNC_INTERVAL: Duration = Duration::from_secs(120);
@@ -926,39 +927,7 @@ fn feedback_from(
     })
 }
 
-/// The cached row, as stored.
-#[derive(Debug, Clone, sqlx::FromRow)]
-struct PullRow {
-    repo_id: Uuid,
-    number: i64,
-    repo_name: String,
-    title: String,
-    url: String,
-    state: String,
-    draft: bool,
-    merged: bool,
-    author_login: String,
-    author_avatar_url: Option<String>,
-    head_ref: String,
-    head_sha: String,
-    base_ref: String,
-    additions: i64,
-    deletions: i64,
-    changed_files: i64,
-    review_state: String,
-    changes_requested: i64,
-    requested_reviewers: String,
-    ci_state: String,
-    ci_checked_at: Option<DateTime<Utc>>,
-    mergeable: Option<String>,
-    mergeable_checked_at: Option<DateTime<Utc>>,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
-    merged_at: Option<DateTime<Utc>>,
-    issue_id: Option<Uuid>,
-}
-
-impl PullRow {
+impl CachedPull {
     /// `bot` is the login the App's own pull requests carry (`slug[bot]`).
     fn into_pull(self, me: Option<&str>, bot: Option<&str>) -> PullRequest {
         let requested: Vec<String> =
@@ -999,15 +968,6 @@ impl PullRow {
     }
 }
 
-/// Pull requests of repositories still linked to GitHub; an unlinked one's
-/// rows wait for the next sync's clean-up, or the repository's deletion.
-const LINKED_ONLY: &str = "p.repo_id in (select id from repos where remote_url is not null)";
-
-const PULL_SELECT: &str = "select p.*,
-        (select i.id from issues i where i.repo_id = p.repo_id and i.pr_number = p.number
-          order by i.created_at desc limit 1) as issue_id
-   from pull_requests p";
-
 #[derive(sqlx::FromRow)]
 struct TokenRow {
     secret_ciphertext: String,
@@ -1017,16 +977,6 @@ struct TokenRow {
     token_hint: String,
     problems: String,
     validated_at: DateTime<Utc>,
-}
-
-#[derive(sqlx::FromRow)]
-struct CommentRow {
-    id: Uuid,
-    path: String,
-    line: i64,
-    side: String,
-    body: String,
-    created_at: DateTime<Utc>,
 }
 
 /// A repository linked to a project that lives on GitHub.
@@ -1150,9 +1100,8 @@ impl Engine {
         .await?;
         // Pending comments keep the name they were written under; with a token
         // they are the person's, not an anonymous "you".
-        sqlx::query("update pull_request_comments set author_login = ?")
-            .bind(&account.login)
-            .execute(&self.db.pool)
+        PullRequestService::new(&self.db)
+            .name_comments(&account.login)
             .await?;
         tracing::info!(login = %account.login, "github token stored");
         Ok(account)
@@ -1310,11 +1259,7 @@ impl Engine {
     pub async fn pull_requests(&self, filter: PullRequestFilter) -> Result<Vec<PullRequest>> {
         let me = self.token_row().await?.map(|row| row.login);
         let bot = self.app_bot_login().await;
-        let rows = sqlx::query_as::<_, PullRow>(&format!(
-            "{PULL_SELECT} where {LINKED_ONLY} order by p.updated_at desc"
-        ))
-        .fetch_all(&self.db.pool)
-        .await?;
+        let rows = PullRequestService::new(&self.db).linked().await?;
         let pulls = rows
             .into_iter()
             .map(|row| row.into_pull(me.as_deref(), bot.as_deref()));
@@ -1348,11 +1293,7 @@ impl Engine {
 
     /// How many cached pull requests are open, for the sidebar.
     pub async fn open_pull_request_count(&self) -> Result<i64> {
-        Ok(sqlx::query_scalar(&format!(
-            "select count(*) from pull_requests p where p.state = 'open' and {LINKED_ONLY}"
-        ))
-        .fetch_one(&self.db.pool)
-        .await?)
+        PullRequestService::new(&self.db).open_count().await
     }
 
     /// When the last sync finished.
@@ -1369,11 +1310,7 @@ impl Engine {
     /// What the last sync could not do, one sentence per repository.
     pub async fn pull_request_sync_problems(&self) -> Result<Vec<String>> {
         let linked: Vec<Uuid> = self.linked_repos().await?.iter().map(|r| r.id).collect();
-        let rows: Vec<(Uuid, String)> = sqlx::query_as(
-            "select repo_id, sync_problem from pull_request_repos where sync_problem is not null",
-        )
-        .fetch_all(&self.db.pool)
-        .await?;
+        let rows = PullRequestService::new(&self.db).sync_problems().await?;
         Ok(rows
             .into_iter()
             .filter(|(id, _)| linked.contains(id))
@@ -1384,24 +1321,16 @@ impl Engine {
     async fn load_pull(&self, repo_id: Uuid, number: i64) -> Result<Option<PullRequest>> {
         let me = self.token_row().await?.map(|row| row.login);
         let bot = self.app_bot_login().await;
-        let row = sqlx::query_as::<_, PullRow>(&format!(
-            "{PULL_SELECT} where p.repo_id = ? and p.number = ?"
-        ))
-        .bind(repo_id)
-        .bind(number)
-        .fetch_optional(&self.db.pool)
-        .await?;
+        let row = PullRequestService::new(&self.db)
+            .find(repo_id, number)
+            .await?;
         Ok(row.map(|row| row.into_pull(me.as_deref(), bot.as_deref())))
     }
 
-    async fn cached_row(&self, repo_id: Uuid, number: i64) -> Result<Option<PullRow>> {
-        Ok(sqlx::query_as::<_, PullRow>(&format!(
-            "{PULL_SELECT} where p.repo_id = ? and p.number = ?"
-        ))
-        .bind(repo_id)
-        .bind(number)
-        .fetch_optional(&self.db.pool)
-        .await?)
+    async fn cached_row(&self, repo_id: Uuid, number: i64) -> Result<Option<CachedPull>> {
+        PullRequestService::new(&self.db)
+            .find(repo_id, number)
+            .await
     }
 
     // ---------------------------------------------------------- the sync
@@ -1466,29 +1395,17 @@ impl Engine {
                         // they were.
                         self.github_cache.limit_until(until);
                         let reason = rate_limit_reason(until);
-                        sqlx::query(
-                            "insert into pull_request_repos (repo_id, sync_problem) values (?, ?)
-                             on conflict (repo_id) do update set sync_problem = excluded.sync_problem",
-                        )
-                        .bind(repo.id)
-                        .bind(&reason)
-                        .execute(&self.db.pool)
-                        .await?;
+                        PullRequestService::new(&self.db)
+                            .set_sync_problem(repo.id, &reason)
+                            .await?;
                         bail!("{reason}");
                     }
                     Some(format!("{error:#}"))
                 }
             };
-            sqlx::query(
-                "insert into pull_request_repos (repo_id, synced_at, sync_problem) values (?, ?, ?)
-                 on conflict (repo_id) do update set synced_at = excluded.synced_at,
-                   sync_problem = excluded.sync_problem",
-            )
-            .bind(repo.id)
-            .bind(crate::db::now_rfc3339())
-            .bind(problem)
-            .execute(&self.db.pool)
-            .await?;
+            PullRequestService::new(&self.db)
+                .record_sync(repo.id, problem)
+                .await?;
         }
         let now = Utc::now();
         sqlx::query(
@@ -1531,14 +1448,12 @@ impl Engine {
             }
         }
 
-        let cached: HashMap<i64, PullRow> =
-            sqlx::query_as::<_, PullRow>(&format!("{PULL_SELECT} where p.repo_id = ?"))
-                .bind(repo.id)
-                .fetch_all(&self.db.pool)
-                .await?
-                .into_iter()
-                .map(|row| (row.number, row))
-                .collect();
+        let cached: HashMap<i64, CachedPull> = PullRequestService::new(&self.db)
+            .of_repo(repo.id)
+            .await?
+            .into_iter()
+            .map(|row| (row.number, row))
+            .collect();
 
         // When a pull request last merged in this repository. A merge moves a
         // base branch, which can put any other open pull request in conflict
@@ -1586,10 +1501,8 @@ impl Engine {
                 // Only GitHub saying it is gone removes it; an outage, a
                 // timeout or a rate limit keeps the row for the next round.
                 Err(error) if crate::github::GithubError::is_gone(&error) => {
-                    sqlx::query("delete from pull_requests where repo_id = ? and number = ?")
-                        .bind(repo.id)
-                        .bind(number)
-                        .execute(&self.db.pool)
+                    PullRequestService::new(&self.db)
+                        .delete(repo.id, *number)
                         .await?;
                 }
                 Err(error) => {
@@ -1601,14 +1514,9 @@ impl Engine {
             }
         }
 
-        sqlx::query(
-            "delete from pull_requests where repo_id = ? and state = 'closed'
-               and coalesce(closed_at, updated_at) < ?",
-        )
-        .bind(repo.id)
-        .bind(cutoff.to_rfc3339())
-        .execute(&self.db.pool)
-        .await?;
+        PullRequestService::new(&self.db)
+            .prune_closed(repo.id, &cutoff.to_rfc3339())
+            .await?;
         Ok(())
     }
 
@@ -1621,7 +1529,7 @@ impl Engine {
         github: &Github,
         repo: &LinkedRepo,
         listed: &Value,
-        before: Option<&PullRow>,
+        before: Option<&CachedPull>,
         last_merge: Option<DateTime<Utc>>,
     ) -> Result<()> {
         let number = listed["number"].as_i64().unwrap_or_default();
@@ -1705,7 +1613,7 @@ impl Engine {
         review: impl Into<Review>,
         ci: Option<CiState>,
         mergeable: Option<MergeableState>,
-        before: Option<&PullRow>,
+        before: Option<&CachedPull>,
     ) -> Result<()> {
         let number = pull["number"]
             .as_i64()
@@ -1745,65 +1653,39 @@ impl Engine {
                     before.and_then(|row| row.mergeable_checked_at.map(|at| at.to_rfc3339())),
                 )
             };
-        sqlx::query(
-            "insert into pull_requests
-               (repo_id, number, repo_name, title, url, state, draft, merged, author_login,
-                author_avatar_url, head_ref, head_sha, base_ref, additions, deletions, changed_files,
-                review_state, changes_requested, requested_reviewers, ci_state, ci_checked_at,
-                mergeable, mergeable_checked_at, created_at, updated_at, merged_at, closed_at,
-                synced_at)
-             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-             on conflict (repo_id, number) do update set
-               repo_name = excluded.repo_name, title = excluded.title, url = excluded.url,
-               state = excluded.state, draft = excluded.draft, merged = excluded.merged,
-               author_login = excluded.author_login, author_avatar_url = excluded.author_avatar_url,
-               head_ref = excluded.head_ref, head_sha = excluded.head_sha, base_ref = excluded.base_ref,
-               additions = excluded.additions, deletions = excluded.deletions,
-               changed_files = excluded.changed_files, review_state = excluded.review_state,
-               changes_requested = excluded.changes_requested,
-               requested_reviewers = excluded.requested_reviewers, ci_state = excluded.ci_state,
-               ci_checked_at = excluded.ci_checked_at, mergeable = excluded.mergeable,
-               mergeable_checked_at = excluded.mergeable_checked_at,
-               created_at = excluded.created_at,
-               updated_at = excluded.updated_at, merged_at = excluded.merged_at,
-               closed_at = excluded.closed_at, synced_at = excluded.synced_at
-             -- A sync that read GitHub before a merge must not write the
-             -- pull request back open over the merge recorded after it, and
-             -- GitHub's timestamps are whole seconds, so a merge is never undone.
-             where excluded.updated_at >= pull_requests.updated_at
-               and (excluded.merged = 1 or pull_requests.merged = 0)",
-        )
-        .bind(repo.id)
-        .bind(number)
-        .bind(repo.full_name())
-        .bind(pull["title"].as_str().unwrap_or_default())
-        .bind(pull["html_url"].as_str().unwrap_or_default())
-        .bind(pull["state"].as_str().unwrap_or("open"))
-        .bind(pull["draft"].as_bool().unwrap_or(false))
-        .bind(is_merged(pull))
-        .bind(pull["user"]["login"].as_str().unwrap_or_default())
-        .bind(non_empty(&pull["user"]["avatar_url"]))
-        .bind(pull["head"]["ref"].as_str().unwrap_or_default())
-        .bind(pull["head"]["sha"].as_str().unwrap_or_default())
-        .bind(pull["base"]["ref"].as_str().unwrap_or_default())
-        .bind(count("additions", before.map(|row| row.additions)))
-        .bind(count("deletions", before.map(|row| row.deletions)))
-        .bind(count("changed_files", before.map(|row| row.changed_files)))
-        .bind(review.state.as_str())
-        .bind(changes_requested)
-        .bind(serde_json::to_string(&requested)?)
-        .bind(ci_state.as_str())
-        .bind(ci_checked_at)
-        .bind(mergeable)
-        .bind(mergeable_checked_at)
-        .bind(timestamp(&pull["created_at"]).unwrap_or_else(|| now.clone()))
-        .bind(timestamp(&pull["updated_at"]).unwrap_or_else(|| now.clone()))
-        .bind(timestamp(&pull["merged_at"]))
-        .bind(timestamp(&pull["closed_at"]))
-        .bind(&now)
-        .execute(&self.db.pool)
-        .await?;
-        Ok(())
+        let repo_name = repo.full_name();
+        let requested = serde_json::to_string(&requested)?;
+        PullRequestService::new(&self.db)
+            .store(PullRecord {
+                repo_id: repo.id,
+                number,
+                repo_name: &repo_name,
+                title: pull["title"].as_str().unwrap_or_default(),
+                url: pull["html_url"].as_str().unwrap_or_default(),
+                state: pull["state"].as_str().unwrap_or("open"),
+                draft: pull["draft"].as_bool().unwrap_or(false),
+                merged: is_merged(pull),
+                author_login: pull["user"]["login"].as_str().unwrap_or_default(),
+                author_avatar_url: non_empty(&pull["user"]["avatar_url"]),
+                head_ref: pull["head"]["ref"].as_str().unwrap_or_default(),
+                head_sha: pull["head"]["sha"].as_str().unwrap_or_default(),
+                base_ref: pull["base"]["ref"].as_str().unwrap_or_default(),
+                additions: count("additions", before.map(|row| row.additions)),
+                deletions: count("deletions", before.map(|row| row.deletions)),
+                changed_files: count("changed_files", before.map(|row| row.changed_files)),
+                review_state: review.state.as_str(),
+                changes_requested,
+                requested_reviewers: &requested,
+                ci_state: ci_state.as_str(),
+                ci_checked_at,
+                mergeable,
+                mergeable_checked_at,
+                created_at: timestamp(&pull["created_at"]).unwrap_or_else(|| now.clone()),
+                updated_at: timestamp(&pull["updated_at"]).unwrap_or_else(|| now.clone()),
+                merged_at: timestamp(&pull["merged_at"]),
+                closed_at: timestamp(&pull["closed_at"]),
+            })
+            .await
     }
 
     // ------------------------------------------- feedback for a rework
@@ -1885,13 +1767,9 @@ impl Engine {
             pull_request,
             gate,
         } = fresh;
-        let last_merge_method: Option<String> = sqlx::query_scalar(
-            "select last_merge_method from pull_request_repos where repo_id = ?",
-        )
-        .bind(repo_id)
-        .fetch_optional(&self.db.pool)
-        .await?
-        .flatten();
+        let last_merge_method = PullRequestService::new(&self.db)
+            .last_merge_method(repo_id)
+            .await?;
 
         let mut all_comments: Vec<PullRequestComment> = comments
             .iter()
@@ -2133,14 +2011,9 @@ impl Engine {
         number: i64,
         login: Option<&str>,
     ) -> Result<Vec<PullRequestComment>> {
-        let rows = sqlx::query_as::<_, CommentRow>(
-            "select id, path, line, side, body, created_at from pull_request_comments
-              where repo_id = ? and number = ? order by created_at, id",
-        )
-        .bind(repo_id)
-        .bind(number)
-        .fetch_all(&self.db.pool)
-        .await?;
+        let rows = PullRequestService::new(&self.db)
+            .pending_comments(repo_id, number)
+            .await?;
         Ok(rows
             .into_iter()
             .map(|row| comment_out(row, login))
@@ -2168,7 +2041,7 @@ impl Engine {
             bail!("no linked GitHub repository has id {repo_id}");
         }
         let login = self.token_row().await?.map(|row| row.login);
-        let row = CommentRow {
+        let row = PendingComment {
             id: Uuid::now_v7(),
             path: path.to_string(),
             line,
@@ -2176,22 +2049,9 @@ impl Engine {
             body: body.trim().to_string(),
             created_at: Utc::now(),
         };
-        sqlx::query(
-            "insert into pull_request_comments
-               (id, repo_id, number, path, line, side, body, author_login, created_at)
-             values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(row.id)
-        .bind(repo_id)
-        .bind(number)
-        .bind(&row.path)
-        .bind(row.line)
-        .bind(&row.side)
-        .bind(&row.body)
-        .bind(login.as_deref().unwrap_or("you"))
-        .bind(row.created_at.to_rfc3339())
-        .execute(&self.db.pool)
-        .await?;
+        PullRequestService::new(&self.db)
+            .add_comment(repo_id, number, &row, login.as_deref().unwrap_or("you"))
+            .await?;
         Ok(comment_out(row, login.as_deref()))
     }
 
@@ -2201,11 +2061,7 @@ impl Engine {
         let Ok(id) = Uuid::parse_str(id) else {
             bail!("only a comment still pending in Hulahoop can be deleted here");
         };
-        let done = sqlx::query("delete from pull_request_comments where id = ?")
-            .bind(id)
-            .execute(&self.db.pool)
-            .await?;
-        Ok(done.rows_affected() > 0)
+        PullRequestService::new(&self.db).delete_comment(id).await
     }
 
     /// Submits a review on GitHub with every pending line comment. Only once
@@ -2225,14 +2081,9 @@ impl Engine {
         let Some((github, login)) = self.personal_github().await? else {
             bail!("{NO_TOKEN_REASON}");
         };
-        let pending = sqlx::query_as::<_, CommentRow>(
-            "select id, path, line, side, body, created_at from pull_request_comments
-              where repo_id = ? and number = ? order by created_at, id",
-        )
-        .bind(repo_id)
-        .bind(number)
-        .fetch_all(&self.db.pool)
-        .await?;
+        let pending = PullRequestService::new(&self.db)
+            .pending_comments(repo_id, number)
+            .await?;
         let note = body.map(str::trim).filter(|note| !note.is_empty());
         // An approval may stand alone, as on GitHub; a change request has to
         // say what should change.
@@ -2322,16 +2173,11 @@ impl Engine {
     }
 
     /// Drops the comments a review just carried to GitHub, all or none.
-    async fn drop_sent_comments(&self, sent: &[CommentRow]) -> Result<()> {
-        let mut tx = self.db.pool.begin().await?;
-        for comment in sent {
-            sqlx::query("delete from pull_request_comments where id = ?")
-                .bind(comment.id)
-                .execute(&mut *tx)
-                .await?;
-        }
-        tx.commit().await?;
-        Ok(())
+    async fn drop_sent_comments(&self, sent: &[PendingComment]) -> Result<()> {
+        let ids: Vec<Uuid> = sent.iter().map(|comment| comment.id).collect();
+        PullRequestService::new(&self.db)
+            .delete_comments(&ids)
+            .await
     }
 
     /// Merges on GitHub, then records it: the method becomes the repository's
@@ -2425,14 +2271,9 @@ impl Engine {
         method: MergeMethod,
         merged: &Value,
     ) -> Result<()> {
-        sqlx::query(
-            "insert into pull_request_repos (repo_id, last_merge_method) values (?, ?)
-             on conflict (repo_id) do update set last_merge_method = excluded.last_merge_method",
-        )
-        .bind(repo.id)
-        .bind(method.as_github())
-        .execute(&self.db.pool)
-        .await?;
+        PullRequestService::new(&self.db)
+            .set_last_merge_method(repo.id, method.as_github())
+            .await?;
 
         let pull = github.pull(&repo.owner, &repo.name, number).await.ok();
         if let Some(pull) = &pull {
@@ -2452,14 +2293,9 @@ impl Engine {
         // request in conflict without GitHub changing its `updated_at`. Their
         // checks are dropped as stale so the next sync asks again; the answers
         // they had stay on screen until then.
-        sqlx::query(
-            "update pull_requests set mergeable_checked_at = null
-              where repo_id = ? and number != ? and state = 'open'",
-        )
-        .bind(repo.id)
-        .bind(number)
-        .execute(&self.db.pool)
-        .await?;
+        PullRequestService::new(&self.db)
+            .forget_mergeable(repo.id, number)
+            .await?;
 
         if let Some(issue) = self.linked_issue(repo.id, number).await? {
             if issue.status_enum() == IssueStatus::InReview {
@@ -2665,7 +2501,7 @@ fn review_out(review: &Value) -> PullRequestReview {
     }
 }
 
-fn comment_out(row: CommentRow, login: Option<&str>) -> PullRequestComment {
+fn comment_out(row: PendingComment, login: Option<&str>) -> PullRequestComment {
     PullRequestComment {
         id: ID(row.id.to_string()),
         path: row.path,
