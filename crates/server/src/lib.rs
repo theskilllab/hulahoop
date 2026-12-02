@@ -33,7 +33,7 @@ pub mod user_cmd;
 pub mod vault;
 pub mod workflows;
 
-use crate::services::{SkillService, WorkspaceService};
+use crate::services::{SettingService, SkillService, WorkspaceService};
 use anyhow::Context;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -412,20 +412,14 @@ fn dirs_data_dir() -> Option<std::path::PathBuf> {
 }
 
 async fn stored_token(engine: &engine::Engine) -> anyhow::Result<Option<String>> {
-    let stored: Option<(String,)> = sqlx::query_as("select value from meta where key = 'token'")
-        .fetch_optional(&engine.db.pool)
-        .await?;
-    Ok(stored
-        .map(|(value,)| value)
+    Ok(SettingService::new(&engine.db)
+        .get("token")
+        .await?
         .filter(|value| !value.is_empty()))
 }
 
 async fn remember_token(engine: &engine::Engine, token: &str) -> anyhow::Result<()> {
-    sqlx::query("insert into meta (key, value) values ('token', ?) on conflict(key) do update set value = excluded.value")
-        .bind(token)
-        .execute(&engine.db.pool)
-        .await?;
-    Ok(())
+    SettingService::new(&engine.db).set("token", token).await
 }
 
 fn random_token() -> String {

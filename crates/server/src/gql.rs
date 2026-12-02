@@ -17,8 +17,8 @@ use crate::services::agents::{AgentChanges, NewAgent};
 use crate::services::projects::{check_color, NewProject};
 use crate::services::repos::NewRepo;
 use crate::services::{
-    AgentService, ArtifactService, CommentService, MemoryService, MilestoneService, ProjectService,
-    RepoService, ReviewService, RunnerJobService, SkillService, WorkspaceService,
+    AgentService, ArtifactService, CommentService, MemberService, MemoryService, MilestoneService,
+    ProjectService, RepoService, ReviewService, RunnerJobService, SkillService, WorkspaceService,
 };
 use crate::workflows::WorkflowDoc;
 
@@ -247,7 +247,8 @@ impl Query {
                 .fetch_one(&db.pool)
                 .await?;
         let workspace = auth::primary_workspace(db).await?;
-        let role = auth::role_in(db, id, workspace)
+        let role = MemberService::new(db)
+            .role(workspace, id)
             .await?
             .unwrap_or_else(|| "member".into());
         Ok(Me {
@@ -279,8 +280,8 @@ impl Query {
         ctx: &Context<'_>,
         workspace_id: Uuid,
     ) -> async_graphql::Result<Vec<WorkspaceMember>> {
-        engine(ctx)
-            .workspace_members(workspace_id)
+        MemberService::new(&engine(ctx).db)
+            .list(workspace_id)
             .await
             .map_err(|e| async_graphql::Error::new(e.to_string()))
     }
@@ -713,7 +714,11 @@ impl SubscriptionRoot {
     ) -> async_graphql::Result<impl futures::Stream<Item = crate::changes::WorkspaceChange>> {
         let user = signed_in(ctx)?;
         let db = &engine(ctx).db;
-        if auth::role_in(db, user, workspace_id).await?.is_none() {
+        if MemberService::new(db)
+            .role(workspace_id, user)
+            .await?
+            .is_none()
+        {
             return Err(async_graphql::Error::new(
                 "you are not a member of this workspace",
             ));

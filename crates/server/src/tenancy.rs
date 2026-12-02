@@ -7,7 +7,8 @@
 use crate::engine::Engine;
 use crate::model::*;
 use crate::services::{
-    MilestoneService, ProjectService, RepoService, RunnerJobService, WorkspaceService,
+    MemberService, MilestoneService, ProjectService, RepoService, RunnerJobService,
+    WorkspaceService,
 };
 use anyhow::{anyhow, bail, Result};
 use uuid::Uuid;
@@ -64,11 +65,7 @@ impl Engine {
             .await?;
         let id = workspace.id;
         if let Ok(user) = self.db.local_user_id().await {
-            sqlx::query("insert or ignore into workspace_members (workspace_id, user_id, role) values (?, ?, 'owner')")
-                .bind(id)
-                .bind(user)
-                .execute(&self.db.pool)
-                .await?;
+            MemberService::new(&self.db).add_owner(id, user).await?;
         }
         Ok(workspace)
     }
@@ -116,17 +113,6 @@ impl Engine {
             .await?;
         }
         workspaces.get(id).await
-    }
-
-    /// `(user id, name, email, role)` — a workspace is shared or it is not, but the
-    /// list of people is what makes that visible.
-    pub async fn workspace_members(&self, workspace_id: Uuid) -> Result<Vec<WorkspaceMember>> {
-        Ok(sqlx::query_as::<_, WorkspaceMember>(
-            "select m.user_id, u.name, u.email, m.role from workspace_members m join users u on u.id = m.user_id where m.workspace_id = ? order by u.name",
-        )
-        .bind(workspace_id)
-        .fetch_all(&self.db.pool)
-        .await?)
     }
 
     /// Unlink a repository from its project. Open tasks still work in it, and
