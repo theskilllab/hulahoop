@@ -3,6 +3,7 @@ use crate::services::testing::TestDb;
 
 mod life;
 mod queue;
+mod reports;
 mod turn;
 
 /// A database with one agent and one task that has no repository.

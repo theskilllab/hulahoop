@@ -273,6 +273,16 @@ impl<'a> RepoService<'a> {
             .await?;
         Ok(())
     }
+
+    /// The workspace a repository belongs to, through its project.
+    pub async fn workspace_of(&self, id: Uuid) -> Result<Option<Uuid>> {
+        Ok(sqlx::query_scalar(
+            "select p.workspace_id from repos r join projects p on p.id = r.project_id where r.id = ?",
+        )
+        .bind(id)
+        .fetch_optional(&self.db.pool)
+        .await?)
+    }
 }
 
 #[cfg(test)]

@@ -14,7 +14,9 @@ use uuid::Uuid;
 use crate::engine::Engine;
 use crate::model::Issue;
 use crate::services::issues::IssueRecord;
-use crate::services::{AgentService, IssueService, MilestoneService, ProjectService, RepoService};
+use crate::services::{
+    AgentService, IssueService, MilestoneService, ProjectService, RepoService, RunService,
+};
 
 /// What a task has cost so far, summed over every run it has had.
 #[derive(Debug, Clone, Default, PartialEq, async_graphql::SimpleObject)]
@@ -114,20 +116,11 @@ impl Engine {
         repo_id: Option<Uuid>,
     ) -> Result<Uuid> {
         let derived: Option<Uuid> = match (project_id, repo_id) {
-            (Some(project), _) => {
-                ProjectService::new(&self.db)
-                    .find(project)
-                    .await?
-                    .map(|found| found.workspace_id)
-            }
-            (None, Some(repo_id)) => {
-                sqlx::query_scalar(
-                    "select p.workspace_id from repos r join projects p on p.id = r.project_id where r.id = ?",
-                )
-                .bind(repo_id)
-                .fetch_optional(&self.db.pool)
+            (Some(project), _) => ProjectService::new(&self.db)
+                .find(project)
                 .await?
-            }
+                .map(|found| found.workspace_id),
+            (None, Some(repo_id)) => RepoService::new(&self.db).workspace_of(repo_id).await?,
             (None, None) => None,
         };
         derived.ok_or_else(|| {
@@ -169,21 +162,7 @@ impl Engine {
     /// One aggregate over the task's runs. A run that never reported a metric
     /// adds nothing, so legacy rows count as zero rather than unknown.
     pub async fn issue_stats(&self, issue_id: Uuid) -> Result<IssueStats> {
-        let row: (i64, i64, i64, i64, i64, f64, f64) = sqlx::query_as(
-            "select count(*),
-                    coalesce(sum(status = 'failed'), 0),
-                    coalesce(sum(model_turns), 0),
-                    coalesce(sum(tool_calls), 0),
-                    coalesce(sum(tokens_in + tokens_out), 0),
-                    coalesce(sum(api_equivalent_usd), 0.0),
-                    coalesce(sum(case when started_at is not null and finished_at is not null
-                                      then (julianday(finished_at) - julianday(started_at)) * 1440.0
-                                 end), 0.0)
-               from runs where issue_id = ?",
-        )
-        .bind(issue_id)
-        .fetch_one(&self.db.pool)
-        .await?;
+        let row = RunService::new(&self.db).sums_of_issue(issue_id).await?;
         Ok(IssueStats {
             runs: row.0,
             failed_runs: row.1,

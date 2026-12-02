@@ -76,6 +76,20 @@ impl<'a> MemoryService<'a> {
         Self { db }
     }
 
+    /// The workspace of a note, when the person is a member of it. `None`
+    /// for a note that does not exist and for one in someone else's
+    /// workspace alike.
+    pub async fn workspace_for_member(&self, id: Uuid, user_id: Uuid) -> Result<Option<Uuid>> {
+        Ok(sqlx::query_scalar(
+            "select workspace_id from memories where id = ?
+                and workspace_id in (select workspace_id from workspace_members where user_id = ?)",
+        )
+        .bind(id)
+        .bind(user_id)
+        .fetch_optional(&self.db.pool)
+        .await?)
+    }
+
     /// The workspace's live memories, newest change first. `scope` narrows to one
     /// scope and `query` to notes matching those words. Replaced and archived
     /// notes are left out unless `include_archived` is set.

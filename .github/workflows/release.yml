@@ -21,6 +21,13 @@ permissions:
 jobs:
   app:
     runs-on: macos-latest
+    # Without the signing secrets (a fork, say) the build stays ad-hoc signed.
+    # The secrets themselves are only given to the steps that sign: the Tauri
+    # build would try to sign on its own if it saw them.
+    env:
+      SIGNED: ${{ secrets.APPLE_SIGNING_IDENTITY != '' && secrets.APPLE_API_KEY != '' }}
+    outputs:
+      signed: ${{ env.SIGNED }}
     steps:
       - uses: actions/checkout@v4
       - uses: DeterminateSystems/nix-installer-action@main
@@ -55,17 +62,79 @@ jobs:
             ! otool -L "$bin" | grep -q "/nix/store/"
           done
           ! otool -l "$APP"/Contents/MacOS/hulahoop-desktop | grep -A2 LC_RPATH | grep -q "/nix/store/"
+      - name: put the signing certificate in a keychain
+        if: env.SIGNED == 'true'
+        env:
+          CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          SIGN_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          # A keychain of its own, with a password nobody keeps: the runner is
+          # thrown away after the job, and this is deleted before that.
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASSWORD=$(openssl rand -hex 24)
+          umask 077
+          printf '%s' "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 3600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/certificate.p12" -f pkcs12 -P "$CERTIFICATE_PASSWORD" \
+            -k "$KEYCHAIN" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          # Lets codesign use the key without a prompt nobody is there to answer.
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+          EXISTING=()
+          while IFS= read -r keychain; do
+            EXISTING+=("$keychain")
+          done < <(security list-keychains -d user | sed 's/^ *"//; s/"$//')
+          security list-keychains -d user -s "$KEYCHAIN" "${EXISTING[@]}"
+          # Fail here, in the first minute, when the certificate, its password
+          # or the identity's name is wrong.
+          if ! security find-identity -v -p codesigning "$KEYCHAIN" | grep -qF "$SIGN_IDENTITY"; then
+            echo "::error::the keychain has no valid signing identity with the name in APPLE_SIGNING_IDENTITY"
+            security find-identity -p codesigning "$KEYCHAIN" | sed 's/"[^"]*"/"<identity>"/'
+            exit 1
+          fi
+      - name: sign and notarize
+        if: env.SIGNED == 'true'
+        env:
+          SIGN_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          NOTARY_KEY: ${{ secrets.APPLE_API_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.APPLE_API_KEY }}
+          NOTARY_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          umask 077
+          export NOTARY_KEY_PATH="$RUNNER_TEMP/notary.p8"
+          printf '%s\n' "$NOTARY_KEY" > "$NOTARY_KEY_PATH"
+          BUNDLE=apps/desktop/src-tauri/target/aarch64-apple-darwin/release/bundle
+          scripts/macos-sign.sh "$BUNDLE/macos/Hulahoop.app" "$(ls "$BUNDLE"/dmg/*.dmg)"
+      - name: forget the signing keys
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/notary.p8" "$RUNNER_TEMP/certificate.p12"
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
       - name: verify signature
         run: |
-          APP=apps/desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Hulahoop.app
+          BUNDLE=apps/desktop/src-tauri/target/aarch64-apple-darwin/release/bundle
+          APP="$BUNDLE/macos/Hulahoop.app"
           # Every executable in Contents/MacOS must be signed: on arm64 the kernel
-          # refuses to launch an unsigned binary, and that includes the two sidecars.
+          # refuses to launch an unsigned binary, and that includes the sidecar.
           for bin in "$APP"/Contents/MacOS/*; do
             echo "verifying $bin"
             codesign --verify --strict --verbose=2 "$bin"
           done
           codesign -dvv "$APP" 2>&1 | tee /tmp/codesign.txt
-          grep -q "Signature=adhoc" /tmp/codesign.txt
+          if [[ "$SIGNED" == "true" ]]; then
+            grep -q "Authority=Developer ID Application" /tmp/codesign.txt
+            grep -q "flags=.*runtime" /tmp/codesign.txt
+            # What a person's Mac will decide: the dmg carries Apple's ticket,
+            # and Gatekeeper accepts the dmg and the app in it.
+            xcrun stapler validate "$BUNDLE"/dmg/*.dmg
+            spctl --assess --type open --context context:primary-signature -vv "$BUNDLE"/dmg/*.dmg
+            spctl --assess --type execute -vv "$APP"
+          else
+            grep -q "Signature=adhoc" /tmp/codesign.txt
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: darwin-aarch64
@@ -128,7 +197,13 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
+          SIGNED: ${{ needs.app.outputs.signed }}
         run: |
+          if [[ "$SIGNED" == "true" ]]; then
+            SIGNING="It is signed and notarized by Apple."
+          else
+            SIGNING="The build is unsigned: right-click the app and choose Open."
+          fi
           # upload-artifact keeps the paths it was given, so collect what the jobs
           # produced into one flat directory before publishing.
           mkdir -p release
@@ -138,7 +213,7 @@ jobs:
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" \
             --notes "Hulahoop $TAG.
 
-          **The desktop app** (\`Hulahoop_<version>_aarch64.dmg\`) needs macOS 14 on Apple silicon. The build is unsigned: right-click the app and choose Open.
+          **The desktop app** (\`Hulahoop_<version>_aarch64.dmg\`) needs macOS 14 on Apple silicon. $SIGNING
 
           **The host that runs the agents** takes one of the \`hulahoop-*.tar.gz\` assets — one \`hulahoop\` binary that runs the server, the runner, and the CLI. Pick the triple that matches it, unpack it there, and run \`./hulahoop up --listen 0.0.0.0 --port 9000\`. That machine needs nix, direnv, jj, and the agent CLIs; the Mac only needs the app." \
             release/*

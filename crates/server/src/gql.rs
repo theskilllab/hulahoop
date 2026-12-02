@@ -1,9 +1,7 @@
 //! GraphQL surface. Resolvers stay thin: every rule lives in [`crate::engine`],
 //! so a mutation and a runner callback cannot disagree about the gate.
 
-use async_graphql::{
-    ComplexObject, Context, MaybeUndefined, Object, Schema, SimpleObject, Subscription, ID,
-};
+use async_graphql::{ComplexObject, Context, MaybeUndefined, Object, Schema, Subscription, ID};
 use uuid::Uuid;
 
 use crate::auth::{self, AuthError, CurrentUser};
@@ -17,6 +15,7 @@ use crate::services::agents::{AgentChanges, NewAgent};
 use crate::services::issues::TextField;
 use crate::services::projects::{check_color, NewProject};
 use crate::services::repos::NewRepo;
+use crate::services::runs::RunEvent;
 use crate::services::users::UserName;
 use crate::services::{
     AgentService, ApiTokenService, ArtifactService, CommentService, IssueService, McpCallService,
@@ -540,12 +539,9 @@ impl Query {
         ctx: &Context<'_>,
         project_id: Uuid,
     ) -> async_graphql::Result<Vec<AgentPreflight>> {
-        Ok(sqlx::query_as::<_, AgentPreflight>(
-            "select p.* from agent_preflight p join repos r on r.id = p.repo_id where r.project_id = ?",
-        )
-        .bind(project_id)
-        .fetch_all(&engine(ctx).db.pool)
-        .await?)
+        Ok(AgentService::new(&engine(ctx).db)
+            .preflights_in_project(project_id)
+            .await?)
     }
 
     /// The newest runs across a workspace, so Activity and Cost control read one
@@ -557,14 +553,9 @@ impl Query {
         limit: Option<i32>,
     ) -> async_graphql::Result<Vec<Run>> {
         let limit = limit.unwrap_or(60).clamp(1, 500);
-        Ok(sqlx::query_as::<_, Run>(
-            "select r.* from runs r join issues i on i.id = r.issue_id
-             where i.workspace_id = ? order by r.created_at desc limit ?",
-        )
-        .bind(workspace_id)
-        .bind(limit)
-        .fetch_all(&engine(ctx).db.pool)
-        .await?)
+        Ok(RunService::new(&engine(ctx).db)
+            .recent_in_workspace(workspace_id, limit)
+            .await?)
     }
 
     /// How many runs share the host and the room the runner last reported;
@@ -604,14 +595,9 @@ impl Query {
         run_id: Uuid,
         after_seq: Option<i64>,
     ) -> async_graphql::Result<Vec<RunEvent>> {
-        Ok(sqlx::query_as::<_, RunEvent>(
-            "select id, run_id, seq, kind, payload, created_at from run_events
-             where run_id = ? and seq > ? order by seq limit 500",
-        )
-        .bind(run_id)
-        .bind(after_seq.unwrap_or(0))
-        .fetch_all(&engine(ctx).db.pool)
-        .await?)
+        Ok(RunService::new(&engine(ctx).db)
+            .events_after(run_id, after_seq.unwrap_or(0))
+            .await?)
     }
 
     /// The person's GitHub account, when they gave a token.
@@ -704,16 +690,6 @@ impl SubscriptionRoot {
             user,
         ))
     }
-}
-
-#[derive(SimpleObject, sqlx::FromRow)]
-pub struct RunEvent {
-    pub id: Uuid,
-    pub run_id: Uuid,
-    pub seq: i64,
-    pub kind: String,
-    pub payload: String,
-    pub created_at: chrono::DateTime<chrono::Utc>,
 }
 
 pub struct Mutation;
@@ -2114,14 +2090,7 @@ impl Issue {
 
     /// Status moves, oldest first, with the name of whoever made each.
     async fn events(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<IssueEventEntry>> {
-        Ok(sqlx::query_as::<_, IssueEventEntry>(
-            "select e.kind, e.from_status, e.to_status, u.name as actor, e.created_at \
-             from issue_events e left join users u on u.id = e.actor_id \
-             where e.issue_id = ? order by e.created_at, e.id",
-        )
-        .bind(self.id)
-        .fetch_all(&engine(ctx).db.pool)
-        .await?)
+        Ok(IssueService::new(&engine(ctx).db).history(self.id).await?)
     }
 
     /// The places this task may go, as the workflow document declares them for the
@@ -2305,12 +2274,7 @@ impl Issue {
     }
 
     async fn approval(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<Approval>> {
-        Ok(sqlx::query_as::<_, Approval>(
-            "select * from approvals where issue_id = ? and voided_at is null order by created_at desc limit 1",
-        )
-        .bind(self.id)
-        .fetch_optional(&engine(ctx).db.pool)
-        .await?)
+        Ok(IssueService::new(&engine(ctx).db).approval(self.id).await?)
     }
 }
 

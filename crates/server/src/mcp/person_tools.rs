@@ -10,6 +10,7 @@ use crate::model::Issue;
 use crate::services::issues::TextField;
 use crate::services::{
     AgentService, CommentService, IssueService, MemberService, MemoryService, ProjectService,
+    RunService,
 };
 use crate::tasks::NewIssue;
 use anyhow::{bail, Result};
@@ -87,16 +88,7 @@ async fn member(engine: &Engine, user: Uuid, workspace: Uuid) -> Result<()> {
 /// task outside them is "no such task", whichever way it was named.
 async fn task(engine: &Engine, user: Uuid, args: &Args, touched: &mut Touched) -> Result<Issue> {
     let named = args.given("task").trim();
-    let found: Vec<Uuid> = sqlx::query_scalar(
-        "select i.id from issues i
-          where (i.id = ? or upper(i.issue_key) = upper(?))
-            and i.workspace_id in (select workspace_id from workspace_members where user_id = ?)",
-    )
-    .bind(Uuid::try_parse(named).ok())
-    .bind(named)
-    .bind(user)
-    .fetch_all(&engine.db.pool)
-    .await?;
+    let found = IssueService::new(&engine.db).named_for(user, named).await?;
     let id = match found.as_slice() {
         [id] => *id,
         [] => bail!("no such task: {named}"),
@@ -137,26 +129,8 @@ async fn list_tasks(engine: &Engine, workspace: Uuid, args: &Args) -> Result<Val
     Ok(json!({ "tasks": tasks }))
 }
 
-type RunRow = (
-    Uuid,
-    Option<String>,
-    String,
-    i64,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-);
-
 async fn list_runs(engine: &Engine, issue: Uuid) -> Result<Value> {
-    let rows: Vec<RunRow> = sqlx::query_as(
-        "select r.id, a.name, r.status, r.attempt, r.started_at, r.finished_at, r.summary, r.error
-           from runs r left join agents a on a.id = r.agent_id
-          where r.issue_id = ? order by r.created_at desc, r.id desc",
-    )
-    .bind(issue)
-    .fetch_all(&engine.db.pool)
-    .await?;
+    let rows = RunService::new(&engine.db).listed_of_issue(issue).await?;
     let runs: Vec<Value> = rows
         .into_iter()
         .map(
@@ -243,14 +217,7 @@ async fn answer_question(
 
 /// The task's queued or running runs, newest first, each with its agent's name.
 async fn live_runs(engine: &Engine, issue: Uuid) -> Result<Vec<(Uuid, Option<String>)>> {
-    Ok(sqlx::query_as(
-        "select r.id, a.name from runs r left join agents a on a.id = r.agent_id
-          where r.issue_id = ? and r.status in ('queued', 'running')
-          order by r.created_at desc, r.id desc",
-    )
-    .bind(issue)
-    .fetch_all(&engine.db.pool)
-    .await?)
+    RunService::new(&engine.db).live_with_agents(issue).await
 }
 
 /// Moves a task as a person dragging its card would: held to the workflow, with
@@ -323,13 +290,9 @@ async fn retry_run(
     if !live_runs(engine, issue.id).await?.is_empty() {
         bail!("{} already has a run in progress", issue.issue_key);
     }
-    let newest: Option<(Uuid, String)> = sqlx::query_as(
-        "select agent_id, status from runs where issue_id = ?
-          order by created_at desc, id desc limit 1",
-    )
-    .bind(issue.id)
-    .fetch_optional(&engine.db.pool)
-    .await?;
+    let newest = RunService::new(&engine.db)
+        .newest_agent_and_status(issue.id)
+        .await?;
     let Some((agent, status)) = newest else {
         bail!("{} has no run to retry", issue.issue_key);
     };
@@ -389,14 +352,9 @@ async fn archive_note(
     let Some(id) = args.id("id")? else {
         bail!("archive_note needs id");
     };
-    let workspace: Option<Uuid> = sqlx::query_scalar(
-        "select workspace_id from memories where id = ?
-            and workspace_id in (select workspace_id from workspace_members where user_id = ?)",
-    )
-    .bind(id)
-    .bind(user)
-    .fetch_optional(&engine.db.pool)
-    .await?;
+    let workspace = MemoryService::new(&engine.db)
+        .workspace_for_member(id, user)
+        .await?;
     let Some(workspace) = workspace else {
         bail!("no such note: {id}");
     };
@@ -407,26 +365,6 @@ async fn archive_note(
     Ok(json!({ "id": note.id, "archived": note.archived_at.is_some() }))
 }
 
-type Moved = (
-    String,
-    Uuid,
-    String,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    String,
-);
-type Finished = (
-    Uuid,
-    String,
-    Option<String>,
-    String,
-    Option<String>,
-    Option<String>,
-);
-type Waiting = (String, Uuid, String, Option<String>, Option<String>);
-type Ready = (String, Uuid, String, i64, Option<String>, Option<String>);
-
 /// What changed in `workspace` since the `since` argument. Moves and finished
 /// runs are deltas; waiting questions and ready pull requests are state.
 async fn updates(engine: &Engine, workspace: Uuid, args: &Args) -> Result<Value> {
@@ -435,60 +373,13 @@ async fn updates(engine: &Engine, workspace: Uuid, args: &Args) -> Result<Value>
         bail!("since is an RFC 3339 time, such as 2026-01-31T09:00:00Z");
     }
     let now = crate::db::now_rfc3339();
-    let pool = &engine.db.pool;
-    let moved: Vec<Moved> = sqlx::query_as(
-        "select i.issue_key, i.id, i.title, e.from_status, e.to_status, u.name, e.created_at
-           from issue_events e join issues i on i.id = e.issue_id
-           left join users u on u.id = e.actor_id
-          where i.workspace_id = ? and e.kind = 'status'
-            and julianday(e.created_at) > julianday(?)
-          order by julianday(e.created_at), e.rowid limit ?",
-    )
-    .bind(workspace)
-    .bind(since)
-    .bind(UPDATES_LIMIT)
-    .fetch_all(pool)
-    .await?;
-    let finished: Vec<Finished> = sqlx::query_as(
-        "select r.id, i.issue_key, a.name, r.status, r.error, r.finished_at
-           from runs r join issues i on i.id = r.issue_id
-           left join agents a on a.id = r.agent_id
-          where i.workspace_id = ?
-            and r.status in ('succeeded', 'failed', 'timed_out', 'cancelled')
-            and julianday(r.finished_at) > julianday(?)
-          order by julianday(r.finished_at), r.id limit ?",
-    )
-    .bind(workspace)
-    .bind(since)
-    .bind(UPDATES_LIMIT)
-    .fetch_all(pool)
-    .await?;
-    let waiting: Vec<Waiting> = sqlx::query_as(
-        "select i.issue_key, i.id, i.title, c.body,
-                (select max(e.created_at) from issue_events e
-                  where e.issue_id = i.id and e.kind = 'status' and e.to_status = 'blocked')
-           from issues i left join comments c on c.id = i.pinned_comment_id
-          where i.workspace_id = ? and i.status = 'blocked'
-          order by i.updated_at limit ?",
-    )
-    .bind(workspace)
-    .bind(UPDATES_LIMIT)
-    .fetch_all(pool)
-    .await?;
-    let ready: Vec<Ready> = sqlx::query_as(
-        "select i.issue_key, i.id, i.title, i.pr_number, i.pr_url,
-                (select max(e.created_at) from issue_events e
-                  where e.issue_id = i.id and e.kind = 'status' and e.to_status = 'in_review')
-           from issues i
-          where i.workspace_id = ? and i.status = 'in_review' and i.pr_number is not null
-            and not exists (select 1 from runs r where r.issue_id = i.id
-                             and r.status in ('queued', 'running'))
-          order by i.updated_at limit ?",
-    )
-    .bind(workspace)
-    .bind(UPDATES_LIMIT)
-    .fetch_all(pool)
-    .await?;
+    let issues = IssueService::new(&engine.db);
+    let moved = issues.moved_since(workspace, since, UPDATES_LIMIT).await?;
+    let finished = RunService::new(&engine.db)
+        .ended_since(workspace, since, UPDATES_LIMIT)
+        .await?;
+    let waiting = issues.waiting_on_a_person(workspace, UPDATES_LIMIT).await?;
+    let ready = issues.ready_for_review(workspace, UPDATES_LIMIT).await?;
     let after =
         |at: &Option<String>| -> Result<bool> {
             let Some(at) = at else { return Ok(false) };
