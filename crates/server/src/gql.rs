@@ -16,9 +16,11 @@ use crate::pulls::{
 use crate::services::agents::{AgentChanges, NewAgent};
 use crate::services::projects::{check_color, NewProject};
 use crate::services::repos::NewRepo;
+use crate::services::users::UserName;
 use crate::services::{
-    AgentService, ArtifactService, CommentService, MemberService, MemoryService, MilestoneService,
-    ProjectService, RepoService, ReviewService, RunnerJobService, SkillService, WorkspaceService,
+    AgentService, ApiTokenService, ArtifactService, CommentService, MemberService, MemoryService,
+    MilestoneService, ProjectService, RepoService, ReviewService, RunnerJobService, SkillService,
+    UserService, WorkspaceService,
 };
 use crate::workflows::WorkflowDoc;
 
@@ -241,11 +243,10 @@ impl Query {
     async fn me(&self, ctx: &Context<'_>) -> async_graphql::Result<Me> {
         let id = signed_in(ctx)?;
         let db = &engine(ctx).db;
-        let (name, email): (String, Option<String>) =
-            sqlx::query_as("select name, email from users where id = ?")
-                .bind(id)
-                .fetch_one(&db.pool)
-                .await?;
+        let UserName { name, email } = UserService::new(db)
+            .find(id)
+            .await?
+            .ok_or_else(|| async_graphql::Error::new("the signed-in user no longer exists"))?;
         let workspace = auth::primary_workspace(db).await?;
         let role = MemberService::new(db)
             .role(workspace, id)
@@ -267,12 +268,7 @@ impl Query {
     /// The caller's own personal API tokens, newest first.
     async fn api_tokens(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<ApiToken>> {
         let user = signed_in(ctx)?;
-        Ok(sqlx::query_as::<_, ApiToken>(
-            "select id, name, created_at from api_tokens where user_id = ? and revoked_at is null order by created_at desc",
-        )
-        .bind(user)
-        .fetch_all(&engine(ctx).db.pool)
-        .await?)
+        Ok(ApiTokenService::new(&engine(ctx).db).list(user).await?)
     }
 
     async fn workspace_members(
