@@ -14,8 +14,9 @@ use crate::pulls::{
     PullRequestFilter, ReviewEvent, RunDiff,
 };
 use crate::services::agents::{AgentChanges, NewAgent};
+use crate::services::projects::{check_color, NewProject};
 use crate::services::{
-    AgentService, CommentService, MemoryService, MilestoneService, SkillService,
+    AgentService, CommentService, MemoryService, MilestoneService, ProjectService, SkillService,
 };
 use crate::workflows::WorkflowDoc;
 
@@ -328,12 +329,9 @@ impl Query {
         ctx: &Context<'_>,
         workspace_id: Uuid,
     ) -> async_graphql::Result<Vec<Project>> {
-        Ok(sqlx::query_as::<_, Project>(
-            "select * from projects where workspace_id = ? order by created_at",
-        )
-        .bind(workspace_id)
-        .fetch_all(&engine(ctx).db.pool)
-        .await?)
+        Ok(ProjectService::new(&engine(ctx).db)
+            .list(workspace_id)
+            .await?)
     }
 
     async fn repos(&self, ctx: &Context<'_>, project_id: Uuid) -> async_graphql::Result<Vec<Repo>> {
@@ -974,8 +972,8 @@ impl Mutation {
         name: String,
     ) -> async_graphql::Result<Project> {
         owner_only(ctx).await?;
-        engine(ctx)
-            .rename_project(id, &name)
+        ProjectService::new(&engine(ctx).db)
+            .rename(id, &name)
             .await
             .map_err(|e| async_graphql::Error::new(e.to_string()))
     }
@@ -1004,10 +1002,13 @@ impl Mutation {
         };
         let color = match color {
             Some(color) => {
-                Engine::check_project_color(&color)?;
+                check_color(&color)?;
                 color
             }
-            None => engine.next_project_color(workspace_id).await?.to_string(),
+            None => ProjectService::new(&engine.db)
+                .next_color(workspace_id)
+                .await?
+                .to_string(),
         };
         let repos = repos
             .unwrap_or_default()
@@ -1020,12 +1021,9 @@ impl Mutation {
                 ))
             })
             .collect::<async_graphql::Result<Vec<_>>>()?;
-        let taken: Option<(String,)> =
-            sqlx::query_as("select id from projects where workspace_id = ? and prefix = ?")
-                .bind(workspace_id)
-                .bind(&prefix)
-                .fetch_optional(&engine.db.pool)
-                .await?;
+        let taken = ProjectService::new(&engine.db)
+            .find_by_prefix(workspace_id, &prefix)
+            .await?;
         if taken.is_some() {
             return Err(async_graphql::Error::new(format!(
                 "the prefix {prefix} is already used by another project in this workspace"
@@ -1033,16 +1031,16 @@ impl Mutation {
         }
         // The project and its repositories save together or not at all.
         let mut tx = engine.db.pool.begin().await?;
-        sqlx::query(
-            "insert into projects (id, workspace_id, name, prefix, color, created_at) values (?, ?, ?, ?, ?, ?)",
+        ProjectService::create_in(
+            &mut tx,
+            NewProject {
+                id,
+                workspace_id,
+                name: &name,
+                prefix: &prefix,
+                color: &color,
+            },
         )
-        .bind(id)
-        .bind(workspace_id)
-        .bind(&name)
-        .bind(&prefix)
-        .bind(&color)
-        .bind(crate::db::now_rfc3339())
-        .execute(&mut *tx)
         .await?;
         let mut repo_ids = Vec::new();
         for (repo_name, remote_url, base_bookmark) in &repos {
@@ -1068,10 +1066,7 @@ impl Mutation {
                 .queue_job(repo_id, None, "fetch", serde_json::json!({}))
                 .await?;
         }
-        Ok(sqlx::query_as("select * from projects where id = ?")
-            .bind(id)
-            .fetch_one(&engine.db.pool)
-            .await?)
+        Ok(ProjectService::new(&engine.db).get(id).await?)
     }
 
     async fn update_project(
@@ -1082,8 +1077,8 @@ impl Mutation {
         color: Option<String>,
     ) -> async_graphql::Result<Project> {
         owner_only(ctx).await?;
-        engine(ctx)
-            .update_project(id, name.as_deref(), color.as_deref())
+        ProjectService::new(&engine(ctx).db)
+            .update(id, name.as_deref(), color.as_deref())
             .await
             .map_err(|e| async_graphql::Error::new(e.to_string()))
     }
@@ -2278,12 +2273,10 @@ impl Issue {
         let Some(id) = self.project_id else {
             return Ok(None);
         };
-        Ok(
-            sqlx::query_scalar::<_, String>("select name from projects where id = ?")
-                .bind(id)
-                .fetch_optional(&engine(ctx).db.pool)
-                .await?,
-        )
+        Ok(ProjectService::new(&engine(ctx).db)
+            .find(id)
+            .await?
+            .map(|project| project.name))
     }
 
     /// The project's prefix, so a screen can show `BAL` without a second query.
@@ -2291,12 +2284,10 @@ impl Issue {
         let Some(id) = self.project_id else {
             return Ok(None);
         };
-        let row: Option<(Option<String>,)> =
-            sqlx::query_as("select prefix from projects where id = ?")
-                .bind(id)
-                .fetch_optional(&engine(ctx).db.pool)
-                .await?;
-        Ok(row.and_then(|(prefix,)| prefix))
+        Ok(ProjectService::new(&engine(ctx).db)
+            .find(id)
+            .await?
+            .and_then(|project| project.prefix))
     }
 
     /// Who is on the task, for people to read. The workflow decides who
@@ -2575,11 +2566,10 @@ async fn set_issue_project(
     }
     let repo_id = match project_id {
         Some(project) => {
-            let workspace: Option<Uuid> =
-                sqlx::query_scalar("select workspace_id from projects where id = ?")
-                    .bind(project)
-                    .fetch_optional(pool)
-                    .await?;
+            let workspace = ProjectService::new(&engine.db)
+                .find(project)
+                .await?
+                .map(|found| found.workspace_id);
             if workspace != Some(issue.workspace_id) {
                 return Err(async_graphql::Error::new(
                     "that project is not in this task's workspace",

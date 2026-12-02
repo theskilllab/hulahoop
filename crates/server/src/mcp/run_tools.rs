@@ -6,7 +6,7 @@ use crate::engine::Engine;
 use crate::model::{Issue, Run};
 use crate::services::comments::Said;
 use crate::services::memories::Saved;
-use crate::services::{AgentService, CommentService, MemoryService};
+use crate::services::{AgentService, CommentService, MemoryService, ProjectService};
 use crate::splits::{Merge, OtherEntry};
 use anyhow::{bail, Result};
 use hulahoop_core::memory::{
@@ -262,12 +262,10 @@ async fn search_notes(engine: &Engine, run: &Run, issue: &Issue, args: &Args) ->
 /// `read_task`'s answer, for either token kind.
 pub(super) async fn task_json(engine: &Engine, issue: &Issue) -> Result<Value> {
     let project: Option<(Uuid, String)> = match issue.project_id {
-        Some(id) => {
-            sqlx::query_as("select id, name from projects where id = ?")
-                .bind(id)
-                .fetch_optional(&engine.db.pool)
-                .await?
-        }
+        Some(id) => ProjectService::new(&engine.db)
+            .find(id)
+            .await?
+            .map(|project| (project.id, project.name)),
         None => None,
     };
     let plan = crate::api::run_plan(engine, issue.id).await?;

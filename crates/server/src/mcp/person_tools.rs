@@ -7,7 +7,7 @@ use super::Touched;
 use crate::auth;
 use crate::engine::Engine;
 use crate::model::Issue;
-use crate::services::{AgentService, CommentService, MemoryService};
+use crate::services::{AgentService, CommentService, MemoryService, ProjectService};
 use crate::tasks::NewIssue;
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
@@ -102,15 +102,10 @@ async fn task(engine: &Engine, user: Uuid, args: &Args, touched: &mut Touched) -
 }
 
 async fn list_projects(engine: &Engine, workspace: Uuid) -> Result<Value> {
-    let rows: Vec<(Uuid, String, Option<String>)> = sqlx::query_as(
-        "select id, name, prefix from projects where workspace_id = ? order by created_at, id",
-    )
-    .bind(workspace)
-    .fetch_all(&engine.db.pool)
-    .await?;
+    let rows = ProjectService::new(&engine.db).list(workspace).await?;
     let projects: Vec<Value> = rows
         .into_iter()
-        .map(|(id, name, prefix)| json!({ "id": id, "name": name, "prefix": prefix }))
+        .map(|project| json!({ "id": project.id, "name": project.name, "prefix": project.prefix }))
         .collect();
     Ok(json!({ "projects": projects }))
 }
@@ -177,23 +172,20 @@ async fn create_task(
     let project_id = args.id("project")?;
     let workspace_id = match (args.id("workspace")?, project_id) {
         (Some(id), _) => id,
-        (None, Some(project)) => {
-            sqlx::query_scalar("select workspace_id from projects where id = ?")
-                .bind(project)
-                .fetch_optional(&engine.db.pool)
-                .await?
-                .ok_or_else(|| anyhow::anyhow!("no such project: {project}"))?
-        }
+        (None, Some(project)) => ProjectService::new(&engine.db)
+            .find(project)
+            .await?
+            .map(|found| found.workspace_id)
+            .ok_or_else(|| anyhow::anyhow!("no such project: {project}"))?,
         (None, None) => auth::primary_workspace(&engine.db).await?,
     };
     member(engine, user, workspace_id).await?;
     touched.workspace = Some(workspace_id);
     if let Some(project) = project_id {
-        let owner: Option<Uuid> =
-            sqlx::query_scalar("select workspace_id from projects where id = ?")
-                .bind(project)
-                .fetch_optional(&engine.db.pool)
-                .await?;
+        let owner = ProjectService::new(&engine.db)
+            .find(project)
+            .await?
+            .map(|found| found.workspace_id);
         if owner != Some(workspace_id) {
             bail!("no such project in that workspace: {project}");
         }
