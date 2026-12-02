@@ -7,7 +7,7 @@ use super::Touched;
 use crate::auth;
 use crate::engine::Engine;
 use crate::model::Issue;
-use crate::services::{AgentService, CommentService};
+use crate::services::{AgentService, CommentService, MemoryService};
 use crate::tasks::NewIssue;
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
@@ -366,8 +366,8 @@ async fn set_priority(
 }
 
 async fn list_notes(engine: &Engine, workspace: Uuid, args: &Args) -> Result<Value> {
-    let notes: Vec<Value> = engine
-        .memories(
+    let notes: Vec<Value> = MemoryService::new(&engine.db)
+        .list(
             workspace,
             args.text("scope"),
             args.text("query"),
@@ -405,8 +405,8 @@ async fn archive_note(
         bail!("no such note: {id}");
     };
     touched.workspace = Some(workspace);
-    let note = engine
-        .archive_memory(id, args.flag("archived", true))
+    let note = MemoryService::new(&engine.db)
+        .archive(id, args.flag("archived", true))
         .await?;
     Ok(json!({ "id": note.id, "archived": note.archived_at.is_some() }))
 }

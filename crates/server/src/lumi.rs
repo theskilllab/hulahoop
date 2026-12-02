@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::engine::Engine;
 use crate::model::{Agent, Issue, LumiMessage, Workspace};
 use crate::services::comments::NewComment;
-use crate::services::{AgentService, CommentService, MilestoneService};
+use crate::services::{AgentService, CommentService, MemoryService, MilestoneService};
 
 /// The system prompt: what Hulahoop is, what Lumi may propose, and the output
 /// contract. Shipped with the server so every workspace speaks the same one.
@@ -240,7 +240,9 @@ impl Engine {
                 .bind(workspace_id)
                 .fetch_all(&self.db.pool)
                 .await?;
-        let memories = self.memories(workspace_id, None, None, false).await?;
+        let memories = MemoryService::new(&self.db)
+            .list(workspace_id, None, None, false)
+            .await?;
         Ok(json!({
             "projects": projects.iter().map(|(name,)| name).collect::<Vec<_>>(),
             "memories": memories.iter().take(LUMI_MEMORIES).map(|m| json!({

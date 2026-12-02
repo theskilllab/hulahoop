@@ -2,10 +2,10 @@
 //! database, which is what keeps the server the single SQLite writer.
 
 use crate::engine::Engine;
-use crate::memories::MemoryIndex;
 use crate::model::*;
 use crate::services::comments::Said;
-use crate::services::{AgentService, CommentService};
+use crate::services::memories::MemoryIndex;
+use crate::services::{AgentService, CommentService, MemoryService};
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -244,9 +244,8 @@ async fn claim_run(
         .await
         .map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     // Only a claim counts as using the notes; a spec re-read must not.
-    state
-        .engine
-        .record_memory_use(&memory)
+    MemoryService::new(&state.engine.db)
+        .record_use(&memory)
         .await
         .map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(Some(RunEnvelope { run, spec, need })))
@@ -810,8 +809,8 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
     // that only exists inside input.json is advertised in the prompt but absent
     // from the path the prompt names.
     let skill_files = serde_json::to_value(&skills)?;
-    let memory = engine
-        .memory_index(&issue, &agent.name, MEMORY_INDEX_BUDGET_TOKENS)
+    let memory = MemoryService::new(&engine.db)
+        .index(&issue, &agent.name, MEMORY_INDEX_BUDGET_TOKENS)
         .await?;
     let siblings = project_repos(
         engine,

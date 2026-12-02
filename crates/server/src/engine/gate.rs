@@ -1,7 +1,7 @@
 //! A blocked task: the answer to its question, and where the task resumes.
 
 use super::*;
-use crate::services::CommentService;
+use crate::services::{CommentService, MemoryService};
 
 impl Engine {
     pub async fn resume_issue(&self, issue_id: Uuid, answer: &str) -> Result<Issue> {
@@ -77,7 +77,7 @@ impl Engine {
                 .await?;
             if asked {
                 // Saving a memory never blocks the answer: the task must move.
-                if let Err(error) = self
+                if let Err(error) = MemoryService::new(&self.db)
                     .remember_answer(&issue, comment, &question, answer)
                     .await
                 {

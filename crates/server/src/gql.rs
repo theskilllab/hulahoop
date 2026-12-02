@@ -8,14 +8,15 @@ use uuid::Uuid;
 
 use crate::auth::{self, AuthError, CurrentUser};
 use crate::engine::Engine;
-use crate::memory_notes::Memory;
 use crate::model::*;
 use crate::pulls::{
     DiffSide, GithubAccount, MergeMethod, PullRequest, PullRequestComment, PullRequestDetail,
     PullRequestFilter, ReviewEvent, RunDiff,
 };
 use crate::services::agents::{AgentChanges, NewAgent};
-use crate::services::{AgentService, CommentService, MilestoneService, SkillService};
+use crate::services::{
+    AgentService, CommentService, MemoryService, MilestoneService, SkillService,
+};
 use crate::workflows::WorkflowDoc;
 
 pub type HulahoopSchema = Schema<Query, Mutation, SubscriptionRoot>;
@@ -531,8 +532,8 @@ impl Query {
         query: Option<String>,
         include_archived: Option<bool>,
     ) -> async_graphql::Result<Vec<Memory>> {
-        Ok(engine(ctx)
-            .memories(
+        Ok(MemoryService::new(&engine(ctx).db)
+            .list(
                 workspace_id,
                 scope.as_deref(),
                 query.as_deref(),
@@ -1196,8 +1197,8 @@ impl Mutation {
         title: String,
         body: String,
     ) -> async_graphql::Result<Memory> {
-        Ok(engine(ctx)
-            .create_memory(
+        Ok(MemoryService::new(&engine(ctx).db)
+            .create(
                 workspace_id,
                 &scope,
                 scope_ref.as_deref().unwrap_or(""),
@@ -1216,8 +1217,8 @@ impl Mutation {
         title: Option<String>,
         body: Option<String>,
     ) -> async_graphql::Result<Memory> {
-        Ok(engine(ctx)
-            .edit_memory(id, kind.as_deref(), title.as_deref(), body.as_deref())
+        Ok(MemoryService::new(&engine(ctx).db)
+            .edit(id, kind.as_deref(), title.as_deref(), body.as_deref())
             .await?)
     }
 
@@ -1228,11 +1229,13 @@ impl Mutation {
         id: Uuid,
         archived: bool,
     ) -> async_graphql::Result<Memory> {
-        Ok(engine(ctx).archive_memory(id, archived).await?)
+        Ok(MemoryService::new(&engine(ctx).db)
+            .archive(id, archived)
+            .await?)
     }
 
     async fn forget_memory(&self, ctx: &Context<'_>, id: Uuid) -> async_graphql::Result<bool> {
-        Ok(engine(ctx).forget_memory(id).await?)
+        Ok(MemoryService::new(&engine(ctx).db).forget(id).await?)
     }
 
     /// Replace the skills an agent carries.
