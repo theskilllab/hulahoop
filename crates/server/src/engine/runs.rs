@@ -1,18 +1,9 @@
 //! Starting, cancelling and reading runs.
 
 use super::*;
-use crate::services::{AgentService, IssueService, RepoService, RunnerJobService};
+use crate::services::{AgentService, IssueService, RepoService, RunService, RunnerJobService};
 
 impl Engine {
-    pub(crate) async fn live_run_on_issue(&self, issue_id: Uuid) -> Result<Option<Run>> {
-        Ok(sqlx::query_as::<_, Run>(
-            "select * from runs where issue_id = ? and status in ('queued','running') limit 1",
-        )
-        .bind(issue_id)
-        .fetch_optional(&self.db.pool)
-        .await?)
-    }
-
     pub async fn start_run(
         &self,
         issue_id: Uuid,
@@ -118,7 +109,7 @@ impl Engine {
             _ => {}
         }
 
-        if let Some(live) = self.live_run_on_issue(issue_id).await? {
+        if let Some(live) = RunService::new(&self.db).live_on(issue_id).await? {
             bail!("a run is already active on this issue ({})", live.id);
         }
         // Runs on one repository no longer wait for each other here: each task
@@ -151,9 +142,8 @@ impl Engine {
             .unwrap_or_default();
         let base_bookmark = match parent_run_id {
             Some(parent_id) => {
-                let parent: Run = sqlx::query_as("select * from runs where id = ?")
-                    .bind(parent_id)
-                    .fetch_optional(&self.db.pool)
+                let parent = RunService::new(&self.db)
+                    .find(parent_id)
                     .await?
                     .ok_or_else(|| anyhow!("parent run {parent_id} not found"))?;
                 match parent.head_bookmark.clone() {
@@ -161,8 +151,8 @@ impl Engine {
                     // A review publishes nothing, and neither does a turn that only
                     // asked. The work still sits on the newest head the issue has, so
                     // a later turn starts there instead of on the repository's base.
-                    None => self
-                        .newest_head(issue_id)
+                    None => RunService::new(&self.db)
+                        .newest_head_bookmark(issue_id)
                         .await?
                         .unwrap_or_else(|| repo_base.clone()),
                 }
@@ -241,11 +231,7 @@ impl Engine {
     }
 
     pub async fn run(&self, id: Uuid) -> Result<Run> {
-        sqlx::query_as::<_, Run>("select * from runs where id = ?")
-            .bind(id)
-            .fetch_optional(&self.db.pool)
-            .await?
-            .ok_or_else(|| anyhow!("run {id} not found"))
+        RunService::new(&self.db).get(id).await
     }
 
     pub async fn cancel_run(&self, run_id: Uuid) -> Result<Run> {

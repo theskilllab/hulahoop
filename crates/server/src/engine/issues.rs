@@ -5,7 +5,8 @@ use super::*;
 use crate::services::comments::NewComment;
 use crate::services::reviews::Judgement;
 use crate::services::{
-    AgentService, CommentService, IssueService, RepoService, ReviewService, RunnerJobService,
+    AgentService, CommentService, IssueService, RepoService, ReviewService, RunService,
+    RunnerJobService,
 };
 
 impl Engine {
@@ -195,13 +196,10 @@ impl Engine {
         issue_id: Uuid,
         asking_run: Uuid,
     ) -> Result<()> {
-        let asker: Option<(Uuid,)> = sqlx::query_as("select agent_id from runs where id = ?")
-            .bind(asking_run)
-            .fetch_optional(&self.db.pool)
-            .await?;
-        let Some((asker,)) = asker else {
+        let Some(asking) = RunService::new(&self.db).find(asking_run).await? else {
             return Ok(());
         };
+        let asker = asking.agent_id;
         let issue = self.issue(issue_id).await?;
         let mut queue: Vec<String> = serde_json::from_str(&issue.turn_queue).unwrap_or_default();
         let mut place = None;
@@ -262,18 +260,6 @@ impl Engine {
         self.move_to_as(issue_id, target, actor).await
     }
 
-    /// The newest head the issue published, whoever published it: the work a
-    /// review judged stays the base of the turns that follow it.
-    pub(crate) async fn newest_head(&self, issue_id: Uuid) -> Result<Option<String>> {
-        Ok(sqlx::query_scalar::<_, String>(
-            "select head_bookmark from runs where issue_id = ? and head_bookmark is not null \
-             order by created_at desc limit 1",
-        )
-        .bind(issue_id)
-        .fetch_optional(&self.db.pool)
-        .await?)
-    }
-
     /// The run under review: the one a status handed over when there is one,
     /// otherwise the newest finished run that published a head. A second turn in
     /// a status reads the work of the turn before it, which is the point of a team
@@ -289,20 +275,8 @@ impl Engine {
         if let Some(id) = issue.current_run_id.filter(|id| Some(*id) != judging) {
             return Ok(id);
         }
-        let query = if issue.repo_id.is_some() {
-            "select id from runs
-              where issue_id = ? and status = 'succeeded'
-                and head_bookmark is not null and id is not ?
-              order by created_at desc limit 1"
-        } else {
-            "select id from runs
-              where issue_id = ? and status = 'succeeded' and id is not ?
-              order by created_at desc limit 1"
-        };
-        sqlx::query_scalar::<_, Uuid>(query)
-            .bind(issue.id)
-            .bind(judging)
-            .fetch_optional(&self.db.pool)
+        RunService::new(&self.db)
+            .newest_succeeded(issue.id, issue.repo_id.is_some(), judging)
             .await?
             .ok_or_else(|| anyhow!("there is no finished run on this issue to review yet"))
     }
@@ -442,12 +416,7 @@ impl Engine {
         }
         // One live run per issue, and no second reviewer pass for a head that
         // already has a verdict.
-        let live: Option<(Uuid,)> = sqlx::query_as(
-            "select id from runs where issue_id = ? and status in ('queued', 'running')",
-        )
-        .bind(issue.id)
-        .fetch_optional(&self.db.pool)
-        .await?;
+        let live = RunService::new(&self.db).live_on(issue.id).await?;
         if live.is_some() {
             return Ok(());
         }
@@ -712,13 +681,9 @@ impl Engine {
     /// short, by the host or by a person, and has nothing for the next agent to
     /// read; the turn it was answering is still the one to answer.
     pub async fn last_handover_run(&self, issue_id: Uuid) -> Result<Option<Uuid>> {
-        let row: Option<(Uuid,)> = sqlx::query_as(
-            "select id from runs where issue_id = ? and status = 'succeeded' order by created_at desc limit 1",
-        )
-        .bind(issue_id)
-        .fetch_optional(&self.db.pool)
-        .await?;
-        Ok(row.map(|(id,)| id))
+        RunService::new(&self.db)
+            .newest_succeeded(issue_id, false, None)
+            .await
     }
 
     /// Resolve the workflow's `Agent:` value to a concrete agent: a name in the

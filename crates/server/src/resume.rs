@@ -12,6 +12,7 @@ use chrono::{Duration, Utc};
 use uuid::Uuid;
 
 use crate::engine::Engine;
+use crate::services::RunService;
 
 /// How often the sweep looks again.
 pub const RESUME_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
@@ -128,13 +129,10 @@ impl Engine {
     }
 
     async fn live_run_id(&self, issue_id: Uuid) -> Result<Option<Uuid>> {
-        let row: Option<(Uuid,)> = sqlx::query_as(
-            "select id from runs where issue_id = ? and status in ('queued', 'running') limit 1",
-        )
-        .bind(issue_id)
-        .fetch_optional(&self.db.pool)
-        .await?;
-        Ok(row.map(|(id,)| id))
+        Ok(RunService::new(&self.db)
+            .live_on(issue_id)
+            .await?
+            .map(|run| run.id))
     }
 
     /// The sweep's loop: once right away, so a restart picks up where the last

@@ -8,7 +8,7 @@ use crate::services::memories::MemoryIndex;
 use crate::services::runner_jobs::IssuedLogin;
 use crate::services::{
     AgentService, ArtifactService, CommentService, IssueService, MemoryService, ProjectService,
-    RepoService, ReviewService, RunnerJobService,
+    RepoService, ReviewService, RunService, RunnerJobService,
 };
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -677,10 +677,7 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
     // The parent run carries the review body the next attempt has to answer.
     let parent = match run.parent_run_id {
         Some(parent_id) => {
-            let parent_run: Option<Run> = sqlx::query_as("select * from runs where id = ?")
-                .bind(parent_id)
-                .fetch_optional(&engine.db.pool)
-                .await?;
+            let parent_run = RunService::new(&engine.db).find(parent_id).await?;
             match parent_run {
                 Some(parent_run) => {
                     // The parent is usually the reviewer's own run (the turn
@@ -703,7 +700,10 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
                     // newest head the task has.
                     let head_bookmark = match parent_run.head_bookmark {
                         Some(head) => head,
-                        None => engine.newest_head(issue.id).await?.unwrap_or_default(),
+                        None => RunService::new(&engine.db)
+                            .newest_head_bookmark(issue.id)
+                            .await?
+                            .unwrap_or_default(),
                     };
                     Some(ParentInput {
                         head_bookmark,
@@ -729,16 +729,11 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
             .map(|comment| (comment.body, comment.run_id));
         // The agent that asked is told so: it stopped part-way, and the answer
         // is its cue to carry on, not to begin the turn again.
-        let asker: Option<(Uuid,)> = match question.as_ref().and_then(|(_, run)| *run) {
-            Some(asking_run) => {
-                sqlx::query_as("select agent_id from runs where id = ?")
-                    .bind(asking_run)
-                    .fetch_optional(&engine.db.pool)
-                    .await?
-            }
+        let asker = match question.as_ref().and_then(|(_, run)| *run) {
+            Some(asking_run) => RunService::new(&engine.db).find(asking_run).await?,
             None => None,
         };
-        let own_question = asker.is_some_and(|(agent,)| agent == run.agent_id);
+        let own_question = asker.is_some_and(|asker| asker.agent_id == run.agent_id);
         let answer = CommentService::new(&engine.db)
             .latest_from_a_person(issue.id)
             .await?;
@@ -1191,10 +1186,7 @@ async fn build_job_spec(engine: &Engine, job: &RunnerJob) -> anyhow::Result<Valu
             .and_then(|id| Uuid::parse_str(id).ok());
         match run_id {
             Some(run_id) => {
-                let run: Option<Run> = sqlx::query_as("select * from runs where id = ?")
-                    .bind(run_id)
-                    .fetch_optional(&engine.db.pool)
-                    .await?;
+                let run = RunService::new(&engine.db).find(run_id).await?;
                 let issue: Option<crate::model::Issue> = match run.as_ref() {
                     Some(run) => IssueService::new(&engine.db).find(run.issue_id).await?,
                     None => None,

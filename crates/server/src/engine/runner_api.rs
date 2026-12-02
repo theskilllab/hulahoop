@@ -5,7 +5,7 @@ use super::*;
 use crate::services::reviews::NewReview;
 use crate::services::{
     AgentService, ArtifactService, CommentService, IssueService, RepoService, ReviewService,
-    RunnerJobService, SettingService,
+    RunService, RunnerJobService, SettingService,
 };
 
 impl Engine {
@@ -34,11 +34,10 @@ impl Engine {
         .bind(run_id)
         .execute(&self.db.pool)
         .await?;
-        let status: Option<(String,)> = sqlx::query_as("select status from runs where id = ?")
-            .bind(run_id)
-            .fetch_optional(&self.db.pool)
-            .await?;
-        Ok(status.map(|(status,)| status))
+        Ok(RunService::new(&self.db)
+            .find(run_id)
+            .await?
+            .map(|run| run.status))
     }
 
     pub async fn append_event(
@@ -83,11 +82,7 @@ impl Engine {
         let cutover = SettingService::new(&self.db)
             .get("marker_cutover_at")
             .await?;
-        let created: Option<String> =
-            sqlx::query_scalar("select created_at from runs where id = ?")
-                .bind(run.id)
-                .fetch_optional(&self.db.pool)
-                .await?;
+        let created = RunService::new(&self.db).created_at(run.id).await?;
         let parse = |at: &str| chrono::DateTime::parse_from_rfc3339(at).ok();
         Ok(
             match (
@@ -616,12 +611,7 @@ impl Engine {
         if issue.status_enum() == IssueStatus::Blocked || issue.status_enum().is_terminal() {
             return Ok(());
         }
-        let live: Option<(Uuid,)> = sqlx::query_as(
-            "select id from runs where issue_id = ? and status in ('queued', 'running')",
-        )
-        .bind(issue_id)
-        .fetch_optional(&self.db.pool)
-        .await?;
+        let live = RunService::new(&self.db).live_on(issue_id).await?;
         if live.is_some() {
             return Ok(());
         }
