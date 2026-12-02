@@ -1,11 +1,9 @@
 use super::*;
-use std::env;
+use crate::services::testing::TestDb;
 
 /// An empty database, which starts with its one local workspace.
-async fn server() -> (Db, Uuid) {
-    let directory = env::temp_dir().join(format!("hulahoop-workspaces-{}", Uuid::now_v7()));
-    let db = Db::open(&directory).await.unwrap();
-    let local = db.seed_local().await.unwrap();
+async fn server() -> (TestDb, Uuid) {
+    let (db, local) = TestDb::new("workspaces").await;
     (db, local)
 }
 

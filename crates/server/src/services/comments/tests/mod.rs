@@ -1,13 +1,11 @@
 use super::*;
-use std::env;
+use crate::services::testing::TestDb;
 use std::time::Duration;
 use tokio::time::sleep;
 
 /// An empty database with one task to comment on.
-async fn task() -> (Db, Uuid) {
-    let directory = env::temp_dir().join(format!("hulahoop-comments-{}", Uuid::now_v7()));
-    let db = Db::open(&directory).await.unwrap();
-    let workspace = db.seed_local().await.unwrap();
+async fn task() -> (TestDb, Uuid) {
+    let (db, workspace) = TestDb::new("comments").await;
     let issue = Uuid::now_v7();
     let now = now_rfc3339();
     sqlx::query("insert into issues (id, workspace_id, project_id, repo_id, issue_key, number, title, status, created_at, updated_at) values (?,?,null,null,'CMT-1',1,'Task','in_progress',?,?)")

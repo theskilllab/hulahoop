@@ -1,10 +1,8 @@
 use super::*;
-use std::env;
+use crate::services::testing::TestDb;
 
-async fn database() -> Db {
-    let directory = env::temp_dir().join(format!("hulahoop-connectors-{}", Uuid::now_v7()));
-    let db = Db::open(&directory).await.unwrap();
-    db.seed_local().await.unwrap();
+async fn database() -> TestDb {
+    let (db, _) = TestDb::new("connectors").await;
     db
 }
 

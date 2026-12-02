@@ -1,16 +1,14 @@
 use super::*;
 use crate::services::projects::NewProject;
 use crate::services::repos::NewRepo;
+use crate::services::testing::TestDb;
 use crate::services::{ProjectService, RepoService};
 use crate::tenancy::PROJECT_COLORS;
 use serde_json::json;
-use std::env;
 
 /// An empty database with one repository to queue jobs for.
-async fn repository() -> (Db, Uuid) {
-    let directory = env::temp_dir().join(format!("hulahoop-jobs-{}", Uuid::now_v7()));
-    let db = Db::open(&directory).await.unwrap();
-    let workspace_id = db.seed_local().await.unwrap();
+async fn repository() -> (TestDb, Uuid) {
+    let (db, workspace_id) = TestDb::new("jobs").await;
     let project_id = Uuid::now_v7();
     let mut tx = db.pool.begin().await.unwrap();
     ProjectService::create_in(
