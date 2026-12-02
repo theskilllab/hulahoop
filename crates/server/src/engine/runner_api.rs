@@ -2,8 +2,9 @@
 //! completion, and what a completed turn sets off.
 
 use super::*;
+use crate::services::reviews::NewReview;
 use crate::services::{
-    AgentService, ArtifactService, CommentService, RepoService, RunnerJobService,
+    AgentService, ArtifactService, CommentService, RepoService, ReviewService, RunnerJobService,
 };
 
 impl Engine {
@@ -652,15 +653,11 @@ impl Engine {
             issue.current_run_id,
             self.agent_for_name(issue.workspace_id, Some(next)).await?,
         ) {
-            (Some(head), Some(judge)) => sqlx::query_scalar::<_, String>(
-                "select reviews.verdict from reviews join runs on runs.id = reviews.reviewer_run_id
-                  where reviews.reviewed_run_id = ? and runs.agent_id = ?
-                  order by reviews.created_at desc limit 1",
-            )
-            .bind(head)
-            .bind(judge)
-            .fetch_optional(&self.db.pool)
-            .await?,
+            (Some(head), Some(judge)) => {
+                ReviewService::new(&self.db)
+                    .verdict_by_agent(head, judge)
+                    .await?
+            }
             _ => None,
         };
         let reason = match judged.as_deref() {
@@ -813,19 +810,15 @@ impl Engine {
             .unwrap_or_else(|| "changes_requested".to_string());
         let reviewed_run_id = self.run_under_review(issue, Some(run.id)).await?;
 
-        sqlx::query(
-            "insert into reviews (id, issue_id, reviewed_run_id, reviewer_run_id, verdict, body, created_at)
-             values (?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(Uuid::now_v7())
-        .bind(issue.id)
-        .bind(reviewed_run_id)
-        .bind(run.id)
-        .bind(&verdict)
-        .bind(&payload.body)
-        .bind(crate::db::now_rfc3339())
-        .execute(&self.db.pool)
-        .await?;
+        ReviewService::new(&self.db)
+            .record(NewReview {
+                issue_id: issue.id,
+                reviewed_run_id,
+                reviewer_run_id: run.id,
+                verdict: &verdict,
+                body: &payload.body,
+            })
+            .await?;
 
         // The pull request exists before the review does, so the verdict is posted
         // where a human reads it, not only inside Hulahoop.
