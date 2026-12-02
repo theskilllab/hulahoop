@@ -15,7 +15,7 @@ use crate::pulls::{
     PullRequestFilter, ReviewEvent, RunDiff,
 };
 use crate::services::agents::{AgentChanges, NewAgent};
-use crate::services::{AgentService, CommentService, MilestoneService};
+use crate::services::{AgentService, CommentService, MilestoneService, SkillService};
 use crate::workflows::WorkflowDoc;
 
 pub type HulahoopSchema = Schema<Query, Mutation, SubscriptionRoot>;
@@ -479,7 +479,9 @@ impl Query {
         ctx: &Context<'_>,
         workspace_id: Uuid,
     ) -> async_graphql::Result<Vec<crate::model::SkillUsage>> {
-        Ok(engine(ctx).skill_usage(workspace_id).await?)
+        Ok(SkillService::new(&engine(ctx).db)
+            .usage(workspace_id)
+            .await?)
     }
 
     async fn skills(
@@ -487,7 +489,9 @@ impl Query {
         ctx: &Context<'_>,
         workspace_id: Uuid,
     ) -> async_graphql::Result<Vec<Skill>> {
-        Ok(engine(ctx).skills(workspace_id).await?)
+        Ok(SkillService::new(&engine(ctx).db)
+            .list(workspace_id)
+            .await?)
     }
 
     /// What agents and people did through MCP tools on a task or a run,
@@ -1145,8 +1149,8 @@ impl Mutation {
         source: String,
     ) -> async_graphql::Result<Skill> {
         owner_only(ctx).await?;
-        Ok(engine(ctx)
-            .create_skill(
+        Ok(SkillService::new(&engine(ctx).db)
+            .create(
                 workspace_id,
                 &name,
                 description.as_deref().unwrap_or(""),
@@ -1164,8 +1168,8 @@ impl Mutation {
         source: Option<String>,
     ) -> async_graphql::Result<Skill> {
         owner_only(ctx).await?;
-        Ok(engine(ctx)
-            .update_skill(
+        Ok(SkillService::new(&engine(ctx).db)
+            .update(
                 id,
                 name.as_deref(),
                 description.as_deref(),
@@ -1176,7 +1180,7 @@ impl Mutation {
 
     async fn delete_skill(&self, ctx: &Context<'_>, id: Uuid) -> async_graphql::Result<bool> {
         owner_only(ctx).await?;
-        Ok(engine(ctx).delete_skill(id).await?)
+        Ok(SkillService::new(&engine(ctx).db).delete(id).await?)
     }
 
     /// Write a memory by hand. `scope_ref` is the project id for `project`, a
@@ -1239,7 +1243,9 @@ impl Mutation {
         skill_ids: Vec<Uuid>,
     ) -> async_graphql::Result<Vec<Skill>> {
         owner_only(ctx).await?;
-        Ok(engine(ctx).set_agent_skills(agent_id, &skill_ids).await?)
+        Ok(SkillService::new(&engine(ctx).db)
+            .set_for_agent(agent_id, &skill_ids)
+            .await?)
     }
 
     /// The agent's own instructions, appended to the built-in contract.
@@ -1250,8 +1256,8 @@ impl Mutation {
         agents_md: String,
     ) -> async_graphql::Result<bool> {
         owner_only(ctx).await?;
-        engine(ctx)
-            .set_agent_instructions(agent_id, &agents_md)
+        AgentService::new(&engine(ctx).db)
+            .set_instructions(agent_id, &agents_md)
             .await?;
         Ok(true)
     }
@@ -1680,8 +1686,8 @@ impl Mutation {
             .await?
             .id;
         // A new agent starts with the workspace's house rules, while it has any.
-        let _ = engine(ctx)
-            .seed_starter_skills(workspace_id, Some(id))
+        let _ = SkillService::new(&engine(ctx).db)
+            .seed_house_rules(workspace_id, Some(id))
             .await;
         // Probe straight away: an agent that has never been used should not make
         // the first task that names it wait for a probe.
@@ -2130,7 +2136,7 @@ impl Project {
 impl Agent {
     /// The skills this agent carries, most relevant knowledge first by name.
     async fn skills(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Skill>> {
-        Ok(engine(ctx).agent_skills(self.id).await?)
+        Ok(SkillService::new(&engine(ctx).db).of_agent(self.id).await?)
     }
 }
 

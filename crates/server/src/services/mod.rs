@@ -4,7 +4,9 @@
 pub mod agents;
 pub mod comments;
 pub mod milestones;
+pub mod skills;
 
 pub use agents::AgentService;
 pub use comments::CommentService;
 pub use milestones::MilestoneService;
+pub use skills::SkillService;

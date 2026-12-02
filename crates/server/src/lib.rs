@@ -35,6 +35,7 @@ pub mod user_cmd;
 pub mod vault;
 pub mod workflows;
 
+use crate::services::SkillService;
 use anyhow::Context;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -145,7 +146,9 @@ pub async fn serve(args: Vec<String>) -> anyhow::Result<()> {
         .fetch_all(&engine.db.pool)
         .await?;
     for (id,) in workspaces {
-        engine.seed_starter_skills(id, None).await?;
+        SkillService::new(&engine.db)
+            .seed_house_rules(id, None)
+            .await?;
     }
     let token = match stored_token(&engine).await? {
         Some(token) => token,
