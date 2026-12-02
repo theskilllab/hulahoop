@@ -1,8 +1,8 @@
-//! Runs: one agent's turn on a task. This file reads them, and `life.rs`
-//! holds what the server writes on a run from queue to end.
+//! Runs: one agent's turn on a task. This file reads them, `life.rs` holds
+//! what the server writes on a run from queue to end, and `queue.rs` holds
+//! what the scheduler reads and writes.
 //!
-//! The service is being filled in steps. The scheduler's claim of a queued
-//! run, and the cost and capacity reports over runs, are still elsewhere.
+//! The cost reports over runs are still in `cost.rs`.
 
 use crate::db::Db;
 use crate::model::Run;
@@ -148,8 +148,10 @@ impl<'a> RunService<'a> {
 }
 
 mod life;
+mod queue;
 
 pub use life::{Finished, NewRun, RunMetrics};
+pub use queue::{Measured, QueuedTask, Resources};
 
 #[cfg(test)]
 mod tests;

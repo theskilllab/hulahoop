@@ -1,0 +1,182 @@
+use super::*;
+use crate::services::runs::Resources;
+
+/// A second task in the workspace of `like`.
+async fn another_task(db: &Db, like: Uuid) -> Uuid {
+    let id = Uuid::now_v7();
+    sqlx::query("insert into issues (id, workspace_id, issue_key, number, title, status, created_at, updated_at) select ?, workspace_id, 'TSK-2', 2, 'Other', status, created_at, updated_at from issues where id = ?")
+        .bind(id)
+        .bind(like)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    id
+}
+
+async fn measure(db: &Db, id: Uuid, memory: i64, finished_minute: u8) {
+    RunService::new(db)
+        .record_resources(
+            id,
+            Resources {
+                peak_memory_bytes: Some(memory),
+                cpu_cores: Some(1.5),
+                disk_growth_bytes: Some(-10),
+                resource_scope: Some("tree"),
+                peak_process_bytes: None,
+                cores_allowed: Some(0.5),
+            },
+        )
+        .await
+        .unwrap();
+    sqlx::query("update runs set finished_at = ? where id = ?")
+        .bind(format!("2026-12-01T11:{finished_minute:02}:00+00:00"))
+        .bind(id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_queued_run_is_claimed_once() {
+    let (db, issue, agent) = task().await;
+    let runs = RunService::new(&db);
+    let older = run(&db, issue, agent, 1, "queued", None).await;
+    // A task has at most one live run, and the table enforces it.
+    let other = another_task(&db, issue).await;
+    run(&db, other, agent, 2, "queued", None).await;
+    assert_eq!(
+        runs.oldest_queued().await.unwrap().map(|run| run.id),
+        Some(older)
+    );
+    assert_eq!(runs.queued().await.unwrap().len(), 2);
+    assert_eq!(runs.going_and_waiting().await.unwrap(), (0, 2));
+
+    assert!(runs.claim(older, "runner-a").await.unwrap());
+    assert!(
+        !runs.claim(older, "runner-b").await.unwrap(),
+        "it is no longer queued"
+    );
+
+    let claimed = runs.get(older).await.unwrap();
+    assert_eq!(claimed.status, "running");
+    assert!(claimed.started_at.is_some());
+    assert_eq!(runs.running_on("runner-a").await.unwrap(), 1);
+    assert_eq!(runs.running_on("runner-b").await.unwrap(), 0);
+    assert_eq!(runs.tasks_with_a_running_run().await.unwrap(), [issue]);
+    assert_eq!(runs.going_and_waiting().await.unwrap(), (1, 1));
+}
+
+#[tokio::test]
+async fn a_wait_reason_is_only_for_queued_runs_and_a_claim_clears_it() {
+    let (db, issue, agent) = task().await;
+    let runs = RunService::new(&db);
+    let queued = run(&db, issue, agent, 1, "queued", None).await;
+    let finished = run(&db, issue, agent, 2, "succeeded", None).await;
+
+    runs.set_wait_reason(queued, "no room").await.unwrap();
+    runs.set_wait_reason(finished, "no room").await.unwrap();
+    assert_eq!(
+        runs.get(queued).await.unwrap().wait_reason.as_deref(),
+        Some("no room")
+    );
+    assert_eq!(runs.get(finished).await.unwrap().wait_reason, None);
+
+    runs.set_wait_reason_for_all("paused").await.unwrap();
+    assert_eq!(
+        runs.get(queued).await.unwrap().wait_reason.as_deref(),
+        Some("paused")
+    );
+    assert_eq!(runs.get(finished).await.unwrap().wait_reason, None);
+
+    let tasks = runs.queued_tasks().await.unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(
+        (tasks[0].run_id, tasks[0].issue_key.as_str()),
+        (queued, "TSK-1")
+    );
+    assert_eq!(tasks[0].target_date, None);
+
+    runs.claim(queued, "runner-a").await.unwrap();
+    assert_eq!(runs.get(queued).await.unwrap().wait_reason, None);
+}
+
+#[tokio::test]
+async fn measures_are_cleaned_as_they_are_stored_and_read_back_newest_first() {
+    let (db, issue, agent) = task().await;
+    let runs = RunService::new(&db);
+    let first = run(&db, issue, agent, 1, "succeeded", None).await;
+    let second = run(&db, issue, agent, 2, "succeeded", None).await;
+    measure(&db, first, 100, 1).await;
+    measure(&db, second, 200, 2).await;
+
+    let history = runs
+        .measured_history(None, Some(agent), false, 20)
+        .await
+        .unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(
+        history[0],
+        (200, 1.5, 0, None, None),
+        "growth below zero is none, and half a core is no allowance"
+    );
+    assert_eq!(
+        runs.measured_history(None, None, true, 20)
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "only the task's later turn"
+    );
+    assert_eq!(
+        runs.measured_history(None, None, false, 1)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(runs
+        .measured_history(Some(Uuid::now_v7()), None, false, 20)
+        .await
+        .unwrap()
+        .is_empty());
+
+    let later = runs.get(second).await.unwrap();
+    assert_eq!(
+        runs.previous_created_at(&later).await.unwrap().as_deref(),
+        Some("2026-12-01T10:01:00+00:00")
+    );
+    let earlier = runs.get(first).await.unwrap();
+    assert_eq!(runs.previous_created_at(&earlier).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_measure_with_an_unknown_scope_is_not_history() {
+    let (db, issue, agent) = task().await;
+    let runs = RunService::new(&db);
+    let id = run(&db, issue, agent, 1, "succeeded", None).await;
+    measure(&db, id, 100, 1).await;
+    runs.record_resources(
+        id,
+        Resources {
+            peak_memory_bytes: None,
+            cpu_cores: None,
+            disk_growth_bytes: None,
+            resource_scope: Some("guess"),
+            peak_process_bytes: None,
+            cores_allowed: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(runs
+        .measured_history(None, None, false, 20)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        runs.get(id).await.unwrap().peak_memory_bytes,
+        Some(100),
+        "a measure not sent keeps what was there"
+    );
+}

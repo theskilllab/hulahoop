@@ -1,0 +1,229 @@
+//! What the scheduler reads and writes: the queue of runs, the claim that
+//! hands one to a runner, why a run waits, and what finished runs measured.
+//! Which run goes next and what it is expected to need is decided in
+//! `capacity.rs`.
+
+use super::RunService;
+use crate::model::Run;
+use anyhow::Result;
+use chrono::Utc;
+use sqlx::FromRow;
+use uuid::Uuid;
+
+/// What a finished run measured: peak memory in bytes, processor cores,
+/// growth on disk in bytes, the peak of its largest process, and the cores it
+/// was allowed.
+pub type Measured = (i64, f64, i64, Option<i64>, Option<f64>);
+
+/// Where the task of a queued run stands, as stored.
+#[derive(FromRow)]
+pub struct QueuedTask {
+    pub run_id: Uuid,
+    pub issue_key: String,
+    pub status: String,
+    pub priority: String,
+    /// The target date of the task's milestone.
+    pub target_date: Option<String>,
+}
+
+/// What a runner measured of a run that finished.
+pub struct Resources<'a> {
+    pub peak_memory_bytes: Option<i64>,
+    pub cpu_cores: Option<f64>,
+    pub disk_growth_bytes: Option<i64>,
+    pub resource_scope: Option<&'a str>,
+    pub peak_process_bytes: Option<i64>,
+    pub cores_allowed: Option<f64>,
+}
+
+impl RunService<'_> {
+    /// The queued runs, in no particular order.
+    pub async fn queued(&self) -> Result<Vec<Run>> {
+        Ok(
+            sqlx::query_as::<_, Run>("select * from runs where status = 'queued'")
+                .fetch_all(&self.db.pool)
+                .await?,
+        )
+    }
+
+    /// The run that has been queued longest.
+    pub async fn oldest_queued(&self) -> Result<Option<Run>> {
+        Ok(sqlx::query_as::<_, Run>(
+            "select * from runs where status = 'queued' order by created_at limit 1",
+        )
+        .fetch_optional(&self.db.pool)
+        .await?)
+    }
+
+    /// The task of every queued run, with its milestone's date.
+    pub async fn queued_tasks(&self) -> Result<Vec<QueuedTask>> {
+        Ok(sqlx::query_as::<_, QueuedTask>(
+            "select r.id as run_id, i.issue_key, i.status, i.priority, m.target_date
+               from runs r join issues i on i.id = r.issue_id
+               left join milestones m on m.id = i.milestone_id
+              where r.status = 'queued'",
+        )
+        .fetch_all(&self.db.pool)
+        .await?)
+    }
+
+    /// How many runs a runner has going, by the table.
+    pub async fn running_on(&self, runner_id: &str) -> Result<i64> {
+        Ok(sqlx::query_scalar(
+            "select count(*) from runs where status = 'running' and runner_id = ?",
+        )
+        .bind(runner_id)
+        .fetch_one(&self.db.pool)
+        .await?)
+    }
+
+    /// The tasks that have a run going.
+    pub async fn tasks_with_a_running_run(&self) -> Result<Vec<Uuid>> {
+        Ok(
+            sqlx::query_scalar("select issue_id from runs where status = 'running'")
+                .fetch_all(&self.db.pool)
+                .await?,
+        )
+    }
+
+    /// How many runs are going and how many wait: `(running, queued)`.
+    pub async fn going_and_waiting(&self) -> Result<(i64, i64)> {
+        Ok(sqlx::query_as(
+            "select coalesce(sum(status = 'running'), 0), coalesce(sum(status = 'queued'), 0) from runs",
+        )
+        .fetch_one(&self.db.pool)
+        .await?)
+    }
+
+    /// Hand a queued run to a runner. `false` when it was no longer queued:
+    /// of two runners that try at once, one gets it.
+    pub async fn claim(&self, id: Uuid, runner_id: &str) -> Result<bool> {
+        let now = Utc::now().to_rfc3339();
+        let updated = sqlx::query(
+            "update runs set status = 'running', runner_id = ?, claimed_at = ?, started_at = ?, last_heartbeat_at = ?, wait_reason = null where id = ? and status = 'queued'",
+        )
+        .bind(runner_id)
+        .bind(&now)
+        .bind(&now)
+        .bind(&now)
+        .bind(id)
+        .execute(&self.db.pool)
+        .await?;
+        Ok(updated.rows_affected() > 0)
+    }
+
+    /// Say why a queued run waits. The row is written only when the reason
+    /// changed, so a runner polling every second does not rewrite it every
+    /// second.
+    pub async fn set_wait_reason(&self, id: Uuid, reason: &str) -> Result<()> {
+        sqlx::query(
+            "update runs set wait_reason = ? where id = ? and status = 'queued' and wait_reason is not ?",
+        )
+        .bind(reason)
+        .bind(id)
+        .bind(reason)
+        .execute(&self.db.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Say why every queued run waits, when one reason holds them all.
+    pub async fn set_wait_reason_for_all(&self, reason: &str) -> Result<()> {
+        sqlx::query(
+            "update runs set wait_reason = ? where status = 'queued' and wait_reason is not ?",
+        )
+        .bind(reason)
+        .bind(reason)
+        .execute(&self.db.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Record what a runner measured of a run. A measure it did not send
+    /// keeps what was there. Growth below zero (a turn that deleted more than
+    /// it built) is stored as none, and only the scope this reader knows is
+    /// kept: an unknown word must not pass for a measure fit to predict from.
+    pub async fn record_resources(&self, id: Uuid, measured: Resources<'_>) -> Result<()> {
+        sqlx::query(
+            "update runs set peak_memory_bytes = coalesce(?, peak_memory_bytes),
+                cpu_cores = coalesce(?, cpu_cores),
+                disk_growth_bytes = coalesce(?, disk_growth_bytes),
+                resource_scope = ?, peak_process_bytes = ?, cores_allowed = ?
+              where id = ?",
+        )
+        .bind(measured.peak_memory_bytes.map(|bytes| bytes.max(0)))
+        .bind(
+            measured
+                .cpu_cores
+                .filter(|cores| cores.is_finite())
+                .map(|cores| cores.max(0.0)),
+        )
+        .bind(measured.disk_growth_bytes.map(|bytes| bytes.max(0)))
+        .bind(measured.resource_scope.filter(|scope| *scope == "tree"))
+        .bind(measured.peak_process_bytes.map(|bytes| bytes.max(0)))
+        .bind(
+            measured
+                .cores_allowed
+                .filter(|cores| cores.is_finite() && *cores >= 1.0),
+        )
+        .bind(id)
+        .execute(&self.db.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// What the newest `limit` fully measured runs used, in a repository (or
+    /// with `None`, in none), by `agent` when one is named. `later_turns_only`
+    /// keeps the runs that were not their task's first, whose checkout
+    /// already existed.
+    pub async fn measured_history(
+        &self,
+        repo_id: Option<Uuid>,
+        agent_id: Option<Uuid>,
+        later_turns_only: bool,
+        limit: i64,
+    ) -> Result<Vec<Measured>> {
+        let mut sql = String::from(
+            "select r.peak_memory_bytes, r.cpu_cores, r.disk_growth_bytes,
+                    r.peak_process_bytes, r.cores_allowed from runs r
+              where r.peak_memory_bytes is not null and r.cpu_cores is not null
+                and r.disk_growth_bytes is not null and r.finished_at is not null
+                and r.resource_scope = 'tree'",
+        );
+        sql.push_str(if repo_id.is_some() {
+            " and r.repo_id = ?"
+        } else {
+            " and r.repo_id is null"
+        });
+        if agent_id.is_some() {
+            sql.push_str(" and r.agent_id = ?");
+        }
+        if later_turns_only {
+            sql.push_str(
+                " and exists (select 1 from runs p where p.issue_id = r.issue_id and p.created_at < r.created_at)",
+            );
+        }
+        sql.push_str(" order by r.finished_at desc limit ?");
+        let mut query = sqlx::query_as::<_, Measured>(&sql);
+        if let Some(repo) = repo_id {
+            query = query.bind(repo);
+        }
+        if let Some(agent) = agent_id {
+            query = query.bind(agent);
+        }
+        Ok(query.bind(limit).fetch_all(&self.db.pool).await?)
+    }
+
+    /// When the run before this one on the same task was created, as stored.
+    pub async fn previous_created_at(&self, run: &Run) -> Result<Option<String>> {
+        Ok(sqlx::query_scalar(
+            "select max(created_at) from runs where issue_id = ? and id != ?
+                and created_at <= (select created_at from runs where id = ?)",
+        )
+        .bind(run.issue_id)
+        .bind(run.id)
+        .bind(run.id)
+        .fetch_one(&self.db.pool)
+        .await?)
+    }
+}

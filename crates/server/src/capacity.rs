@@ -6,7 +6,8 @@
 use crate::engine::Engine;
 use crate::model::Run;
 use crate::rank::{self, Rank, Standing};
-use crate::services::RunnerJobService;
+use crate::services::runs::{Measured, Resources};
+use crate::services::{RunService, RunnerJobService};
 use anyhow::Result;
 use async_graphql::SimpleObject;
 use chrono::{DateTime, NaiveDate, Utc};
@@ -455,7 +456,7 @@ fn default_need(repo_less: bool, later_turn: bool) -> Need {
 
 /// One measured run: peak memory, average cores, checkout growth, its
 /// largest process and the cores it was allowed.
-type Measure = (i64, f64, i64, Option<i64>, Option<f64>);
+type Measure = Measured;
 
 impl Engine {
     /// Measured runs, newest first: on `repo` (none means repo-less runs),
@@ -467,35 +468,9 @@ impl Engine {
         agent: Option<Uuid>,
         later_turns_only: bool,
     ) -> Result<Vec<Measure>> {
-        let mut sql = String::from(
-            "select r.peak_memory_bytes, r.cpu_cores, r.disk_growth_bytes,
-                    r.peak_process_bytes, r.cores_allowed from runs r
-              where r.peak_memory_bytes is not null and r.cpu_cores is not null
-                and r.disk_growth_bytes is not null and r.finished_at is not null
-                and r.resource_scope = 'tree'",
-        );
-        sql.push_str(if repo.is_some() {
-            " and r.repo_id = ?"
-        } else {
-            " and r.repo_id is null"
-        });
-        if agent.is_some() {
-            sql.push_str(" and r.agent_id = ?");
-        }
-        if later_turns_only {
-            sql.push_str(
-                " and exists (select 1 from runs p where p.issue_id = r.issue_id and p.created_at < r.created_at)",
-            );
-        }
-        sql.push_str(" order by r.finished_at desc limit ?");
-        let mut query = sqlx::query_as::<_, Measure>(&sql);
-        if let Some(repo) = repo {
-            query = query.bind(repo);
-        }
-        if let Some(agent) = agent {
-            query = query.bind(agent);
-        }
-        Ok(query.bind(HISTORY).fetch_all(&self.db.pool).await?)
+        RunService::new(&self.db)
+            .measured_history(repo, agent, later_turns_only, HISTORY)
+            .await
     }
 
     /// The first history in `tiers` with enough runs to go on, and its name.
@@ -523,15 +498,7 @@ impl Engine {
         if run.repo_id.is_none() {
             return Ok(false);
         }
-        let (latest,): (Option<String>,) = sqlx::query_as(
-            "select max(created_at) from runs where issue_id = ? and id != ?
-                and created_at <= (select created_at from runs where id = ?)",
-        )
-        .bind(run.issue_id)
-        .bind(run.id)
-        .bind(run.id)
-        .fetch_one(&self.db.pool)
-        .await?;
+        let latest = RunService::new(&self.db).previous_created_at(run).await?;
         let Some(latest) = latest else {
             return Ok(false);
         };
@@ -633,20 +600,6 @@ impl Engine {
         })
     }
 
-    /// Writes why a queued run waits, only when the reason changed, so a
-    /// runner polling every second does not rewrite the row every second.
-    async fn set_wait_reason(&self, run_id: Uuid, reason: &str) -> Result<()> {
-        sqlx::query(
-            "update runs set wait_reason = ? where id = ? and status = 'queued' and wait_reason is not ?",
-        )
-        .bind(reason)
-        .bind(run_id)
-        .bind(reason)
-        .execute(&self.db.pool)
-        .await?;
-        Ok(())
-    }
-
     /// The prediction for `run`, or the defaults when its history cannot be
     /// read: one bad row must not stop every claim.
     async fn predict_or_default(&self, run: &Run) -> Need {
@@ -679,13 +632,9 @@ impl Engine {
             None if capacity.pressure => PRESSURE.to_string(),
             None => return Ok(true),
         };
-        sqlx::query(
-            "update runs set wait_reason = ? where status = 'queued' and wait_reason is not ?",
-        )
-        .bind(&reason)
-        .bind(&reason)
-        .execute(&self.db.pool)
-        .await?;
+        RunService::new(&self.db)
+            .set_wait_reason_for_all(&reason)
+            .await?;
         Ok(false)
     }
 
@@ -709,11 +658,7 @@ impl Engine {
         capacity: Option<Capacity>,
     ) -> Result<Option<(Run, Need)>> {
         let Some(capacity) = capacity else {
-            let candidate: Option<Run> = sqlx::query_as(
-                "select * from runs where status = 'queued' order by created_at limit 1",
-            )
-            .fetch_optional(&self.db.pool)
-            .await?;
+            let candidate = RunService::new(&self.db).oldest_queued().await?;
             let Some(run) = candidate else {
                 return Ok(None);
             };
@@ -724,22 +669,16 @@ impl Engine {
             return Ok(None);
         }
 
-        let (live_on_runner,): (i64,) =
-            sqlx::query_as("select count(*) from runs where status = 'running' and runner_id = ?")
-                .bind(runner_id)
-                .fetch_one(&self.db.pool)
-                .await?;
+        let live_on_runner = RunService::new(&self.db).running_on(runner_id).await?;
         // The runner knows its own live runs best; the table is the fallback
         // for a runner that does not say.
         let live_on_runner = capacity.running.unwrap_or(live_on_runner.max(0) as u32);
 
-        let busy: HashSet<Uuid> =
-            sqlx::query_as::<_, (Uuid,)>("select issue_id from runs where status = 'running'")
-                .fetch_all(&self.db.pool)
-                .await?
-                .into_iter()
-                .map(|(issue,)| issue)
-                .collect();
+        let busy: HashSet<Uuid> = RunService::new(&self.db)
+            .tasks_with_a_running_run()
+            .await?
+            .into_iter()
+            .collect();
         let now = Utc::now();
         let queued = rank::order(self.queued_with_standing().await?, now, AGEING_SECS);
         // Runs of one repository by one agent at the same stage of their task
@@ -755,7 +694,9 @@ impl Engine {
         let mut short: Option<Short> = None;
         for (standing, run) in queued {
             if busy.contains(&run.issue_id) {
-                self.set_wait_reason(run.id, HELD_FOR_TASK).await?;
+                RunService::new(&self.db)
+                    .set_wait_reason(run.id, HELD_FOR_TASK)
+                    .await?;
                 continue;
             }
             position += 1;
@@ -765,7 +706,8 @@ impl Engine {
                 _ => None,
             };
             if let Some(reason) = hold {
-                self.set_wait_reason(run.id, &with_position(&reason, position))
+                RunService::new(&self.db)
+                    .set_wait_reason(run.id, &with_position(&reason, position))
                     .await?;
                 continue;
             }
@@ -825,7 +767,8 @@ impl Engine {
                             },
                         );
                     }
-                    self.set_wait_reason(run.id, &with_position(&reason, position))
+                    RunService::new(&self.db)
+                        .set_wait_reason(run.id, &with_position(&reason, position))
                         .await?;
                     if standing.is_underway() && further_along.is_none() {
                         further_along = Some(standing.key.clone());
@@ -855,20 +798,18 @@ impl Engine {
     /// The queued runs, each with where its task stands, in no particular
     /// order. One query reads the tasks and their milestones' dates.
     async fn queued_with_standing(&self) -> Result<Vec<(Standing, Run)>> {
-        let runs: Vec<Run> = sqlx::query_as("select * from runs where status = 'queued'")
-            .fetch_all(&self.db.pool)
-            .await?;
-        let rows: Vec<(Uuid, String, String, String, Option<String>)> = sqlx::query_as(
-            "select r.id, i.issue_key, i.status, i.priority, m.target_date
-               from runs r join issues i on i.id = r.issue_id
-               left join milestones m on m.id = i.milestone_id
-              where r.status = 'queued'",
-        )
-        .fetch_all(&self.db.pool)
-        .await?;
-        let mut tasks: HashMap<Uuid, _> = rows
+        let service = RunService::new(&self.db);
+        let runs = service.queued().await?;
+        let mut tasks: HashMap<Uuid, _> = service
+            .queued_tasks()
+            .await?
             .into_iter()
-            .map(|(run, key, status, priority, due)| (run, (key, status, priority, due)))
+            .map(|task| {
+                (
+                    task.run_id,
+                    (task.issue_key, task.status, task.priority, task.target_date),
+                )
+            })
             .collect();
         Ok(runs
             .into_iter()
@@ -886,18 +827,7 @@ impl Engine {
 
     /// Claims one queued run atomically: a second claimer finds it taken.
     async fn take(&self, run_id: Uuid, runner_id: &str) -> Result<Option<Run>> {
-        let now = Utc::now().to_rfc3339();
-        let updated = sqlx::query(
-            "update runs set status = 'running', runner_id = ?, claimed_at = ?, started_at = ?, last_heartbeat_at = ?, wait_reason = null where id = ? and status = 'queued'",
-        )
-        .bind(runner_id)
-        .bind(&now)
-        .bind(&now)
-        .bind(&now)
-        .bind(run_id)
-        .execute(&self.db.pool)
-        .await?;
-        if updated.rows_affected() == 0 {
+        if !RunService::new(&self.db).claim(run_id, runner_id).await? {
             return Ok(None);
         }
         self.run(run_id).await.map(Some)
@@ -917,11 +847,7 @@ impl Engine {
         if (Utc::now() - report.at).num_seconds() > REPORT_FRESH_SECS {
             return Ok(None);
         }
-        let (running, waiting): (i64, i64) = sqlx::query_as(
-            "select coalesce(sum(status = 'running'), 0), coalesce(sum(status = 'queued'), 0) from runs",
-        )
-        .fetch_one(&self.db.pool)
-        .await?;
+        let (running, waiting) = RunService::new(&self.db).going_and_waiting().await?;
         let bytes = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
         Ok(Some(RunnerCapacity {
             running,
@@ -955,29 +881,19 @@ impl Engine {
         if peak_memory_bytes.is_none() && cpu_cores.is_none() && disk_growth_bytes.is_none() {
             return Ok(());
         }
-        sqlx::query(
-            "update runs set peak_memory_bytes = coalesce(?, peak_memory_bytes),
-                cpu_cores = coalesce(?, cpu_cores),
-                disk_growth_bytes = coalesce(?, disk_growth_bytes),
-                resource_scope = ?, peak_process_bytes = ?, cores_allowed = ?
-              where id = ?",
-        )
-        .bind(peak_memory_bytes.map(|bytes| bytes.max(0)))
-        .bind(
-            cpu_cores
-                .filter(|cores| cores.is_finite())
-                .map(|cores| cores.max(0.0)),
-        )
-        .bind(disk_growth_bytes.map(|bytes| bytes.max(0)))
-        // Only the scope this reader knows is kept: an unknown word must not
-        // pass for a measure that is fit to predict from.
-        .bind(resource_scope.filter(|scope| *scope == "tree"))
-        .bind(peak_process_bytes.map(|bytes| bytes.max(0)))
-        .bind(cores_allowed.filter(|cores| cores.is_finite() && *cores >= 1.0))
-        .bind(run_id)
-        .execute(&self.db.pool)
-        .await?;
-        Ok(())
+        RunService::new(&self.db)
+            .record_resources(
+                run_id,
+                Resources {
+                    peak_memory_bytes,
+                    cpu_cores,
+                    disk_growth_bytes,
+                    resource_scope,
+                    peak_process_bytes,
+                    cores_allowed,
+                },
+            )
+            .await
     }
 }
 
