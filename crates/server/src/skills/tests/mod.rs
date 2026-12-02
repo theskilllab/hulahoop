@@ -1,0 +1,9 @@
+//! Tests of skills, one file per subject.
+
+use super::*;
+
+mod project_repos_contract;
+mod pull_request_contract;
+mod run_contract;
+mod starter;
+mod tools_contract;

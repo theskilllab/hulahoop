@@ -2,6 +2,7 @@ use super::build_run_spec;
 use crate::db::Db;
 use crate::engine::Engine;
 use crate::model::Run;
+use crate::services::SkillService;
 use chrono::{Duration, Utc};
 use uuid::Uuid;
 
@@ -44,8 +45,8 @@ async fn claim_spec_carries_the_agent_skills() {
             .execute(&db.pool).await.unwrap();
 
     let engine = Engine::new(db);
-    let skill = engine
-        .create_skill(
+    let skill = SkillService::new(&engine.db)
+        .create(
             workspace,
             "hulahoop-context",
             "Read at the start of every run.",
@@ -53,7 +54,10 @@ async fn claim_spec_carries_the_agent_skills() {
         )
         .await
         .unwrap();
-    engine.set_agent_skills(agent, &[skill.id]).await.unwrap();
+    SkillService::new(&engine.db)
+        .set_for_agent(agent, &[skill.id])
+        .await
+        .unwrap();
 
     let run: Run = sqlx::query_as("select * from runs where id = ?")
         .bind(run_id)
@@ -294,8 +298,8 @@ async fn a_repo_less_claim_spec_names_no_repository() {
             .execute(&db.pool).await.unwrap();
 
     let engine = Engine::new(db);
-    let skill = engine
-        .create_skill(
+    let skill = SkillService::new(&engine.db)
+        .create(
             workspace,
             "report-style",
             "How reports read.",
@@ -303,7 +307,10 @@ async fn a_repo_less_claim_spec_names_no_repository() {
         )
         .await
         .unwrap();
-    engine.set_agent_skills(agent, &[skill.id]).await.unwrap();
+    SkillService::new(&engine.db)
+        .set_for_agent(agent, &[skill.id])
+        .await
+        .unwrap();
 
     let run: Run = sqlx::query_as("select * from runs where id = ?")
         .bind(run_id)
