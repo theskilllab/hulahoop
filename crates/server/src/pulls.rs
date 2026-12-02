@@ -31,6 +31,7 @@ use uuid::Uuid;
 use crate::engine::Engine;
 use crate::github::{split_remote, Github};
 use crate::model::{Issue, Run};
+use crate::services::RepoService;
 
 /// How often the background sync runs.
 pub const SYNC_INTERVAL: Duration = Duration::from_secs(120);
@@ -1252,16 +1253,16 @@ impl Engine {
 
     /// Repositories linked to a project whose remote is on GitHub.
     async fn linked_repos(&self) -> Result<Vec<LinkedRepo>> {
-        let rows: Vec<(Uuid, Option<String>)> = sqlx::query_as(
-            "select id, remote_url from repos where remote_url is not null order by created_at",
-        )
-        .fetch_all(&self.db.pool)
-        .await?;
+        let rows = RepoService::new(&self.db).with_remote().await?;
         Ok(rows
             .into_iter()
-            .filter_map(|(id, remote)| {
-                let (owner, name) = split_remote(remote.as_deref()?)?;
-                Some(LinkedRepo { id, owner, name })
+            .filter_map(|repo| {
+                let (owner, name) = split_remote(repo.remote_url.as_deref()?)?;
+                Some(LinkedRepo {
+                    id: repo.id,
+                    owner,
+                    name,
+                })
             })
             .collect())
     }

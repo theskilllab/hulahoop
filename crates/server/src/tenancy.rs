@@ -7,7 +7,7 @@
 use crate::db::sha256_hex;
 use crate::engine::Engine;
 use crate::model::*;
-use crate::services::{MilestoneService, ProjectService};
+use crate::services::{MilestoneService, ProjectService, RepoService};
 use anyhow::{anyhow, bail, Context, Result};
 use uuid::Uuid;
 
@@ -191,11 +191,7 @@ impl Engine {
     /// to those runs), so either blocks the unlink. Finished tasks without
     /// runs just lose the link.
     pub async fn unlink_repo(&self, repo_id: Uuid) -> Result<Project> {
-        let project_id: Uuid = sqlx::query_scalar("select project_id from repos where id = ?")
-            .bind(repo_id)
-            .fetch_optional(&self.db.pool)
-            .await?
-            .ok_or_else(|| anyhow!("repository {repo_id} not found"))?;
+        let project_id = RepoService::new(&self.db).get(repo_id).await?.project_id;
         let open: i64 = sqlx::query_scalar(
             "select count(*) from issues where repo_id = ? and status not in ('done', 'cancelled')",
         )
@@ -222,19 +218,13 @@ impl Engine {
             .bind(repo_id)
             .execute(&mut *tx)
             .await?;
-        sqlx::query("delete from repos where id = ?")
-            .bind(repo_id)
-            .execute(&mut *tx)
-            .await?;
+        RepoService::delete_in(&mut tx, repo_id).await?;
         tx.commit().await?;
         // A project left with one repository keeps no reference copy: a fetch
         // of the last one tells the runner to drop it.
-        let left: Vec<Uuid> = sqlx::query_scalar("select id from repos where project_id = ?")
-            .bind(project_id)
-            .fetch_all(&self.db.pool)
-            .await?;
+        let left = RepoService::new(&self.db).of_project(project_id).await?;
         if let [last] = left.as_slice() {
-            self.queue_job(*last, None, "fetch", serde_json::json!({}))
+            self.queue_job(last.id, None, "fetch", serde_json::json!({}))
                 .await?;
         }
         ProjectService::new(&self.db).get(project_id).await
@@ -909,10 +899,7 @@ impl Engine {
             // read, and the run's own head is the merge.
             return self.merge_without_pull_request(&issue).await;
         };
-        let repo: crate::model::Repo = sqlx::query_as("select * from repos where id = ?")
-            .bind(repo_id)
-            .fetch_one(&self.db.pool)
-            .await?;
+        let repo = RepoService::new(&self.db).get(repo_id).await?;
         let remote = crate::api::clone_url(&repo).ok_or_else(|| {
             anyhow::anyhow!(
                 "repository {} has no remote to talk to github through",
@@ -973,10 +960,8 @@ impl Engine {
         .bind(issue_id)
         .execute(&self.db.pool)
         .await?;
-        sqlx::query("update repos set base_revision = ? where id = ?")
-            .bind(merge_revision)
-            .bind(repo_id)
-            .execute(&self.db.pool)
+        RepoService::new(&self.db)
+            .set_base_revision(repo_id, merge_revision)
             .await?;
         self.comment(
             issue_id,

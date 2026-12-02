@@ -3,6 +3,7 @@
 //! description as its host gives it.
 
 use super::*;
+use crate::services::RepoService;
 
 impl Engine {
     /// Every provider the screen offers, stored or not. "Available" and
@@ -871,11 +872,11 @@ impl Engine {
     /// person chose, is kept. When GitHub could not be asked and the README has
     /// nothing, the column stays unset so a later fetch tries again.
     pub(super) async fn seed_description(&self, repo_id: Uuid, readme: Option<&str>) -> Result<()> {
-        let repo: Option<Repo> =
-            sqlx::query_as("select * from repos where id = ? and description is null")
-                .bind(repo_id)
-                .fetch_optional(&self.db.pool)
-                .await?;
+        let repos = RepoService::new(&self.db);
+        let repo = repos
+            .find(repo_id)
+            .await?
+            .filter(|repo| repo.description.is_none());
         let Some(repo) = repo else {
             return Ok(());
         };
@@ -884,12 +885,7 @@ impl Engine {
         if seed.is_empty() && host.is_err() {
             return Ok(());
         }
-        sqlx::query("update repos set description = ? where id = ? and description is null")
-            .bind(seed)
-            .bind(repo_id)
-            .execute(&self.db.pool)
-            .await?;
-        Ok(())
+        repos.seed_description(repo_id, &seed).await
     }
 
     /// The repository's description on GitHub: `Ok(None)` when it is not on

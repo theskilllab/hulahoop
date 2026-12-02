@@ -6,7 +6,7 @@ use crate::engine::Engine;
 use crate::model::{Issue, Run};
 use crate::services::comments::Said;
 use crate::services::memories::Saved;
-use crate::services::{AgentService, CommentService, MemoryService, ProjectService};
+use crate::services::{AgentService, CommentService, MemoryService, ProjectService, RepoService};
 use crate::splits::{Merge, OtherEntry};
 use anyhow::{bail, Result};
 use hulahoop_core::memory::{
@@ -281,10 +281,7 @@ pub(super) async fn task_json(engine: &Engine, issue: &Issue) -> Result<Value> {
         .collect();
     let repository = match issue.repo_id {
         Some(repo_id) => {
-            let name: String = sqlx::query_scalar("select name from repos where id = ?")
-                .bind(repo_id)
-                .fetch_one(&engine.db.pool)
-                .await?;
+            let name = RepoService::new(&engine.db).get(repo_id).await?.name;
             let choice = engine.repository_choice(issue.id).await?;
             json!({ "name": name, "chosen_by": choice.as_ref().map(|c| &c.agent),
                     "reason": choice.as_ref().map(|c| &c.reason) })

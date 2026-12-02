@@ -8,6 +8,7 @@
 
 use crate::engine::{Engine, CLEANUP_MOVED};
 use crate::model::{Issue, Repo, Run};
+use crate::services::RepoService;
 use crate::splits::{recorded_split, OtherEntry};
 use anyhow::{bail, Result};
 use hulahoop_core::{IssueEvent, IssueStatus};
@@ -23,22 +24,6 @@ pub struct RepoChoice {
     pub agent: String,
     pub reason: String,
     pub created_at: String,
-}
-
-/// The project's repository when it has exactly one; a task filed there takes
-/// it at once. With none or several the task starts without one.
-pub(crate) async fn sole_repo_of(
-    pool: &sqlx::SqlitePool,
-    project_id: Uuid,
-) -> sqlx::Result<Option<Uuid>> {
-    let repos: Vec<Uuid> = sqlx::query_scalar("select id from repos where project_id = ? limit 2")
-        .bind(project_id)
-        .fetch_all(pool)
-        .await?;
-    Ok(match repos.as_slice() {
-        [only] => Some(*only),
-        _ => None,
-    })
 }
 
 /// One line per repository: `` - `name`: description ``.
@@ -72,11 +57,7 @@ impl Engine {
         let (None, Some(project)) = (issue.repo_id, issue.project_id) else {
             return Ok(vec![]);
         };
-        let repos: Vec<Repo> =
-            sqlx::query_as("select * from repos where project_id = ? order by created_at, id")
-                .bind(project)
-                .fetch_all(&self.db.pool)
-                .await?;
+        let repos = RepoService::new(&self.db).of_project(project).await?;
         Ok(if repos.len() >= 2 { repos } else { vec![] })
     }
 
@@ -230,10 +211,7 @@ impl Engine {
         if let Err(error) = self.queue_cleanup(issue, CLEANUP_MOVED).await {
             tracing::warn!(issue = %issue.id, %error, "could not queue the cleanup of the given-back checkout");
         }
-        let repo: String = sqlx::query_scalar("select name from repos where id = ?")
-            .bind(repo_id)
-            .fetch_one(&self.db.pool)
-            .await?;
+        let repo = RepoService::new(&self.db).get(repo_id).await?.name;
         let mut tx = self.db.pool.begin().await?;
         sqlx::query("update issues set repo_id = null, updated_at = ? where id = ?")
             .bind(crate::db::now_rfc3339())

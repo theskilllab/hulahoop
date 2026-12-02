@@ -10,6 +10,7 @@
 
 use crate::engine::Engine;
 use crate::model::{Issue, Repo, Run};
+use crate::services::RepoService;
 use anyhow::{bail, Result};
 use hulahoop_core::AuthorType;
 use serde::{Deserialize, Serialize};
@@ -393,10 +394,10 @@ impl Engine {
         issue: &Issue,
         entry: &Recorded,
     ) -> Result<Option<(Uuid, String, String, bool)>> {
-        let Some(repo) = sqlx::query_scalar::<_, String>("select name from repos where id = ?")
-            .bind(entry.repo_id)
-            .fetch_optional(&self.db.pool)
+        let Some(repo) = RepoService::new(&self.db)
+            .find(entry.repo_id)
             .await?
+            .map(|repo| repo.name)
         else {
             return Ok(None);
         };
@@ -448,11 +449,14 @@ impl Engine {
         created: &[(Uuid, String, String)],
         keys: &[String],
     ) -> Result<()> {
-        let own_repo: String = sqlx::query_scalar("select name from repos where id = ?")
-            .bind(origin.repo_id)
-            .fetch_optional(&self.db.pool)
-            .await?
-            .unwrap_or_default();
+        let own_repo = match origin.repo_id {
+            Some(repo_id) => RepoService::new(&self.db)
+                .find(repo_id)
+                .await?
+                .map(|repo| repo.name)
+                .unwrap_or_default(),
+            None => String::new(),
+        };
         let order = order_sentence(keys);
         let filed: Vec<String> = created
             .iter()

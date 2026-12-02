@@ -11,7 +11,7 @@ use crate::engine::Engine;
 use crate::model::{Agent, Issue, LumiMessage, Workspace};
 use crate::services::comments::NewComment;
 use crate::services::{
-    AgentService, CommentService, MemoryService, MilestoneService, ProjectService,
+    AgentService, CommentService, MemoryService, MilestoneService, ProjectService, RepoService,
 };
 
 /// The system prompt: what Hulahoop is, what Lumi may propose, and the output
@@ -415,9 +415,7 @@ impl Engine {
                 // A project with exactly one repository supplies it; with none
                 // the task is repo-less, and with several its first turn chooses.
                 let repo_id = match project_id {
-                    Some(project) => {
-                        crate::repo_choice::sole_repo_of(&self.db.pool, project).await?
-                    }
+                    Some(project) => RepoService::new(&self.db).sole_of(project).await?,
                     None => None,
                 };
                 let priority = crate::engine::priority(args["priority"].as_str())?;

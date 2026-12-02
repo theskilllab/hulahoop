@@ -15,8 +15,10 @@ use crate::pulls::{
 };
 use crate::services::agents::{AgentChanges, NewAgent};
 use crate::services::projects::{check_color, NewProject};
+use crate::services::repos::NewRepo;
 use crate::services::{
-    AgentService, CommentService, MemoryService, MilestoneService, ProjectService, SkillService,
+    AgentService, CommentService, MemoryService, MilestoneService, ProjectService, RepoService,
+    SkillService,
 };
 use crate::workflows::WorkflowDoc;
 
@@ -335,12 +337,9 @@ impl Query {
     }
 
     async fn repos(&self, ctx: &Context<'_>, project_id: Uuid) -> async_graphql::Result<Vec<Repo>> {
-        Ok(sqlx::query_as::<_, Repo>(
-            "select * from repos where project_id = ? order by created_at",
-        )
-        .bind(project_id)
-        .fetch_all(&engine(ctx).db.pool)
-        .await?)
+        Ok(RepoService::new(&engine(ctx).db)
+            .of_project(project_id)
+            .await?)
     }
 
     async fn agents(
@@ -1044,19 +1043,16 @@ impl Mutation {
         .await?;
         let mut repo_ids = Vec::new();
         for (repo_name, remote_url, base_bookmark) in &repos {
-            let repo_id = Uuid::now_v7();
-            sqlx::query(
-                "insert into repos (id, project_id, name, remote_url, vcs, base_bookmark, contract, contract_version, created_at)
-                 values (?, ?, ?, ?, 'jj', ?, 'nix+just', ?, ?)",
+            let repo_id = RepoService::create_in(
+                &mut tx,
+                NewRepo {
+                    project_id: id,
+                    name: repo_name,
+                    remote_url,
+                    vcs: "jj",
+                    base_bookmark: base_bookmark.as_deref().unwrap_or("main"),
+                },
             )
-            .bind(repo_id)
-            .bind(id)
-            .bind(repo_name)
-            .bind(remote_url)
-            .bind(base_bookmark.as_deref().unwrap_or("main"))
-            .bind(hulahoop_core::CONTRACT_VERSION)
-            .bind(crate::db::now_rfc3339())
-            .execute(&mut *tx)
             .await?;
             repo_ids.push(repo_id);
         }
@@ -1556,32 +1552,25 @@ impl Mutation {
         let engine = engine(ctx);
         let remote_url = remote_url_to_clone(&remote_url)?;
 
-        let id = Uuid::now_v7();
         // A mirror is always cloned with jj (`jj git clone --colocate`), so a
         // repository is jj before it exists on disk.
         let vcs = vcs.unwrap_or_else(|| "jj".to_string());
-        sqlx::query(
-            "insert into repos (id, project_id, name, remote_url, vcs, base_bookmark, contract, contract_version, created_at)
-             values (?, ?, ?, ?, ?, 'main', 'nix+just', ?, ?)",
-        )
-        .bind(id)
-        .bind(project_id)
-        .bind(&name)
-        .bind(&remote_url)
-        .bind(&vcs)
-        .bind(hulahoop_core::CONTRACT_VERSION)
-        .bind(crate::db::now_rfc3339())
-        .execute(&engine.db.pool)
-        .await?;
+        let repos = RepoService::new(&engine.db);
+        let id = repos
+            .create(NewRepo {
+                project_id,
+                name: &name,
+                remote_url: &remote_url,
+                vcs: &vcs,
+                base_bookmark: "main",
+            })
+            .await?;
 
         engine
             .queue_job(id, None, "fetch", serde_json::json!({}))
             .await?;
 
-        Ok(sqlx::query_as("select * from repos where id = ?")
-            .bind(id)
-            .fetch_one(&engine.db.pool)
-            .await?)
+        Ok(repos.get(id).await?)
     }
 
     /// Rename a repository, change its base bookmark, or point it at another
@@ -1598,22 +1587,12 @@ impl Mutation {
     ) -> async_graphql::Result<Repo> {
         owner_only(ctx).await?;
         let engine = engine(ctx);
+        let repos = RepoService::new(&engine.db);
         if let Some(remote_url) = remote_url {
             let remote_url = remote_url_to_clone(&remote_url)?;
-            let current: Option<String> =
-                sqlx::query_scalar("select remote_url from repos where id = ?")
-                    .bind(id)
-                    .fetch_one(&engine.db.pool)
-                    .await?;
+            let current = repos.get(id).await?.remote_url;
             if current.as_deref() != Some(remote_url.as_str()) {
-                sqlx::query(
-                    "update repos set remote_url = ?, base_revision = null, fetched_at = null
-                     where id = ?",
-                )
-                .bind(&remote_url)
-                .bind(id)
-                .execute(&engine.db.pool)
-                .await?;
+                repos.set_remote(id, &remote_url).await?;
                 engine
                     .queue_job(id, None, "forget_mirror", serde_json::json!({}))
                     .await?;
@@ -1623,30 +1602,15 @@ impl Mutation {
             }
         }
         if let Some(name) = name {
-            sqlx::query("update repos set name = ? where id = ?")
-                .bind(name)
-                .bind(id)
-                .execute(&engine.db.pool)
-                .await?;
+            repos.rename(id, &name).await?;
         }
         if let Some(bookmark) = base_bookmark {
-            sqlx::query("update repos set base_bookmark = ? where id = ?")
-                .bind(bookmark)
-                .bind(id)
-                .execute(&engine.db.pool)
-                .await?;
+            repos.set_base_bookmark(id, &bookmark).await?;
         }
         if let Some(description) = description {
-            sqlx::query("update repos set description = ? where id = ?")
-                .bind(hulahoop_core::contract::one_line(&description))
-                .bind(id)
-                .execute(&engine.db.pool)
-                .await?;
+            repos.set_description(id, &description).await?;
         }
-        Ok(sqlx::query_as("select * from repos where id = ?")
-            .bind(id)
-            .fetch_one(&engine.db.pool)
-            .await?)
+        Ok(repos.get(id).await?)
     }
 
     async fn fetch_repo(&self, ctx: &Context<'_>, id: Uuid) -> async_graphql::Result<Repo> {
@@ -1654,10 +1618,7 @@ impl Mutation {
         engine
             .queue_job(id, None, "fetch", serde_json::json!({}))
             .await?;
-        Ok(sqlx::query_as("select * from repos where id = ?")
-            .bind(id)
-            .fetch_one(&engine.db.pool)
-            .await?)
+        Ok(RepoService::new(&engine.db).get(id).await?)
     }
 
     async fn create_agent(
@@ -2121,12 +2082,9 @@ impl Project {
     /// The repositories of this project. A project holds one in v0, but the
     /// screen asks for the list and the spec models a list.
     async fn repos(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Repo>> {
-        Ok(sqlx::query_as::<_, Repo>(
-            "select * from repos where project_id = ? order by created_at",
-        )
-        .bind(self.id)
-        .fetch_all(&engine(ctx).db.pool)
-        .await?)
+        Ok(RepoService::new(&engine(ctx).db)
+            .of_project(self.id)
+            .await?)
     }
 }
 
@@ -2145,10 +2103,10 @@ impl Issue {
         let Some(repo_id) = self.repo_id else {
             return Ok(None);
         };
-        Ok(sqlx::query_scalar("select name from repos where id = ?")
-            .bind(repo_id)
-            .fetch_optional(&engine(ctx).db.pool)
-            .await?)
+        Ok(RepoService::new(&engine(ctx).db)
+            .find(repo_id)
+            .await?
+            .map(|repo| repo.name))
     }
 
     /// Who chose the repository and why, when an agent chose it.
@@ -2575,7 +2533,7 @@ async fn set_issue_project(
                     "that project is not in this task's workspace",
                 ));
             }
-            crate::repo_choice::sole_repo_of(pool, project).await?
+            RepoService::new(&engine.db).sole_of(project).await?
         }
         None => None,
     };

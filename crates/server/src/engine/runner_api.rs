@@ -2,7 +2,7 @@
 //! completion, and what a completed turn sets off.
 
 use super::*;
-use crate::services::{AgentService, CommentService};
+use crate::services::{AgentService, CommentService, RepoService};
 
 impl Engine {
     pub async fn queue_job(
@@ -958,19 +958,9 @@ impl Engine {
                         .get("compared_with")
                         .and_then(|v| v.as_str())
                         .unwrap_or_default();
-                    sqlx::query(
-                        "update repos set base_revision = case
-                           when ? or coalesce(base_revision, '') != ? then base_revision
-                           else ? end,
-                           fetched_at = ? where id = ?",
-                    )
-                    .bind(behind)
-                    .bind(compared_with)
-                    .bind(revision)
-                    .bind(crate::db::now_rfc3339())
-                    .bind(job_repo)
-                    .execute(&self.db.pool)
-                    .await?;
+                    RepoService::new(&self.db)
+                        .record_fetch(job_repo, behind, compared_with, revision)
+                        .await?;
                     let readme = payload.get("readme_line").and_then(|v| v.as_str());
                     self.seed_description(job_repo, readme).await?;
                 }
@@ -1084,10 +1074,8 @@ impl Engine {
         let revision = payload.get("base_revision").and_then(|v| v.as_str());
         match (error, revision, job.repo_id) {
             (None, Some(revision), Some(repo_id)) => {
-                sqlx::query("update repos set base_revision = ? where id = ?")
-                    .bind(revision)
-                    .bind(repo_id)
-                    .execute(&self.db.pool)
+                RepoService::new(&self.db)
+                    .set_base_revision(repo_id, revision)
                     .await?;
             }
             _ => {
