@@ -33,7 +33,7 @@ pub mod user_cmd;
 pub mod vault;
 pub mod workflows;
 
-use crate::services::SkillService;
+use crate::services::{SkillService, WorkspaceService};
 use anyhow::Context;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -140,10 +140,8 @@ pub async fn serve(args: Vec<String>) -> anyhow::Result<()> {
     let engine = Arc::new(engine);
     // A workspace gets its starter house rules once; startup is the one place
     // that sees every workspace, including ones made before the rules existed.
-    let workspaces: Vec<(uuid::Uuid,)> = sqlx::query_as("select id from workspaces")
-        .fetch_all(&engine.db.pool)
-        .await?;
-    for (id,) in workspaces {
+    for workspace in WorkspaceService::new(&engine.db).list().await? {
+        let id = workspace.id;
         SkillService::new(&engine.db)
             .seed_house_rules(id, None)
             .await?;

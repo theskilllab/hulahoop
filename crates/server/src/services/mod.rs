@@ -8,6 +8,7 @@ pub mod milestones;
 pub mod projects;
 pub mod repos;
 pub mod skills;
+pub mod workspaces;
 
 pub use agents::AgentService;
 pub use comments::CommentService;
@@ -16,3 +17,4 @@ pub use milestones::MilestoneService;
 pub use projects::ProjectService;
 pub use repos::RepoService;
 pub use skills::SkillService;
+pub use workspaces::WorkspaceService;

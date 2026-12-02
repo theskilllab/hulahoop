@@ -12,6 +12,7 @@ use crate::model::{Agent, Issue, LumiMessage, Workspace};
 use crate::services::comments::NewComment;
 use crate::services::{
     AgentService, CommentService, MemoryService, MilestoneService, ProjectService, RepoService,
+    WorkspaceService,
 };
 
 /// The system prompt: what Hulahoop is, what Lumi may propose, and the output
@@ -49,16 +50,9 @@ impl Engine {
         if harness == "claude_code" && model.contains('/') {
             bail!("{model} is not a Claude Code model; pick one from its own catalogue");
         }
-        sqlx::query("update workspaces set lumi_harness = ?, lumi_model = ? where id = ?")
-            .bind(harness)
-            .bind(model)
-            .bind(workspace_id)
-            .execute(&self.db.pool)
-            .await?;
-        Ok(sqlx::query_as("select * from workspaces where id = ?")
-            .bind(workspace_id)
-            .fetch_one(&self.db.pool)
-            .await?)
+        WorkspaceService::new(&self.db)
+            .set_lumi(workspace_id, harness, model)
+            .await
     }
 
     /// Store the question and queue the job that answers it. The job needs a
@@ -83,10 +77,7 @@ impl Engine {
         context: Option<&str>,
         issue_id: Option<Uuid>,
     ) -> Result<LumiMessage> {
-        let workspace: Workspace = sqlx::query_as("select * from workspaces where id = ?")
-            .bind(workspace_id)
-            .fetch_one(&self.db.pool)
-            .await?;
+        let workspace = WorkspaceService::new(&self.db).get(workspace_id).await?;
         let (Some(harness), Some(model)) = (workspace.lumi_harness, workspace.lumi_model) else {
             bail!("Lumi has no harness yet. Pick one under Settings → Workspace.");
         };

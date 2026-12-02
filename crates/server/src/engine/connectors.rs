@@ -3,7 +3,7 @@
 //! description as its host gives it.
 
 use super::*;
-use crate::services::RepoService;
+use crate::services::{RepoService, WorkspaceService};
 
 impl Engine {
     /// Every provider the screen offers, stored or not. "Available" and
@@ -715,10 +715,8 @@ impl Engine {
         }
         if let Some((plan, fee)) = plan.and_then(|plan| plan.fee.map(|fee| (plan, fee))) {
             let label = format!("{} · {}", entry.name, plan.name);
-            let workspaces: Vec<(Uuid,)> = sqlx::query_as("select id from workspaces")
-                .fetch_all(&mut *transaction)
-                .await?;
-            for (workspace,) in workspaces {
+            let workspaces = WorkspaceService::ids_in(&mut transaction).await?;
+            for workspace in workspaces {
                 sqlx::query(
                     "insert into cost_plans (workspace_id, connector_id, label, monthly_fee_usd, allowance_tokens)
                      values (?, ?, ?, ?, null)
