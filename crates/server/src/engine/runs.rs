@@ -1,7 +1,7 @@
 //! Starting, cancelling and reading runs.
 
 use super::*;
-use crate::services::{AgentService, RepoService, RunnerJobService};
+use crate::services::{AgentService, IssueService, RepoService, RunnerJobService};
 
 impl Engine {
     pub(crate) async fn live_run_on_issue(&self, issue_id: Uuid) -> Result<Option<Run>> {
@@ -230,15 +230,13 @@ impl Engine {
         // the assignee, and a person may reassign at any time. The turn the run
         // takes is spent in the same write as the run itself, so a refund for
         // a run that fails at once always finds it spent.
-        sqlx::query(
-            "update issues set run_count = run_count + 1, attempt = ?, assignee_type = 'agent', assignee_id = ?, updated_at = ?, turns_used = turns_used + ? where id = ?",
+        IssueService::count_run_in(
+            &mut write,
+            issue_id,
+            issue.attempt + 1,
+            agent_id,
+            spend_turn,
         )
-        .bind(issue.attempt + 1)
-        .bind(agent_id.to_string())
-        .bind(crate::db::now_rfc3339())
-        .bind(i64::from(spend_turn))
-        .bind(issue_id)
-        .execute(&mut *write)
         .await?;
         write.commit().await?;
 

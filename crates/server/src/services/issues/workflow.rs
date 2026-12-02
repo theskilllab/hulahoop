@@ -1,0 +1,195 @@
+//! What the workflow writes on a task as it moves it along: its status, whose
+//! turn it is, the question pinned to it, the run and pull request it points
+//! at. These are plain writes. Deciding when to make them is the engine's.
+
+use super::IssueService;
+use crate::db::now_rfc3339;
+use anyhow::Result;
+use sqlx::SqliteConnection;
+use uuid::Uuid;
+
+impl IssueService<'_> {
+    /// Put a task in `status` at the time `at`. `before_blocked` is the
+    /// status to return to when the new one is Blocked, and `None` otherwise.
+    pub async fn set_status(
+        &self,
+        id: Uuid,
+        status: &str,
+        before_blocked: Option<String>,
+        at: &str,
+    ) -> Result<()> {
+        sqlx::query(
+            "update issues set status = ?, status_before_blocked = ?, updated_at = ? where id = ?",
+        )
+        .bind(status)
+        .bind(before_blocked)
+        .bind(at)
+        .bind(id)
+        .execute(&self.db.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Pin a comment to a task: an agent's question, or the server's reason
+    /// for stopping it.
+    pub async fn pin_comment(&self, id: Uuid, comment_id: Uuid) -> Result<()> {
+        sqlx::query("update issues set pinned_comment_id = ? where id = ?")
+            .bind(comment_id)
+            .bind(id)
+            .execute(&self.db.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Take the pin off a task.
+    pub async fn unpin_comment(&self, id: Uuid) -> Result<()> {
+        sqlx::query("update issues set pinned_comment_id = null where id = ?")
+            .bind(id)
+            .execute(&self.db.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Start a status's round of turns: `queue` is the JSON list of who is
+    /// owed one, nobody has been served, and no turn has been used.
+    pub async fn start_turns(&self, id: Uuid, queue: &str) -> Result<()> {
+        sqlx::query(
+            "update issues set turn_queue = ?, turn_served = '[]', turns_used = 0 where id = ?",
+        )
+        .bind(queue)
+        .bind(id)
+        .execute(&self.db.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Replace the order of turns, as a JSON list of names.
+    pub async fn set_turn_queue(&self, id: Uuid, queue: &str) -> Result<()> {
+        sqlx::query("update issues set turn_queue = ? where id = ?")
+            .bind(queue)
+            .bind(id)
+            .execute(&self.db.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Replace who has had a turn, as a JSON list of agent ids.
+    pub async fn set_turn_served(&self, id: Uuid, served: &str) -> Result<()> {
+        sqlx::query("update issues set turn_served = ? where id = ?")
+            .bind(served)
+            .bind(id)
+            .execute(&self.db.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Nobody has had a turn: everyone in the status is owed one again.
+    pub async fn clear_turn_served(&self, id: Uuid) -> Result<()> {
+        sqlx::query("update issues set turn_served = '[]' where id = ?")
+            .bind(id)
+            .execute(&self.db.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Give back a turn that was spent on a run that never got going.
+    pub async fn refund_turn(&self, id: Uuid) -> Result<()> {
+        sqlx::query("update issues set turns_used = max(0, turns_used - 1) where id = ?")
+            .bind(id)
+            .execute(&self.db.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Count a run that is starting on a task, in the transaction that
+    /// creates the run: the agent becomes the assignee, and the turn is spent
+    /// when `spend_turn` is set. Doing it in the same write means a refund for
+    /// a run that fails at once always finds the turn spent.
+    pub async fn count_run_in(
+        connection: &mut SqliteConnection,
+        id: Uuid,
+        attempt: i64,
+        agent_id: Uuid,
+        spend_turn: bool,
+    ) -> Result<()> {
+        sqlx::query(
+            "update issues set run_count = run_count + 1, attempt = ?, assignee_type = 'agent', assignee_id = ?, updated_at = ?, turns_used = turns_used + ? where id = ?",
+        )
+        .bind(attempt)
+        .bind(agent_id.to_string())
+        .bind(now_rfc3339())
+        .bind(i64::from(spend_turn))
+        .bind(id)
+        .execute(connection)
+        .await?;
+        Ok(())
+    }
+
+    /// Let a task that reached its run cap run again.
+    pub async fn clear_run_cap(&self, id: Uuid) -> Result<()> {
+        let now = now_rfc3339();
+        sqlx::query("update issues set run_cap_cleared_at = ?, updated_at = ? where id = ?")
+            .bind(&now)
+            .bind(&now)
+            .bind(id)
+            .execute(&self.db.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Point a task at a run as the work under review.
+    pub async fn set_current_run(&self, id: Uuid, run_id: Uuid) -> Result<()> {
+        sqlx::query("update issues set current_run_id = ? where id = ?")
+            .bind(run_id)
+            .bind(id)
+            .execute(&self.db.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Point a task at its newest successful run. With `published_only`, only
+    /// a run that published a head counts; a task with no repository
+    /// publishes none, and its newest finished turn is what a reviewer reads.
+    pub async fn point_at_newest_run(&self, id: Uuid, published_only: bool) -> Result<()> {
+        let query = if published_only {
+            "update issues set current_run_id = (select id from runs where issue_id = ? and status = 'succeeded' and head_bookmark is not null order by created_at desc limit 1) where id = ?"
+        } else {
+            "update issues set current_run_id = (select id from runs where issue_id = ? and status = 'succeeded' order by created_at desc limit 1) where id = ?"
+        };
+        sqlx::query(query)
+            .bind(id)
+            .bind(id)
+            .execute(&self.db.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Record the pull request a task's work was opened as.
+    pub async fn set_pull_request(
+        &self,
+        id: Uuid,
+        number: i64,
+        url: Option<&str>,
+        branch: Option<&str>,
+    ) -> Result<()> {
+        sqlx::query("update issues set pr_number = ?, pr_url = ?, pr_branch = ? where id = ?")
+            .bind(number)
+            .bind(url)
+            .bind(branch)
+            .bind(id)
+            .execute(&self.db.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// The tasks in a repository that an agent could be working: not in
+    /// Backlog, Blocked, In review or Done.
+    pub async fn workable_in_repo(&self, repo_id: Uuid) -> Result<Vec<Uuid>> {
+        Ok(sqlx::query_scalar(
+            "select id from issues where repo_id = ? and status not in ('backlog', 'blocked', 'done', 'in_review')",
+        )
+        .bind(repo_id)
+        .fetch_all(&self.db.pool)
+        .await?)
+    }
+}

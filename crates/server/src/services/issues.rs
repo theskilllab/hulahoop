@@ -1,14 +1,16 @@
 //! Tasks. The code and the table call a task an issue.
 //!
-//! This is the start of the service: reading one task. The rest of what
-//! touches the `issues` table is still in the engine and moves here in steps.
+//! The service is being filled in steps. It reads one task, and holds what the
+//! workflow writes on a task (`workflow.rs`). What a person edits, task keys
+//! and the lists are still elsewhere.
 
 use crate::db::Db;
 use crate::model::Issue;
 use anyhow::{anyhow, Result};
 use uuid::Uuid;
 
-/// Reads of a task. It holds the database; what it returns is plain data.
+/// Reads and writes of a task. It holds the database; what it returns is
+/// plain data.
 pub struct IssueService<'a> {
     db: &'a Db,
 }
@@ -35,3 +37,8 @@ impl<'a> IssueService<'a> {
             .ok_or_else(|| anyhow!("issue {id} not found"))
     }
 }
+
+mod workflow;
+
+#[cfg(test)]
+mod tests;

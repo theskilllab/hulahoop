@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::engine::Engine;
 use crate::model::Issue;
-use crate::services::{AgentService, CommentService, UserService};
+use crate::services::{AgentService, CommentService, IssueService, UserService};
 
 /// One person a comment names. `kind` is `agent` or `lumi`; `id` is the
 /// agent's uuid, or `lumi`.
@@ -245,10 +245,8 @@ impl Engine {
         // order still apply.
         let mut served: Vec<String> = serde_json::from_str(&issue.turn_served).unwrap_or_default();
         served.retain(|id| *id != agent_id.to_string());
-        sqlx::query("update issues set turn_served = ? where id = ?")
-            .bind(serde_json::json!(served).to_string())
-            .bind(issue_id)
-            .execute(&self.db.pool)
+        IssueService::new(&self.db)
+            .set_turn_served(issue_id, &serde_json::json!(served).to_string())
             .await?;
         let issue = self.issue(issue_id).await?;
         if let Err(error) = self.dispatch_if_agent_owns(&issue).await {

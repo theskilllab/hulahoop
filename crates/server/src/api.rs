@@ -7,8 +7,8 @@ use crate::services::comments::Said;
 use crate::services::memories::MemoryIndex;
 use crate::services::runner_jobs::IssuedLogin;
 use crate::services::{
-    AgentService, ArtifactService, CommentService, MemoryService, ProjectService, RepoService,
-    ReviewService, RunnerJobService,
+    AgentService, ArtifactService, CommentService, IssueService, MemoryService, ProjectService,
+    RepoService, ReviewService, RunnerJobService,
 };
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -762,9 +762,8 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
     // restart is rebuilt without it, which is the price of keeping the question in
     // the comments a person reads rather than on the run row.
     if blocked_answer.is_some() {
-        sqlx::query("update issues set pinned_comment_id = null where id = ?")
-            .bind(issue.id)
-            .execute(&engine.db.pool)
+        IssueService::new(&engine.db)
+            .unpin_comment(issue.id)
             .await?;
     }
 

@@ -37,15 +37,9 @@ impl Engine {
             issue.status_before_blocked.clone()
         };
 
-        sqlx::query(
-            "update issues set status = ?, status_before_blocked = ?, updated_at = ? where id = ?",
-        )
-        .bind(to.as_str())
-        .bind(status_before)
-        .bind(&now)
-        .bind(issue_id)
-        .execute(&self.db.pool)
-        .await?;
+        IssueService::new(&self.db)
+            .set_status(issue_id, to.as_str(), status_before, &now)
+            .await?;
 
         // A new status means a new round of turns; staying put (`Start`, a
         // self-move) keeps the queue, so the cap counts real turns instead of
@@ -188,14 +182,9 @@ impl Engine {
     pub(super) async fn reset_turns(&self, issue_id: Uuid, status: IssueStatus) -> Result<()> {
         let issue = self.issue(issue_id).await?;
         let agents = self.turn_agents(issue.workspace_id, status).await?;
-        sqlx::query(
-            "update issues set turn_queue = ?, turn_served = '[]', turns_used = 0 where id = ?",
-        )
-        .bind(serde_json::json!(agents).to_string())
-        .bind(issue_id)
-        .execute(&self.db.pool)
-        .await?;
-        Ok(())
+        IssueService::new(&self.db)
+            .start_turns(issue_id, &serde_json::json!(agents).to_string())
+            .await
     }
 
     /// Turn the queue so the agent behind `asking_run` is first, keeping the
@@ -226,12 +215,9 @@ impl Engine {
             return Ok(());
         };
         queue.rotate_left(place);
-        sqlx::query("update issues set turn_queue = ? where id = ?")
-            .bind(serde_json::json!(queue).to_string())
-            .bind(issue_id)
-            .execute(&self.db.pool)
-            .await?;
-        Ok(())
+        IssueService::new(&self.db)
+            .set_turn_queue(issue_id, &serde_json::json!(queue).to_string())
+            .await
     }
 
     /// The next agent owed a turn in this status, if any.
@@ -355,12 +341,9 @@ impl Engine {
         if !served.contains(&id) {
             served.push(id);
         }
-        sqlx::query("update issues set turn_served = ? where id = ?")
-            .bind(serde_json::json!(served).to_string())
-            .bind(issue.id)
-            .execute(&self.db.pool)
-            .await?;
-        Ok(())
+        IssueService::new(&self.db)
+            .set_turn_served(issue.id, &serde_json::json!(served).to_string())
+            .await
     }
 
     /// Move a task to a status by name.
@@ -387,15 +370,14 @@ impl Engine {
         // answering the block is what sends it back there.
         let status_before = (target == IssueStatus::Blocked)
             .then(|| issue_before.status_enum().as_str().to_string());
-        sqlx::query(
-            "update issues set status = ?, status_before_blocked = ?, updated_at = ? where id = ?",
-        )
-        .bind(target.as_str())
-        .bind(status_before)
-        .bind(Utc::now().to_rfc3339())
-        .bind(issue_id)
-        .execute(&self.db.pool)
-        .await?;
+        IssueService::new(&self.db)
+            .set_status(
+                issue_id,
+                target.as_str(),
+                status_before,
+                &Utc::now().to_rfc3339(),
+            )
+            .await?;
 
         let _ = self.reset_turns(issue_id, target).await;
         self.record_status_event(issue_id, issue_before.status_enum(), target, actor)
@@ -578,13 +560,10 @@ impl Engine {
 
     /// Start the tasks that were waiting for this agent's probe.
     pub async fn retry_owed_turns(&self, repo_id: Uuid, agent_id: Uuid) -> Result<()> {
-        let rows: Vec<(Uuid,)> = sqlx::query_as(
-            "select id from issues where repo_id = ? and status not in ('backlog', 'blocked', 'done', 'in_review')",
-        )
-        .bind(repo_id)
-        .fetch_all(&self.db.pool)
-        .await?;
-        for (issue_id,) in rows {
+        let rows = IssueService::new(&self.db)
+            .workable_in_repo(repo_id)
+            .await?;
+        for issue_id in rows {
             let issue = match self.issue(issue_id).await {
                 Ok(issue) => issue,
                 Err(_) => continue,
@@ -658,12 +637,7 @@ impl Engine {
     /// setting it to null (as this once did) failed the whole update, so no
     /// turn ever came back.
     pub async fn refund_turn(&self, issue_id: Uuid, agent_id: Uuid) {
-        if let Err(error) =
-            sqlx::query("update issues set turns_used = max(0, turns_used - 1) where id = ?")
-                .bind(issue_id)
-                .execute(&self.db.pool)
-                .await
-        {
+        if let Err(error) = IssueService::new(&self.db).refund_turn(issue_id).await {
             tracing::warn!(%issue_id, %agent_id, %error, "could not give a turn back");
         }
     }
@@ -804,10 +778,8 @@ impl Engine {
             })
             .await?;
         if pinned {
-            sqlx::query("update issues set pinned_comment_id = ? where id = ?")
-                .bind(id)
-                .bind(issue_id)
-                .execute(&self.db.pool)
+            IssueService::new(&self.db)
+                .pin_comment(issue_id, id)
                 .await?;
         }
         Ok(id)
