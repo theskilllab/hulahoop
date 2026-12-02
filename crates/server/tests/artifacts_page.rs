@@ -4,7 +4,7 @@
 use hulahoop_server::db::Db;
 use hulahoop_server::engine::Engine;
 use hulahoop_server::gql::build_schema;
-use hulahoop_server::services::MilestoneService;
+use hulahoop_server::services::{ArtifactService, MilestoneService};
 use serde_json::Value;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -116,9 +116,8 @@ async fn an_artifact_needs_a_title_a_known_type_and_an_owner() {
 #[tokio::test]
 async fn an_older_single_file_row_lists_as_a_file_with_its_file_attached() {
     let f = fixture().await;
-    let legacy = f
-        .engine
-        .store_artifact(
+    let legacy = ArtifactService::new(&f.engine.db)
+        .store(
             f.workspace,
             None,
             Some(f.milestone),
@@ -132,10 +131,15 @@ async fn an_older_single_file_row_lists_as_a_file_with_its_file_attached() {
         .await
         .unwrap();
     assert_eq!(legacy.artifact_type, "file");
-    let files = f.engine.artifact_files(legacy.id).await.unwrap();
+    let files = ArtifactService::new(&f.engine.db)
+        .files(legacy.id)
+        .await
+        .unwrap();
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].id, legacy.id, "the file keeps the artifact's id");
-    assert!(f.engine.artifact_file_path(&files[0]).exists());
+    assert!(ArtifactService::new(&f.engine.db)
+        .file_path(&files[0])
+        .exists());
 }
 
 #[tokio::test]
@@ -145,18 +149,29 @@ async fn removing_a_file_and_deleting_the_artifact_clean_up() {
         .await
         .unwrap();
     let id: Uuid = doc["id"].as_str().unwrap().parse().unwrap();
-    let file = f
-        .engine
-        .add_artifact_file(id, "r.txt".into(), None, b"hi")
+    let file = ArtifactService::new(&f.engine.db)
+        .add_file(id, "r.txt".into(), None, b"hi")
         .await
         .unwrap();
-    let path = f.engine.artifact_file_path(&file);
-    assert!(f.engine.remove_artifact_file(file.id).await.unwrap());
+    let path = ArtifactService::new(&f.engine.db).file_path(&file);
+    assert!(ArtifactService::new(&f.engine.db)
+        .remove_file(file.id)
+        .await
+        .unwrap());
     assert!(!path.exists());
-    assert!(f.engine.artifact_files(id).await.unwrap().is_empty());
+    assert!(ArtifactService::new(&f.engine.db)
+        .files(id)
+        .await
+        .unwrap()
+        .is_empty());
     assert!(
-        f.engine.artifact(id).await.unwrap().filename.is_empty(),
+        ArtifactService::new(&f.engine.db)
+            .get(id)
+            .await
+            .unwrap()
+            .filename
+            .is_empty(),
         "no file left, so the row no longer mirrors one"
     );
-    assert!(f.engine.delete_artifact(id).await.unwrap());
+    assert!(ArtifactService::new(&f.engine.db).delete(id).await.unwrap());
 }

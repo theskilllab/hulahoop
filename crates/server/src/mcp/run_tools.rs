@@ -6,7 +6,9 @@ use crate::engine::Engine;
 use crate::model::{Issue, Run};
 use crate::services::comments::Said;
 use crate::services::memories::Saved;
-use crate::services::{AgentService, CommentService, MemoryService, ProjectService, RepoService};
+use crate::services::{
+    AgentService, ArtifactService, CommentService, MemoryService, ProjectService, RepoService,
+};
 use crate::splits::{Merge, OtherEntry};
 use anyhow::{bail, Result};
 use hulahoop_core::memory::{
@@ -362,7 +364,10 @@ fn entry(id: Uuid, title: &str, filename: &str, mime: &str, size: i64, from: &st
 /// The task's files, its plan, and its project's artifacts with their files.
 async fn artifacts(engine: &Engine, issue: &Issue) -> Result<Vec<Listed>> {
     let mut out = Vec::new();
-    for file in engine.issue_files(issue.id).await? {
+    for file in ArtifactService::new(&engine.db)
+        .files_of_issue(issue.id)
+        .await?
+    {
         out.push(Listed {
             entry: entry(
                 file.id,
@@ -373,10 +378,13 @@ async fn artifacts(engine: &Engine, issue: &Issue) -> Result<Vec<Listed>> {
                 "task",
             ),
             document: None,
-            path: engine.artifact_path(&file),
+            path: ArtifactService::new(&engine.db).path(&file),
         });
     }
-    if let Some(plan) = engine.issue_plan(issue.id).await? {
+    if let Some(plan) = ArtifactService::new(&engine.db)
+        .plan_of_issue(issue.id)
+        .await?
+    {
         let size = plan.content.len() as i64;
         out.push(Listed {
             entry: entry(
@@ -387,27 +395,22 @@ async fn artifacts(engine: &Engine, issue: &Issue) -> Result<Vec<Listed>> {
                 size,
                 "plan",
             ),
-            path: engine.artifact_path(&plan),
+            path: ArtifactService::new(&engine.db).path(&plan),
             document: Some(plan.content),
         });
     }
     let Some(project) = issue.project_id else {
         return Ok(out);
     };
-    let project_artifacts: Vec<crate::model::Artifact> = sqlx::query_as(
-        "select * from artifacts where project_id = ? and issue_id is null order by created_at, id",
-    )
-    .bind(project)
-    .fetch_all(&engine.db.pool)
-    .await?;
+    let project_artifacts = ArtifactService::new(&engine.db).of_project(project).await?;
     for artifact in project_artifacts {
         let a = &artifact;
         out.push(Listed {
             entry: entry(a.id, &a.title, &a.filename, &a.mime, a.size, "project"),
             document: (!a.content.trim().is_empty()).then(|| a.content.clone()),
-            path: engine.artifact_path(a),
+            path: ArtifactService::new(&engine.db).path(a),
         });
-        for file in engine.artifact_files(a.id).await? {
+        for file in ArtifactService::new(&engine.db).files(a.id).await? {
             out.push(Listed {
                 entry: entry(
                     file.id,
@@ -418,7 +421,7 @@ async fn artifacts(engine: &Engine, issue: &Issue) -> Result<Vec<Listed>> {
                     "project",
                 ),
                 document: None,
-                path: engine.artifact_file_path(&file),
+                path: ArtifactService::new(&engine.db).file_path(&file),
             });
         }
     }

@@ -3,15 +3,11 @@
 
 use super::*;
 use crate::services::comments::NewComment;
-use crate::services::{AgentService, CommentService, RepoService};
+use crate::services::{AgentService, CommentService, IssueService, RepoService};
 
 impl Engine {
     pub async fn issue(&self, id: Uuid) -> Result<Issue> {
-        sqlx::query_as::<_, Issue>("select * from issues where id = ?")
-            .bind(id)
-            .fetch_optional(&self.db.pool)
-            .await?
-            .ok_or_else(|| anyhow!("issue {id} not found"))
+        IssueService::new(&self.db).get(id).await
     }
 
     pub async fn transition(&self, issue_id: Uuid, event: IssueEvent) -> Result<Issue> {

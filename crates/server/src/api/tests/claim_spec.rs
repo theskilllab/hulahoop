@@ -2,7 +2,7 @@ use super::build_run_spec;
 use crate::db::Db;
 use crate::engine::Engine;
 use crate::model::Run;
-use crate::services::SkillService;
+use crate::services::{ArtifactService, SkillService};
 use chrono::{Duration, Utc};
 use uuid::Uuid;
 
@@ -145,8 +145,8 @@ async fn run_input_carries_files_and_recent_comments() {
     }
 
     let engine = Engine::new(db);
-    let file = engine
-        .store_artifact(
+    let file = ArtifactService::new(&engine.db)
+        .store(
             workspace,
             Some(project),
             None,
@@ -161,8 +161,8 @@ async fn run_input_carries_files_and_recent_comments() {
         .unwrap();
     // What the project keeps: a file, and a document with text of its own.
     // Another project's artifact is nobody's business here.
-    let prototype = engine
-        .store_artifact(
+    let prototype = ArtifactService::new(&engine.db)
+        .store(
             workspace,
             Some(project),
             None,
@@ -190,8 +190,8 @@ async fn run_input_carries_files_and_recent_comments() {
     .execute(&engine.db.pool)
     .await
     .unwrap();
-    let foreign = engine
-        .store_artifact(
+    let foreign = ArtifactService::new(&engine.db)
+        .store(
             workspace,
             Some(elsewhere),
             None,
@@ -218,7 +218,7 @@ async fn run_input_carries_files_and_recent_comments() {
     assert_eq!(files.len(), 1);
     assert_eq!(files[0]["filename"], "spec.md");
     let path = std::path::PathBuf::from(files[0]["path"].as_str().unwrap());
-    assert_eq!(path, engine.artifact_path(&file));
+    assert_eq!(path, ArtifactService::new(&engine.db).path(&file));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "# Spec");
 
     // The project's artifacts come beside the task's files, and not the
@@ -229,7 +229,7 @@ async fn run_input_carries_files_and_recent_comments() {
         .map(|file| file["title"].as_str().unwrap())
         .collect();
     assert_eq!(named, ["Prototype", "Notes"]);
-    let prototype_path = engine.artifact_path(&prototype);
+    let prototype_path = ArtifactService::new(&engine.db).path(&prototype);
     assert_eq!(
         project_files[0]["path"].as_str().unwrap(),
         prototype_path.to_str().unwrap()
@@ -251,7 +251,12 @@ async fn run_input_carries_files_and_recent_comments() {
         shown,
         [path.to_str().unwrap(), prototype_path.to_str().unwrap()]
     );
-    assert!(!shown.contains(&engine.artifact_path(&foreign).to_str().unwrap()));
+    assert!(!shown.contains(
+        &ArtifactService::new(&engine.db)
+            .path(&foreign)
+            .to_str()
+            .unwrap()
+    ));
 
     let comments: Vec<(String, String)> = input["comments"]
         .as_array()
@@ -620,8 +625,8 @@ async fn run_input_carries_the_whole_plan_and_its_edits() {
         "Use Argon2id via password-auth. ".repeat(4_000)
     );
     assert!(plan.len() > 100_000);
-    let artifact = engine
-        .create_artifact_document(
+    let artifact = ArtifactService::new(&engine.db)
+        .create_document(
             workspace,
             "Plan".into(),
             "plan".into(),
@@ -643,8 +648,8 @@ async fn run_input_carries_the_whole_plan_and_its_edits() {
         .as_str()
         .is_some_and(|t| !t.is_empty()));
 
-    engine
-        .update_artifact(artifact.id, None, None, Some("# Plan\n\nUse ring.".into()))
+    ArtifactService::new(&engine.db)
+        .update(artifact.id, None, None, Some("# Plan\n\nUse ring.".into()))
         .await
         .unwrap();
     let input = input_of(&engine, developer, &artifacts).await;
@@ -657,8 +662,8 @@ async fn run_input_carries_the_whole_plan_and_its_edits() {
 #[tokio::test]
 async fn run_input_has_no_plan_when_it_was_cleared() {
     let (directory, engine, workspace, issue, developer, artifacts) = plan_fixture("blank").await;
-    let plan = engine
-        .create_artifact_document(
+    let plan = ArtifactService::new(&engine.db)
+        .create_document(
             workspace,
             "Plan".into(),
             "plan".into(),
@@ -670,8 +675,8 @@ async fn run_input_has_no_plan_when_it_was_cleared() {
         )
         .await
         .unwrap();
-    engine
-        .update_artifact(plan.id, None, None, Some("  ".into()))
+    ArtifactService::new(&engine.db)
+        .update(plan.id, None, None, Some("  ".into()))
         .await
         .unwrap();
     let input = input_of(&engine, developer, &artifacts).await;
@@ -684,8 +689,8 @@ async fn run_input_has_no_plan_when_it_was_cleared() {
 #[tokio::test]
 async fn run_input_has_no_plan_when_the_task_has_none() {
     let (directory, engine, workspace, issue, developer, artifacts) = plan_fixture("none").await;
-    engine
-        .create_artifact_document(
+    ArtifactService::new(&engine.db)
+        .create_document(
             workspace,
             "Notes".into(),
             "notes".into(),
