@@ -74,7 +74,7 @@ dev host="127.0.0.1" port="9000":
 seed path:
     cargo run -q -p hulahoop-cli -- seed --repo {{path}}
 
-# Build the unsigned macOS bundle for a Rust target triple.
+# Build the macOS bundle for a Rust target triple, signed ad hoc.
 bundle target:
     ./scripts/bundle.sh {{target}}
 

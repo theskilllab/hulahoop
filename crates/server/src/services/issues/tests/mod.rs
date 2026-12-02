@@ -528,3 +528,87 @@ async fn a_repository_choice_is_replaced_and_forgotten() {
     issues.forget_repo_choice(id).await.unwrap();
     assert_eq!(issues.repo_choice(id).await.unwrap(), None);
 }
+
+#[tokio::test]
+async fn a_person_names_a_task_by_id_or_key_only_in_their_own_workspaces() {
+    let (db, workspace, _) = repository().await;
+    let issues = IssueService::new(&db);
+    let id = task(&db, workspace, None, 1, "todo").await;
+    let member: Uuid =
+        sqlx::query_scalar("select user_id from workspace_members where workspace_id = ? limit 1")
+            .bind(workspace)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+
+    assert_eq!(
+        issues.named_for(member, "tsk-1").await.unwrap(),
+        [id],
+        "a key in any case"
+    );
+    assert_eq!(
+        issues.named_for(member, &id.to_string()).await.unwrap(),
+        [id]
+    );
+    assert!(issues.named_for(member, "TSK-9").await.unwrap().is_empty());
+    assert!(
+        issues
+            .named_for(Uuid::now_v7(), "TSK-1")
+            .await
+            .unwrap()
+            .is_empty(),
+        "not a member"
+    );
+}
+
+#[tokio::test]
+async fn a_workspace_reports_its_moves_and_what_waits_on_a_person() {
+    let (db, workspace, _) = repository().await;
+    let issues = IssueService::new(&db);
+    let blocked = task(&db, workspace, None, 1, "blocked").await;
+    let reviewing = task(&db, workspace, None, 2, "in_review").await;
+    task(&db, workspace, None, 3, "in_review").await;
+    issues
+        .record_status_change(blocked, "in_progress", "blocked", None)
+        .await
+        .unwrap();
+    issues
+        .set_pull_request(reviewing, 7, Some("https://example.test/pull/7"), None)
+        .await
+        .unwrap();
+
+    let history = issues.history(blocked).await.unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].to_status.as_deref(), Some("blocked"));
+    assert_eq!(
+        issues
+            .approval(blocked)
+            .await
+            .unwrap()
+            .map(|approval| approval.id),
+        None
+    );
+
+    let moved = issues
+        .moved_since(workspace, "2020-01-01T00:00:00Z", 100)
+        .await
+        .unwrap();
+    assert_eq!(moved.len(), 1);
+    assert_eq!(
+        (moved[0].0.as_str(), moved[0].4.as_deref()),
+        ("TSK-1", Some("blocked"))
+    );
+    assert!(issues
+        .moved_since(workspace, "2099-01-01T00:00:00Z", 100)
+        .await
+        .unwrap()
+        .is_empty());
+
+    let waiting = issues.waiting_on_a_person(workspace, 100).await.unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert!(waiting[0].4.is_some(), "when it was blocked");
+
+    let ready = issues.ready_for_review(workspace, 100).await.unwrap();
+    assert_eq!(ready.len(), 1, "only the one with a pull request");
+    assert_eq!((ready[0].1, ready[0].3), (reviewing, 7));
+}

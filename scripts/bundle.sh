@@ -20,20 +20,13 @@ pnpm --prefix apps/desktop install --frozen-lockfile
 if [[ "$TARGET" == *apple-darwin ]]; then
   # The nix shell's linker is convenient and toxic: it records /nix/store paths
   # in the Mach-O, and then the app only starts on a machine with nix. Build the
-  # app bundle, strip those paths, re-sign, and make the dmg from the result.
+  # app bundle, strip those paths, re-sign ad hoc, and make the dmg from the
+  # result. A release signs it properly afterwards (scripts/macos-sign.sh).
   pnpm --prefix apps/desktop tauri build --target "$TARGET" --bundles app --config "$CONFIG"
   BUNDLE="apps/desktop/src-tauri/target/$TARGET/release/bundle"
   APP=$(find "$BUNDLE/macos" -maxdepth 1 -name '*.app' -print -quit)
   scripts/macos-fix-deps.sh "$APP"
-  DMG="$BUNDLE/dmg/Hulahoop_${VERSION}_${TARGET%%-*}.dmg"
-  mkdir -p "$(dirname "$DMG")"
-  rm -f "$DMG"
-  STAGE=$(mktemp -d)
-  cp -R "$APP" "$STAGE/"
-  ln -s /Applications "$STAGE/Applications"
-  hdiutil create -volname "Hulahoop" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
-  rm -rf "$STAGE"
-  echo "built $DMG"
+  scripts/macos-dmg.sh "$APP" "$BUNDLE/dmg/Hulahoop_${VERSION}_${TARGET%%-*}.dmg"
 else
   pnpm --prefix apps/desktop tauri build --target "$TARGET" --bundles app --config "$CONFIG"
 fi

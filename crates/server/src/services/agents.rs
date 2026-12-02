@@ -1,7 +1,7 @@
 //! Agents: who can take a turn in a workspace, and how each one is run.
 
 use crate::db::{now_rfc3339, Db};
-use crate::model::Agent;
+use crate::model::{Agent, AgentPreflight};
 use anyhow::{anyhow, Result};
 use uuid::Uuid;
 
@@ -213,6 +213,16 @@ impl<'a> AgentService<'a> {
             .execute(&self.db.pool)
             .await?;
         Ok(())
+    }
+
+    /// Every probe result for the repositories of a project.
+    pub async fn preflights_in_project(&self, project_id: Uuid) -> Result<Vec<AgentPreflight>> {
+        Ok(sqlx::query_as::<_, AgentPreflight>(
+            "select p.* from agent_preflight p join repos r on r.id = p.repo_id where r.project_id = ?",
+        )
+        .bind(project_id)
+        .fetch_all(&self.db.pool)
+        .await?)
     }
 }
 

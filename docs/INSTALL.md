@@ -159,6 +159,10 @@ standard library with a 14.0 deployment target, so linking against 12.0 prints
 APIs macOS 12 does not have; `tauri.conf.json` pins `minimumSystemVersion` to the same
 value rather than shipping that mismatch.
 
-The app is not signed with an Apple Developer ID, so macOS refuses to open it
-the first time. Right-click the app and choose Open, or run
+Releases after v0.0.51 are signed with an Apple Developer ID and notarized, so
+macOS opens the app like any other. v0.0.51 and older are not: macOS refuses to
+open those the first time. Right-click the app and choose Open, or run
 `xattr -dr com.apple.quarantine /Applications/Hulahoop.app`.
+
+A build you make yourself with `just bundle` is signed ad hoc, which is enough
+to run it on the Mac that built it.

@@ -139,7 +139,8 @@ Then open the app and enter the server's address and the token from
 link for creating the owner account.
 
 [docs/INSTALL.md](docs/INSTALL.md) covers the module's options, running the
-host and the app on different machines, and opening the unsigned macOS app.
+host and the app on different machines, and opening an older, unsigned
+macOS app.
 
 ## Known limits
 
@@ -155,7 +156,6 @@ host and the app on different machines, and opening the unsigned macOS app.
 - **The sandbox does not limit the network.** An agent can reach any address
   the host can.
 - **No password reset**, and no rate limit on the sign-in routes.
-- **The macOS app is unsigned**, so it has to be opened by hand the first time.
 - **A task works in one repository.** Work that needs changes in several is
   split into linked tasks, one per repository, and a person starts each one.
 
