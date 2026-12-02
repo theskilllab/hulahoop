@@ -2,6 +2,7 @@ use super::*;
 use crate::services::testing::TestDb;
 
 mod life;
+mod queue;
 
 /// A database with one agent and one task that has no repository.
 async fn task() -> (TestDb, Uuid, Uuid) {
