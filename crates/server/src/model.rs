@@ -533,3 +533,26 @@ pub struct McpCall {
     pub error: Option<String>,
     pub created_at: DateTime<Utc>,
 }
+
+/// A memory as the desktop shows it, with the key of the task it came from.
+#[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]
+pub struct Memory {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub scope: String,
+    /// The project id for `project`, a name for `agent` and `person`.
+    pub scope_ref: String,
+    pub kind: String,
+    pub title: String,
+    pub body: String,
+    pub source_issue_id: Option<Uuid>,
+    pub source_issue_key: Option<String>,
+    pub source_run_id: Option<Uuid>,
+    pub author: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub last_used_at: Option<DateTime<Utc>>,
+    pub use_count: i64,
+    pub replaced_by: Option<Uuid>,
+    pub archived_at: Option<DateTime<Utc>>,
+}

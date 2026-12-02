@@ -15,8 +15,6 @@ pub mod github;
 pub mod gql;
 pub mod lumi;
 pub mod mcp;
-pub mod memories;
-pub mod memory_notes;
 pub mod mentions;
 pub mod model;
 pub mod models;

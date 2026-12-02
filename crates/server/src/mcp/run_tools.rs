@@ -3,10 +3,10 @@
 
 use super::tools::{Args, VERDICTS};
 use crate::engine::Engine;
-use crate::memories::Saved;
 use crate::model::{Issue, Run};
 use crate::services::comments::Said;
-use crate::services::{AgentService, CommentService};
+use crate::services::memories::Saved;
+use crate::services::{AgentService, CommentService, MemoryService};
 use crate::splits::{Merge, OtherEntry};
 use anyhow::{bail, Result};
 use hulahoop_core::memory::{
@@ -208,8 +208,10 @@ async fn save_note(engine: &Engine, run: &Run, issue: &Issue, args: &Args) -> Re
     if line.body.is_empty() || line.body.chars().count() > MEMORY_BODY_MAX {
         bail!("a body has 1 to {MEMORY_BODY_MAX} characters");
     }
-    let note = engine.memory_from_line(run, issue, line).await?;
-    let (outcome, id) = match engine.save_memory(&note).await? {
+    let note = MemoryService::new(&engine.db)
+        .from_line(run, issue, line)
+        .await?;
+    let (outcome, id) = match MemoryService::new(&engine.db).save(&note).await? {
         Saved::Added(id) => ("added", Some(id)),
         Saved::Updated(id) => ("updated", Some(id)),
         Saved::Replaced { new, .. } => ("replaced", Some(new)),
@@ -238,8 +240,8 @@ async fn search_notes(engine: &Engine, run: &Run, issue: &Issue, args: &Args) ->
         .project_id
         .map(|id| id.to_string())
         .unwrap_or_default();
-    let notes: Vec<Value> = engine
-        .memories(issue.workspace_id, None, Some(args.given("query")), false)
+    let notes: Vec<Value> = MemoryService::new(&engine.db)
+        .list(issue.workspace_id, None, Some(args.given("query")), false)
         .await?
         .into_iter()
         .filter(|note| match note.scope.as_str() {
