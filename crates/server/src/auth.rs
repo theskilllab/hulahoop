@@ -13,7 +13,7 @@
 use crate::api::{same_token, ApiState};
 use crate::db::{sha256_hex, Db};
 use crate::engine::Engine;
-use crate::services::WorkspaceService;
+use crate::services::{MemberService, SettingService, WorkspaceService};
 use axum::extract::{Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
@@ -237,35 +237,22 @@ pub async fn needs_setup(db: &Db) -> anyhow::Result<bool> {
 /// Only its hash is stored; the link carries the raw value.
 pub async fn issue_setup_token(db: &Db) -> anyhow::Result<String> {
     let token = new_token("hsetup_");
-    set_meta(db, "setup_token", &sha256_hex(token.as_bytes())).await?;
-    set_meta(
-        db,
-        "setup_expires_at",
-        &(unix_now() + SETUP_TTL_SECONDS).to_string(),
-    )
-    .await?;
+    SettingService::new(db)
+        .set("setup_token", &sha256_hex(token.as_bytes()))
+        .await?;
+    SettingService::new(db)
+        .set(
+            "setup_expires_at",
+            &(unix_now() + SETUP_TTL_SECONDS).to_string(),
+        )
+        .await?;
     Ok(token)
 }
 
-async fn set_meta(db: &Db, key: &str, value: &str) -> anyhow::Result<()> {
-    sqlx::query("insert into meta (key, value) values (?, ?) on conflict(key) do update set value = excluded.value")
-        .bind(key)
-        .bind(value)
-        .execute(&db.pool)
-        .await?;
-    Ok(())
-}
-
-async fn get_meta(db: &Db, key: &str) -> anyhow::Result<Option<String>> {
-    Ok(sqlx::query_scalar("select value from meta where key = ?")
-        .bind(key)
-        .fetch_optional(&db.pool)
-        .await?)
-}
-
 async fn setup_token_is_live(db: &Db, token: &str) -> anyhow::Result<bool> {
-    let stored = get_meta(db, "setup_token").await?;
-    let expires: i64 = get_meta(db, "setup_expires_at")
+    let stored = SettingService::new(db).get("setup_token").await?;
+    let expires: i64 = SettingService::new(db)
+        .get("setup_expires_at")
         .await?
         .and_then(|raw| raw.parse().ok())
         .unwrap_or(0);
@@ -291,11 +278,9 @@ async fn complete_setup(
     let mut tx = db.pool.begin().await?;
     // Deleting the stored hash is the single-use latch: only one request wins it.
     // It shares a transaction with the update, so a failed update gives it back.
-    let spent = sqlx::query("delete from meta where key = 'setup_token' and value = ?")
-        .bind(sha256_hex(token.as_bytes()))
-        .execute(&mut *tx)
-        .await?;
-    if spent.rows_affected() != 1 {
+    let spent =
+        SettingService::take_in(&mut tx, "setup_token", &sha256_hex(token.as_bytes())).await?;
+    if !spent {
         return Err(AuthError::Forbidden("the setup link was just used".into()));
     }
     let user = db.local_user_id().await?;
@@ -370,7 +355,8 @@ async fn login(db: &Db, email: &str, password: &str) -> Result<String, AuthError
 }
 
 pub async fn registration(db: &Db) -> anyhow::Result<String> {
-    Ok(get_meta(db, "registration")
+    Ok(SettingService::new(db)
+        .get("registration")
         .await?
         .unwrap_or_else(|| "closed".into()))
 }
@@ -380,7 +366,7 @@ pub async fn set_registration(db: &Db, mode: &str) -> anyhow::Result<()> {
         REGISTRATION_MODES.contains(&mode),
         "registration is one of closed, invite or open"
     );
-    set_meta(db, "registration", mode).await
+    SettingService::new(db).set("registration", mode).await
 }
 
 /// The workspace new people join. A server has one workspace in practice; the
@@ -389,19 +375,13 @@ pub async fn primary_workspace(db: &Db) -> anyhow::Result<Uuid> {
     WorkspaceService::new(db).primary().await
 }
 
-pub async fn role_in(db: &Db, user: Uuid, workspace: Uuid) -> anyhow::Result<Option<String>> {
-    Ok(sqlx::query_scalar(
-        "select role from workspace_members where workspace_id = ? and user_id = ?",
-    )
-    .bind(workspace)
-    .bind(user)
-    .fetch_optional(&db.pool)
-    .await?)
-}
-
 /// Fails unless `user` owns `workspace`.
 pub async fn require_owner(db: &Db, user: Uuid, workspace: Uuid) -> Result<(), AuthError> {
-    match role_in(db, user, workspace).await?.as_deref() {
+    match MemberService::new(db)
+        .role(workspace, user)
+        .await?
+        .as_deref()
+    {
         Some("owner") => Ok(()),
         _ => Err(AuthError::Forbidden("only an owner can do that".into())),
     }
@@ -433,16 +413,7 @@ async fn signup(db: &Db, person: Profile, invite: Option<&str>) -> Result<String
     };
     // An invite can promote a returning person but never lowers a role they
     // already hold; demotions go through `set_member_role` and its guards.
-    sqlx::query(
-        "insert into workspace_members (workspace_id, user_id, role) values (?, ?, ?) \
-         on conflict (workspace_id, user_id) do update set role = excluded.role \
-         where excluded.role = 'owner'",
-    )
-    .bind(workspace)
-    .bind(id)
-    .bind(&role)
-    .execute(&mut *tx)
-    .await?;
+    MemberService::join_in(&mut tx, workspace, id, &role).await?;
     tx.commit().await?;
     Ok(create_session(db, id).await?)
 }
@@ -553,19 +524,10 @@ pub async fn set_member_role(
     if role != "owner" {
         refuse_machine_account(db, user).await?;
     }
-    let changed = sqlx::query(&format!(
-        "update workspace_members set role = ? where workspace_id = ? and user_id = ? \
-         and (? = 'owner' or {NOT_LAST_OWNER})"
-    ))
-    .bind(role)
-    .bind(workspace)
-    .bind(user)
-    .bind(role)
-    .bind(workspace)
-    .bind(user)
-    .execute(&db.pool)
-    .await?;
-    if changed.rows_affected() == 0 {
+    let changed = MemberService::new(db)
+        .set_role(workspace, user, role)
+        .await?;
+    if !changed {
         return Err(refused_change(db, workspace, user).await?);
     }
     Ok(())
@@ -579,16 +541,8 @@ pub async fn remove_member(
 ) -> Result<(), AuthError> {
     require_owner(db, actor, workspace).await?;
     refuse_machine_account(db, user).await?;
-    let removed = sqlx::query(&format!(
-        "delete from workspace_members where workspace_id = ? and user_id = ? and {NOT_LAST_OWNER}"
-    ))
-    .bind(workspace)
-    .bind(user)
-    .bind(workspace)
-    .bind(user)
-    .execute(&db.pool)
-    .await?;
-    if removed.rows_affected() == 0 {
+    let removed = MemberService::new(db).remove(workspace, user).await?;
+    if !removed {
         return Err(refused_change(db, workspace, user).await?);
     }
     revoke_credentials(db, user).await?;
@@ -607,21 +561,9 @@ async fn refuse_machine_account(db: &Db, user: Uuid) -> Result<(), AuthError> {
     Ok(())
 }
 
-/// Guards a role change or removal in the same statement that performs it, so
-/// two concurrent demotions cannot both see "another owner exists". Binds
-/// `workspace` and `user` again, after the statement's own.
-const NOT_LAST_OWNER: &str = "(role != 'owner' or exists (select 1 from workspace_members \
-     where workspace_id = ? and role = 'owner' and user_id != ?))";
-
 /// Explains why a guarded change touched no row.
 async fn refused_change(db: &Db, workspace: Uuid, user: Uuid) -> anyhow::Result<AuthError> {
-    let is_member: bool = sqlx::query_scalar(
-        "select exists (select 1 from workspace_members where workspace_id = ? and user_id = ?)",
-    )
-    .bind(workspace)
-    .bind(user)
-    .fetch_one(&db.pool)
-    .await?;
+    let is_member = MemberService::new(db).is_member(workspace, user).await?;
     Ok(if is_member {
         AuthError::Forbidden("a workspace needs at least one owner".into())
     } else {

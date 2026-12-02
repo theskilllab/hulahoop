@@ -12,6 +12,7 @@ use crate::api::ApiState;
 use crate::auth::{self, Authenticator};
 use crate::engine::Engine;
 use crate::model::{Issue, Run};
+use crate::services::SettingService;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{header, HeaderMap, StatusCode};
@@ -75,15 +76,14 @@ pub async fn run_token(engine: &Engine, run_id: Uuid) -> anyhow::Result<String> 
 async fn token_key(engine: &Engine) -> anyhow::Result<hmac::Key> {
     let mut fresh = [0u8; 32];
     rand::rng().fill_bytes(&mut fresh);
-    sqlx::query("insert or ignore into meta (key, value) values (?, ?)")
-        .bind(RUN_TOKEN_KEY)
-        .bind(hex::encode(fresh))
-        .execute(&engine.db.pool)
+    let settings = SettingService::new(&engine.db);
+    settings
+        .set_if_absent(RUN_TOKEN_KEY, &hex::encode(fresh))
         .await?;
-    let stored: String = sqlx::query_scalar("select value from meta where key = ?")
-        .bind(RUN_TOKEN_KEY)
-        .fetch_one(&engine.db.pool)
-        .await?;
+    let stored = settings
+        .get(RUN_TOKEN_KEY)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("the run token key is missing"))?;
     Ok(hmac::Key::new(hmac::HMAC_SHA256, &hex::decode(stored)?))
 }
 

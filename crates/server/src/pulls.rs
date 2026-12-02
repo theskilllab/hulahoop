@@ -32,7 +32,7 @@ use crate::engine::Engine;
 use crate::github::{split_remote, Github};
 use crate::model::{Issue, Run};
 use crate::services::pull_requests::{CachedPull, PendingComment, PullRecord};
-use crate::services::{PullRequestService, RepoService};
+use crate::services::{PullRequestService, RepoService, SettingService};
 
 /// How often the background sync runs.
 pub const SYNC_INTERVAL: Duration = Duration::from_secs(120);
@@ -1298,10 +1298,7 @@ impl Engine {
 
     /// When the last sync finished.
     pub async fn pull_requests_synced_at(&self) -> Result<Option<DateTime<Utc>>> {
-        let value: Option<String> = sqlx::query_scalar("select value from meta where key = ?")
-            .bind(SYNCED_AT_KEY)
-            .fetch_optional(&self.db.pool)
-            .await?;
+        let value = SettingService::new(&self.db).get(SYNCED_AT_KEY).await?;
         Ok(value
             .and_then(|text| DateTime::parse_from_rfc3339(&text).ok())
             .map(|at| at.with_timezone(&Utc)))
@@ -1408,14 +1405,9 @@ impl Engine {
                 .await?;
         }
         let now = Utc::now();
-        sqlx::query(
-            "insert into meta (key, value) values (?, ?)
-             on conflict (key) do update set value = excluded.value",
-        )
-        .bind(SYNCED_AT_KEY)
-        .bind(now.to_rfc3339())
-        .execute(&self.db.pool)
-        .await?;
+        SettingService::new(&self.db)
+            .set(SYNCED_AT_KEY, &now.to_rfc3339())
+            .await?;
         Ok(now)
     }
 

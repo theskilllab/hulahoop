@@ -5,6 +5,7 @@ use super::*;
 use crate::services::reviews::NewReview;
 use crate::services::{
     AgentService, ArtifactService, CommentService, RepoService, ReviewService, RunnerJobService,
+    SettingService,
 };
 
 impl Engine {
@@ -79,10 +80,9 @@ impl Engine {
     /// markers first started: an old runner may still be finishing it, and
     /// what that runner read from the closing message is honoured once.
     async fn legacy_marker_run(&self, run: &Run) -> Result<bool> {
-        let cutover: Option<String> =
-            sqlx::query_scalar("select value from meta where key = 'marker_cutover_at'")
-                .fetch_optional(&self.db.pool)
-                .await?;
+        let cutover = SettingService::new(&self.db)
+            .get("marker_cutover_at")
+            .await?;
         let created: Option<String> =
             sqlx::query_scalar("select created_at from runs where id = ?")
                 .bind(run.id)
@@ -103,11 +103,9 @@ impl Engine {
     /// Records the instant this server, which reads no text markers, first
     /// started. Kept for one release; see `legacy_marker_run`.
     pub async fn record_marker_cutover(&self) -> Result<()> {
-        sqlx::query("insert or ignore into meta (key, value) values ('marker_cutover_at', ?)")
-            .bind(crate::db::now_rfc3339())
-            .execute(&self.db.pool)
-            .await?;
-        Ok(())
+        SettingService::new(&self.db)
+            .set_if_absent("marker_cutover_at", &crate::db::now_rfc3339())
+            .await
     }
 
     #[expect(

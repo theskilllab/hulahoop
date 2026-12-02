@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::decision::{self, Asked, Model, Reading, Source};
 use crate::engine::Engine;
 use crate::model::Run;
-use crate::services::ConnectorService;
+use crate::services::{ConnectorService, SettingService};
 
 /// One question a decision model was asked about a run, and what came of it.
 #[derive(Debug, Clone, serde::Serialize, async_graphql::SimpleObject, sqlx::FromRow)]
@@ -122,23 +122,11 @@ impl Engine {
     /// Who serves the decision model: what a person chose, OpenRouter until
     /// they choose.
     pub async fn decision_source(&self) -> Result<Source> {
-        let stored: Option<String> =
-            sqlx::query_scalar("select value from meta where key = 'decision_source'")
-                .fetch_optional(&self.db.pool)
-                .await?;
+        let stored = SettingService::new(&self.db).get("decision_source").await?;
         Ok(stored
             .as_deref()
             .and_then(Source::parse)
             .unwrap_or(Source::OpenRouter))
-    }
-
-    async fn set_meta(&self, key: &str, value: &str) -> Result<()> {
-        sqlx::query("insert into meta (key, value) values (?, ?) on conflict(key) do update set value = excluded.value")
-            .bind(key)
-            .bind(value)
-            .execute(&self.db.pool)
-            .await?;
-        Ok(())
     }
 
     /// The stored key of one source, opened; `None` when it is not connected.
@@ -165,8 +153,8 @@ impl Engine {
                 .await?
                 .and_then(|row| row.plan),
             Source::OpenCodeGo => {
-                sqlx::query_scalar("select value from meta where key = 'decision_go_model'")
-                    .fetch_optional(&self.db.pool)
+                SettingService::new(&self.db)
+                    .get("decision_go_model")
                     .await?
             }
         };
@@ -325,7 +313,9 @@ impl Engine {
                 }
                 .check()
                 .await?;
-                self.set_meta("decision_go_model", &model).await?;
+                SettingService::new(&self.db)
+                    .set("decision_go_model", &model)
+                    .await?;
             }
             Source::OpenRouter => {
                 if let Some(model) = model {
@@ -334,7 +324,9 @@ impl Engine {
                 }
             }
         }
-        self.set_meta("decision_source", source.id()).await?;
+        SettingService::new(&self.db)
+            .set("decision_source", source.id())
+            .await?;
         self.decision_setup().await
     }
 

@@ -7,7 +7,7 @@ use super::Touched;
 use crate::auth;
 use crate::engine::Engine;
 use crate::model::Issue;
-use crate::services::{AgentService, CommentService, MemoryService, ProjectService};
+use crate::services::{AgentService, CommentService, MemberService, MemoryService, ProjectService};
 use crate::tasks::NewIssue;
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
@@ -70,7 +70,11 @@ async fn workspace(
 }
 
 async fn member(engine: &Engine, user: Uuid, workspace: Uuid) -> Result<()> {
-    if auth::role_in(&engine.db, user, workspace).await?.is_none() {
+    if MemberService::new(&engine.db)
+        .role(workspace, user)
+        .await?
+        .is_none()
+    {
         bail!("you are not a member of workspace {workspace}");
     }
     Ok(())
