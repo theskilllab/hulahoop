@@ -2,8 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { loadWorkflow, saveWorkflow, type Agent, type WorkflowDoc, type WorkflowSection } from "../api";
 import Icon from "../Icon";
-import RichText from "../RichText";
-import { MetaLine } from "../metaLine";
+import { RichText, WorkflowText } from "../components/prose";
 import PageHeader from "../PageHeader";
 
 /**
@@ -609,12 +608,11 @@ export default function Workflow({
             </div>
             <div className="wf-edit">
               {rich ? (
-                <RichText
+                <WorkflowText
                   value={source}
                   onChange={(markdown) => change(markdown)}
                   minHeight={480}
                   ariaLabel="WORKFLOWS.md"
-                  extensions={[MetaLine]}
                   placeholder={"# Workflows\n\n## Backlog\nUsers: human\nNext: To do - an issue is ready"}
                 />
               ) : (

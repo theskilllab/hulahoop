@@ -12,7 +12,7 @@ import {
 } from "../api";
 import Icon from "../Icon";
 import PageHeader from "../PageHeader";
-import RichText from "../RichText";
+import { RichText } from "../components/prose";
 
 /** The file a new skill starts from, so the front matter is right without being
  *  remembered. The server reads the same two lines back out. */

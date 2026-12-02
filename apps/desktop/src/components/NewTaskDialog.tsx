@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 import { createIssue, uploadArtifact, type Agent, type IssueSummary, type Milestone, type Project } from "../api";
 import Icon from "../Icon";
-import RichText from "../RichText";
+import { RichText } from "./prose";
 import Select from "./Select";
 import { Avatar, PriorityIcon, assigneeChoices, parseAssigneeKey, priorityChoices } from "./TaskBits";
 

@@ -15,8 +15,7 @@ import {
 import Activity from "../components/Activity";
 import ArtifactsSection from "../components/ArtifactsSection";
 import FilesSection from "../components/FilesSection";
-import MarkdownView from "../components/MarkdownView";
-import { normalizeMarkdown } from "../components/markdown";
+import { MarkdownView, RichText } from "../components/prose";
 import Select, { type SelectOption } from "../components/Select";
 import { type Column } from "../components/TaskBoard";
 import {
@@ -29,7 +28,6 @@ import {
   priorityChoices,
   waitingFor,
 } from "../components/TaskBits";
-import RichText from "../RichText";
 import { useRunnerOnline } from "../runnerCapacity";
 import { concerns, touches, useReloadOnChange } from "../changes";
 
@@ -288,16 +286,17 @@ function DescriptionField({
     onDraft(() => body);
   }
 
-  function changed(next: string): boolean {
+  async function changed(next: string): Promise<boolean> {
     if (next.trim() === body.trim()) return false;
     if (typedSource.current) return true;
+    const { normalizeMarkdown } = await import("../components/markdown");
     return normalizeMarkdown(next) !== normalizeMarkdown(body);
   }
 
   async function done() {
     if (draft === undefined || saving) return;
     const next = draft;
-    if (!changed(next)) {
+    if (!(await changed(next))) {
       onDraft(() => undefined);
       return;
     }

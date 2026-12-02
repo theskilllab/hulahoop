@@ -1,8 +1,8 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { addComment, gql, type Agent, type Comment, type Issue, type IssueStats, type Run } from "../api";
 import { useRunnerOnline } from "../runnerCapacity";
-import MarkdownView from "./MarkdownView";
-import MentionEditor, { type MentionCandidate } from "./MentionEditor";
+import type { MentionCandidate } from "./MentionEditor";
+import { MarkdownView, MentionEditor } from "./prose";
 import Seg from "./Seg";
 import { Avatar, RunStatusChip, fmtDuration, fmtTokens, fmtUsd, fmtWhen, isLiveRun, plural, waitingFor } from "./TaskBits";
 

@@ -4,7 +4,7 @@ import type { RecentRun } from "../api";
 import DiffView from "../components/DiffView";
 import { parseGitDiff, type DiffFile } from "../components/diff";
 import { fmtTokens, fmtWhen } from "../components/TaskBits";
-import Transcript from "../components/Transcript";
+import { Transcript } from "../components/prose";
 import { useRunDiff } from "../ws";
 
 const Empty = ({ title, children }: { title: string; children: string }) => (

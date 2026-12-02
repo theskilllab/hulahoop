@@ -1,6 +1,7 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
+import { preloadProse } from "./components/prose";
 import { installDrag } from "./drag";
 import { installExternalLinks } from "./links";
 import "./styles.css";
@@ -65,3 +66,8 @@ createRoot(document.getElementById("root")!).render(
     </Boundary>
   </React.StrictMode>,
 );
+
+// The editor is not needed for the first screen, so it loads once that screen is
+// up. A failure here is left to the component that needs it, which reports it.
+// Not `requestIdleCallback`: WebKit, the webview on macOS and Linux, lacks it.
+window.setTimeout(() => void preloadProse().catch(() => {}), 300);
