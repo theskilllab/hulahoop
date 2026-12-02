@@ -7,7 +7,10 @@ use super::Touched;
 use crate::auth;
 use crate::engine::Engine;
 use crate::model::Issue;
-use crate::services::{AgentService, CommentService, MemberService, MemoryService, ProjectService};
+use crate::services::issues::TextField;
+use crate::services::{
+    AgentService, CommentService, IssueService, MemberService, MemoryService, ProjectService,
+};
 use crate::tasks::NewIssue;
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
@@ -352,11 +355,8 @@ async fn set_priority(
 ) -> Result<Value> {
     let issue = task(engine, user, args, touched).await?;
     let priority = crate::engine::priority(Some(args.given("priority")))?;
-    sqlx::query("update issues set priority = ?, updated_at = ? where id = ?")
-        .bind(priority)
-        .bind(crate::db::now_rfc3339())
-        .bind(issue.id)
-        .execute(&engine.db.pool)
+    IssueService::new(&engine.db)
+        .set_text(issue.id, TextField::Priority, priority)
         .await?;
     Ok(json!({ "key": issue.issue_key, "priority": priority }))
 }

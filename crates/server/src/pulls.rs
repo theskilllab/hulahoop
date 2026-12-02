@@ -33,7 +33,9 @@ use crate::github::{split_remote, Github};
 use crate::model::{Issue, Run};
 use crate::services::personal_tokens::{NewPersonalToken, PersonalToken};
 use crate::services::pull_requests::{CachedPull, PendingComment, PullRecord};
-use crate::services::{PersonalTokenService, PullRequestService, RepoService, SettingService};
+use crate::services::{
+    IssueService, PersonalTokenService, PullRequestService, RepoService, SettingService,
+};
 
 /// How often the background sync runs.
 pub const SYNC_INTERVAL: Duration = Duration::from_secs(120);
@@ -2283,13 +2285,9 @@ impl Engine {
     }
 
     async fn linked_issue(&self, repo_id: Uuid, number: i64) -> Result<Option<Issue>> {
-        Ok(sqlx::query_as::<_, Issue>(
-            "select * from issues where repo_id = ? and pr_number = ? order by created_at desc limit 1",
-        )
-        .bind(repo_id)
-        .bind(number)
-        .fetch_optional(&self.db.pool)
-        .await?)
+        IssueService::new(&self.db)
+            .find_by_pull_request(repo_id, number)
+            .await
     }
 
     // ------------------------------------------------------ the live diff

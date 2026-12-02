@@ -199,3 +199,249 @@ async fn only_tasks_an_agent_could_be_working_count_as_workable() {
     expected.sort();
     assert_eq!(workable, expected);
 }
+
+/// File a task through the service, under a key of its own.
+async fn file(db: &Db, workspace: Uuid, project: Option<Uuid>, number: i64, title: &str) -> Uuid {
+    IssueService::new(db)
+        .create(IssueRecord {
+            workspace_id: workspace,
+            project_id: project,
+            repo_id: None,
+            milestone_id: None,
+            number,
+            issue_key: &format!("NEW-{number}"),
+            title,
+            body: "what to do",
+            priority: "medium",
+            due_date: None,
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_filed_task_starts_in_the_backlog_and_is_found_by_its_key() {
+    let (db, workspace, _) = repository().await;
+    let issues = IssueService::new(&db);
+    let id = file(&db, workspace, None, 1, "First").await;
+
+    let filed = issues.get(id).await.unwrap();
+    assert_eq!(
+        (filed.status.as_str(), filed.priority.as_str()),
+        ("backlog", "medium")
+    );
+    assert_eq!(
+        issues
+            .find_by_key(workspace, "NEW-1")
+            .await
+            .unwrap()
+            .map(|i| i.id),
+        Some(id)
+    );
+    assert!(issues
+        .find_by_key(workspace, "NEW-9")
+        .await
+        .unwrap()
+        .is_none());
+    assert!(issues.key_taken("NEW-1").await.unwrap());
+    assert!(!issues.key_taken("NEW-2").await.unwrap());
+}
+
+#[tokio::test]
+async fn the_list_hides_finished_tasks_unless_asked_and_counts_them() {
+    let (db, workspace, _) = repository().await;
+    let issues = IssueService::new(&db);
+    let open = file(&db, workspace, None, 1, "Open").await;
+    let done = file(&db, workspace, None, 2, "Done").await;
+    issues
+        .set_status(done, "done", None, "2026-12-01T10:00:00+00:00")
+        .await
+        .unwrap();
+
+    let active: Vec<Uuid> = issues
+        .list(workspace, None, None, false)
+        .await
+        .unwrap()
+        .iter()
+        .map(|i| i.id)
+        .collect();
+    assert_eq!(active, [open]);
+    assert_eq!(
+        issues
+            .list(workspace, None, None, true)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        issues
+            .list(workspace, None, Some("done"), true)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        issues.finished_count(workspace, &[], false).await.unwrap(),
+        1
+    );
+    assert_eq!(
+        issues.finished_count(workspace, &[], true).await.unwrap(),
+        1,
+        "it belongs to no project"
+    );
+    assert_eq!(
+        issues
+            .finished_count(workspace, &[Uuid::now_v7()], false)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(issues.recent(workspace, 1).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn numbers_and_keys_follow_the_project_or_the_workspace() {
+    let (db, workspace, repo) = repository().await;
+    let issues = IssueService::new(&db);
+    let project = crate::services::RepoService::new(&db)
+        .get(repo)
+        .await
+        .unwrap()
+        .project_id;
+    assert_eq!(
+        issues
+            .highest_number(workspace, Some(project))
+            .await
+            .unwrap(),
+        None
+    );
+
+    let in_project = file(&db, workspace, Some(project), 4, "In the project").await;
+    let loose = file(&db, workspace, None, 7, "In no project").await;
+    assert_eq!(
+        issues
+            .highest_number(workspace, Some(project))
+            .await
+            .unwrap(),
+        Some(4)
+    );
+    assert_eq!(
+        issues.highest_number(workspace, None).await.unwrap(),
+        Some(7)
+    );
+
+    issues.rekey_project(project, "ATL").await.unwrap();
+    issues.rekey_workspace(workspace, "HOM").await.unwrap();
+    assert_eq!(issues.get(in_project).await.unwrap().issue_key, "ATL-4");
+    assert_eq!(issues.get(loose).await.unwrap().issue_key, "HOM-7");
+}
+
+#[tokio::test]
+async fn a_person_edits_a_task_and_moves_it() {
+    let (db, workspace, repo) = repository().await;
+    let issues = IssueService::new(&db);
+    let project = crate::services::RepoService::new(&db)
+        .get(repo)
+        .await
+        .unwrap()
+        .project_id;
+    let id = file(&db, workspace, None, 1, "Draft").await;
+
+    issues
+        .set_text(id, TextField::Title, "Final")
+        .await
+        .unwrap();
+    issues
+        .set_text(id, TextField::Body, "do this")
+        .await
+        .unwrap();
+    issues
+        .set_text(id, TextField::Priority, "urgent")
+        .await
+        .unwrap();
+    issues
+        .set_due_date(id, Some("2027-01-31".into()))
+        .await
+        .unwrap();
+    issues
+        .set_assignee(id, Some("human"), Some("me".into()))
+        .await
+        .unwrap();
+    issues.set_abandon_reason(id, "superseded").await.unwrap();
+    issues.move_to(id, Some(project), Some(repo)).await.unwrap();
+
+    let edited = issues.get(id).await.unwrap();
+    assert_eq!(
+        (
+            edited.title.as_str(),
+            edited.body.as_str(),
+            edited.priority.as_str()
+        ),
+        ("Final", "do this", "urgent")
+    );
+    assert_eq!(edited.due_date.as_deref(), Some("2027-01-31"));
+    assert_eq!(edited.assignee_type.as_deref(), Some("human"));
+    assert_eq!(
+        (edited.project_id, edited.repo_id),
+        (Some(project), Some(repo))
+    );
+    assert_eq!(edited.issue_key, "NEW-1", "moving keeps the key");
+    assert_eq!(issues.unfinished_in_repo(repo).await.unwrap(), 1);
+
+    issues.set_due_date(id, None).await.unwrap();
+    issues.set_assignee(id, None, None).await.unwrap();
+    let mut tx = db.pool.begin().await.unwrap();
+    IssueService::leave_repo_in(&mut tx, repo).await.unwrap();
+    tx.commit().await.unwrap();
+    let cleared = issues.get(id).await.unwrap();
+    assert_eq!(
+        (cleared.due_date, cleared.assignee_type, cleared.repo_id),
+        (None, None, None)
+    );
+}
+
+#[tokio::test]
+async fn a_merge_is_recorded_with_its_revision_when_there_is_one() {
+    let (db, workspace, repo) = repository().await;
+    let issues = IssueService::new(&db);
+    let id = file(&db, workspace, None, 1, "Work").await;
+
+    issues
+        .set_merged(id, None, "2026-12-01T10:00:00+00:00")
+        .await
+        .unwrap();
+    let closed = issues.get(id).await.unwrap();
+    assert!(closed.merged_at.is_some());
+    assert_eq!(closed.merge_revision, None);
+
+    issues
+        .set_merged(id, Some("abc123"), "2026-12-01T11:00:00+00:00")
+        .await
+        .unwrap();
+    assert_eq!(
+        issues.get(id).await.unwrap().merge_revision.as_deref(),
+        Some("abc123")
+    );
+
+    let mut tx = db.pool.begin().await.unwrap();
+    IssueService::set_repo_in(&mut tx, id, Some(repo), "2026-12-01T12:00:00+00:00")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    issues.set_pull_request(id, 5, None, None).await.unwrap();
+    assert_eq!(
+        issues
+            .find_by_pull_request(repo, 5)
+            .await
+            .unwrap()
+            .map(|i| i.id),
+        Some(id)
+    );
+    assert!(issues
+        .find_by_pull_request(repo, 6)
+        .await
+        .unwrap()
+        .is_none());
+}

@@ -1,8 +1,8 @@
 //! Tasks. The code and the table call a task an issue.
 //!
-//! The service is being filled in steps. It reads one task, and holds what the
-//! workflow writes on a task (`workflow.rs`). What a person edits, task keys
-//! and the lists are still elsewhere.
+//! The service is three files: this one reads a task, `workflow.rs` holds what
+//! the workflow writes on a task, and `fields.rs` holds what a person does to
+//! one, the keys tasks are named by, and the lists.
 
 use crate::db::Db;
 use crate::model::Issue;
@@ -38,7 +38,10 @@ impl<'a> IssueService<'a> {
     }
 }
 
+mod fields;
 mod workflow;
+
+pub use fields::{IssueRecord, TextField};
 
 #[cfg(test)]
 mod tests;
