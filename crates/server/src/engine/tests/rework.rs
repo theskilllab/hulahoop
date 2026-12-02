@@ -102,9 +102,9 @@ async fn a_task_stopped_at_the_turn_limit_resumes_with_a_fresh_count() {
     );
 }
 
-/// The answer to a question goes to the agent that asked it. The reviewer
-/// is second in the status, and its answer used to go to the developer
-/// first: a turn with nothing to do, then a whole second review.
+/// The answer to a question goes to the agent that asked it. Nobody has
+/// served here, so when the asker is not the next agent owed a turn (the
+/// reviewer, second in the status) it is moved to the front of the queue.
 #[tokio::test]
 async fn an_answer_goes_to_the_agent_that_asked() {
     let directory = std::env::temp_dir().join(format!("hulahoop-asker-{}", Uuid::now_v7()));

@@ -4,6 +4,7 @@ use super::*;
 
 mod adapter_failure;
 mod agent_token;
+mod answer;
 mod checkout_lifecycle;
 mod cost_counting;
 mod credential;
