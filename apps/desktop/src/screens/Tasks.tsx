@@ -73,6 +73,8 @@ type Props = {
   artifacts: Artifact[];
   onNewArtifact: (issueId: string) => void;
   onOpenArtifact: (id: string) => void;
+  /** Shows this agent's live run on the Agents screen. */
+  onOpenAgent: (agentId: string) => void;
   onChanged: () => void | Promise<void>;
   /** The open task's key and title once its detail has loaded, for Lumi's context. */
   onDetail?: (detail: { id: string; key: string; title: string } | null) => void;
@@ -97,6 +99,7 @@ export default function Tasks({
   artifacts,
   onNewArtifact,
   onOpenArtifact,
+  onOpenAgent,
   onChanged,
   onDetail,
 }: Props) {
@@ -327,6 +330,7 @@ export default function Tasks({
                     onOpenArtifact={onOpenArtifact}
                     onChanged={refreshAll}
                     onOpenTranscript={setTranscript}
+                    onOpenLiveView={onOpenAgent}
                     onSaved={(message) => showToast(message)}
                     onError={(message) => showToast(message, true)}
                   />

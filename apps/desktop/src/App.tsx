@@ -156,8 +156,9 @@ export default function App() {
   const [artifactToast, showArtifactToast] = useToast();
   const [openArtifactId, setOpenArtifactId] = useState<string | null>(null);
   const [lumi, setLumi] = useState(false);
-  /** An agent whose transcript the menu bar asked for; Agents clears it once shown. */
-  const [agentFocus, setAgentFocus] = useState<string | null>(null);
+  /** An agent to show on the Agents screen, and on which tab: the menu bar asks
+   *  for its transcript, the task panel for its diff. Agents clears it once shown. */
+  const [agentFocus, setAgentFocus] = useState<{ id: string; tab: "diff" | "tx" } | null>(null);
   const [settingsTab, setSettingsTab] = useState<"personal" | "workspace" | null>(null);
   const [creatingWorkspace, setCreatingWorkspace] = useState(false);
   const settingsReturnFocus = useRef<HTMLElement | null>(null);
@@ -324,7 +325,7 @@ export default function App() {
     if (id === "new.task" || status?.kind === "new_task") return setCreatingTask(true);
     if (status) {
       setPalette(false);
-      if (status.kind === "agent") setAgentFocus(status.id);
+      if (status.kind === "agent") setAgentFocus({ id: status.id, tab: "tx" });
       if (status.kind === "issue") return setView({ name: "issue", id: status.id });
       return setView(status.kind === "view" ? ({ name: status.name } as View) : { name: "agents" });
     }
@@ -658,7 +659,8 @@ export default function App() {
             onOpenSkills={() => setView({ name: "skills" })}
             onOpenIssue={(id) => setView({ name: "issue", id })}
             onOpenConnectors={() => setView({ name: "connectors" })}
-            focusAgentId={agentFocus}
+            focusAgentId={agentFocus?.id ?? null}
+            focusTab={agentFocus?.tab}
             onFocusHandled={clearAgentFocus}
           />
         )}
@@ -690,6 +692,10 @@ export default function App() {
             onOpenArtifact={(id) => {
               setOpenArtifactId(id);
               setView({ name: "artifacts" });
+            }}
+            onOpenAgent={(id) => {
+              setAgentFocus({ id, tab: "diff" });
+              setView({ name: "agents" });
             }}
             onChanged={refresh}
             onDetail={setOpenDetail}

@@ -76,6 +76,7 @@ export default function Agents({
   onOpenIssue,
   onOpenConnectors,
   focusAgentId,
+  focusTab,
   onFocusHandled,
 }: {
   workspaceId: string;
@@ -92,6 +93,8 @@ export default function Agents({
   onOpenConnectors: () => void;
   /** The menu bar asks for this agent's transcript; it is shown once. */
   focusAgentId?: string | null;
+  /** The tab to show the focused agent on; the transcript when left out. */
+  focusTab?: "diff" | "tx";
   onFocusHandled?: () => void;
 }) {
   const [selected, setSelected] = useState<string | null>(agents[0]?.id ?? null);
@@ -136,9 +139,9 @@ export default function Agents({
   useEffect(() => {
     if (!focusAgentId || !agents.some((entry) => entry.id === focusAgentId)) return;
     select(focusAgentId);
-    setTab("tx");
+    setTab(focusTab ?? "tx");
     onFocusHandled?.();
-  }, [focusAgentId, agents, onFocusHandled]);
+  }, [focusAgentId, focusTab, agents, onFocusHandled]);
 
   function select(id: string) {
     setSelected(id);

@@ -49,16 +49,8 @@ impl Engine {
         // longest. A status that names nobody starts nothing.
         let named = self.next_turn_agent(&issue).await?;
         let by_name = self
-            .agent_for_name(issue.workspace_id, named.as_deref())
+            .turn_agent_id(issue.workspace_id, named.as_deref())
             .await?;
-        let by_name = match (by_name, named.as_deref()) {
-            (None, Some(name)) if name.eq_ignore_ascii_case("any") => {
-                AgentService::new(&self.db)
-                    .least_recently_run(issue.workspace_id)
-                    .await?
-            }
-            (found, _) => found,
-        };
         let agent_id = match (agent_id, by_name) {
             (Some(id), _) => id,
             (None, Some(id)) => id,

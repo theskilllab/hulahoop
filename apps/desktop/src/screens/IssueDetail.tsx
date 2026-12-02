@@ -13,6 +13,7 @@ import {
   type Run,
 } from "../api";
 import Activity from "../components/Activity";
+import AgentBox from "../components/AgentBox";
 import ArtifactsSection from "../components/ArtifactsSection";
 import FilesSection from "../components/FilesSection";
 import { MarkdownView, RichText } from "../components/prose";
@@ -120,6 +121,8 @@ type Props = {
   onOpenArtifact: (id: string) => void;
   onChanged: () => void | Promise<void>;
   onOpenTranscript: (run: Run) => void;
+  /** Opens the agent's live view on the Agents screen. */
+  onOpenLiveView?: (agentId: string) => void;
   onSaved: (message: string) => void;
   onError: (message: string) => void;
 };
@@ -139,6 +142,7 @@ export default function IssueDetail({
   onOpenArtifact,
   onChanged,
   onOpenTranscript,
+  onOpenLiveView,
   onSaved,
   onError,
 }: Props) {
@@ -207,6 +211,15 @@ export default function IssueDetail({
           busy={busy}
           run={run}
           save={save}
+        />
+        <AgentBox
+          issue={issue}
+          agents={agents}
+          busy={busy !== null}
+          onStart={() =>
+            void run("start", () => gql(`mutation ($id: UUID!) { startRun(issueId: $id) { id status } }`, { id: issue.id }), "Agent started")
+          }
+          onOpenLiveView={onOpenLiveView}
         />
         <Actions issue={issue} busy={busy} run={run} />
       </aside>
@@ -684,16 +697,6 @@ function Actions({ issue, busy, run }: { issue: Issue; busy: string | null; run:
           }
         >
           Move to To do
-        </button>
-      ) : null}
-      {issue.status === "todo" && !live ? (
-        <button
-          type="button"
-          className="primary"
-          disabled={disabled}
-          onClick={() => void run("start", () => gql(`mutation ($id: UUID!) { startRun(issueId: $id) { id status } }`, { id: issue.id }), "Agent started")}
-        >
-          Start an agent now
         </button>
       ) : null}
       {live ? (

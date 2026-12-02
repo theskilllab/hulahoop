@@ -32,6 +32,7 @@ function setup(projectFilter: string[], onProjectFilter = vi.fn(), openId: strin
       artifacts={[]}
       onNewArtifact={() => {}}
       onOpenArtifact={() => {}}
+      onOpenAgent={() => {}}
       projectFilter={projectFilter}
       onProjectFilter={onProjectFilter}
       showDone={false}

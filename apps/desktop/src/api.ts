@@ -214,6 +214,8 @@ export interface Issue {
   siblings: Sibling[];
   /** Who still owes a turn in the current status, in the workflow's order. */
   turnRemaining?: string[];
+  /** The agent a start without a chosen agent would run now; null when the workflow names nobody. */
+  nextAgent?: { id: string; name: string } | null;
   /** Where the workflow document says this status may go. */
   moves?: IssueStatus[];
   turnsUsed?: number;
@@ -236,6 +238,7 @@ export type IssueSummary = Omit<
   Issue,
   | "body"
   | "turnRemaining"
+  | "nextAgent"
   | "turnsUsed"
   | "runsSinceCap"
   | "runsExcludedFromCap"
@@ -643,7 +646,7 @@ export const ISSUE_DETAIL_FIELDS = `
   runs { ${RUN_FIELDS} summary model actualModel modelTurns toolCalls apiEquivalentUsd cacheReadTokens failureCategory parentRunId createdAt decisions { kind answer probability used reader } }
   reviews { id reviewedRunId reviewerRunId verdict body createdAt }
   comments(newestFirst: true) { id author authorType body pinned createdAt runId mentions { type id name } }
-  turnRemaining turnsUsed runsSinceCap runsExcludedFromCap runLimit moves
+  turnRemaining nextAgent { id name } turnsUsed runsSinceCap runsExcludedFromCap runLimit moves
   currentRun { ${RUN_FIELDS} }
 `;
 

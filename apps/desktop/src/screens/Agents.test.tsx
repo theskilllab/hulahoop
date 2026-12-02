@@ -397,6 +397,20 @@ describe("a focus request from the menu bar", () => {
     await waitFor(() => expect(onFocusHandled).toHaveBeenCalledTimes(1));
   });
 
+  // The task panel's "Open live view" asks for the Diff tab; the menu bar's
+  // agent item leaves the tab out and gets the Transcript.
+  it("selects the Diff tab when the request names it", async () => {
+    const { props, rerender } = openFocused(null);
+    await userEvent.click(screen.getByRole("tab", { name: /Transcript/ }));
+    expect(screen.getByRole("tab", { name: /Transcript/ }).getAttribute("aria-selected")).toBe("true");
+    const onFocusHandled = vi.fn();
+    rerender(<Agents {...props} focusAgentId="a2" focusTab="diff" onFocusHandled={onFocusHandled} />);
+    await waitFor(() => expect(card("Reviewer").getAttribute("aria-selected")).toBe("true"));
+    expect(screen.getByRole("tab", { name: /Live diff/ }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("tab", { name: /Transcript/ }).getAttribute("aria-selected")).toBe("false");
+    await waitFor(() => expect(onFocusHandled).toHaveBeenCalledTimes(1));
+  });
+
   it("changes nothing without a request", async () => {
     const { onFocusHandled } = openFocused(null);
     await waitFor(() => expect(card("Builder").getAttribute("aria-selected")).toBe("true"));
