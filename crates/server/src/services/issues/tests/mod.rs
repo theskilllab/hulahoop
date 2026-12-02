@@ -445,3 +445,36 @@ async fn a_merge_is_recorded_with_its_revision_when_there_is_one() {
         .unwrap()
         .is_none());
 }
+
+#[tokio::test]
+async fn a_status_change_is_added_to_the_tasks_history() {
+    let (db, workspace, _) = repository().await;
+    let issues = IssueService::new(&db);
+    let id = task(&db, workspace, None, 1, "todo").await;
+
+    issues
+        .record_status_change(id, "todo", "in_progress", None)
+        .await
+        .unwrap();
+    issues
+        .record_status_change(id, "in_progress", "in_review", None)
+        .await
+        .unwrap();
+
+    let history: Vec<(String, String, String)> = sqlx::query_as(
+        "select kind, from_status, to_status from issue_events where issue_id = ? order by created_at, rowid",
+    )
+    .bind(id)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(
+        history[1],
+        (
+            "status".to_string(),
+            "in_progress".to_string(),
+            "in_review".to_string()
+        )
+    );
+}

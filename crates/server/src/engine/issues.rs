@@ -83,19 +83,9 @@ impl Engine {
         to: IssueStatus,
         actor: Option<Uuid>,
     ) -> Result<()> {
-        sqlx::query(
-            "insert into issue_events (id, issue_id, kind, from_status, to_status, actor_id, created_at) \
-             values (?, ?, 'status', ?, ?, ?, ?)",
-        )
-        .bind(Uuid::now_v7())
-        .bind(issue_id)
-        .bind(from.as_str())
-        .bind(to.as_str())
-        .bind(actor)
-        .bind(Utc::now().to_rfc3339())
-        .execute(&self.db.pool)
-        .await?;
-        Ok(())
+        IssueService::new(&self.db)
+            .record_status_change(issue_id, from.as_str(), to.as_str(), actor)
+            .await
     }
 
     /// A task that just became Done or Cancelled takes no more turns, so its
@@ -615,17 +605,13 @@ impl Engine {
     /// agent saved with a working harness should never make a task wait on one.
     pub async fn probe_everywhere(&self, agent_id: Uuid) -> Result<usize> {
         let agent = AgentService::new(&self.db).get(agent_id).await?;
-        sqlx::query("delete from agent_preflight where agent_id = ?")
-            .bind(agent_id)
-            .execute(&self.db.pool)
+        AgentService::new(&self.db)
+            .forget_preflights(agent_id)
             .await?;
-        let repos: Vec<(Uuid,)> = sqlx::query_as(
-            "select r.id from repos r join projects p on p.id = r.project_id where p.workspace_id = ?",
-        )
-        .bind(agent.workspace_id)
-        .fetch_all(&self.db.pool)
-        .await?;
-        for (repo_id,) in &repos {
+        let repos = RepoService::new(&self.db)
+            .ids_in_workspace(agent.workspace_id)
+            .await?;
+        for repo_id in &repos {
             let pending = RunnerJobService::new(&self.db)
                 .preflight_pending(*repo_id, agent_id)
                 .await?;

@@ -8,7 +8,7 @@
 
 use crate::engine::{Engine, CLEANUP_MOVED};
 use crate::model::{Issue, Repo, Run};
-use crate::services::{IssueService, RepoService};
+use crate::services::{IssueService, RepoService, RunService};
 use crate::splits::{recorded_split, OtherEntry};
 use anyhow::{bail, Result};
 use hulahoop_core::{IssueEvent, IssueStatus};
@@ -101,19 +101,9 @@ impl Engine {
         if split.is_some() && self.in_split(issue.id).await? {
             bail!("this task is already part of a split and cannot be split again; choose without others");
         }
-        sqlx::query(
-            "insert into run_turn_results (run_id, repo_id, repo_reason, split, updated_at) values (?, ?, ?, ?, ?)
-             on conflict(run_id) do update set repo_id = excluded.repo_id,
-               repo_reason = excluded.repo_reason, split = excluded.split,
-               updated_at = excluded.updated_at",
-        )
-        .bind(run.id)
-        .bind(repo.id)
-        .bind(&reason)
-        .bind(split)
-        .bind(crate::db::now_rfc3339())
-        .execute(&self.db.pool)
-        .await?;
+        RunService::new(&self.db)
+            .record_repo_choice(run.id, repo.id, &reason, split)
+            .await?;
         Ok(repo)
     }
 

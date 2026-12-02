@@ -192,4 +192,28 @@ impl IssueService<'_> {
         .fetch_all(&self.db.pool)
         .await?)
     }
+
+    /// Add a status change to a task's history. `actor_id` is the person who
+    /// made it, and `None` when the workflow did.
+    pub async fn record_status_change(
+        &self,
+        id: Uuid,
+        from: &str,
+        to: &str,
+        actor_id: Option<Uuid>,
+    ) -> Result<()> {
+        sqlx::query(
+            "insert into issue_events (id, issue_id, kind, from_status, to_status, actor_id, created_at) \
+             values (?, ?, 'status', ?, ?, ?, ?)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(id)
+        .bind(from)
+        .bind(to)
+        .bind(actor_id)
+        .bind(now_rfc3339())
+        .execute(&self.db.pool)
+        .await?;
+        Ok(())
+    }
 }

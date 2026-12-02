@@ -1,0 +1,159 @@
+//! What a run says while it works: the events its runner streams, and the
+//! results its agent records through the tools, which are the only way a turn
+//! says how it ended.
+
+use super::RunService;
+use crate::db::now_rfc3339;
+use anyhow::Result;
+use serde::Serialize;
+use sqlx::FromRow;
+use uuid::Uuid;
+
+/// What a run recorded through the turn-result tools, read when the turn
+/// ends.
+#[derive(Debug, Clone, Default, Serialize, FromRow)]
+pub struct TurnResult {
+    pub verdict: Option<String>,
+    pub question: Option<String>,
+    pub commit_title: Option<String>,
+    /// The repository the turn chose through `choose_repository`.
+    pub repo_id: Option<Uuid>,
+    pub repo_reason: Option<String>,
+    /// The other repositories the turn listed through `choose_repository`,
+    /// as JSON; applied with the repository choice (see `splits.rs`).
+    pub split: Option<String>,
+}
+
+impl RunService<'_> {
+    /// Add an event to the end of a run's stream.
+    pub async fn append_event(&self, id: Uuid, kind: &str, payload: &str) -> Result<()> {
+        let next: i64 =
+            sqlx::query_scalar("select coalesce(max(seq), 0) + 1 from run_events where run_id = ?")
+                .bind(id)
+                .fetch_one(&self.db.pool)
+                .await?;
+        sqlx::query("insert or ignore into run_events (id, run_id, seq, kind, payload, created_at) values (?, ?, ?, ?, ?, ?)")
+            .bind(Uuid::now_v7())
+            .bind(id)
+            .bind(next)
+            .bind(kind)
+            .bind(payload)
+            .bind(now_rfc3339())
+            .execute(&self.db.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// The prompt and output events of a run, in order: `(seq, kind, payload)`.
+    pub async fn transcript_events(&self, id: Uuid) -> Result<Vec<(i64, String, String)>> {
+        Ok(sqlx::query_as(
+            "select seq, kind, payload from run_events \
+             where run_id = ? and kind in ('prompt', 'stdout') order by seq",
+        )
+        .bind(id)
+        .fetch_all(&self.db.pool)
+        .await?)
+    }
+
+    /// What a run recorded, or `None` when it recorded nothing.
+    pub async fn turn_result(&self, id: Uuid) -> Result<Option<TurnResult>> {
+        Ok(sqlx::query_as::<_, TurnResult>(
+            "select verdict, question, commit_title, repo_id, repo_reason, split from run_turn_results where run_id = ?",
+        )
+        .bind(id)
+        .fetch_optional(&self.db.pool)
+        .await?)
+    }
+
+    /// Record a run's verdict. A turn ends one way, so a question it had
+    /// recorded is withdrawn.
+    pub async fn record_verdict(&self, id: Uuid, verdict: &str) -> Result<()> {
+        sqlx::query(
+            "insert into run_turn_results (run_id, verdict, updated_at) values (?, ?, ?)
+             on conflict(run_id) do update set verdict = excluded.verdict, question = null, updated_at = excluded.updated_at",
+        )
+        .bind(id)
+        .bind(verdict)
+        .bind(now_rfc3339())
+        .execute(&self.db.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Record a run's question for a person. A verdict it had recorded is
+    /// withdrawn.
+    pub async fn record_question(&self, id: Uuid, question: &str) -> Result<()> {
+        sqlx::query(
+            "insert into run_turn_results (run_id, question, updated_at) values (?, ?, ?)
+             on conflict(run_id) do update set question = excluded.question, verdict = null, updated_at = excluded.updated_at",
+        )
+        .bind(id)
+        .bind(question)
+        .bind(now_rfc3339())
+        .execute(&self.db.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Record the title a run wants on its commit.
+    pub async fn record_commit_title(&self, id: Uuid, title: &str) -> Result<()> {
+        sqlx::query(
+            "insert into run_turn_results (run_id, commit_title, updated_at) values (?, ?, ?)
+             on conflict(run_id) do update set commit_title = excluded.commit_title, updated_at = excluded.updated_at",
+        )
+        .bind(id)
+        .bind(title)
+        .bind(now_rfc3339())
+        .execute(&self.db.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Record the repository a run chose for its task, why, and the other
+    /// repositories it listed, as JSON.
+    pub async fn record_repo_choice(
+        &self,
+        id: Uuid,
+        repo_id: Uuid,
+        reason: &str,
+        split: Option<String>,
+    ) -> Result<()> {
+        sqlx::query(
+            "insert into run_turn_results (run_id, repo_id, repo_reason, split, updated_at) values (?, ?, ?, ?, ?)
+             on conflict(run_id) do update set repo_id = excluded.repo_id,
+               repo_reason = excluded.repo_reason, split = excluded.split,
+               updated_at = excluded.updated_at",
+        )
+        .bind(id)
+        .bind(repo_id)
+        .bind(reason)
+        .bind(split)
+        .bind(now_rfc3339())
+        .execute(&self.db.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// How many notes a run has saved.
+    pub async fn notes_saved(&self, id: Uuid) -> Result<i64> {
+        Ok(sqlx::query_scalar(
+            "select coalesce((select notes_saved from run_turn_results where run_id = ?), 0)",
+        )
+        .bind(id)
+        .fetch_one(&self.db.pool)
+        .await?)
+    }
+
+    /// Count one more note saved by a run.
+    pub async fn count_note(&self, id: Uuid) -> Result<()> {
+        sqlx::query(
+            "insert into run_turn_results (run_id, notes_saved, updated_at) values (?, 1, ?)
+             on conflict(run_id) do update set notes_saved = notes_saved + 1, updated_at = excluded.updated_at",
+        )
+        .bind(id)
+        .bind(now_rfc3339())
+        .execute(&self.db.pool)
+        .await?;
+        Ok(())
+    }
+}

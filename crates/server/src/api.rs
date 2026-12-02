@@ -544,12 +544,11 @@ async fn lock_repo(
     let ttl = body.ttl_seconds.unwrap_or(600);
     let now = chrono::Utc::now();
     let expires = now + chrono::Duration::seconds(ttl);
-    let existing: Option<(String, String)> =
-        sqlx::query_as("select holder, expires_at from repo_locks where repo_id = ?")
-            .bind(id)
-            .fetch_optional(&state.engine.db.pool)
-            .await
-            .map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let repos = RepoService::new(&state.engine.db);
+    let existing = repos
+        .lock(id)
+        .await
+        .map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     if let Some((holder, expires_at)) = existing {
         let expired = chrono::DateTime::parse_from_rfc3339(&expires_at)
             .map(|t| t < now)
@@ -561,17 +560,10 @@ async fn lock_repo(
             ));
         }
     }
-    sqlx::query(
-        "insert into repo_locks (repo_id, holder, acquired_at, expires_at) values (?, ?, ?, ?)
-         on conflict(repo_id) do update set holder = excluded.holder, acquired_at = excluded.acquired_at, expires_at = excluded.expires_at",
-    )
-    .bind(id)
-    .bind(&body.holder)
-    .bind(now.to_rfc3339())
-    .bind(expires.to_rfc3339())
-    .execute(&state.engine.db.pool)
-    .await
-    .map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    repos
+        .set_lock(id, &body.holder, &now.to_rfc3339(), &expires.to_rfc3339())
+        .await
+        .map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(
         json!({ "ok": true, "expires_at": expires.to_rfc3339() }),
     ))
@@ -583,9 +575,8 @@ async fn unlock_repo(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Value> {
     authorize(&state, &headers).map_err(|s| fail(s, "bad token"))?;
-    sqlx::query("delete from repo_locks where repo_id = ?")
-        .bind(id)
-        .execute(&state.engine.db.pool)
+    RepoService::new(&state.engine.db)
+        .unlock(id)
         .await
         .map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(json!({ "ok": true })))

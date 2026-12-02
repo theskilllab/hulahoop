@@ -164,6 +164,56 @@ impl<'a> AgentService<'a> {
             .await?;
         Ok(done.rows_affected() > 0)
     }
+
+    /// Whether an agent's command line started in a repository when it was
+    /// last probed: `(ok, detail)`. `None` when it was never probed there.
+    pub async fn preflight(
+        &self,
+        id: Uuid,
+        repo_id: Uuid,
+    ) -> Result<Option<(i64, Option<String>)>> {
+        Ok(sqlx::query_as(
+            "select ok, detail from agent_preflight where agent_id = ? and repo_id = ?",
+        )
+        .bind(id)
+        .bind(repo_id)
+        .fetch_optional(&self.db.pool)
+        .await?)
+    }
+
+    /// Record the result of probing an agent in a repository, replacing the
+    /// one before.
+    pub async fn record_preflight(
+        &self,
+        id: Uuid,
+        repo_id: Uuid,
+        ok: bool,
+        detail: &str,
+    ) -> Result<()> {
+        sqlx::query(
+            "insert into agent_preflight (agent_id, repo_id, ok, detail, checked_at)
+             values (?, ?, ?, ?, ?)
+             on conflict(agent_id, repo_id) do update set ok = excluded.ok, detail = excluded.detail, checked_at = excluded.checked_at",
+        )
+        .bind(id)
+        .bind(repo_id)
+        .bind(ok)
+        .bind(detail)
+        .bind(now_rfc3339())
+        .execute(&self.db.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Forget every probe of an agent: its command line changed, so none of
+    /// them says anything about it any more.
+    pub async fn forget_preflights(&self, id: Uuid) -> Result<()> {
+        sqlx::query("delete from agent_preflight where agent_id = ?")
+            .bind(id)
+            .execute(&self.db.pool)
+            .await?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

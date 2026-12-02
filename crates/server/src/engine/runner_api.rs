@@ -36,33 +36,16 @@ impl Engine {
         kind: &str,
         payload: serde_json::Value,
     ) -> Result<()> {
-        let (next,): (i64,) =
-            sqlx::query_as("select coalesce(max(seq), 0) + 1 from run_events where run_id = ?")
-                .bind(run_id)
-                .fetch_one(&self.db.pool)
-                .await?;
-        sqlx::query("insert or ignore into run_events (id, run_id, seq, kind, payload, created_at) values (?, ?, ?, ?, ?, ?)")
-            .bind(Uuid::now_v7())
-            .bind(run_id)
-            .bind(next)
-            .bind(kind)
-            .bind(payload.to_string())
-            .bind(crate::db::now_rfc3339())
-            .execute(&self.db.pool)
-            .await?;
-        Ok(())
+        RunService::new(&self.db)
+            .append_event(run_id, kind, &payload.to_string())
+            .await
     }
 
     /// Records what a run reported and moves its task on from there.
     /// What a run recorded through MCP's turn-result tools; `None` when it
     /// recorded nothing.
     pub async fn turn_result(&self, run_id: Uuid) -> Result<Option<TurnResult>> {
-        Ok(sqlx::query_as(
-            "select verdict, question, commit_title, repo_id, repo_reason, split from run_turn_results where run_id = ?",
-        )
-        .bind(run_id)
-        .fetch_optional(&self.db.pool)
-        .await?)
+        RunService::new(&self.db).turn_result(run_id).await
     }
 
     /// Whether `run` was created before the server that dropped the text
@@ -860,18 +843,9 @@ impl Engine {
                     payload.get("detail").and_then(|v| v.as_str()),
                     job.repo_id,
                 ) {
-                    sqlx::query(
-                        "insert into agent_preflight (agent_id, repo_id, ok, detail, checked_at)
-                         values (?, ?, ?, ?, ?)
-                         on conflict(agent_id, repo_id) do update set ok = excluded.ok, detail = excluded.detail, checked_at = excluded.checked_at",
-                    )
-                    .bind(agent_id)
-                    .bind(job_repo)
-                    .bind(ok)
-                    .bind(detail)
-                    .bind(crate::db::now_rfc3339())
-                    .execute(&self.db.pool)
-                    .await?;
+                    AgentService::new(&self.db)
+                        .record_preflight(agent_id, job_repo, ok, detail)
+                        .await?;
                     // A task that was waiting on this probe can start now. Without
                     // this, an agent saved a minute after a task was planned leaves
                     // that task sitting in a status it is supposed to work.

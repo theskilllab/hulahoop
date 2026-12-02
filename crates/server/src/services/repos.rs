@@ -211,6 +211,68 @@ impl<'a> RepoService<'a> {
             .await?;
         Ok(())
     }
+
+    /// Every repository in a workspace.
+    pub async fn ids_in_workspace(&self, workspace_id: Uuid) -> Result<Vec<Uuid>> {
+        Ok(sqlx::query_scalar(
+            "select r.id from repos r join projects p on p.id = r.project_id where p.workspace_id = ?",
+        )
+        .bind(workspace_id)
+        .fetch_all(&self.db.pool)
+        .await?)
+    }
+
+    /// The repository a workspace has had longest.
+    pub async fn oldest_in_workspace(&self, workspace_id: Uuid) -> Result<Option<Uuid>> {
+        Ok(sqlx::query_scalar(
+            "select r.id from repos r join projects p on p.id = r.project_id
+             where p.workspace_id = ? order by r.created_at limit 1",
+        )
+        .bind(workspace_id)
+        .fetch_optional(&self.db.pool)
+        .await?)
+    }
+
+    /// Who holds the lock on a repository and until when, as stored. The lock
+    /// may have expired; that is the caller's to judge.
+    pub async fn lock(&self, id: Uuid) -> Result<Option<(String, String)>> {
+        Ok(
+            sqlx::query_as("select holder, expires_at from repo_locks where repo_id = ?")
+                .bind(id)
+                .fetch_optional(&self.db.pool)
+                .await?,
+        )
+    }
+
+    /// Give the lock on a repository to `holder`, replacing whoever had it.
+    pub async fn set_lock(
+        &self,
+        id: Uuid,
+        holder: &str,
+        acquired_at: &str,
+        expires_at: &str,
+    ) -> Result<()> {
+        sqlx::query(
+            "insert into repo_locks (repo_id, holder, acquired_at, expires_at) values (?, ?, ?, ?)
+             on conflict(repo_id) do update set holder = excluded.holder, acquired_at = excluded.acquired_at, expires_at = excluded.expires_at",
+        )
+        .bind(id)
+        .bind(holder)
+        .bind(acquired_at)
+        .bind(expires_at)
+        .execute(&self.db.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Release the lock on a repository.
+    pub async fn unlock(&self, id: Uuid) -> Result<()> {
+        sqlx::query("delete from repo_locks where repo_id = ?")
+            .bind(id)
+            .execute(&self.db.pool)
+            .await?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

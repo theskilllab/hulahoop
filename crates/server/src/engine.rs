@@ -7,6 +7,7 @@ use crate::github::StoredApp;
 use crate::model::ConnectorRow;
 use crate::model::*;
 use crate::services::runs::RunMetrics;
+pub use crate::services::runs::TurnResult;
 use crate::services::RunService;
 use anyhow::{anyhow, bail, Result};
 use chrono::Utc;
@@ -595,20 +596,6 @@ async fn persist_run_metrics(
             },
         )
         .await
-}
-
-/// A run's turn results recorded through MCP, read when the turn ends.
-#[derive(Debug, Clone, Default, serde::Serialize, sqlx::FromRow)]
-pub struct TurnResult {
-    pub verdict: Option<String>,
-    pub question: Option<String>,
-    pub commit_title: Option<String>,
-    /// The repository the turn chose through `choose_repository`.
-    pub repo_id: Option<Uuid>,
-    pub repo_reason: Option<String>,
-    /// The other repositories the turn listed through `choose_repository`,
-    /// as JSON; applied with the repository choice (see `splits.rs`).
-    pub split: Option<String>,
 }
 
 /// The completion payload a runner posts. `diff` is the unified diff the runner

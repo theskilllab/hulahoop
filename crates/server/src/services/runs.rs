@@ -1,6 +1,7 @@
 //! Runs: one agent's turn on a task. This file reads them, `life.rs` holds
-//! what the server writes on a run from queue to end, and `queue.rs` holds
-//! what the scheduler reads and writes.
+//! what the server writes on a run from queue to end, `queue.rs` holds what
+//! the scheduler reads and writes, and `turn.rs` holds what a run says while
+//! it works.
 //!
 //! The cost reports over runs are still in `cost.rs`.
 
@@ -149,9 +150,11 @@ impl<'a> RunService<'a> {
 
 mod life;
 mod queue;
+mod turn;
 
 pub use life::{Finished, NewRun, RunMetrics};
 pub use queue::{Measured, QueuedTask, Resources};
+pub use turn::TurnResult;
 
 #[cfg(test)]
 mod tests;

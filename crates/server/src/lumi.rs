@@ -77,14 +77,10 @@ impl Engine {
         let (Some(harness), Some(model)) = (workspace.lumi_harness, workspace.lumi_model) else {
             bail!("Lumi has no harness yet. Pick one under Settings → Workspace.");
         };
-        let repo: Option<(Uuid,)> = sqlx::query_as(
-            "select r.id from repos r join projects p on p.id = r.project_id
-             where p.workspace_id = ? order by r.created_at limit 1",
-        )
-        .bind(workspace_id)
-        .fetch_optional(&self.db.pool)
-        .await?;
-        let Some((repo_id,)) = repo else {
+        let repo = RepoService::new(&self.db)
+            .oldest_in_workspace(workspace_id)
+            .await?;
+        let Some(repo_id) = repo else {
             bail!("Lumi runs inside a repository's dev shell, and this workspace has none. Add a repository to a project first.");
         };
 
