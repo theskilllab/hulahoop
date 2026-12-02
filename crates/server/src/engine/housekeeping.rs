@@ -1,19 +1,15 @@
 //! Periodic upkeep: runs and Lumi jobs whose runner went away.
 
 use super::*;
+use crate::services::RunnerJobService;
 
 impl Engine {
     /// A crashed runner cannot acknowledge its claimed question. Allow the
     /// harness's ten-minute wall clock plus two minutes for setup and transport.
     pub async fn reap_lumi_jobs(&self) -> Result<()> {
         let cutoff = (Utc::now() - chrono::Duration::minutes(12)).to_rfc3339();
-        let stale: Vec<(Uuid,)> = sqlx::query_as(
-            "select id from runner_jobs where kind = 'lumi' and status = 'running' and claimed_at < ?",
-        )
-        .bind(cutoff)
-        .fetch_all(&self.db.pool)
-        .await?;
-        for (id,) in stale {
+        let stale = RunnerJobService::new(&self.db).stale_lumi(&cutoff).await?;
+        for id in stale {
             self.complete_job(
                 id,
                 serde_json::Value::Null,

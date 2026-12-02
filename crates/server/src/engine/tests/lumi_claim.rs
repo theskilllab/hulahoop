@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::RunnerJobService;
 
 #[tokio::test]
 async fn lumi_lane_claims_questions_while_normal_job_is_queued() {
@@ -20,12 +21,12 @@ async fn lumi_lane_claims_questions_while_normal_job_is_queued() {
             .bind(repo).bind(project).bind(crate::db::now_rfc3339())
             .execute(&db.pool).await.unwrap();
     let engine = Engine::new(db);
-    let normal = engine
-        .queue_job(repo, None, "fetch", serde_json::json!({}))
+    let normal = RunnerJobService::new(&engine.db)
+        .queue(repo, None, "fetch", serde_json::json!({}))
         .await
         .unwrap();
-    let lumi = engine
-        .queue_job(
+    let lumi = RunnerJobService::new(&engine.db)
+        .queue(
             repo,
             None,
             "lumi",
@@ -33,9 +34,29 @@ async fn lumi_lane_claims_questions_while_normal_job_is_queued() {
         )
         .await
         .unwrap();
-    assert_eq!(engine.claim_job(true).await.unwrap().unwrap().id, lumi);
-    assert_eq!(engine.claim_job(false).await.unwrap().unwrap().id, normal);
-    assert!(engine.claim_job(true).await.unwrap().is_none());
+    assert_eq!(
+        RunnerJobService::new(&engine.db)
+            .claim(true)
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        lumi
+    );
+    assert_eq!(
+        RunnerJobService::new(&engine.db)
+            .claim(false)
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        normal
+    );
+    assert!(RunnerJobService::new(&engine.db)
+        .claim(true)
+        .await
+        .unwrap()
+        .is_none());
     sqlx::query("update runner_jobs set claimed_at = ? where id = ?")
         .bind((Utc::now() - chrono::Duration::minutes(13)).to_rfc3339())
         .bind(lumi)

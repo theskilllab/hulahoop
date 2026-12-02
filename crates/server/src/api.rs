@@ -5,8 +5,10 @@ use crate::engine::Engine;
 use crate::model::*;
 use crate::services::comments::Said;
 use crate::services::memories::MemoryIndex;
+use crate::services::runner_jobs::IssuedLogin;
 use crate::services::{
     AgentService, ArtifactService, CommentService, MemoryService, ProjectService, RepoService,
+    RunnerJobService,
 };
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -416,13 +418,16 @@ async fn refreshed_job_credential(
     Json(body): Json<RefreshedCredential>,
 ) -> ApiResult<Value> {
     authorize(&state, &headers).map_err(|s| fail(s, "bad token"))?;
-    let issued: Option<(String, String, Option<String>)> =
-        sqlx::query_as("select kind, status, credential_refresh from runner_jobs where id = ?")
-            .bind(id)
-            .fetch_optional(&state.engine.db.pool)
-            .await
-            .map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let Some((_, status, issued)) = issued.filter(|(kind, _, _)| kind == "lumi") else {
+    let issued = RunnerJobService::new(&state.engine.db)
+        .issued_login(id)
+        .await
+        .map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let Some(IssuedLogin {
+        status,
+        credential_refresh: issued,
+        ..
+    }) = issued.filter(|job| job.kind == "lumi")
+    else {
         return Err(fail(StatusCode::NOT_FOUND, "no Lumi job with that id"));
     };
     store_refreshed(&state.engine, &body, status == "running", issued).await
@@ -472,9 +477,8 @@ async fn claim_job(
     Json(request): Json<ClaimJobRequest>,
 ) -> ApiResult<Option<JobEnvelope>> {
     authorize(&state, &headers).map_err(|s| fail(s, "bad token"))?;
-    let job = state
-        .engine
-        .claim_job(request.lumi)
+    let job = RunnerJobService::new(&state.engine.db)
+        .claim(request.lumi)
         .await
         .map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let Some(job) = job else {
@@ -1270,10 +1274,8 @@ async fn build_job_spec(engine: &Engine, job: &RunnerJob) -> anyhow::Result<Valu
         let credential = engine
             .agent_credential(adapter, None, payload["model"].as_str())
             .await?;
-        sqlx::query("update runner_jobs set credential_refresh = ? where id = ?")
-            .bind(issued_refresh(&credential))
-            .bind(job.id)
-            .execute(&engine.db.pool)
+        RunnerJobService::new(&engine.db)
+            .set_issued_login(job.id, issued_refresh(&credential))
             .await?;
         Some(credential.to_spec())
     } else {

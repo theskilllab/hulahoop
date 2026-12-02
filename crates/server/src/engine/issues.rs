@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::services::comments::NewComment;
-use crate::services::{AgentService, CommentService, IssueService, RepoService};
+use crate::services::{AgentService, CommentService, IssueService, RepoService, RunnerJobService};
 
 impl Engine {
     pub async fn issue(&self, id: Uuid) -> Result<Issue> {
@@ -150,8 +150,8 @@ impl Engine {
         let Some((repo_id, project_id, checkout)) = self.task_checkout(issue).await? else {
             return Ok(None);
         };
-        let id = self
-            .queue_job(
+        let id = RunnerJobService::new(&self.db)
+            .queue(
                 repo_id,
                 Some(issue.id),
                 "cleanup",
@@ -173,15 +173,9 @@ impl Engine {
         let Some((_, _, checkout)) = self.task_checkout(issue).await? else {
             return Ok(());
         };
-        sqlx::query(
-            "delete from runner_jobs where kind = 'cleanup' and status = 'queued'
-               and issue_id = ? and json_extract(payload, '$.checkout') = ?",
-        )
-        .bind(issue.id)
-        .bind(checkout.to_string_lossy().to_string())
-        .execute(&self.db.pool)
-        .await?;
-        Ok(())
+        RunnerJobService::new(&self.db)
+            .cancel_cleanup(issue.id, &checkout.to_string_lossy())
+            .await
     }
 
     /// Fill the turn queue for the status a task just entered.
@@ -697,25 +691,22 @@ impl Engine {
         .fetch_all(&self.db.pool)
         .await?;
         for (repo_id,) in &repos {
-            let existing: Option<(Uuid,)> = sqlx::query_as(
-                "select id from runner_jobs where repo_id = ? and kind = 'preflight' and status in ('queued', 'running') and json_extract(payload, '$.agent_id') = ?",
-            )
-            .bind(repo_id)
-            .bind(agent_id.to_string())
-            .fetch_optional(&self.db.pool)
-            .await?;
-            if existing.is_none() {
-                self.queue_job(
-                    *repo_id,
-                    None,
-                    "preflight",
-                    serde_json::json!({
-                        "agent_id": agent_id,
-                        "adapter": agent.adapter,
-                        "model": agent.model,
-                    }),
-                )
+            let pending = RunnerJobService::new(&self.db)
+                .preflight_pending(*repo_id, agent_id)
                 .await?;
+            if !pending {
+                RunnerJobService::new(&self.db)
+                    .queue(
+                        *repo_id,
+                        None,
+                        "preflight",
+                        serde_json::json!({
+                            "agent_id": agent_id,
+                            "adapter": agent.adapter,
+                            "model": agent.model,
+                        }),
+                    )
+                    .await?;
             }
         }
         Ok(repos.len())

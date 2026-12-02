@@ -3,7 +3,7 @@
 //! description as its host gives it.
 
 use super::*;
-use crate::services::{RepoService, WorkspaceService};
+use crate::services::{ConnectorService, RepoService, WorkspaceService};
 
 impl Engine {
     /// Every provider the screen offers, stored or not. "Available" and
@@ -12,16 +12,6 @@ impl Engine {
 
     pub(crate) fn vault(&self) -> Result<crate::vault::Vault> {
         crate::vault::Vault::open(&self.db.data_dir)
-    }
-
-    async fn connector_row(&self, provider: &str, kind: &str) -> Result<Option<ConnectorRow>> {
-        Ok(sqlx::query_as::<_, ConnectorRow>(
-            "select * from connectors where provider = ? and kind = ?",
-        )
-        .bind(provider)
-        .bind(kind)
-        .fetch_optional(&self.db.pool)
-        .await?)
     }
 
     /// One field out of the stored payload. Each field is sealed on its own, so
@@ -69,7 +59,7 @@ impl Engine {
     /// vault cannot open what is stored. An unreadable credential is a reason to
     /// refuse work, not a reason to guess.
     pub(crate) async fn stored_app(&self, provider: &str, kind: &str) -> Result<Option<StoredApp>> {
-        let Some(row) = self.connector_row(provider, kind).await? else {
+        let Some(row) = ConnectorService::new(&self.db).find(provider, kind).await? else {
             return Ok(None);
         };
         let vault = self.vault()?;
@@ -93,7 +83,10 @@ impl Engine {
         &self,
         entry: &crate::connectors::Entry,
     ) -> Result<Option<Secrets>> {
-        let Some(row) = self.connector_row(entry.provider, entry.kind).await? else {
+        let Some(row) = ConnectorService::new(&self.db)
+            .find(entry.provider, entry.kind)
+            .await?
+        else {
             return Ok(None);
         };
         let vault = self.vault()?;
@@ -346,7 +339,9 @@ impl Engine {
         let mut connections = Vec::with_capacity(Self::ENTRIES.len());
         let vault = self.vault()?;
         for entry in &crate::connectors::ENTRIES {
-            let row = self.connector_row(entry.provider, entry.kind).await?;
+            let row = ConnectorService::new(&self.db)
+                .find(entry.provider, entry.kind)
+                .await?;
             connections.push(Self::connection_of(entry, row.as_ref(), &vault));
         }
         Ok(connections)
@@ -406,12 +401,15 @@ impl Engine {
     /// holding a secret field counts; nothing is opened, so the model list
     /// costs one query rather than a decryption per field.
     pub async fn connected_pi_providers(&self) -> Result<Vec<&'static str>> {
-        let rows: Vec<(String, String, String)> =
-            sqlx::query_as("select provider, kind, secret_ciphertext from connectors")
-                .fetch_all(&self.db.pool)
-                .await?;
+        let rows = ConnectorService::new(&self.db).list().await?;
         let mut providers = Vec::new();
-        for (provider, kind, payload) in rows {
+        for ConnectorRow {
+            provider,
+            kind,
+            secret_ciphertext: payload,
+            ..
+        } in rows
+        {
             let Some(pi_provider) =
                 crate::connectors::find(&provider, &kind).and_then(|entry| entry.pi_provider)
             else {
@@ -439,44 +437,10 @@ impl Engine {
     pub async fn clear_connection(&self, id: &str) -> Result<Connection> {
         let entry =
             crate::connectors::entry(id).ok_or_else(|| anyhow!("unknown connector `{id}`"))?;
-        sqlx::query("delete from connectors where provider = ? and kind = ?")
-            .bind(entry.provider)
-            .bind(entry.kind)
-            .execute(&self.db.pool)
+        ConnectorService::new(&self.db)
+            .delete(entry.provider, entry.kind)
             .await?;
         Ok(Self::connection_of(entry, None, &self.vault()?))
-    }
-
-    /// Store a row's secret, replacing whatever it held. A replaced secret gets a
-    /// new row id, so a run still holding the old login cannot hand a refreshed
-    /// copy of it back over the new one.
-    pub(super) async fn write_connector(
-        &self,
-        provider: &str,
-        kind: &str,
-        payload: &str,
-        label: Option<&str>,
-    ) -> Result<()> {
-        let now = crate::db::now_rfc3339();
-        sqlx::query(
-            "insert into connectors (id, provider, kind, secret_ciphertext, label, created_at, updated_at)
-             values (?, ?, ?, ?, ?, ?, ?)
-             on conflict(provider, kind) do update set
-                 id = excluded.id,
-                 secret_ciphertext = excluded.secret_ciphertext,
-                 label = excluded.label,
-                 updated_at = excluded.updated_at",
-        )
-        .bind(Uuid::now_v7())
-        .bind(provider)
-        .bind(kind)
-        .bind(payload)
-        .bind(label)
-        .bind(&now)
-        .bind(&now)
-        .execute(&self.db.pool)
-        .await?;
-        Ok(())
     }
 
     /// Store (or replace) a GitHub app. The key is sealed before it reaches the
@@ -496,13 +460,14 @@ impl Engine {
             ("app_id", vault.seal_string(app_id)?),
             ("private_key", vault.seal_string(private_key)?),
         ]);
-        self.write_connector(
-            crate::github::PROVIDER,
-            crate::connectors::KIND_GITHUB_APP,
-            &payload,
-            None,
-        )
-        .await?;
+        ConnectorService::new(&self.db)
+            .store(
+                crate::github::PROVIDER,
+                crate::connectors::KIND_GITHUB_APP,
+                &payload,
+                None,
+            )
+            .await?;
         self.refresh_slug(app_id, private_key).await;
         self.connection("github").await
     }
@@ -527,13 +492,10 @@ impl Engine {
             // One small question before anything is stored: a key that does
             // not work must not look connected. The model already chosen is
             // kept, so pasting a new key does not reset it.
-            let chosen: Option<String> =
-                sqlx::query_scalar("select plan from connectors where provider = ? and kind = ?")
-                    .bind(entry.provider)
-                    .bind(entry.kind)
-                    .fetch_optional(&self.db.pool)
-                    .await?
-                    .flatten();
+            let chosen = ConnectorService::new(&self.db)
+                .find(entry.provider, entry.kind)
+                .await?
+                .and_then(|row| row.plan);
             crate::decision::Model {
                 source: crate::decision::Source::OpenRouter,
                 base: self.decision_api.clone(),
@@ -547,7 +509,8 @@ impl Engine {
         }
         let vault = self.vault()?;
         let payload = Self::sealed_payload(&[("secret", vault.seal_string(key)?)]);
-        self.write_connector(entry.provider, entry.kind, &payload, Some("api key"))
+        ConnectorService::new(&self.db)
+            .store(entry.provider, entry.kind, &payload, Some("api key"))
             .await?;
         self.connection(entry.id).await
     }
@@ -571,7 +534,8 @@ impl Engine {
         };
         let vault = self.vault()?;
         let payload = Self::sealed_payload(&[("contents", vault.seal_string(contents)?)]);
-        self.write_connector(entry.provider, entry.kind, &payload, Some(path))
+        ConnectorService::new(&self.db)
+            .store(entry.provider, entry.kind, &payload, Some(path))
             .await?;
         self.connection(entry.id).await
     }
@@ -592,7 +556,8 @@ impl Engine {
         }
         let vault = self.vault()?;
         let payload = Self::sealed_payload(&[("token", vault.seal_string(token)?)]);
-        self.write_connector(entry.provider, entry.kind, &payload, Some("oauth token"))
+        ConnectorService::new(&self.db)
+            .store(entry.provider, entry.kind, &payload, Some("oauth token"))
             .await?;
         self.connection(entry.id).await
     }
@@ -613,7 +578,8 @@ impl Engine {
         }
         let vault = self.vault()?;
         let payload = Self::sealed_payload(&[("oauth", vault.seal_string(&oauth.to_string())?)]);
-        self.write_connector(entry.provider, entry.kind, &payload, Some(label))
+        ConnectorService::new(&self.db)
+            .store(entry.provider, entry.kind, &payload, Some(label))
             .await?;
         self.connection(entry.id).await
     }
@@ -639,7 +605,10 @@ impl Engine {
         let Some(refreshed) = crate::connectors::checked_oauth(oauth, now_ms()) else {
             return Ok(false);
         };
-        let Some(row) = self.connector_row(entry.provider, entry.kind).await? else {
+        let Some(row) = ConnectorService::new(&self.db)
+            .find(entry.provider, entry.kind)
+            .await?
+        else {
             return Ok(false);
         };
         if row.id != row_id {
@@ -672,17 +641,13 @@ impl Engine {
         );
         // Compare-and-swap on the old payload, so a sign-in or another hand-back
         // that landed in between is never overwritten by this one.
-        let stored = sqlx::query(
-            "update connectors set secret_ciphertext = ?
-              where id = ? and secret_ciphertext = ?",
-        )
-        .bind(serde_json::Value::Object(payload).to_string())
-        .bind(row.id)
-        .bind(&row.secret_ciphertext)
-        .execute(&self.db.pool)
-        .await?
-        .rows_affected();
-        Ok(stored == 1)
+        ConnectorService::new(&self.db)
+            .replace_secret(
+                row.id,
+                &row.secret_ciphertext,
+                &serde_json::Value::Object(payload).to_string(),
+            )
+            .await
     }
 
     /// Say which plan a connected entry is on. A plan with a published fee fills
@@ -703,14 +668,14 @@ impl Engine {
         };
         // The plan and Cost control's copy of it change together or not at all.
         let mut transaction = self.db.pool.begin().await?;
-        let updated = sqlx::query("update connectors set plan = ? where provider = ? and kind = ?")
-            .bind(plan.map(|plan| plan.id))
-            .bind(entry.provider)
-            .bind(entry.kind)
-            .execute(&mut *transaction)
-            .await?
-            .rows_affected();
-        if updated == 0 {
+        let updated = ConnectorService::set_plan_in(
+            &mut transaction,
+            entry.provider,
+            entry.kind,
+            plan.map(|plan| plan.id),
+        )
+        .await?;
+        if !updated {
             bail!("connect {} before choosing its plan", entry.name);
         }
         if let Some((plan, fee)) = plan.and_then(|plan| plan.fee.map(|fee| (plan, fee))) {
@@ -760,13 +725,13 @@ impl Engine {
         };
         match crate::github::fetch_slug(&http, &jwt).await {
             Ok(slug) => {
-                if let Err(error) =
-                    sqlx::query("update connectors set label = ? where provider = ? and kind = ?")
-                        .bind(&slug)
-                        .bind(crate::github::PROVIDER)
-                        .bind(crate::connectors::KIND_GITHUB_APP)
-                        .execute(&self.db.pool)
-                        .await
+                if let Err(error) = ConnectorService::new(&self.db)
+                    .set_label(
+                        crate::github::PROVIDER,
+                        crate::connectors::KIND_GITHUB_APP,
+                        &slug,
+                    )
+                    .await
                 {
                     tracing::warn!(%error, "could not remember the app slug");
                 }

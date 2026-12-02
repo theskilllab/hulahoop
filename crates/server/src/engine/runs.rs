@@ -1,7 +1,7 @@
 //! Starting, cancelling and reading runs.
 
 use super::*;
-use crate::services::{AgentService, RepoService};
+use crate::services::{AgentService, RepoService, RunnerJobService};
 
 impl Engine {
     pub(crate) async fn live_run_on_issue(&self, issue_id: Uuid) -> Result<Option<Run>> {
@@ -104,7 +104,7 @@ impl Engine {
         match (preflight, issue.repo_id) {
             (None, Some(repo_id)) => {
                 let agent = AgentService::new(&self.db).get(agent_id).await?;
-                self.queue_job(
+                RunnerJobService::new(&self.db).queue(
                     repo_id,
                     Some(issue_id),
                     "preflight",

@@ -1,5 +1,6 @@
 use super::Engine;
 use crate::db::Db;
+use crate::services::RunnerJobService;
 use chrono::{Duration, Utc};
 use uuid::Uuid;
 
@@ -35,8 +36,8 @@ async fn an_opened_pull_request_is_announced_on_the_run() {
             .bind(run).bind(issue).bind(repo).bind(agent).bind(now).execute(&db.pool).await.unwrap();
 
     let engine = Engine::new(db);
-    let job = engine
-        .queue_job(
+    let job = RunnerJobService::new(&engine.db)
+        .queue(
             repo,
             Some(issue),
             "open_pr",

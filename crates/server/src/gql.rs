@@ -18,7 +18,7 @@ use crate::services::projects::{check_color, NewProject};
 use crate::services::repos::NewRepo;
 use crate::services::{
     AgentService, ArtifactService, CommentService, MemoryService, MilestoneService, ProjectService,
-    RepoService, SkillService, WorkspaceService,
+    RepoService, RunnerJobService, SkillService, WorkspaceService,
 };
 use crate::workflows::WorkflowDoc;
 
@@ -1051,8 +1051,8 @@ impl Mutation {
         }
         tx.commit().await?;
         for repo_id in repo_ids {
-            engine
-                .queue_job(repo_id, None, "fetch", serde_json::json!({}))
+            RunnerJobService::new(&engine.db)
+                .queue(repo_id, None, "fetch", serde_json::json!({}))
                 .await?;
         }
         Ok(ProjectService::new(&engine.db).get(id).await?)
@@ -1561,8 +1561,8 @@ impl Mutation {
             })
             .await?;
 
-        engine
-            .queue_job(id, None, "fetch", serde_json::json!({}))
+        RunnerJobService::new(&engine.db)
+            .queue(id, None, "fetch", serde_json::json!({}))
             .await?;
 
         Ok(repos.get(id).await?)
@@ -1588,11 +1588,11 @@ impl Mutation {
             let current = repos.get(id).await?.remote_url;
             if current.as_deref() != Some(remote_url.as_str()) {
                 repos.set_remote(id, &remote_url).await?;
-                engine
-                    .queue_job(id, None, "forget_mirror", serde_json::json!({}))
+                RunnerJobService::new(&engine.db)
+                    .queue(id, None, "forget_mirror", serde_json::json!({}))
                     .await?;
-                engine
-                    .queue_job(id, None, "fetch", serde_json::json!({}))
+                RunnerJobService::new(&engine.db)
+                    .queue(id, None, "fetch", serde_json::json!({}))
                     .await?;
             }
         }
@@ -1610,8 +1610,8 @@ impl Mutation {
 
     async fn fetch_repo(&self, ctx: &Context<'_>, id: Uuid) -> async_graphql::Result<Repo> {
         let engine = engine(ctx);
-        engine
-            .queue_job(id, None, "fetch", serde_json::json!({}))
+        RunnerJobService::new(&engine.db)
+            .queue(id, None, "fetch", serde_json::json!({}))
             .await?;
         Ok(RepoService::new(&engine.db).get(id).await?)
     }
@@ -1695,8 +1695,8 @@ impl Mutation {
     ) -> async_graphql::Result<bool> {
         owner_only(ctx).await?;
         let agent = AgentService::new(&engine(ctx).db).get(agent_id).await?;
-        engine(ctx)
-            .queue_job(
+        RunnerJobService::new(&engine(ctx).db)
+            .queue(
                 repo_id,
                 None,
                 "preflight",
@@ -2035,8 +2035,8 @@ impl Mutation {
             .flatten(),
             None => None,
         };
-        engine
-            .queue_job(
+        RunnerJobService::new(&engine.db)
+            .queue(
                 repo_id,
                 Some(issue_id),
                 "watch_checks",
