@@ -44,9 +44,12 @@ impl Engine {
 
         // A new status means a new round of turns; staying put (`Start`, a
         // self-move) keeps the queue, so the cap counts real turns instead of
-        // being reset by every attempt.
+        // being reset by every attempt. A blocked task remembers whose turn it
+        // was, so an answer can pick up there.
         if from != to {
-            let _ = self.reset_turns(issue_id, to).await;
+            if to != IssueStatus::Blocked {
+                let _ = self.reset_turns(issue_id, to).await;
+            }
             self.record_status_event(issue_id, from, to, actor).await?;
         }
         let issue = self.issue(issue_id).await?;
@@ -175,36 +178,6 @@ impl Engine {
         let agents = self.turn_agents(issue.workspace_id, status).await?;
         IssueService::new(&self.db)
             .start_turns(issue_id, &serde_json::json!(agents).to_string())
-            .await
-    }
-
-    /// Turn the queue so the agent behind `asking_run` is first, keeping the
-    /// order of everyone else. An agent the status no longer names changes
-    /// nothing: the document's order stands.
-    pub(super) async fn asker_takes_the_next_turn(
-        &self,
-        issue_id: Uuid,
-        asking_run: Uuid,
-    ) -> Result<()> {
-        let Some(asking) = RunService::new(&self.db).find(asking_run).await? else {
-            return Ok(());
-        };
-        let asker = asking.agent_id;
-        let issue = self.issue(issue_id).await?;
-        let mut queue: Vec<String> = serde_json::from_str(&issue.turn_queue).unwrap_or_default();
-        let mut place = None;
-        for (index, name) in queue.iter().enumerate() {
-            if self.agent_for_name(issue.workspace_id, Some(name)).await? == Some(asker) {
-                place = Some(index);
-                break;
-            }
-        }
-        let Some(place) = place.filter(|place| *place > 0) else {
-            return Ok(());
-        };
-        queue.rotate_left(place);
-        IssueService::new(&self.db)
-            .set_turn_queue(issue_id, &serde_json::json!(queue).to_string())
             .await
     }
 
@@ -343,7 +316,11 @@ impl Engine {
             )
             .await?;
 
-        let _ = self.reset_turns(issue_id, target).await;
+        // A blocked task remembers whose turn it was, so an answer can pick up
+        // there; any other move starts the status from the top.
+        if target != IssueStatus::Blocked {
+            let _ = self.reset_turns(issue_id, target).await;
+        }
         self.record_status_event(issue_id, issue_before.status_enum(), target, actor)
             .await?;
         // Back where its repository was chosen, before anything was written
