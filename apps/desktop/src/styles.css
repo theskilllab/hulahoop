@@ -3530,6 +3530,8 @@ table.transitions td {
   width: 400px;
   height: min(640px, calc(100vh - 40px));
   display: grid;
+  /* A long "Looking at" line must not widen the panel past Send. */
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr) auto;
   background: var(--bg);
   border: 1px solid var(--line);
