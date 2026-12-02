@@ -75,13 +75,9 @@ impl Engine {
         // repo-less task has nothing to probe against and skips the gate.
         let preflight: Option<(i64, Option<String>)> = match issue.repo_id {
             Some(repo_id) => {
-                sqlx::query_as(
-                    "select ok, detail from agent_preflight where agent_id = ? and repo_id = ?",
-                )
-                .bind(agent_id)
-                .bind(repo_id)
-                .fetch_optional(&self.db.pool)
-                .await?
+                AgentService::new(&self.db)
+                    .preflight(agent_id, repo_id)
+                    .await?
             }
             None => Some((1, None)),
         };

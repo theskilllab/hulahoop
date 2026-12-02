@@ -8,6 +8,7 @@ use crate::services::comments::Said;
 use crate::services::memories::Saved;
 use crate::services::{
     AgentService, ArtifactService, CommentService, MemoryService, ProjectService, RepoService,
+    RunService,
 };
 use crate::splits::{Merge, OtherEntry};
 use anyhow::{bail, Result};
@@ -108,15 +109,9 @@ async fn record_verdict(engine: &Engine, run: &Run, verdict: &str) -> Result<Val
     if !VERDICTS.contains(&verdict) {
         bail!("the verdict is one of {}", VERDICTS.join(", "));
     }
-    upsert(
-        engine,
-        run.id,
-        "verdict = excluded.verdict, question = null",
-        Some(verdict),
-        None,
-        None,
-    )
-    .await?;
+    RunService::new(&engine.db)
+        .record_verdict(run.id, verdict)
+        .await?;
     Ok(json!({ "recorded": "verdict", "verdict": verdict, "takes_effect": "when the turn ends" }))
 }
 
@@ -128,15 +123,9 @@ async fn ask_question(engine: &Engine, run: &Run, question: &str) -> Result<Valu
     if question.len() > QUESTION_MAX_BYTES {
         bail!("a question is at most {QUESTION_MAX_BYTES} bytes");
     }
-    upsert(
-        engine,
-        run.id,
-        "question = excluded.question, verdict = null",
-        None,
-        Some(question),
-        None,
-    )
-    .await?;
+    RunService::new(&engine.db)
+        .record_question(run.id, question)
+        .await?;
     Ok(json!({ "recorded": "question", "takes_effect": "when the turn ends" }))
 }
 
@@ -144,50 +133,15 @@ async fn name_commit(engine: &Engine, run: &Run, title: &str) -> Result<Value> {
     let Some(title) = hulahoop_core::clean_commit_subject(title) else {
         bail!("a commit title needs words");
     };
-    upsert(
-        engine,
-        run.id,
-        "commit_title = excluded.commit_title",
-        None,
-        None,
-        Some(&title),
-    )
-    .await?;
+    RunService::new(&engine.db)
+        .record_commit_title(run.id, &title)
+        .await?;
     Ok(json!({ "recorded": "commit", "title": title }))
-}
-
-/// Writes one turn result; `set` says which columns an existing row takes.
-async fn upsert(
-    engine: &Engine,
-    run_id: Uuid,
-    set: &str,
-    verdict: Option<&str>,
-    question: Option<&str>,
-    commit_title: Option<&str>,
-) -> Result<()> {
-    sqlx::query(&format!(
-        "insert into run_turn_results (run_id, verdict, question, commit_title, updated_at)
-         values (?, ?, ?, ?, ?)
-         on conflict(run_id) do update set {set}, updated_at = excluded.updated_at"
-    ))
-    .bind(run_id)
-    .bind(verdict)
-    .bind(question)
-    .bind(commit_title)
-    .bind(crate::db::now_rfc3339())
-    .execute(&engine.db.pool)
-    .await?;
-    Ok(())
 }
 
 /// Saved at once, with the near-duplicate rule every note follows.
 async fn save_note(engine: &Engine, run: &Run, issue: &Issue, args: &Args) -> Result<Value> {
-    let saved: i64 = sqlx::query_scalar(
-        "select coalesce((select notes_saved from run_turn_results where run_id = ?), 0)",
-    )
-    .bind(run.id)
-    .fetch_one(&engine.db.pool)
-    .await?;
+    let saved = RunService::new(&engine.db).notes_saved(run.id).await?;
     if saved >= MEMORY_WRITES_PER_RUN as i64 {
         bail!("a run saves at most {MEMORY_WRITES_PER_RUN} notes");
     }
@@ -219,14 +173,7 @@ async fn save_note(engine: &Engine, run: &Run, issue: &Issue, args: &Args) -> Re
         Saved::Replaced { new, .. } => ("replaced", Some(new)),
         Saved::Skipped => ("unchanged", None),
     };
-    sqlx::query(
-        "insert into run_turn_results (run_id, notes_saved, updated_at) values (?, 1, ?)
-         on conflict(run_id) do update set notes_saved = notes_saved + 1, updated_at = excluded.updated_at",
-    )
-    .bind(run.id)
-    .bind(crate::db::now_rfc3339())
-    .execute(&engine.db.pool)
-    .await?;
+    RunService::new(&engine.db).count_note(run.id).await?;
     Ok(json!({ "saved": outcome, "id": id }))
 }
 

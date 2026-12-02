@@ -162,3 +162,102 @@ async fn a_repository_removed_in_a_rolled_back_transaction_is_still_there() {
     tx.rollback().await.unwrap();
     assert!(RepoService::new(&db).find(repo.id).await.unwrap().is_some());
 }
+
+#[tokio::test]
+async fn a_lock_has_one_holder_and_a_new_one_replaces_it() {
+    let (db, project_id) = project().await;
+    let repos = RepoService::new(&db);
+    let repo = attach(&db, project_id, "app").await;
+    assert_eq!(repos.lock(repo.id).await.unwrap(), None);
+
+    repos
+        .set_lock(
+            repo.id,
+            "runner-a",
+            "2026-12-01T10:00:00+00:00",
+            "2026-12-01T10:10:00+00:00",
+        )
+        .await
+        .unwrap();
+    repos
+        .set_lock(
+            repo.id,
+            "runner-b",
+            "2026-12-01T10:05:00+00:00",
+            "2026-12-01T10:15:00+00:00",
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        repos.lock(repo.id).await.unwrap(),
+        Some((
+            "runner-b".to_string(),
+            "2026-12-01T10:15:00+00:00".to_string()
+        ))
+    );
+
+    repos.unlock(repo.id).await.unwrap();
+    assert_eq!(repos.lock(repo.id).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_workspace_lists_its_repositories_oldest_first_for_lumi() {
+    let (db, project_id) = project().await;
+    let repos = RepoService::new(&db);
+    let workspace: Uuid = sqlx::query_scalar("select workspace_id from projects where id = ?")
+        .bind(project_id)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(repos.oldest_in_workspace(workspace).await.unwrap(), None);
+
+    let first = attach(&db, project_id, "app").await;
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let second = attach(&db, project_id, "docs").await;
+
+    assert_eq!(
+        repos.oldest_in_workspace(workspace).await.unwrap(),
+        Some(first.id)
+    );
+    let mut all = repos.ids_in_workspace(workspace).await.unwrap();
+    all.sort();
+    let mut expected = vec![first.id, second.id];
+    expected.sort();
+    assert_eq!(all, expected);
+    assert!(repos
+        .ids_in_workspace(Uuid::now_v7())
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn a_probe_is_kept_per_agent_and_repository_until_the_agent_changes() {
+    let (db, project_id) = project().await;
+    let agents = crate::services::AgentService::new(&db);
+    let repo = attach(&db, project_id, "app").await;
+    let agent = Uuid::now_v7();
+    sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) select ?, workspace_id, 'builder', 'pi', 'model-x', created_at, created_at from projects where id = ?")
+        .bind(agent)
+        .bind(project_id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(agents.preflight(agent, repo.id).await.unwrap(), None);
+
+    agents
+        .record_preflight(agent, repo.id, false, "no such command")
+        .await
+        .unwrap();
+    agents
+        .record_preflight(agent, repo.id, true, "ok")
+        .await
+        .unwrap();
+    assert_eq!(
+        agents.preflight(agent, repo.id).await.unwrap(),
+        Some((1, Some("ok".to_string())))
+    );
+
+    agents.forget_preflights(agent).await.unwrap();
+    assert_eq!(agents.preflight(agent, repo.id).await.unwrap(), None);
+}
