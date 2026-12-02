@@ -7,6 +7,7 @@ use super::Touched;
 use crate::auth;
 use crate::engine::Engine;
 use crate::model::Issue;
+use crate::services::CommentService;
 use crate::tasks::NewIssue;
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
@@ -222,10 +223,7 @@ async fn comment(engine: &Engine, user: Uuid, args: &Args, touched: &mut Touched
         bail!("a comment needs words");
     }
     let id = engine.human_comment(issue.id, Some(user), body).await?;
-    let created_at: String = sqlx::query_scalar("select created_at from comments where id = ?")
-        .bind(id)
-        .fetch_one(&engine.db.pool)
-        .await?;
+    let created_at = CommentService::new(&engine.db).created_at(id).await?;
     Ok(json!({ "id": id, "created_at": created_at }))
 }
 

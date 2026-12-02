@@ -4,6 +4,7 @@
 use hulahoop_server::db::Db;
 use hulahoop_server::engine::Engine;
 use hulahoop_server::gql::build_schema;
+use hulahoop_server::services::MilestoneService;
 use serde_json::Value;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -26,17 +27,11 @@ async fn fixture() -> Fixture {
     let db = Db::open(&dir).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let engine = Arc::new(Engine::new(db));
-    let milestone = hulahoop_server::services::milestones::create(
-        &engine.db,
-        workspace,
-        None,
-        "Beta".into(),
-        String::new(),
-        None,
-    )
-    .await
-    .unwrap()
-    .id;
+    let milestone = MilestoneService::new(&engine.db)
+        .create(workspace, None, "Beta".into(), String::new(), None)
+        .await
+        .unwrap()
+        .id;
     Fixture {
         engine,
         workspace,

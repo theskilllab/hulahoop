@@ -1,6 +1,7 @@
 //! A blocked task: the answer to its question, and where the task resumes.
 
 use super::*;
+use crate::services::CommentService;
 
 impl Engine {
     pub async fn resume_issue(&self, issue_id: Uuid, answer: &str) -> Result<Issue> {
@@ -19,12 +20,10 @@ impl Engine {
             bail!("the issue is {}, not blocked", issue.status_enum());
         }
         let pinned: Option<(String, String, Option<Uuid>)> = match issue.pinned_comment_id {
-            Some(id) => {
-                sqlx::query_as("select body, author_type, run_id from comments where id = ?")
-                    .bind(id)
-                    .fetch_optional(&self.db.pool)
-                    .await?
-            }
+            Some(id) => CommentService::new(&self.db)
+                .find(id)
+                .await?
+                .map(|comment| (comment.body, comment.author_type, comment.run_id)),
             None => None,
         };
         // Only an agent asks a question. What the server pins is its reason for

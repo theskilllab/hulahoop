@@ -19,7 +19,7 @@ These rules describe the target. Measured on `main` on 2026-12-01:
 | `crates/server/src/engine.rs` | 678 lines; it was 7,529 |
 | SQL call sites in the server | about 750, across 20 files |
 | `apps/desktop/src/styles.css` | 5,124 lines |
-| `crates/server/src/services/` | two services so far: `comments`, `milestones` |
+| `crates/server/src/services/` | two services so far: `CommentService`, `MilestoneService` |
 
 So the rules bind new and edited code now. Existing code moves over in this
 order, one small change at a time:
@@ -80,35 +80,46 @@ searching 20 files. With services there is one place to read, one place to
 check that a query is scoped to the caller's workspace, and one place to change
 when the schema does.
 
-```rust
-// crates/server/src/services/tasks.rs
-pub async fn set_priority(db: &Db, task: Uuid, priority: Priority) -> Result<()> { … }
+Each domain has two pieces:
 
-// a GraphQL resolver, the MCP tool and the engine all call it
-services::tasks::set_priority(&db, task.id, priority).await?;
+| Piece | Example | What it is |
+| --- | --- | --- |
+| Entity | `Milestone` | The row, as plain data. Its methods need no database. |
+| Service | `MilestoneService` | Holds the database. Every read and write of the entity. |
+
+```rust
+let milestone = MilestoneService::new(&db).get(id).await?;   // needs the database: the service
+let status = issue.status_enum();                             // needs only the row: the entity
 ```
 
-A service function takes plain arguments and returns plain values. It does not
-know whether GraphQL or MCP called it.
+The split is what makes the later move to SeaORM cheap. The entity becomes a
+SeaORM model and the bodies of the service's methods change from SQL to SeaORM
+calls; nothing that calls the service changes. The service is also the one
+place that can later carry who is asking, so access to a workspace is checked
+once and not in every resolver.
 
 `services/milestones.rs` is the reference. A new service follows its shape:
 
-- **Free functions that take `&Db` first.** Not methods on `Engine`: a service
-  needs the database and nothing else, and a caller that has only a `Db` can
-  use it.
-- **Named for the domain, not the table operation.** `milestones::create`,
-  not `insert_milestone`. The module name already says what it is about.
+- **A struct that holds the database,** named for its entity in the singular:
+  `MilestoneService`, `CommentService`. Callers make one where they need it.
+- **Methods named for what they do in the domain:** `create`, not
+  `insert_milestone`. The service's name already says what it is about.
 - **`find` and `get`.** `find` returns `None` when the row is missing; `get`
   returns an error. A caller picks the one that matches what a missing row
   means to it.
 - **The rules live with the write.** "A milestone is open or closed" is
   checked in `update`, so every caller gets it.
+- **Nothing about the caller.** A method takes plain arguments and returns
+  entities or plain values. It does not know whether GraphQL or MCP called it.
+- **Inside a caller's transaction,** an associated function takes the
+  connection: `CommentService::add_in(connection, new)`. With SeaORM a
+  transaction and a connection share one trait, and this special case goes.
 - **Its tests sit beside it,** in `services/milestones/tests/`, and use a
   database of their own.
 
 A write that touches another domain's table belongs to that domain's service.
-Putting a task under a milestone changes the task, so it will live in the tasks
-service and call `milestones::get` for its check.
+Putting a task under a milestone changes the task, so it will live in the task
+service and call `MilestoneService::get` for its check.
 
 ### GraphQL
 
@@ -164,6 +175,41 @@ crates/server/src/services/tasks/
 They are still part of the module, so they can reach private functions. The
 source file then holds only the code. Tests that use a crate's public interface
 alone stay in the crate's top-level `tests/` directory.
+
+### Imports
+
+Names are imported at the top of the file and used bare in the code. This
+holds for every name: our own modules, the standard library and other crates.
+
+```rust
+// Not this
+let rows: Vec<crate::services::comments::Said> =
+    crate::services::CommentService::new(&db).since(issue, None).await?;
+
+// This
+use crate::services::comments::Said;
+use crate::services::CommentService;
+
+let rows: Vec<Said> = CommentService::new(&db).since(issue, None).await?;
+```
+
+The same for the standard library and other crates: `use std::time::Duration;`
+and then `Duration::from_secs(60)`, not `std::time::Duration::from_secs(60)`.
+
+Why: a long path repeated through a function hides what the line does, and
+the list of imports at the top of a file is the quickest way to see what the
+file depends on.
+
+- A path in code has at most two parts: `Said`, `fs::read`, `sqlx::query`.
+  Calling a function through its module is ordinary Rust and stays.
+- When two names clash, rename one where it is imported:
+  `use a::Error as AError`.
+- A name that says nothing alone gets a better name, not a longer path. The
+  comment service's input was `comments::New`; it is `NewComment`.
+
+About 2,100 places in the code predate this rule. They change as their files
+are touched. Clippy can enforce it (`absolute_paths`), and will be switched on
+once that number is near zero.
 
 ### Model lists
 

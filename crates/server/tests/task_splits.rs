@@ -25,6 +25,7 @@ use hulahoop_server::api::ApiState;
 use hulahoop_server::auth::CurrentUser;
 use hulahoop_server::db::Db;
 use hulahoop_server::engine::Engine;
+use hulahoop_server::services::MilestoneService;
 use hulahoop_server::tasks::NewIssue;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -112,17 +113,17 @@ async fn fixture() -> Fixture {
     }
     let engine = Arc::new(Engine::new(db));
     engine.set_workflow(workspace, WORKFLOW).await.unwrap();
-    let milestone = hulahoop_server::services::milestones::create(
-        &engine.db,
-        workspace,
-        Some(shop),
-        "Plus signs".into(),
-        String::new(),
-        None,
-    )
-    .await
-    .unwrap()
-    .id;
+    let milestone = MilestoneService::new(&engine.db)
+        .create(
+            workspace,
+            Some(shop),
+            "Plus signs".into(),
+            String::new(),
+            None,
+        )
+        .await
+        .unwrap()
+        .id;
 
     let state = Arc::new(ApiState {
         engine: engine.clone(),

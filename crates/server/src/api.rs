@@ -4,6 +4,8 @@
 use crate::engine::Engine;
 use crate::memories::MemoryIndex;
 use crate::model::*;
+use crate::services::comments::Said;
+use crate::services::CommentService;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -743,11 +745,10 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
     let blocked_answer = if let Some(pinned) = issue.pinned_comment_id {
         // The id is bound as a uuid, not as its text: sqlite stores these as blobs,
         // so a string never matches and the question reads as missing.
-        let question: Option<(String, Option<Uuid>)> =
-            sqlx::query_as("select body, run_id from comments where id = ?")
-                .bind(pinned)
-                .fetch_optional(&engine.db.pool)
-                .await?;
+        let question = CommentService::new(&engine.db)
+            .find(pinned)
+            .await?
+            .map(|comment| (comment.body, comment.run_id));
         // The agent that asked is told so: it stopped part-way, and the answer
         // is its cue to carry on, not to begin the turn again.
         let asker: Option<(Uuid,)> = match question.as_ref().and_then(|(_, run)| *run) {
@@ -760,14 +761,11 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
             None => None,
         };
         let own_question = asker.is_some_and(|(agent,)| agent == run.agent_id);
-        let answer: Option<(String,)> = sqlx::query_as(
-            "select body from comments where issue_id = ? and author_type = 'human' order by created_at desc limit 1",
-        )
-        .bind(issue.id)
-        .fetch_optional(&engine.db.pool)
-        .await?;
+        let answer = CommentService::new(&engine.db)
+            .latest_from_a_person(issue.id)
+            .await?;
         match (question, answer) {
-            (Some((question, _)), Some((answer,))) => Some(hulahoop_core::runspec::BlockedAnswer {
+            (Some((question, _)), Some(answer)) => Some(hulahoop_core::runspec::BlockedAnswer {
                 question,
                 answer,
                 note: if own_question {
@@ -1152,20 +1150,22 @@ pub(crate) async fn run_comments(
     .fetch_optional(&engine.db.pool)
     .await?
     .flatten();
-    let rows: Vec<(String, Option<String>, String, String)> = sqlx::query_as(
-        "select author_type, author_id, body, created_at from comments
-          where issue_id = ?
-            and (author_type = 'human' or author_id = 'lumi')
-            and julianday(created_at) > coalesce(julianday(?), 0)
-          order by julianday(created_at) desc, rowid desc limit ?",
-    )
-    .bind(issue_id)
-    .bind(since)
-    .bind(hulahoop_core::runspec::MAX_RUN_COMMENTS as i64)
-    .fetch_all(&engine.db.pool)
-    .await?;
+    let rows = CommentService::new(&engine.db)
+        .from_people_since(
+            issue_id,
+            since.as_deref(),
+            hulahoop_core::runspec::MAX_RUN_COMMENTS as i64,
+        )
+        .await?;
     let mut comments = Vec::with_capacity(rows.len());
-    for (author_type, author_id, body, created_at) in rows.into_iter().rev() {
+    for Said {
+        author_type,
+        author_id,
+        body,
+        created_at,
+        ..
+    } in rows.into_iter().rev()
+    {
         comments.push(CommentInput {
             author: engine
                 .author_name(&author_type, author_id.as_deref())

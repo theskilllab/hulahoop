@@ -5,6 +5,8 @@ use super::tools::{Args, VERDICTS};
 use crate::engine::Engine;
 use crate::memories::Saved;
 use crate::model::{Issue, Run};
+use crate::services::comments::Said;
+use crate::services::CommentService;
 use crate::splits::{Merge, OtherEntry};
 use anyhow::{bail, Result};
 use hulahoop_core::memory::{
@@ -316,17 +318,19 @@ pub(super) async fn comments_json(
     issue_id: Uuid,
     since: Option<&str>,
 ) -> Result<Value> {
-    let rows: Vec<(Uuid, String, Option<String>, String, bool, String)> = sqlx::query_as(
-        "select id, author_type, author_id, body, pinned, created_at from comments
-          where issue_id = ? and julianday(created_at) > coalesce(julianday(?), 0)
-          order by julianday(created_at), rowid",
-    )
-    .bind(issue_id)
-    .bind(since)
-    .fetch_all(&engine.db.pool)
-    .await?;
+    let rows = CommentService::new(&engine.db)
+        .since(issue_id, since)
+        .await?;
     let mut comments = Vec::with_capacity(rows.len());
-    for (id, author_type, author_id, body, pinned, created_at) in rows {
+    for Said {
+        id,
+        author_type,
+        author_id,
+        body,
+        pinned,
+        created_at,
+    } in rows
+    {
         comments.push(json!({
             "id": id,
             "author": engine.author_name(&author_type, author_id.as_deref()).await?,

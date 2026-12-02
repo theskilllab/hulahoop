@@ -2,6 +2,7 @@
 //! completion, and what a completed turn sets off.
 
 use super::*;
+use crate::services::CommentService;
 
 impl Engine {
     pub async fn queue_job(
@@ -787,14 +788,10 @@ impl Engine {
             Some(url) => format!("Opened pull request #{number}: {url}"),
             None => format!("Opened pull request #{number}"),
         };
-        let already: i64 = sqlx::query_scalar(
-            "select count(*) from comments where issue_id = ? and body like ? || '%'",
-        )
-        .bind(issue_id)
-        .bind(format!("Opened pull request #{number}"))
-        .fetch_one(&self.db.pool)
-        .await?;
-        if already > 0 {
+        let already = CommentService::new(&self.db)
+            .any_starts_with(issue_id, &format!("Opened pull request #{number}"))
+            .await?;
+        if already {
             return Ok(());
         }
         let run = match run_id {
