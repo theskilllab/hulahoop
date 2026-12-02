@@ -18,7 +18,7 @@ import Seg from "../components/Seg";
 import SidePanel from "../components/SidePanel";
 import TaskBoard, { FALLBACK_COLUMNS, isDoneStatus, type Column } from "../components/TaskBoard";
 import TaskList from "../components/TaskList";
-import Transcript from "../components/Transcript";
+import { Transcript } from "../components/prose";
 import { useToast } from "../components/Toast";
 import Icon from "../Icon";
 import PageHeader from "../PageHeader";
