@@ -18,7 +18,7 @@ use crate::services::projects::{check_color, NewProject};
 use crate::services::repos::NewRepo;
 use crate::services::{
     AgentService, CommentService, MemoryService, MilestoneService, ProjectService, RepoService,
-    SkillService,
+    SkillService, WorkspaceService,
 };
 use crate::workflows::WorkflowDoc;
 
@@ -286,11 +286,7 @@ impl Query {
     }
 
     async fn workspaces(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Workspace>> {
-        Ok(
-            sqlx::query_as::<_, Workspace>("select * from workspaces order by created_at")
-                .fetch_all(&engine(ctx).db.pool)
-                .await?,
-        )
+        Ok(WorkspaceService::new(&engine(ctx).db).list().await?)
     }
 
     /// The Lumi conversation of one workspace, oldest first.

@@ -7,7 +7,7 @@
 use crate::db::sha256_hex;
 use crate::engine::Engine;
 use crate::model::*;
-use crate::services::{MilestoneService, ProjectService, RepoService};
+use crate::services::{MilestoneService, ProjectService, RepoService, WorkspaceService};
 use anyhow::{anyhow, bail, Context, Result};
 use uuid::Uuid;
 
@@ -58,19 +58,10 @@ impl Engine {
             Some(raw) => Self::normalise_prefix(raw)?,
             None => Self::derive_prefix(&name),
         };
-        let slug = self.unique_slug(&name).await?;
-        let id = Uuid::now_v7();
-        let now = crate::db::now_rfc3339();
-        sqlx::query(
-            "insert into workspaces (id, name, slug, default_prefix, created_at) values (?, ?, ?, ?, ?)",
-        )
-        .bind(id)
-        .bind(&name)
-        .bind(&slug)
-        .bind(&prefix)
-        .bind(&now)
-        .execute(&self.db.pool)
-        .await?;
+        let workspace = WorkspaceService::new(&self.db)
+            .create(&name, &prefix)
+            .await?;
+        let id = workspace.id;
         if let Ok(user) = self.db.local_user_id().await {
             sqlx::query("insert or ignore into workspace_members (workspace_id, user_id, role) values (?, ?, 'owner')")
                 .bind(id)
@@ -78,52 +69,7 @@ impl Engine {
                 .execute(&self.db.pool)
                 .await?;
         }
-        self.workspace(id).await
-    }
-
-    /// `local`, then `local-2`, `local-3`. The slug is what a URL or a log line can
-    /// carry, so it stays readable and unique.
-    async fn unique_slug(&self, name: &str) -> Result<String> {
-        let base: String = name
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() {
-                    c.to_ascii_lowercase()
-                } else {
-                    '-'
-                }
-            })
-            .collect();
-        let base = base.trim_matches('-').to_string();
-        let base = if base.is_empty() {
-            "workspace".to_string()
-        } else {
-            base
-        };
-        for attempt in 0..50 {
-            let candidate = if attempt == 0 {
-                base.clone()
-            } else {
-                format!("{base}-{}", attempt + 1)
-            };
-            let taken: Option<(String,)> =
-                sqlx::query_as("select id from workspaces where slug = ?")
-                    .bind(&candidate)
-                    .fetch_optional(&self.db.pool)
-                    .await?;
-            if taken.is_none() {
-                return Ok(candidate);
-            }
-        }
-        bail!("could not find a free slug for {name}")
-    }
-
-    pub async fn workspace(&self, id: Uuid) -> Result<Workspace> {
-        sqlx::query_as::<_, Workspace>("select * from workspaces where id = ?")
-            .bind(id)
-            .fetch_optional(&self.db.pool)
-            .await?
-            .ok_or_else(|| anyhow!("workspace {id} not found"))
+        Ok(workspace)
     }
 
     pub async fn update_workspace(
@@ -132,7 +78,8 @@ impl Engine {
         name: Option<String>,
         default_prefix: Option<String>,
     ) -> Result<Workspace> {
-        let workspace = self.workspace(id).await?;
+        let workspaces = WorkspaceService::new(&self.db);
+        let workspace = workspaces.get(id).await?;
         let name = match name
             .map(|value| value.trim().to_string())
             .filter(|v| !v.is_empty())
@@ -157,12 +104,7 @@ impl Engine {
         if let Some(project) = clash {
             bail!("the project {project} already uses {prefix}; pick another workspace prefix");
         }
-        sqlx::query("update workspaces set name = ?, default_prefix = ? where id = ?")
-            .bind(&name)
-            .bind(&prefix)
-            .bind(id)
-            .execute(&self.db.pool)
-            .await?;
+        workspaces.rename(id, &name, &prefix).await?;
         if prefix != workspace.default_prefix {
             sqlx::query(
                 "update issues set issue_key = ? || '-' || number where workspace_id = ? and project_id is null",
@@ -172,7 +114,7 @@ impl Engine {
             .execute(&self.db.pool)
             .await?;
         }
-        self.workspace(id).await
+        workspaces.get(id).await
     }
 
     /// `(user id, name, email, role)` — a workspace is shared or it is not, but the
@@ -275,9 +217,8 @@ impl Engine {
         }
         // Workspace-level issues carry the workspace prefix, so a project claiming
         // it would mint keys that collide with theirs.
-        let workspace: Workspace = sqlx::query_as("select * from workspaces where id = ?")
-            .bind(project.workspace_id)
-            .fetch_one(&self.db.pool)
+        let workspace = WorkspaceService::new(&self.db)
+            .get(project.workspace_id)
             .await?;
         if workspace.default_prefix == prefix {
             bail!(
@@ -311,10 +252,7 @@ impl Engine {
                 }
             }
             None => {
-                let workspace: Workspace = sqlx::query_as("select * from workspaces where id = ?")
-                    .bind(workspace_id)
-                    .fetch_one(&self.db.pool)
-                    .await?;
+                let workspace = WorkspaceService::new(&self.db).get(workspace_id).await?;
                 workspace.default_prefix
             }
         };

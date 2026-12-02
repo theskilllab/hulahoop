@@ -13,7 +13,7 @@
 use crate::api::{same_token, ApiState};
 use crate::db::{sha256_hex, Db};
 use crate::engine::Engine;
-use anyhow::Context;
+use crate::services::WorkspaceService;
 use axum::extract::{Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
@@ -386,10 +386,7 @@ pub async fn set_registration(db: &Db, mode: &str) -> anyhow::Result<()> {
 /// The workspace new people join. A server has one workspace in practice; the
 /// oldest is the one every existing client already shows.
 pub async fn primary_workspace(db: &Db) -> anyhow::Result<Uuid> {
-    sqlx::query_scalar("select id from workspaces order by created_at, id limit 1")
-        .fetch_one(&db.pool)
-        .await
-        .context("the server has no workspace")
+    WorkspaceService::new(db).primary().await
 }
 
 pub async fn role_in(db: &Db, user: Uuid, workspace: Uuid) -> anyhow::Result<Option<String>> {
