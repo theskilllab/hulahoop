@@ -137,6 +137,19 @@ impl<'a> RunService<'a> {
         .await?)
     }
 
+    /// How many of a task's runs are live, and how many wrote to a checkout
+    /// (published a head or changed a path in a repository): `(live, wrote)`.
+    pub async fn live_and_wrote(&self, issue_id: Uuid) -> Result<(i64, i64)> {
+        Ok(sqlx::query_as(
+            "select coalesce(sum(status in ('queued', 'running')), 0),
+                    coalesce(sum(repo_id is not null and (head_bookmark is not null or changed_paths <> '[]')), 0)
+               from runs where issue_id = ?",
+        )
+        .bind(issue_id)
+        .fetch_one(&self.db.pool)
+        .await?)
+    }
+
     /// When a run was created, as stored.
     pub async fn created_at(&self, id: Uuid) -> Result<Option<String>> {
         Ok(

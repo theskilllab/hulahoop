@@ -478,3 +478,53 @@ async fn a_status_change_is_added_to_the_tasks_history() {
         )
     );
 }
+
+#[tokio::test]
+async fn a_repository_choice_is_replaced_and_forgotten() {
+    let (db, workspace, repo) = repository().await;
+    let issues = IssueService::new(&db);
+    let id = task(&db, workspace, None, 1, "todo").await;
+    let (agent, run) = (Uuid::now_v7(), Uuid::now_v7());
+    let now = "2026-12-01T09:00:00+00:00";
+    sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?, 'Planner','pi','model-x',?,?)")
+        .bind(agent).bind(workspace).bind(now).bind(now).execute(&db.pool).await.unwrap();
+    sqlx::query("insert into runs (id, issue_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, created_at) values (?,?,?,1,'main','prompt','/tmp','running','model-x',?)")
+        .bind(run).bind(id).bind(agent).bind(now).execute(&db.pool).await.unwrap();
+    assert_eq!(issues.repo_choice(id).await.unwrap(), None);
+
+    for reason in ["first thought", "it holds the API"] {
+        let mut tx = db.pool.begin().await.unwrap();
+        IssueService::set_repo_choice_in(
+            &mut tx,
+            NewRepoChoice {
+                issue_id: id,
+                repo_id: repo,
+                run_id: run,
+                agent_id: agent,
+                reason,
+                status: "todo",
+                at: now,
+            },
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    let (name, reason, _) = issues.repo_choice(id).await.unwrap().unwrap();
+    assert_eq!(
+        (name.as_deref(), reason.as_str()),
+        (Some("Planner"), "it holds the API")
+    );
+    assert_eq!(
+        issues.repo_choice_made_in(id, "todo").await.unwrap(),
+        Some((repo, agent))
+    );
+    assert_eq!(
+        issues.repo_choice_made_in(id, "in_progress").await.unwrap(),
+        None
+    );
+
+    issues.forget_repo_choice(id).await.unwrap();
+    assert_eq!(issues.repo_choice(id).await.unwrap(), None);
+}

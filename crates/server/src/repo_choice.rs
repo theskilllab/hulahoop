@@ -8,6 +8,7 @@
 
 use crate::engine::{Engine, CLEANUP_MOVED};
 use crate::model::{Issue, Repo, Run};
+use crate::services::issues::NewRepoChoice;
 use crate::services::{IssueService, RepoService, RunService};
 use crate::splits::{recorded_split, OtherEntry};
 use anyhow::{bail, Result};
@@ -146,18 +147,18 @@ impl Engine {
         let now = crate::db::now_rfc3339();
         let mut tx = self.db.pool.begin().await?;
         IssueService::set_repo_in(&mut tx, issue.id, Some(repo_id), &now).await?;
-        sqlx::query(
-            "insert or replace into issue_repo_choices (issue_id, repo_id, run_id, agent_id, reason, status, created_at)
-             values (?, ?, ?, ?, ?, ?, ?)",
+        IssueService::set_repo_choice_in(
+            &mut tx,
+            NewRepoChoice {
+                issue_id: issue.id,
+                repo_id,
+                run_id: run.id,
+                agent_id: run.agent_id,
+                reason: &reason,
+                status: &issue.status,
+                at: &now,
+            },
         )
-        .bind(issue.id)
-        .bind(repo_id)
-        .bind(run.id)
-        .bind(run.agent_id)
-        .bind(&reason)
-        .bind(&issue.status)
-        .bind(&now)
-        .execute(&mut *tx)
         .await?;
         tx.commit().await?;
         self.apply_split(issue.id, run).await?;
@@ -172,24 +173,13 @@ impl Engine {
         issue: &Issue,
         target: IssueStatus,
     ) -> Result<bool> {
-        let row: Option<(Uuid, Uuid)> = sqlx::query_as(
-            "select repo_id, agent_id from issue_repo_choices where issue_id = ? and status = ?",
-        )
-        .bind(issue.id)
-        .bind(target.as_str())
-        .fetch_optional(&self.db.pool)
-        .await?;
+        let row = IssueService::new(&self.db)
+            .repo_choice_made_in(issue.id, target.as_str())
+            .await?;
         let Some((repo_id, agent_id)) = row.filter(|(repo, _)| issue.repo_id == Some(*repo)) else {
             return Ok(false);
         };
-        let (live, written): (i64, i64) = sqlx::query_as(
-            "select coalesce(sum(status in ('queued', 'running')), 0),
-                    coalesce(sum(repo_id is not null and (head_bookmark is not null or changed_paths <> '[]')), 0)
-               from runs where issue_id = ?",
-        )
-        .bind(issue.id)
-        .fetch_one(&self.db.pool)
-        .await?;
+        let (live, written) = RunService::new(&self.db).live_and_wrote(issue.id).await?;
         if live > 0 || written > 0 {
             return Ok(false);
         }
@@ -199,10 +189,7 @@ impl Engine {
         let repo = RepoService::new(&self.db).get(repo_id).await?.name;
         let mut tx = self.db.pool.begin().await?;
         IssueService::set_repo_in(&mut tx, issue.id, None, &crate::db::now_rfc3339()).await?;
-        sqlx::query("delete from issue_repo_choices where issue_id = ?")
-            .bind(issue.id)
-            .execute(&mut *tx)
-            .await?;
+        IssueService::forget_repo_choice_in(&mut tx, issue.id).await?;
         tx.commit().await?;
         let agent = self
             .author_name("agent", Some(&agent_id.to_string()))
@@ -220,13 +207,7 @@ impl Engine {
 
     /// The repository an agent chose for the task, while that choice stands.
     pub async fn repository_choice(&self, issue_id: Uuid) -> Result<Option<RepoChoice>> {
-        let row: Option<(Option<String>, String, String)> = sqlx::query_as(
-            "select a.name, c.reason, c.created_at from issue_repo_choices c
-               left join agents a on a.id = c.agent_id where c.issue_id = ?",
-        )
-        .bind(issue_id)
-        .fetch_optional(&self.db.pool)
-        .await?;
+        let row = IssueService::new(&self.db).repo_choice(issue_id).await?;
         Ok(row.map(|(agent, reason, created_at)| RepoChoice {
             agent: agent.unwrap_or_else(|| "an agent".into()),
             reason,
