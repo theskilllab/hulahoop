@@ -20,8 +20,8 @@ use crate::services::repos::NewRepo;
 use crate::services::users::UserName;
 use crate::services::{
     AgentService, ApiTokenService, ArtifactService, CommentService, IssueService, MemberService,
-    MemoryService, MilestoneService, ProjectService, RepoService, ReviewService, RunnerJobService,
-    SkillService, UserService, WorkspaceService,
+    MemoryService, MilestoneService, ProjectService, RepoService, ReviewService, RunService,
+    RunnerJobService, SkillService, UserService, WorkspaceService,
 };
 use crate::workflows::WorkflowDoc;
 
@@ -403,19 +403,11 @@ impl Query {
     }
 
     async fn runs(&self, ctx: &Context<'_>, issue_id: Uuid) -> async_graphql::Result<Vec<Run>> {
-        Ok(sqlx::query_as::<_, Run>(
-            "select * from runs where issue_id = ? order by created_at desc",
-        )
-        .bind(issue_id)
-        .fetch_all(&engine(ctx).db.pool)
-        .await?)
+        Ok(RunService::new(&engine(ctx).db).of_issue(issue_id).await?)
     }
 
     async fn run(&self, ctx: &Context<'_>, id: Uuid) -> async_graphql::Result<Option<Run>> {
-        Ok(sqlx::query_as::<_, Run>("select * from runs where id = ?")
-            .bind(id)
-            .fetch_optional(&engine(ctx).db.pool)
-            .await?)
+        Ok(RunService::new(&engine(ctx).db).find(id).await?)
     }
 
     async fn reviews(
@@ -2017,13 +2009,10 @@ impl Mutation {
         // The revision GitHub has to look at is the head the pull request points
         // at, which is the current run's head.
         let sha: Option<String> = match issue.current_run_id {
-            Some(run_id) => sqlx::query_scalar::<_, Option<String>>(
-                "select head_revision from runs where id = ?",
-            )
-            .bind(run_id)
-            .fetch_optional(&engine.db.pool)
-            .await?
-            .flatten(),
+            Some(run_id) => RunService::new(&engine.db)
+                .find(run_id)
+                .await?
+                .and_then(|run| run.head_revision),
             None => None,
         };
         RunnerJobService::new(&engine.db)
@@ -2286,43 +2275,25 @@ impl Issue {
     }
 
     async fn runs(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Run>> {
-        Ok(sqlx::query_as::<_, Run>(
-            "select * from runs where issue_id = ? order by created_at desc",
-        )
-        .bind(self.id)
-        .fetch_all(&engine(ctx).db.pool)
-        .await?)
+        Ok(RunService::new(&engine(ctx).db).of_issue(self.id).await?)
     }
 
     /// The run the task is on. A task carries the newest attempt even when no run
     /// is live, so a screen never has to guess which attempt it is reading.
     /// A live run comes first: it is what a person can watch or cancel.
     async fn current_run(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<Run>> {
-        let live: Option<Run> = sqlx::query_as(
-            "select * from runs where issue_id = ? and status in ('queued', 'running')
-              order by created_at desc limit 1",
-        )
-        .bind(self.id)
-        .fetch_optional(&engine(ctx).db.pool)
-        .await?;
+        let runs = RunService::new(&engine(ctx).db);
+        let live = runs.live_on(self.id).await?;
         if live.is_some() {
             return Ok(live);
         }
         if let Some(id) = self.current_run_id {
-            let run: Option<Run> = sqlx::query_as("select * from runs where id = ?")
-                .bind(id)
-                .fetch_optional(&engine(ctx).db.pool)
-                .await?;
+            let run = runs.find(id).await?;
             if run.is_some() {
                 return Ok(run);
             }
         }
-        Ok(sqlx::query_as::<_, Run>(
-            "select * from runs where issue_id = ? order by created_at desc limit 1",
-        )
-        .bind(self.id)
-        .fetch_optional(&engine(ctx).db.pool)
-        .await?)
+        Ok(runs.newest_of_issue(self.id).await?)
     }
 
     async fn reviews(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Review>> {
@@ -2432,10 +2403,7 @@ impl Comment {
         let Some(run_id) = self.run_id else {
             return Ok(None);
         };
-        Ok(sqlx::query_as::<_, Run>("select * from runs where id = ?")
-            .bind(run_id)
-            .fetch_optional(&engine(ctx).db.pool)
-            .await?)
+        Ok(RunService::new(&engine(ctx).db).find(run_id).await?)
     }
 
     /// The agents and Lumi the comment named.
@@ -2495,13 +2463,8 @@ async fn set_issue_project(
     project_id: Option<Uuid>,
 ) -> async_graphql::Result<()> {
     let pool = &engine.db.pool;
-    let live: i64 = sqlx::query_scalar(
-        "select count(*) from runs where issue_id = ? and status in ('queued', 'running')",
-    )
-    .bind(issue.id)
-    .fetch_one(pool)
-    .await?;
-    if live > 0 {
+    let live = RunService::new(&engine.db).live_on(issue.id).await?;
+    if live.is_some() {
         return Err(async_graphql::Error::new(
             "a run is live on this task; cancel it or let it finish before changing the project",
         ));

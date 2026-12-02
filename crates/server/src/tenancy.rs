@@ -7,8 +7,8 @@
 use crate::engine::Engine;
 use crate::model::*;
 use crate::services::{
-    IssueService, MemberService, MilestoneService, ProjectService, RepoService, RunnerJobService,
-    WorkspaceService,
+    IssueService, MemberService, MilestoneService, ProjectService, RepoService, RunService,
+    RunnerJobService, WorkspaceService,
 };
 use anyhow::{anyhow, bail, Result};
 use uuid::Uuid;
@@ -128,10 +128,7 @@ impl Engine {
             };
             bail!("{open} open {noun} still {verb} this repository. Finish or move them first.");
         }
-        let runs: i64 = sqlx::query_scalar("select count(*) from runs where repo_id = ?")
-            .bind(repo_id)
-            .fetch_one(&self.db.pool)
-            .await?;
+        let runs = RunService::new(&self.db).count_in_repo(repo_id).await?;
         if runs > 0 {
             bail!("This repository has run history, which unlinking would delete.");
         }
@@ -298,14 +295,10 @@ impl Engine {
         &self,
         issue: &crate::model::Issue,
     ) -> anyhow::Result<crate::model::Issue> {
-        let head: Option<(Option<String>,)> = sqlx::query_as(
-            "select head_revision from runs where issue_id = ? and head_revision is not null \
-             order by created_at desc limit 1",
-        )
-        .bind(issue.id)
-        .fetch_optional(&self.db.pool)
-        .await?;
-        let revision = head.and_then(|(revision,)| revision).ok_or_else(|| {
+        let head = RunService::new(&self.db)
+            .newest_head_revision(issue.id)
+            .await?;
+        let revision = head.ok_or_else(|| {
             anyhow::anyhow!("nothing was published on this task, so there is nothing to merge yet")
         })?;
 

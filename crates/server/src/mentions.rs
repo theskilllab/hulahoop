@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::engine::Engine;
 use crate::model::Issue;
-use crate::services::{AgentService, CommentService, IssueService, UserService};
+use crate::services::{AgentService, CommentService, IssueService, RunService, UserService};
 
 /// One person a comment names. `kind` is `agent` or `lumi`; `id` is the
 /// agent's uuid, or `lumi`.
@@ -217,8 +217,8 @@ impl Engine {
             return Ok(None);
         };
 
-        if let Some(run) = self.active_run(issue_id).await? {
-            let note = if run.0 == agent_id {
+        if let Some(run) = RunService::new(&self.db).live_on(issue_id).await? {
+            let note = if run.agent_id == agent_id {
                 format!(
                     "Notified {name}: it is working on this now and will see this on its next turn"
                 )
@@ -254,8 +254,8 @@ impl Engine {
                 "Notified {name}, but its turn could not start: {error}"
             )));
         }
-        let note = match self.active_run(issue_id).await? {
-            Some((started,)) if started == agent_id => {
+        let note = match RunService::new(&self.db).live_on(issue_id).await? {
+            Some(started) if started.agent_id == agent_id => {
                 format!("Notified {name}: starting its turn")
             }
             Some(_) => format!(
@@ -264,15 +264,6 @@ impl Engine {
             None => format!("Notified {name}: it will see this on its next turn"),
         };
         Ok(Some(note))
-    }
-
-    async fn active_run(&self, issue_id: Uuid) -> Result<Option<(Uuid,)>> {
-        Ok(sqlx::query_as(
-            "select agent_id from runs where issue_id = ? and status in ('queued', 'running') limit 1",
-        )
-        .bind(issue_id)
-        .fetch_optional(&self.db.pool)
-        .await?)
     }
 
     /// Whether the task's current status lists this agent in `Users:`. The

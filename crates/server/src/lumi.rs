@@ -13,7 +13,7 @@ use crate::services::comments::NewComment;
 use crate::services::issues::{IssueRecord, TextField};
 use crate::services::{
     AgentService, CommentService, IssueService, LumiMessageService, MemoryService,
-    MilestoneService, ProjectService, RepoService, RunnerJobService, WorkspaceService,
+    MilestoneService, ProjectService, RepoService, RunService, RunnerJobService, WorkspaceService,
 };
 
 /// The system prompt: what Hulahoop is, what Lumi may propose, and the output
@@ -187,12 +187,7 @@ impl Engine {
             ..
         } in &agents
         {
-            let last: Option<(String, Option<String>)> = sqlx::query_as(
-                "select status, finished_at from runs where agent_id = ? order by created_at desc limit 1",
-            )
-            .bind(id)
-            .fetch_optional(&self.db.pool)
-            .await?;
+            let last = RunService::new(&self.db).last_of_agent(*id).await?;
             agent_rows.push(json!({
                 "name": name,
                 "adapter": adapter,

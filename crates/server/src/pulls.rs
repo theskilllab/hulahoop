@@ -34,7 +34,7 @@ use crate::model::{Issue, Run};
 use crate::services::personal_tokens::{NewPersonalToken, PersonalToken};
 use crate::services::pull_requests::{CachedPull, PendingComment, PullRecord};
 use crate::services::{
-    IssueService, PersonalTokenService, PullRequestService, RepoService, SettingService,
+    IssueService, PersonalTokenService, PullRequestService, RepoService, RunService, SettingService,
 };
 
 /// How often the background sync runs.
@@ -305,13 +305,9 @@ impl PullRequest {
         let Some(issue_id) = self.issue_id else {
             return Ok(None);
         };
-        Ok(sqlx::query_as::<_, Run>(
-            "select * from runs where issue_id = ? and status in ('queued', 'running')
-              order by created_at desc limit 1",
-        )
-        .bind(issue_id)
-        .fetch_optional(&crate::gql::engine(ctx).db.pool)
-        .await?)
+        Ok(RunService::new(&crate::gql::engine(ctx).db)
+            .live_on(issue_id)
+            .await?)
     }
 }
 
@@ -1961,7 +1957,7 @@ impl Engine {
         let Some(issue) = self.linked_issue(repo_id, number).await? else {
             return Ok(None);
         };
-        if self.live_run_on_issue(issue.id).await?.is_some() {
+        if RunService::new(&self.db).live_on(issue.id).await?.is_some() {
             return Ok(Some(format!(
                 "An agent is still working on {}",
                 issue.issue_key
