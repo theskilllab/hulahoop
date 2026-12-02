@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::services::reviews::NewReview;
+use crate::services::runs::Finished;
 use crate::services::{
     AgentService, ArtifactService, CommentService, IssueService, RepoService, ReviewService,
     RunService, RunnerJobService, SettingService,
@@ -20,20 +21,9 @@ impl Engine {
         pid: Option<i64>,
         pgid: Option<i64>,
     ) -> Result<Option<String>> {
-        sqlx::query(
-            "update runs set last_heartbeat_at = ?,
-                pid = case when ? = 0 then null else coalesce(?, pid) end,
-                pgid = case when ? = 0 then null else coalesce(?, pgid) end
-              where id = ?",
-        )
-        .bind(crate::db::now_rfc3339())
-        .bind(pid)
-        .bind(pid)
-        .bind(pgid)
-        .bind(pgid)
-        .bind(run_id)
-        .execute(&self.db.pool)
-        .await?;
+        RunService::new(&self.db)
+            .heartbeat(run_id, pid, pgid)
+            .await?;
         Ok(RunService::new(&self.db)
             .find(run_id)
             .await?
@@ -121,10 +111,8 @@ impl Engine {
         )
         .await?;
         if let Some(sandbox) = payload.sandbox.as_deref() {
-            sqlx::query("update runs set sandbox = ? where id = ?")
-                .bind(sandbox)
-                .bind(run_id)
-                .execute(&self.db.pool)
+            RunService::new(&self.db)
+                .set_sandbox(run_id, sandbox)
                 .await?;
         }
         // A person cancelled it: the runner's report of the killed agent (exit 143
@@ -247,28 +235,26 @@ impl Engine {
         }
 
         let finished = Utc::now().to_rfc3339();
-        sqlx::query(
-            "update runs set status = ?, exit_code = ?, error = ?, diff_sha = ?, flags = ?,
-                changed_paths = ?, head_revision = coalesce(?, head_revision),
-                commit_name = ?, commit_email = ?, tokens_in = ?, tokens_out = ?,
-                summary = ?, finished_at = ? where id = ?",
-        )
-        .bind(final_status.as_str())
-        .bind(payload.exit_code)
-        .bind(&error)
-        .bind(&diff_sha)
-        .bind(&flags_json)
-        .bind(serde_json::to_string(&changed_paths)?)
-        .bind(&payload.commit)
-        .bind(&payload.commit_name)
-        .bind(&payload.commit_email)
-        .bind(tokens_in)
-        .bind(tokens_out)
-        .bind(summary.as_deref())
-        .bind(&finished)
-        .bind(run_id)
-        .execute(&self.db.pool)
-        .await?;
+        RunService::new(&self.db)
+            .finish(
+                run_id,
+                Finished {
+                    status: final_status.as_str(),
+                    exit_code: payload.exit_code,
+                    error: error.as_deref(),
+                    diff_sha: &diff_sha,
+                    flags: &flags_json,
+                    changed_paths: &serde_json::to_string(&changed_paths)?,
+                    head_revision: payload.commit.as_deref(),
+                    commit_name: payload.commit_name.as_deref(),
+                    commit_email: payload.commit_email.as_deref(),
+                    tokens_in,
+                    tokens_out,
+                    summary: summary.as_deref(),
+                    finished_at: &finished,
+                },
+            )
+            .await?;
         // Whoever watches the run live sees the diff it finished with, and
         // learns from `live: false` that nothing more is coming.
         self.publish_diff(run_id);
@@ -284,12 +270,7 @@ impl Engine {
         // reading, and a cancelled run never gets here.
         if final_status == RunStatus::Failed {
             if let Some(reason) = category_reason {
-                let keyword: Option<String> =
-                    sqlx::query_scalar("select failure_category from runs where id = ?")
-                        .bind(run_id)
-                        .fetch_optional(&self.db.pool)
-                        .await?
-                        .flatten();
+                let keyword = RunService::new(&self.db).failure_category(run_id).await?;
                 // A run the host or the server cut short is not a question for a
                 // model: its category keeps it out of the run cap.
                 let lost = keyword.as_deref() == Some("runner");
@@ -299,10 +280,8 @@ impl Engine {
                     self.read_failure(&run, reason, keyword.as_deref()).await
                 };
                 if let Some(category) = read {
-                    sqlx::query("update runs set failure_category = ? where id = ?")
-                        .bind(&category)
-                        .bind(run_id)
-                        .execute(&self.db.pool)
+                    RunService::new(&self.db)
+                        .set_failure_category(run_id, &category)
                         .await?;
                 }
             }
@@ -472,27 +451,17 @@ impl Engine {
     /// count, across every agent, but a run cancelled by a person or lost to the
     /// runner or the server was not an attempt at the work and does not.
     pub async fn runs_since_cap(&self, issue: &Issue) -> Result<i64> {
-        let (count,): (i64,) = sqlx::query_as(
-            "select count(*) from runs where issue_id = ? and created_at >= ? and status != 'cancelled' and coalesce(failure_category, '') != 'runner'",
-        )
-        .bind(issue.id)
-        .bind(cap_cleared_since(issue))
-        .fetch_one(&self.db.pool)
-        .await?;
-        Ok(count)
+        RunService::new(&self.db)
+            .attempts_since(issue.id, &cap_cleared_since(issue))
+            .await
     }
 
     /// The runs `runs_since_cap` leaves out: `(cancelled by a person, lost to the
     /// runner or the server)`. A cancelled run counts as cancelled only.
     pub async fn runs_excluded_from_cap(&self, issue: &Issue) -> Result<(i64, i64)> {
-        let (cancelled, runner): (i64, i64) = sqlx::query_as(
-            "select coalesce(sum(status = 'cancelled'), 0), coalesce(sum(status != 'cancelled' and failure_category = 'runner'), 0) from runs where issue_id = ? and created_at >= ?",
-        )
-        .bind(issue.id)
-        .bind(cap_cleared_since(issue))
-        .fetch_one(&self.db.pool)
-        .await?;
-        Ok((cancelled, runner))
+        RunService::new(&self.db)
+            .not_attempts_since(issue.id, &cap_cleared_since(issue))
+            .await
     }
 
     /// A person allows another round of runs. The count starts again, and the
@@ -580,11 +549,8 @@ impl Engine {
             // it is recorded with the bookmark that names it. A turn that changed
             // nothing published nothing, and its base stays the head the work is
             // actually on.
-            sqlx::query("update runs set head_bookmark = ?, head_revision = coalesce(?, head_revision) where id = ?")
-                .bind(&bookmark)
-                .bind(commit)
-                .bind(run.id)
-                .execute(&self.db.pool)
+            RunService::new(&self.db)
+                .set_head(run.id, &bookmark, commit)
                 .await?;
             // An open pull request follows the work: a rework that publishes a new
             // head pushes it there, so what a person reads and merges is never an
@@ -676,14 +642,9 @@ impl Engine {
             return Ok(());
         }
         let pushed = jobs.last_pushed_run(issue.id).await?;
-        let head: Option<Uuid> = sqlx::query_scalar(
-            "select id from runs
-              where issue_id = ? and status = 'succeeded' and head_bookmark is not null
-              order by created_at desc limit 1",
-        )
-        .bind(issue.id)
-        .fetch_optional(&self.db.pool)
-        .await?;
+        let head = RunService::new(&self.db)
+            .newest_succeeded(issue.id, true, None)
+            .await?;
         let Some(run_id) = head else {
             self.comment(
                 issue.id,

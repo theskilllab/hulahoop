@@ -575,11 +575,8 @@ impl Engine {
         let message = format!("the server could not finish this run: {error}");
         let run = self.run(run_id).await?;
         let usage = self.run_usage(&run, None).await;
-        sqlx::query("update runs set status = 'failed', error = ?, finished_at = ? where id = ?")
-            .bind(&message)
-            .bind(crate::db::now_rfc3339())
-            .bind(run_id)
-            .execute(&self.db.pool)
+        RunService::new(&self.db)
+            .end_without_report(run_id, "failed", &message, None)
             .await?;
         persist_run_metrics(&self.db, &run, &usage, Some(&message)).await?;
         self.publish_diff(run_id);

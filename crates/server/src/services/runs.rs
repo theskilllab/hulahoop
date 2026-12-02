@@ -1,14 +1,16 @@
-//! Runs: one agent's turn on a task. This file reads them.
+//! Runs: one agent's turn on a task. This file reads them, and `life.rs`
+//! holds what the server writes on a run from queue to end.
 //!
-//! The service is being filled in steps. What starts, claims and ends a run,
-//! and the cost and capacity reports over runs, are still elsewhere.
+//! The service is being filled in steps. The scheduler's claim of a queued
+//! run, and the cost and capacity reports over runs, are still elsewhere.
 
 use crate::db::Db;
 use crate::model::Run;
 use anyhow::{anyhow, Result};
 use uuid::Uuid;
 
-/// Reads of runs. It holds the database; what it returns is plain data.
+/// Reads and writes of runs. It holds the database; what it returns is plain
+/// data.
 pub struct RunService<'a> {
     db: &'a Db,
 }
@@ -144,6 +146,10 @@ impl<'a> RunService<'a> {
         )
     }
 }
+
+mod life;
+
+pub use life::{Finished, NewRun, RunMetrics};
 
 #[cfg(test)]
 mod tests;

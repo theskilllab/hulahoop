@@ -1,6 +1,8 @@
 use super::*;
 use crate::services::testing::TestDb;
 
+mod life;
+
 /// A database with one agent and one task that has no repository.
 async fn task() -> (TestDb, Uuid, Uuid) {
     let (db, workspace) = TestDb::new("runs").await;
