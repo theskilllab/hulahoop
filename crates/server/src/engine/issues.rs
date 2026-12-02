@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::services::comments::NewComment;
-use crate::services::{AgentService, CommentService};
+use crate::services::{AgentService, CommentService, RepoService};
 
 impl Engine {
     pub async fn issue(&self, id: Uuid) -> Result<Issue> {
@@ -138,12 +138,7 @@ impl Engine {
         };
         let project_id = match issue.project_id {
             Some(id) => id,
-            None => {
-                sqlx::query_scalar::<_, Uuid>("select project_id from repos where id = ?")
-                    .bind(repo_id)
-                    .fetch_one(&self.db.pool)
-                    .await?
-            }
+            None => RepoService::new(&self.db).get(repo_id).await?.project_id,
         };
         let checkout =
             contract::checkout_dir(&self.db.data_dir, &project_id.to_string(), &issue.id);

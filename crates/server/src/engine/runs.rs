@@ -1,7 +1,7 @@
 //! Starting, cancelling and reading runs.
 
 use super::*;
-use crate::services::AgentService;
+use crate::services::{AgentService, RepoService};
 
 impl Engine {
     pub(crate) async fn live_run_on_issue(&self, issue_id: Uuid) -> Result<Option<Run>> {
@@ -40,12 +40,7 @@ impl Engine {
         // A task with no repository still runs: the agent works in an empty
         // scratch directory, and its output is what it says and attaches.
         let repo: Option<Repo> = match issue.repo_id {
-            Some(repo_id) => Some(
-                sqlx::query_as("select * from repos where id = ?")
-                    .bind(repo_id)
-                    .fetch_one(&self.db.pool)
-                    .await?,
-            ),
+            Some(repo_id) => Some(RepoService::new(&self.db).get(repo_id).await?),
             None => None,
         };
 

@@ -5,7 +5,7 @@ use crate::engine::Engine;
 use crate::model::*;
 use crate::services::comments::Said;
 use crate::services::memories::MemoryIndex;
-use crate::services::{AgentService, CommentService, MemoryService, ProjectService};
+use crate::services::{AgentService, CommentService, MemoryService, ProjectService, RepoService};
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -65,11 +65,7 @@ async fn project_repos(engine: &Engine, project: Option<Uuid>) -> anyhow::Result
     let Some(project) = project else {
         return Ok(vec![]);
     };
-    let repos: Vec<Repo> =
-        sqlx::query_as("select * from repos where project_id = ? order by created_at, id")
-            .bind(project)
-            .fetch_all(&engine.db.pool)
-            .await?;
+    let repos = RepoService::new(&engine.db).of_project(project).await?;
     Ok(if repos.len() >= 2 { repos } else { vec![] })
 }
 
@@ -645,12 +641,7 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
     // A run on a task with no repository has no checkout: the runner gives it an
     // empty scratch directory instead.
     let repo: Option<Repo> = match run.repo_id {
-        Some(repo_id) => Some(
-            sqlx::query_as("select * from repos where id = ?")
-                .bind(repo_id)
-                .fetch_one(&engine.db.pool)
-                .await?,
-        ),
+        Some(repo_id) => Some(RepoService::new(&engine.db).get(repo_id).await?),
         None => None,
     };
     let mut agent = AgentService::new(&engine.db).get(run.agent_id).await?;
@@ -1177,10 +1168,10 @@ pub(crate) async fn run_comments(
     reason = "longer than the limit when it was set; split it"
 )]
 async fn build_job_spec(engine: &Engine, job: &RunnerJob) -> anyhow::Result<Value> {
-    let repo: Repo = sqlx::query_as("select * from repos where id = ?")
-        .bind(job.repo_id)
-        .fetch_one(&engine.db.pool)
-        .await?;
+    let repo_id = job
+        .repo_id
+        .ok_or_else(|| anyhow::anyhow!("job {} names no repository", job.id))?;
+    let repo = RepoService::new(&engine.db).get(repo_id).await?;
     let checkout_path = engine
         .db
         .data_dir

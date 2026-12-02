@@ -6,6 +6,7 @@ pub mod comments;
 pub mod memories;
 pub mod milestones;
 pub mod projects;
+pub mod repos;
 pub mod skills;
 
 pub use agents::AgentService;
@@ -13,4 +14,5 @@ pub use comments::CommentService;
 pub use memories::MemoryService;
 pub use milestones::MilestoneService;
 pub use projects::ProjectService;
+pub use repos::RepoService;
 pub use skills::SkillService;

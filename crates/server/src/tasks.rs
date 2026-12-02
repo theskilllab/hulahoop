@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use crate::engine::Engine;
 use crate::model::Issue;
-use crate::services::{AgentService, MilestoneService, ProjectService};
+use crate::services::{AgentService, MilestoneService, ProjectService, RepoService};
 
 /// What a task has cost so far, summed over every run it has had.
 #[derive(Debug, Clone, Default, PartialEq, async_graphql::SimpleObject)]
@@ -75,9 +75,7 @@ impl Engine {
         // task with no repository works in an empty scratch directory.
         let repo_id = match (new.repo_id, new.project_id) {
             (Some(id), _) => Some(id),
-            (None, Some(project)) => {
-                crate::repo_choice::sole_repo_of(&self.db.pool, project).await?
-            }
+            (None, Some(project)) => RepoService::new(&self.db).sole_of(project).await?,
             (None, None) => None,
         };
         let workspace_id = match new.workspace_id {
