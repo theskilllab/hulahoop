@@ -2,6 +2,7 @@
 //! so a mutation and a runner callback cannot disagree about the gate.
 
 use async_graphql::{ComplexObject, Context, MaybeUndefined, Object, Schema, Subscription, ID};
+use hulahoop_core::IssueStatus;
 use uuid::Uuid;
 
 use crate::auth::{self, AuthError, CurrentUser};
@@ -2110,7 +2111,9 @@ impl Issue {
     async fn turn_remaining(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<String>> {
         let queue: Vec<String> = serde_json::from_str(&self.turn_queue).unwrap_or_default();
         let served: Vec<String> = serde_json::from_str(&self.turn_served).unwrap_or_default();
-        if queue.is_empty() {
+        // A blocked task keeps the turns of the status it left, but while a
+        // person holds it nobody is owed one.
+        if queue.is_empty() || self.status_enum() == IssueStatus::Blocked {
             return Ok(Vec::new());
         }
         let mut left = Vec::new();

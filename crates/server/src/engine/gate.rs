@@ -1,7 +1,7 @@
 //! A blocked task: the answer to its question, and where the task resumes.
 
 use super::*;
-use crate::services::{CommentService, IssueService, MemoryService};
+use crate::services::{CommentService, IssueService, MemoryService, RunService};
 
 impl Engine {
     pub async fn resume_issue(&self, issue_id: Uuid, answer: &str) -> Result<Issue> {
@@ -88,17 +88,14 @@ impl Engine {
         IssueService::new(&self.db)
             .set_status(issue_id, restored.as_str(), None, &crate::db::now_rfc3339())
             .await?;
-        // An answer is a person's act, the same as a move: the status the task
-        // returns to brings its own round of turns, so the queue belongs to that
-        // status again.
-        let _ = self.reset_turns(issue_id, restored).await;
-        // The answer goes to whoever asked. The document's order would hand it
-        // to the first name in the status, and when the reviewer asked that is
-        // the developer: a turn with nothing to do, then a review from scratch.
-        if let Some(run) = asking_run {
-            if let Err(error) = self.asker_takes_the_next_turn(issue_id, run).await {
-                tracing::warn!(%issue_id, "giving the answer to the agent that asked: {error:#}");
-            }
+        // An answer resumes the status where it stopped: only the asker needs
+        // it, so agents that had their turn before the question stay served.
+        // Anything else that unblocks a task starts the status again.
+        if let Err(error) = self
+            .resume_turns(issue_id, restored, asked, asking_run)
+            .await
+        {
+            tracing::warn!(%issue_id, "resuming the turns of the status: {error:#}");
         }
         let issue = self.issue(issue_id).await?;
         if let Err(error) = Box::pin(self.dispatch_if_agent_owns(&issue)).await {
@@ -113,5 +110,92 @@ impl Engine {
                 .await;
         }
         self.issue(issue_id).await
+    }
+
+    /// Set up the turns of the status an answered task returns to.
+    ///
+    /// The turn state was kept through Blocked, so an answer to an agent's
+    /// question carries on from it. A resume with no question starts the status
+    /// again with a fresh count: after a turn limit or a stalled handover the
+    /// kept state would only block the task again or start nobody. A kept queue
+    /// that is empty predates keeping it, and starts again too.
+    async fn resume_turns(
+        &self,
+        issue_id: Uuid,
+        restored: IssueStatus,
+        asked: bool,
+        asking_run: Option<Uuid>,
+    ) -> Result<()> {
+        let issue = self.issue(issue_id).await?;
+        let queue: Vec<String> = serde_json::from_str(&issue.turn_queue).unwrap_or_default();
+        if !asked || queue.is_empty() {
+            self.reset_turns(issue_id, restored).await?;
+        }
+        if let Some(run) = asking_run {
+            self.owe_the_asker_a_turn(issue_id, run).await?;
+        }
+        // An answer nobody is left to read would be lost: start the status
+        // again so it is read.
+        let issue = self.issue(issue_id).await?;
+        if asked && self.next_turn_agent(&issue).await?.is_none() {
+            self.reset_turns(issue_id, restored).await?;
+            if let Some(run) = asking_run {
+                self.owe_the_asker_a_turn(issue_id, run).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Owe the agent behind `asking_run` the next turn.
+    ///
+    /// The queue is only turned when someone else would go first (a person
+    /// started an agent out of order): left in the document's order, a later
+    /// request for changes restarts from the first agent rather than from the
+    /// reviewer who has judged that head. An agent the status no longer names
+    /// changes nothing: the document's order stands.
+    async fn owe_the_asker_a_turn(&self, issue_id: Uuid, asking_run: Uuid) -> Result<()> {
+        let Some(asking) = RunService::new(&self.db).find(asking_run).await? else {
+            return Ok(());
+        };
+        let asker = asking.agent_id;
+        let issue = self.issue(issue_id).await?;
+        let mut queue: Vec<String> = serde_json::from_str(&issue.turn_queue).unwrap_or_default();
+        let Some(place) = self.place_in_queue(&issue, &queue, asker).await? else {
+            return Ok(());
+        };
+        let mut served: Vec<String> = serde_json::from_str(&issue.turn_served).unwrap_or_default();
+        let asker_id = asker.to_string();
+        if served.contains(&asker_id) {
+            served.retain(|id| *id != asker_id);
+            IssueService::new(&self.db)
+                .set_turn_served(issue_id, &serde_json::json!(served).to_string())
+                .await?;
+        }
+        let issue = self.issue(issue_id).await?;
+        let Some(next) = self.next_turn_agent(&issue).await? else {
+            return Ok(());
+        };
+        if self.agent_for_name(issue.workspace_id, Some(&next)).await? == Some(asker) {
+            return Ok(());
+        }
+        queue.rotate_left(place);
+        IssueService::new(&self.db)
+            .set_turn_queue(issue_id, &serde_json::json!(queue).to_string())
+            .await
+    }
+
+    /// Where `agent` stands in `queue`, by the name the document gives it.
+    async fn place_in_queue(
+        &self,
+        issue: &Issue,
+        queue: &[String],
+        agent: Uuid,
+    ) -> Result<Option<usize>> {
+        for (index, name) in queue.iter().enumerate() {
+            if self.agent_for_name(issue.workspace_id, Some(name)).await? == Some(agent) {
+                return Ok(Some(index));
+            }
+        }
+        Ok(None)
     }
 }
