@@ -18,6 +18,7 @@ pub mod mcp;
 pub mod mentions;
 pub mod model;
 pub mod models;
+pub mod proposals;
 pub mod pulls;
 pub mod rank;
 pub mod repo_choice;

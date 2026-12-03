@@ -1,6 +1,7 @@
 //! The tools a run token has. Every one acts on the token's own run and task.
 //! Turn results are recorded here and applied by `Engine::complete_run`.
 
+use super::proposal_tools;
 use super::tools::{Args, VERDICTS};
 use crate::api;
 use crate::engine::Engine;
@@ -56,6 +57,7 @@ pub(super) async fn call(
         "read_artifact" => read_artifact(engine, issue, args.given("id")).await,
         "read_pull_request" => read_pull_request(engine, run, issue).await,
         "choose_repository" => choose_repository(engine, run, issue, args).await,
+        "propose_task" => proposal_tools::propose(engine, run, issue, args).await,
         other => bail!("no run tool {other}"),
     }
 }
