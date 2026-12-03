@@ -213,7 +213,7 @@ describe("roster", () => {
 
   it("subtitle counts running agents", async () => {
     open([agent()], { runs: [run({ status: "running" })], issues: [issue()] });
-    expect(await screen.findByText("1 running · Local runner")).toBeTruthy();
+    expect(await screen.findByText("1 running")).toBeTruthy();
   });
 });
 

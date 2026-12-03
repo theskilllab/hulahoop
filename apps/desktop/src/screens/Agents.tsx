@@ -181,7 +181,7 @@ export default function Agents({
     <section className="screen fill agents-screen">
       <PageHeader
         title="Agents"
-        subtitle={`${runningCount} running · Local runner`}
+        subtitle={`${runningCount} running`}
         actions={
           <button className="primary" onClick={() => setEditing("new")}>
             <Icon name="plus" size={14} /> New agent
