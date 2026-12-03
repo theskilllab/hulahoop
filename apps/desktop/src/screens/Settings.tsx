@@ -218,6 +218,8 @@ export default function Settings({ workspace, initialTab, onChanged, onClose }: 
     node?.showModal();
     tabButton(initialTab).current?.focus();
     return () => closeModal(node);
+    // The first tab is where focus starts; it does not follow later changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once, when the dialog opens
   }, []);
 
   useEffect(() => {

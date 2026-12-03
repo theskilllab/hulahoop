@@ -100,6 +100,9 @@ export default function AgentDialog({
     return () => {
       live = false;
     };
+    // Only a new harness asks for a new list. The model is read as it stands then;
+    // picking a model must not fetch the list again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs per harness
   }, [adapter]);
 
   useEffect(() => {
