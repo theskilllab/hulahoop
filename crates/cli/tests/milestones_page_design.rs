@@ -138,7 +138,7 @@ fn new_milestone_opens_a_dialog_like_new_task() {
         "<dialog",
         "settings-dialog",
         "new-milestone-dialog",
-        "showModal()",
+        "useModal(dialog)",
         "createMilestone",
         "uploadArtifact",
     ] {

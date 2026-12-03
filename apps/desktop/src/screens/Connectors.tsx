@@ -21,6 +21,7 @@ import { useToast } from "../components/Toast";
 import Icon from "../Icon";
 import PageHeader from "../PageHeader";
 import { PI_PROVIDERS } from "../piProviders";
+import { closeModal } from "../useModal";
 
 /** Which harness each entry powers, for the summary at the top. */
 const HARNESSES: { adapter: string; name: string }[] = [
@@ -712,10 +713,11 @@ export function SignInDialog({
   const live = signIn !== null && LIVE.has(signIn.state);
 
   useEffect(() => {
-    dialog.current?.showModal();
+    const node = dialog.current;
+    node?.showModal();
     return () => {
       window.clearTimeout(copiedTimer.current);
-      dialog.current?.close();
+      closeModal(node);
       // Leaving the screen mid-login stops the login instead of letting it wait out its timeout.
       const open = latest.current;
       if (!settled.current && open && LIVE.has(open.state)) void cancelSignIn(open.id).catch(() => undefined);

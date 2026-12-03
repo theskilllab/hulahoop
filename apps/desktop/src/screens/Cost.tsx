@@ -105,7 +105,7 @@ export default function Cost({ workspaceId, agents, onOpen }: {
   const perRun = (row: typeof c) => row ? average(amount(row), byCost ? row.knownCostRuns : row.runs) : null;
 
   // Each filter offers only what goes with the other: an agent's models, a model's agents.
-  const pairs = report?.pairs ?? [];
+  const pairs = useMemo(() => report?.pairs ?? [], [report]);
   const agentOptions = useMemo(() => [
     { value: "", label: "All agents" },
     ...agents.filter((item) => !model || item.id === agent || pairs.some((pair) => pair.agentId === item.id && pair.model === model))

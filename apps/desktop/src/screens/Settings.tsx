@@ -14,6 +14,7 @@ import { Avatar, fmtWhen } from "../components/TaskBits";
 import ApiTokens from "./ApiTokens";
 import Members from "./Members";
 import { applyTheme, resolvedTheme, savedPalette, THEME_GROUPS, THEMES } from "../theme";
+import { closeModal } from "../useModal";
 
 type Tab = "personal" | "workspace";
 const TABS: Tab[] = ["personal", "workspace"];
@@ -213,9 +214,10 @@ export default function Settings({ workspace, initialTab, onChanged, onClose }: 
   const [lumiModels, setLumiModels] = useState<ModelOption[]>([]);
 
   useEffect(() => {
-    dialog.current?.showModal();
+    const node = dialog.current;
+    node?.showModal();
     tabButton(initialTab).current?.focus();
-    return () => { dialog.current?.close(); };
+    return () => closeModal(node);
   }, []);
 
   useEffect(() => {

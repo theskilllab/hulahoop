@@ -1,8 +1,9 @@
-import { useEffect, useId, useRef, useState, type DragEvent, type FormEvent } from "react";
+import { useId, useRef, useState, type DragEvent, type FormEvent } from "react";
 import { createArtifact, PartialArtifactError, type Artifact, type IssueSummary, type Milestone, type Project } from "../api";
 import { ARTIFACT_TYPES, formatSize, MAX_FILE_BYTES, ownerIds, ownerOptions } from "../artifactBits";
 import Icon from "../Icon";
 import Select from "./Select";
+import { useModal } from "../useModal";
 
 const PLAN_TEMPLATE = "## Goal\n\n## Steps\n\n## Risks\n";
 const carriesFiles = (event: DragEvent) => event.dataTransfer.types.includes("Files");
@@ -43,10 +44,7 @@ export default function NewArtifactDialog({
   const [invalid, setInvalid] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    dialog.current?.showModal();
-    return () => dialog.current?.close();
-  }, []);
+  useModal(dialog);
 
   function take(list: FileList | File[]) {
     const accepted: File[] = [];

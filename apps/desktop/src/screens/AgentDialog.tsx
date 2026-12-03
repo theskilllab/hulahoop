@@ -14,6 +14,7 @@ import {
 import Select, { type SelectOption } from "../components/Select";
 import { servesPiModel } from "../piProviders";
 import { HARNESSES, harnessOf } from "./agentHarness";
+import { useModal } from "../useModal";
 
 const costOf = (entry: ModelOption) => (entry.costOut !== null ? `$${entry.costIn ?? 0} / $${entry.costOut}` : undefined);
 
@@ -67,11 +68,10 @@ export default function AgentDialog({
   const harness = harnessOf(adapter) ?? HARNESSES[0];
   const usable = connected(harness.harness);
 
+  useModal(dialog);
   useEffect(() => {
-    dialog.current?.showModal();
     nameBox.current?.focus();
     nameBox.current?.select();
-    return () => dialog.current?.close();
   }, []);
 
   // A Pi model from another provider makes a per-provider choice moot: the server

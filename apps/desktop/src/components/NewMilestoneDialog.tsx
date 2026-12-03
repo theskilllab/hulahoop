@@ -1,6 +1,7 @@
-import { useEffect, useId, useRef, useState, type DragEvent } from "react";
+import { useId, useRef, useState, type DragEvent } from "react";
 import { gql, uploadArtifact, type Project } from "../api";
 import Icon from "../Icon";
+import { useModal } from "../useModal";
 
 const MIN_NAME = 3;
 
@@ -44,10 +45,7 @@ export default function NewMilestoneDialog({
   // A click closes the sheet only when it both started and ended on the backdrop.
   const backdrop = useRef({ down: false, up: false });
 
-  useEffect(() => {
-    dialog.current?.showModal();
-    return () => dialog.current?.close();
-  }, []);
+  useModal(dialog);
 
   /** Close, after asking when that would throw away typed text or picked files. */
   function dismiss() {

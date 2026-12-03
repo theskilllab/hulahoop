@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import type { IssueSummary } from "../api";
 import { plural } from "./TaskBits";
+import { useModal } from "../useModal";
 
 /** Pick any number of tasks to file under a milestone; a task already filed elsewhere is moved. */
 export default function LinkTasksDialog({
@@ -20,10 +21,7 @@ export default function LinkTasksDialog({
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState<Set<string>>(new Set());
 
-  useEffect(() => {
-    dialog.current?.showModal();
-    return () => dialog.current?.close();
-  }, []);
+  useModal(dialog);
 
   const needle = query.trim().toLowerCase();
   const shown = candidates.filter((issue) => `${issue.key} ${issue.title}`.toLowerCase().includes(needle));
