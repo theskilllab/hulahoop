@@ -398,7 +398,7 @@ export default function Workflow({
     });
   }, [workspaceId]);
 
-  const sections = doc?.sections ?? [];
+  const sections = useMemo(() => doc?.sections ?? [], [doc]);
   const dirty = doc !== null && source !== doc.source;
 
   /** Section titles and the agents the document names, for the inspector's chips. */

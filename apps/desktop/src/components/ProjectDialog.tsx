@@ -17,6 +17,7 @@ import {
 } from "../api";
 import Icon from "../Icon";
 import { deriveKey, firstUnusedColor, PROJECT_COLORS, validateKey } from "../projectStats";
+import { closeModal } from "../useModal";
 
 /** A repository in the dialog: `id` is set once it exists on the server. */
 interface DraftRepo extends NewRepo {
@@ -80,9 +81,10 @@ export default function ProjectDialog({
 
   useEffect(() => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    dialog.current?.showModal();
+    const node = dialog.current;
+    node?.showModal();
     return () => {
-      dialog.current?.close();
+      closeModal(node);
       if (opener?.isConnected) opener.focus();
     };
   }, []);

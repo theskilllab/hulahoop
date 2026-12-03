@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createWorkspace } from "../api";
+import { useModal } from "../useModal";
 
 /** A small sheet from the workspace menu: a name and an issue prefix, nothing else. */
 export default function CreateWorkspace({ onCreated, onClose }: {
@@ -13,11 +14,8 @@ export default function CreateWorkspace({ onCreated, onClose }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    dialog.current?.showModal();
-    nameInput.current?.focus();
-    return () => { dialog.current?.close(); };
-  }, []);
+  useModal(dialog);
+  useEffect(() => nameInput.current?.focus(), []);
 
   const valid = name.trim().length >= 2 && (prefix.trim() === "" || /^[A-Z0-9]{2,5}$/.test(prefix.trim()));
 

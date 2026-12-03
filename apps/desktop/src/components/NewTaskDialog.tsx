@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 import { createIssue, uploadArtifact, type Agent, type IssueSummary, type Milestone, type Project } from "../api";
 import Icon from "../Icon";
 import { RichText } from "./prose";
 import Select from "./Select";
 import { Avatar, PriorityIcon, assigneeChoices, parseAssigneeKey, priorityChoices } from "./TaskBits";
+import { useModal } from "../useModal";
 
 const MAX_TITLE = 80;
 
@@ -140,10 +141,7 @@ export default function NewTaskDialog({
   /** The editor's own editable element, inside RichText. */
   const focusText = () => area.current?.querySelector<HTMLElement>("[contenteditable]")?.focus();
 
-  useEffect(() => {
-    dialog.current?.showModal();
-    return () => dialog.current?.close();
-  }, []);
+  useModal(dialog);
 
   const { title, body } = splitTaskText(text);
   // A milestone of another project is left out; one of no project fits any task.
