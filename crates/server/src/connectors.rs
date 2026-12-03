@@ -6,6 +6,8 @@
 //! table means the screen has one list, and adding the next entry is a match arm
 //! rather than a migration.
 
+use crate::decision::{ENTRY, PROVIDER};
+use hulahoop_core::credential;
 use hulahoop_core::credential::{
     claude_credentials_from_pi, pi_entry_from_claude, Refresh, CLAUDE_CREDENTIALS_FILE,
     FORMAT_CLAUDE, FORMAT_PI, PI_AUTH_FILE,
@@ -110,8 +112,8 @@ pub const ENTRIES: [Entry; 6] = [
         pi_provider: Some("opencode-go"),
     },
     Entry {
-        id: crate::decision::ENTRY,
-        provider: crate::decision::PROVIDER,
+        id: ENTRY,
+        provider: PROVIDER,
         kind: KIND_API_KEY,
         group: GROUP_DECISION,
         name: "Decision model",
@@ -172,7 +174,7 @@ pub fn plans(entry_id: &str) -> &'static [Plan] {
         "claude-sub" => &CLAUDE_PLANS,
         "codex-sub" => &CODEX_PLANS,
         "opencode-go" => &OPENCODE_GO_PLANS,
-        crate::decision::ENTRY => &DECISION_MODELS,
+        ENTRY => &DECISION_MODELS,
         _ => &[],
     }
 }
@@ -257,7 +259,7 @@ pub struct Secrets {
 impl Secrets {
     fn oauth_entry(&self) -> Option<Value> {
         let entry: Value = serde_json::from_str(self.oauth.as_deref()?).ok()?;
-        hulahoop_core::credential::is_oauth(&entry).then_some(entry)
+        credential::is_oauth(&entry).then_some(entry)
     }
 
     /// The pasted Claude Code session file as a Pi entry.
@@ -500,10 +502,12 @@ pub fn pi_credential(entry: &'static Entry, secrets: &Secrets) -> Credential {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::decision::{DEFAULT_MODEL, ENTRY};
+    use std::collections::HashSet;
 
     #[test]
     fn every_entry_has_a_unique_id_and_a_known_group() {
-        let mut ids = std::collections::HashSet::new();
+        let mut ids = HashSet::new();
         for entry in ENTRIES {
             assert!(ids.insert(entry.id), "duplicate id {}", entry.id);
             assert!(
@@ -518,17 +522,12 @@ mod tests {
     /// never be offered as a harness's credential or handed to a run.
     #[test]
     fn the_decision_model_powers_no_harness() {
-        assert!(entry(crate::decision::ENTRY).is_some());
-        assert!(harnesses(crate::decision::ENTRY).is_empty());
+        assert!(entry(ENTRY).is_some());
+        assert!(harnesses(ENTRY).is_empty());
         for adapter in [Adapter::ClaudeCode, Adapter::Pi, Adapter::Fake] {
-            assert!(for_adapter(adapter)
-                .iter()
-                .all(|entry| entry.id != crate::decision::ENTRY));
+            assert!(for_adapter(adapter).iter().all(|entry| entry.id != ENTRY));
         }
-        assert_eq!(
-            plans(crate::decision::ENTRY)[0].id,
-            crate::decision::DEFAULT_MODEL
-        );
+        assert_eq!(plans(ENTRY)[0].id, DEFAULT_MODEL);
     }
 
     #[test]

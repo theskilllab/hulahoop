@@ -1,15 +1,18 @@
 use super::{Engine, RunCompletion};
 use crate::db::Db;
 use chrono::{Duration, Utc};
+use std::path::{Path, PathBuf};
+use std::time::Duration as StdDuration;
+use std::{env, fs};
+use tokio::time;
 use uuid::Uuid;
 
 const DOC: &str = "# Workflows\n\nTurns: 6\n\n## Backlog\n\nUsers: human\n\nNext: In progress\n\n## In progress\n\nUsers: @Developer\n\nNext: Done\n\n## Blocked\n\nUsers: human\n\nNext: In progress\n\n## Done\n\nUsers: human\n\nNext: none\n";
 
 /// A workspace with one agent and no repository anywhere, and the
 /// workflow above.
-async fn fixture(tag: &str) -> (std::path::PathBuf, Engine, Uuid, Uuid) {
-    let directory =
-        std::env::temp_dir().join(format!("hulahoop-repo-less-{tag}-{}", Uuid::now_v7()));
+async fn fixture(tag: &str) -> (PathBuf, Engine, Uuid, Uuid) {
+    let directory = env::temp_dir().join(format!("hulahoop-repo-less-{tag}-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let developer = Uuid::now_v7();
@@ -84,7 +87,7 @@ async fn a_failed_run_does_not_start_another() {
     assert_eq!(live, 0);
     assert_eq!(engine.issue(issue).await.unwrap().status, "in_progress");
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// Cached input is most of what a run reads, so a stream that reports it
@@ -97,9 +100,9 @@ async fn a_run_that_read_from_the_cache_lands_its_input_tokens() {
         .start_run(issue, Some(developer), None)
         .await
         .unwrap();
-    std::fs::create_dir_all(&run.artifact_dir).unwrap();
-    std::fs::write(
-            std::path::Path::new(&run.artifact_dir).join("agent.jsonl"),
+    fs::create_dir_all(&run.artifact_dir).unwrap();
+    fs::write(
+            Path::new(&run.artifact_dir).join("agent.jsonl"),
             r#"{"type":"message_end","message":{"usage":{"input":10,"output":4,"cacheRead":500,"cacheWrite":30}}}"#,
         )
         .unwrap();
@@ -109,7 +112,7 @@ async fn a_run_that_read_from_the_cache_lands_its_input_tokens() {
         .unwrap();
     assert_eq!((done.tokens_in, done.tokens_out), (540, 4));
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// The runner reports the agent it killed for a cancel as a failure; the run
@@ -145,7 +148,7 @@ async fn a_cancelled_run_stays_cancelled() {
     assert_eq!(after.status, "failed");
     assert_eq!(after.failure_category.as_deref(), Some("other"));
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A turn that changes the work and asks something still leaves its work as
@@ -176,7 +179,7 @@ async fn a_turn_that_asks_still_publishes_its_work() {
     assert_eq!(task.status, "blocked");
     assert_eq!(task.current_run_id, Some(run.id));
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// One model is counted under one name, whatever the harness reported.
@@ -230,7 +233,7 @@ async fn allowing_more_runs_restarts_the_waiting_agent() {
     .unwrap();
     assert_eq!(status, "queued");
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// Insert `n` earlier runs with a status and failure category.
@@ -265,7 +268,7 @@ async fn runner_failures_do_not_use_the_run_cap() {
         .await
         .expect("a run can start");
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A run cancelled by a person does not count; a failed run with no
@@ -289,7 +292,7 @@ async fn cancelled_runs_do_not_use_the_run_cap() {
     assert!(refused.contains("clearRunCap"), "{refused}");
     assert!(refused.contains("cancelled by a person"), "{refused}");
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A run the reaper declared dead is a runner failure: it leaves the cap
@@ -322,7 +325,7 @@ async fn a_reaped_run_does_not_use_the_run_cap() {
         .await
         .expect("a run can start");
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A completion the server refused is a runner failure, not `other`, even
@@ -347,7 +350,7 @@ async fn a_refused_completion_is_a_runner_failure() {
             .unwrap();
     assert_eq!(category.as_deref(), Some("runner"));
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// Repo-less runs need no preflight and take no repository slot: two
@@ -383,7 +386,7 @@ async fn two_repo_less_tasks_run_at_the_same_time() {
         "one live run per task still holds"
     );
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A repo-less turn that records `done` moves the task the way the
@@ -420,7 +423,7 @@ async fn a_repo_less_turn_moves_the_task_without_a_merge() {
     .flatten();
     assert_eq!(summary, Some(run.id), "the summary is the run's output");
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A question from a repo-less run blocks the task, as any run's would.
@@ -451,7 +454,7 @@ async fn a_repo_less_question_blocks_the_task() {
     assert_eq!(engine.issue(issue).await.unwrap().status, "blocked");
     assert_eq!(jobs(&engine).await, 0);
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A repo-less run that says nothing produced nothing: still a failure.
@@ -470,7 +473,7 @@ async fn a_silent_repo_less_run_fails() {
         .unwrap();
     assert_eq!(run.status, "failed");
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// Merging a repo-less task is only the transition: nothing to merge.
@@ -489,7 +492,7 @@ async fn merging_a_repo_less_task_only_closes_it() {
     assert!(task.merged_at.is_some());
     assert_eq!(jobs(&engine).await, 0);
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 fn with_plan(body: &str, plan: &str) -> RunCompletion {
@@ -553,7 +556,7 @@ async fn a_planning_turn_stores_one_plan_artifact_and_a_short_comment() {
     assert!(comment.len() < 1_000, "the comment does not hold the plan");
     assert!(comment.contains("Plan:"), "the comment links the artifact");
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A second planning turn replaces the content, author and update time of
@@ -578,7 +581,7 @@ async fn a_second_plan_replaces_the_first() {
         .execute(&engine.db.pool)
         .await
         .unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    time::sleep(StdDuration::from_millis(20)).await;
     let second = engine
         .start_run(issue, Some(developer), None)
         .await
@@ -593,7 +596,7 @@ async fn a_second_plan_replaces_the_first() {
     assert_eq!(after[0].0, "plan two");
     assert_ne!(after[0].3, before[0].3, "updated_at moves");
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A run that did not succeed, or left no plan, or left a blank one, stores nothing.
@@ -637,7 +640,7 @@ async fn a_failed_or_planless_run_stores_no_plan() {
         .unwrap();
     assert!(plans(&engine, issue).await.is_empty());
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A failed later turn leaves the earlier plan alone.
@@ -666,7 +669,7 @@ async fn a_failed_run_keeps_the_existing_plan() {
     assert_eq!(stored.len(), 1);
     assert_eq!(stored[0].0, "the plan");
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A turn whose only output is the plan did work; it is not marked failed.
@@ -685,7 +688,7 @@ async fn a_plan_only_turn_is_not_failed() {
     assert_eq!(done.status, "succeeded", "error: {:?}", done.error);
     assert_eq!(plans(&engine, issue).await.len(), 1);
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A turn that asks a question still succeeded, so its plan is kept.
@@ -704,7 +707,7 @@ async fn a_turn_that_asks_still_stores_its_plan() {
         .unwrap();
     assert_eq!(plans(&engine, issue).await.len(), 1);
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A review judges the plan; a `plan.md` it leaves does not replace it.
@@ -734,5 +737,5 @@ async fn a_review_does_not_replace_the_plan() {
     assert_eq!(stored.len(), 1);
     assert_eq!(stored[0].0, "the plan");
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }

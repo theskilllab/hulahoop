@@ -4,6 +4,7 @@
 use super::{clean_filename, unique_filename, ArtifactService};
 use crate::model::ArtifactFile;
 use anyhow::{anyhow, Context, Result};
+use std::fs;
 use std::path::PathBuf;
 use uuid::Uuid;
 
@@ -47,9 +48,9 @@ impl ArtifactService<'_> {
             .collect();
         let filename = unique_filename(&clean_filename(&filename), &taken);
         let dir = self.dir(artifact_id);
-        std::fs::create_dir_all(&dir)
+        fs::create_dir_all(&dir)
             .with_context(|| format!("creating the artifact directory {}", dir.display()))?;
-        std::fs::write(dir.join(&filename), bytes)
+        fs::write(dir.join(&filename), bytes)
             .with_context(|| format!("writing the artifact into {}", dir.display()))?;
         let mime = mime.unwrap_or_else(|| "application/octet-stream".into());
         let file = self
@@ -90,7 +91,7 @@ impl ArtifactService<'_> {
             .bind(file_id)
             .execute(&self.db.pool)
             .await?;
-        let _ = std::fs::remove_file(self.file_path(&file));
+        let _ = fs::remove_file(self.file_path(&file));
         self.mirror_first_file(file.artifact_id).await?;
         self.touch(file.artifact_id).await?;
         Ok(true)

@@ -2,6 +2,9 @@
 //! cleanup, landing and reference copies.
 
 use super::*;
+use std::{env, fs};
+use tokio::runtime::Handle;
+use tokio::task;
 
 /// Where a repository's README may be, in the order they are tried.
 pub(super) const README_NAMES: [&str; 5] = [
@@ -26,7 +29,7 @@ pub(super) fn job_cleanup(data_dir: &Path, spec: &Value) -> Result<Value> {
         Ok(mirror) => mirror.remove_workspace(&checkout)?,
         Err(_) => {
             if checkout.exists() {
-                std::fs::remove_dir_all(&checkout)
+                fs::remove_dir_all(&checkout)
                     .with_context(|| format!("removing {}", checkout.display()))?;
             }
         }
@@ -69,17 +72,19 @@ pub(super) async fn job_forget_mirror(data_dir: &Path, spec: &Value) -> Result<V
     let _alone = in_use.write().await;
     let lock = mirror_lock(&mirror);
     let _turn = lock.lock().await;
-    match std::fs::symlink_metadata(&mirror) {
-        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&mirror)
-            .with_context(|| format!("removing {}", mirror.display()))?,
-        Ok(_) => std::fs::remove_file(&mirror)
-            .with_context(|| format!("removing {}", mirror.display()))?,
+    match fs::symlink_metadata(&mirror) {
+        Ok(meta) if meta.is_dir() => {
+            fs::remove_dir_all(&mirror).with_context(|| format!("removing {}", mirror.display()))?
+        }
+        Ok(_) => {
+            fs::remove_file(&mirror).with_context(|| format!("removing {}", mirror.display()))?
+        }
         Err(_) => {}
     }
     // The repository's build cache and reference copy go with it: they were
     // only ever for its runs.
-    let _ = std::fs::remove_dir_all(data_dir.join("cache").join(id.to_string()));
-    let _ = std::fs::remove_dir_all(contract::reference_dir(data_dir, &id));
+    let _ = fs::remove_dir_all(data_dir.join("cache").join(id.to_string()));
+    let _ = fs::remove_dir_all(contract::reference_dir(data_dir, &id));
     Ok(json!({ "removed": mirror }))
 }
 
@@ -121,11 +126,9 @@ pub(super) fn job_land(repo_path: &Path, spec: &Value) -> Result<Value> {
 impl Executor {
     pub(super) async fn run_job_apart(&self, job: Value) -> Result<()> {
         let executor = self.clone();
-        tokio::task::spawn_blocking(move || {
-            tokio::runtime::Handle::current().block_on(executor.run_job(job))
-        })
-        .await
-        .map_err(|error| anyhow!("the job's task failed: {error}"))?
+        task::spawn_blocking(move || Handle::current().block_on(executor.run_job(job)))
+            .await
+            .map_err(|error| anyhow!("the job's task failed: {error}"))?
     }
 
     /// Brings every reference copy of the run's project onto its repository's
@@ -244,8 +247,7 @@ impl Executor {
 
         if kind == "lumi" {
             if let Ok(id) = uuid::Uuid::parse_str(&job_id) {
-                let _ =
-                    std::fs::remove_dir_all(self.data_dir.join("home/lumi").join(id.to_string()));
+                let _ = fs::remove_dir_all(self.data_dir.join("home/lumi").join(id.to_string()));
             }
         }
         match result {
@@ -341,7 +343,7 @@ impl Executor {
         if has_envrc {
             // `direnv allow` has to write into the same XDG home the probe will
             // read, so both get the same environment.
-            std::fs::create_dir_all(&direnv_home).ok();
+            fs::create_dir_all(&direnv_home).ok();
             let _ = Command::new("direnv")
                 .arg("allow")
                 .arg(repo_path)
@@ -364,13 +366,12 @@ impl Executor {
         // never clears the home of a run that is going.
         let id = uuid::Uuid::parse_str(job_id).context("invalid preflight job id")?;
         let home = self.data_dir.join("home/preflight").join(id.to_string());
-        std::fs::create_dir_all(&home)?;
+        fs::create_dir_all(&home)?;
         seed_home(&home);
         let path = if adapter == Adapter::Fake {
-            std::env::var("PATH").unwrap_or_default()
+            env::var("PATH").unwrap_or_default()
         } else {
-            dev_shell_path(repo_path, None)
-                .unwrap_or_else(|| std::env::var("PATH").unwrap_or_default())
+            dev_shell_path(repo_path, None).unwrap_or_else(|| env::var("PATH").unwrap_or_default())
         };
         let mut env: Vec<(String, String)> = vec![
             ("PATH".into(), path.clone()),
@@ -404,7 +405,7 @@ impl Executor {
                 .map_err(anyhow::Error::from),
             Err(error) => Err(error),
         };
-        let _ = std::fs::remove_dir_all(&home);
+        let _ = fs::remove_dir_all(&home);
 
         let (ok, detail) = match output {
             Ok(output) => {

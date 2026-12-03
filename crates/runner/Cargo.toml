@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 
 
+[lints]
+workspace = true
+
 [dependencies]
 hulahoop-core = { path = "../core" }
 anyhow.workspace = true

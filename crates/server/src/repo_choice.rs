@@ -6,6 +6,7 @@
 //! more. That one predicate decides the tool, the prompt and the completion
 //! gate, so it needs no notion of a planning step.
 
+use crate::db;
 use crate::engine::{Engine, CLEANUP_MOVED};
 use crate::model::{Issue, Repo, Run};
 use crate::services::issues::NewRepoChoice;
@@ -144,7 +145,7 @@ impl Engine {
             self.transition(issue.id, IssueEvent::Blocked).await?;
             return Ok(false);
         };
-        let now = crate::db::now_rfc3339();
+        let now = db::now_rfc3339();
         let mut tx = self.db.pool.begin().await?;
         IssueService::set_repo_in(&mut tx, issue.id, Some(repo_id), &now).await?;
         IssueService::set_repo_choice_in(
@@ -188,7 +189,7 @@ impl Engine {
         }
         let repo = RepoService::new(&self.db).get(repo_id).await?.name;
         let mut tx = self.db.pool.begin().await?;
-        IssueService::set_repo_in(&mut tx, issue.id, None, &crate::db::now_rfc3339()).await?;
+        IssueService::set_repo_in(&mut tx, issue.id, None, &db::now_rfc3339()).await?;
         IssueService::forget_repo_choice_in(&mut tx, issue.id).await?;
         tx.commit().await?;
         let agent = self

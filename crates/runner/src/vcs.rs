@@ -6,6 +6,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
+use std::{fs, thread};
 
 /// How long a fetch, clone or push may take. One that hangs holds the
 /// mirror's lock while it does, and every run and job of the repository waits
@@ -25,7 +26,7 @@ pub fn output_within(command: &mut Command, limit: Duration) -> Result<Output> {
         .stderr(Stdio::piped());
     let mut child = command.spawn()?;
     let drain = |stream: Option<Box<dyn Read + Send>>| {
-        std::thread::spawn(move || {
+        thread::spawn(move || {
             let mut bytes = Vec::new();
             if let Some(mut stream) = stream {
                 let _ = stream.read_to_end(&mut bytes);
@@ -57,7 +58,7 @@ pub fn output_within(command: &mut Command, limit: Duration) -> Result<Output> {
             let _ = child.wait();
             bail!("gave up after {} seconds", limit.as_secs());
         }
-        std::thread::sleep(Duration::from_millis(50));
+        thread::sleep(Duration::from_millis(50));
     };
     Ok(Output {
         status,
@@ -174,10 +175,10 @@ impl Vcs {
             }
         }
         if let Some(parent) = checkout.parent() {
-            std::fs::create_dir_all(parent)?;
+            fs::create_dir_all(parent)?;
         }
         if checkout.exists() {
-            let _ = std::fs::remove_dir_all(checkout);
+            let _ = fs::remove_dir_all(checkout);
         }
         let name = workspace_name(checkout);
         let _ = self.run(&self.root, "jj", &["workspace", "forget", &name]);
@@ -260,7 +261,7 @@ impl Vcs {
         let name = workspace_name(checkout);
         let _ = self.run(&self.root, "jj", &["workspace", "forget", &name]);
         if checkout.exists() {
-            std::fs::remove_dir_all(checkout)
+            fs::remove_dir_all(checkout)
                 .with_context(|| format!("removing {}", checkout.display()))?;
         }
         Ok(())
@@ -282,10 +283,10 @@ impl Vcs {
         }
         let _ = self.run(&self.root, "jj", &["workspace", "forget", REFERENCE]);
         if dir.exists() {
-            std::fs::remove_dir_all(dir).with_context(|| format!("removing {}", dir.display()))?;
+            fs::remove_dir_all(dir).with_context(|| format!("removing {}", dir.display()))?;
         }
         if let Some(parent) = dir.parent() {
-            std::fs::create_dir_all(parent)?;
+            fs::create_dir_all(parent)?;
         }
         self.run(
             &self.root,
@@ -351,7 +352,7 @@ impl Vcs {
     pub fn remove_reference(&self, dir: &Path) -> Result<()> {
         let _ = self.run(&self.root, "jj", &["workspace", "forget", REFERENCE]);
         if dir.exists() {
-            std::fs::remove_dir_all(dir).with_context(|| format!("removing {}", dir.display()))?;
+            fs::remove_dir_all(dir).with_context(|| format!("removing {}", dir.display()))?;
         }
         Ok(())
     }
@@ -788,22 +789,23 @@ fn workspace_name(checkout: &Path) -> String {
 #[cfg(test)]
 mod carry_tests {
     use super::*;
+    use std::{env, fs};
 
     /// A command that outlives its limit is killed with everything it
     /// started, and says so; one that finishes in time gives its output.
     #[test]
     fn a_command_that_hangs_is_given_up_on() {
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let error = super::output_within(
             Command::new("sh").args(["-c", "sleep 30 & sleep 30"]),
-            std::time::Duration::from_millis(300),
+            Duration::from_millis(300),
         )
         .unwrap_err();
         assert!(error.to_string().contains("gave up"), "{error}");
-        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        assert!(started.elapsed() < Duration::from_secs(10));
         let output = super::output_within(
             Command::new("sh").args(["-c", "echo out; echo err >&2"]),
-            std::time::Duration::from_secs(10),
+            Duration::from_secs(10),
         )
         .unwrap();
         assert!(output.status.success());
@@ -827,7 +829,7 @@ mod carry_tests {
     }
 
     fn commit(dir: &Path, file: &str, text: &str, message: &str) {
-        std::fs::write(dir.join(file), text).unwrap();
+        fs::write(dir.join(file), text).unwrap();
         jj(dir, &["commit", "-m", message]);
     }
 
@@ -835,8 +837,8 @@ mod carry_tests {
     /// its bookmark stay where they were, and a conflict is reported, not fatal.
     #[test]
     fn a_rework_starts_on_the_newest_base() {
-        let root = std::env::temp_dir().join(format!("hh-carry-{}", uuid::Uuid::now_v7()));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = env::temp_dir().join(format!("hh-carry-{}", uuid::Uuid::now_v7()));
+        fs::create_dir_all(&root).unwrap();
         jj(&root, &["git", "init"]);
         commit(&root, "a.txt", "one\n", "base");
         jj(&root, &["bookmark", "create", "main", "-r", "@-"]);
@@ -887,7 +889,7 @@ mod carry_tests {
         // A bookmarked commit never goes, whatever asks for it.
         let _ = vcs.abandon(&newest);
         assert_eq!(vcs.resolve("main").unwrap(), newest);
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     fn parent_of_working_copy(checkout: &Path) -> String {
@@ -904,8 +906,8 @@ mod carry_tests {
     /// turn left uncommitted stays in that turn's commit.
     #[test]
     fn a_second_turn_reuses_the_checkout_and_keeps_the_build() {
-        let root = std::env::temp_dir().join(format!("hh-reuse-{}", uuid::Uuid::now_v7()));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = env::temp_dir().join(format!("hh-reuse-{}", uuid::Uuid::now_v7()));
+        fs::create_dir_all(&root).unwrap();
         jj(&root, &["git", "init"]);
         commit(&root, ".gitignore", "target/\n", "ignore builds");
         commit(&root, "a.txt", "one\n", "base");
@@ -918,10 +920,10 @@ mod carry_tests {
             parent_of_working_copy(&checkout),
             vcs.resolve("main").unwrap()
         );
-        std::fs::create_dir_all(checkout.join("target")).unwrap();
-        std::fs::write(checkout.join("target/build.out"), "warm").unwrap();
+        fs::create_dir_all(checkout.join("target")).unwrap();
+        fs::write(checkout.join("target/build.out"), "warm").unwrap();
         // A turn that crashed halfway through an edit.
-        std::fs::write(checkout.join("a.txt"), "half done\n").unwrap();
+        fs::write(checkout.join("a.txt"), "half done\n").unwrap();
 
         // The next turn starts somewhere else: a head the task published.
         jj(&root, &["new", "main"]);
@@ -931,15 +933,12 @@ mod carry_tests {
 
         vcs.add_workspace(&checkout, "next").unwrap();
         assert_eq!(
-            std::fs::read_to_string(checkout.join("target/build.out")).unwrap(),
+            fs::read_to_string(checkout.join("target/build.out")).unwrap(),
             "warm"
         );
         assert_eq!(parent_of_working_copy(&checkout), next);
         assert!(checkout.join("b.txt").exists());
-        assert_eq!(
-            std::fs::read_to_string(checkout.join("a.txt")).unwrap(),
-            "one\n"
-        );
+        assert_eq!(fs::read_to_string(checkout.join("a.txt")).unwrap(), "one\n");
         let listed = jj(&root, &["workspace", "list"]);
         assert!(listed.contains("issue-task"), "{listed}");
 
@@ -959,7 +958,7 @@ mod carry_tests {
         assert!(!checkout.exists());
         let listed = jj(&root, &["workspace", "list"]);
         assert!(!listed.contains("issue-task"), "{listed}");
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// A file the old start revision ignored, left on disk by a build, sits
@@ -967,8 +966,8 @@ mod carry_tests {
     /// stale copy must not become the new turn's work.
     #[test]
     fn a_stale_ignored_file_does_not_leak_into_the_next_turn() {
-        let root = std::env::temp_dir().join(format!("hh-stale-{}", uuid::Uuid::now_v7()));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = env::temp_dir().join(format!("hh-stale-{}", uuid::Uuid::now_v7()));
+        fs::create_dir_all(&root).unwrap();
         jj(&root, &["git", "init"]);
         commit(&root, ".gitignore", "gen.txt\n", "ignore generated");
         jj(&root, &["bookmark", "create", "main", "-r", "@-"]);
@@ -976,7 +975,7 @@ mod carry_tests {
         let checkout = root.join("checkouts").join("task");
 
         vcs.add_workspace(&checkout, "main").unwrap();
-        std::fs::write(checkout.join("gen.txt"), "stale\n").unwrap();
+        fs::write(checkout.join("gen.txt"), "stale\n").unwrap();
         // Snapshot: the ignored file stays out of the turn's commit.
         jj(&checkout, &["status"]);
 
@@ -992,18 +991,18 @@ mod carry_tests {
         let diff = jj(&checkout, &["diff", "-r", "@", "--summary"]);
         assert!(diff.trim().is_empty(), "the new turn starts dirty: {diff}");
         assert_eq!(
-            std::fs::read_to_string(checkout.join("gen.txt")).unwrap(),
+            fs::read_to_string(checkout.join("gen.txt")).unwrap(),
             "fresh\n"
         );
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// A start revision the mirror does not have falls back to the next name
     /// that it does.
     #[test]
     fn a_missing_start_falls_back_to_the_next_candidate() {
-        let root = std::env::temp_dir().join(format!("hh-start-{}", uuid::Uuid::now_v7()));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = env::temp_dir().join(format!("hh-start-{}", uuid::Uuid::now_v7()));
+        fs::create_dir_all(&root).unwrap();
         jj(&root, &["git", "init"]);
         commit(&root, "a.txt", "one\n", "base");
         jj(&root, &["bookmark", "create", "main", "-r", "@-"]);
@@ -1021,7 +1020,7 @@ mod carry_tests {
             error.to_string().contains("nothing to start from"),
             "{error}"
         );
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1038,10 +1037,10 @@ mod carry_tests {
     }
 
     /// A mirror with one commit on `main`, and where its reference copy goes.
-    fn reference_fixture(tag: &str) -> (std::path::PathBuf, Vcs, std::path::PathBuf) {
-        let root = std::env::temp_dir().join(format!("hh-{tag}-{}", uuid::Uuid::now_v7()));
+    fn reference_fixture(tag: &str) -> (PathBuf, Vcs, PathBuf) {
+        let root = env::temp_dir().join(format!("hh-{tag}-{}", uuid::Uuid::now_v7()));
         let mirror = root.join("mirror");
-        std::fs::create_dir_all(&mirror).unwrap();
+        fs::create_dir_all(&mirror).unwrap();
         jj(&mirror, &["git", "init"]);
         commit(&mirror, "a.txt", "one\n", "base");
         jj(&mirror, &["bookmark", "create", "main", "-r", "@-"]);
@@ -1069,25 +1068,25 @@ mod carry_tests {
         let (root, vcs, dir) = reference_fixture("ref-refresh");
         let main = vcs.resolve("main").unwrap();
         vcs.refresh_reference(&dir, &main).unwrap();
-        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "one\n");
+        assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "one\n");
         assert_eq!(parent_of_working_copy(&dir), main);
         let listed = jj(&vcs.root, &["workspace", "list"]);
         assert!(listed.contains("reference"), "{listed}");
         #[cfg(unix)]
         let inode = {
             use std::os::unix::fs::MetadataExt;
-            std::fs::metadata(&dir).unwrap().ino()
+            fs::metadata(&dir).unwrap().ino()
         };
 
         let newer = advance_main(&vcs, "b.txt", "two\n");
         vcs.refresh_reference(&dir, &newer).unwrap();
-        assert_eq!(std::fs::read_to_string(dir.join("b.txt")).unwrap(), "two\n");
+        assert_eq!(fs::read_to_string(dir.join("b.txt")).unwrap(), "two\n");
         assert_eq!(parent_of_working_copy(&dir), newer);
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
             assert_eq!(
-                std::fs::metadata(&dir).unwrap().ino(),
+                fs::metadata(&dir).unwrap().ino(),
                 inode,
                 "the reference copy was recreated rather than updated in place"
             );
@@ -1095,7 +1094,7 @@ mod carry_tests {
         // Refreshing to the same base again is a no-op that still succeeds.
         vcs.refresh_reference(&dir, &newer).unwrap();
         assert_eq!(parent_of_working_copy(&dir), newer);
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// A reference copy never holds work: a file written into it is gone after
@@ -1105,8 +1104,8 @@ mod carry_tests {
         let (root, vcs, dir) = reference_fixture("ref-stray");
         let main = vcs.resolve("main").unwrap();
         vcs.refresh_reference(&dir, &main).unwrap();
-        std::fs::write(dir.join("stray.txt"), "not yours\n").unwrap();
-        std::fs::write(dir.join("a.txt"), "edited\n").unwrap();
+        fs::write(dir.join("stray.txt"), "not yours\n").unwrap();
+        fs::write(dir.join("a.txt"), "edited\n").unwrap();
 
         let newer = advance_main(&vcs, "b.txt", "two\n");
         vcs.refresh_reference(&dir, &newer).unwrap();
@@ -1116,7 +1115,7 @@ mod carry_tests {
             "the reference copy is dirty: {diff}"
         );
         assert!(!dir.join("stray.txt").exists());
-        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "one\n");
+        assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "one\n");
         let heads = jj(
             &vcs.root,
             &[
@@ -1133,7 +1132,7 @@ mod carry_tests {
             !heads.contains("stray.txt"),
             "a commit still carries the stray file: {heads}"
         );
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// A project down to one repository drops the reference copy and its
@@ -1151,6 +1150,6 @@ mod carry_tests {
         assert!(!listed.contains("reference"), "{listed}");
         // Removing what is already gone is fine.
         vcs.remove_reference(&dir).unwrap();
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 }

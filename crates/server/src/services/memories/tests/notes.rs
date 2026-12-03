@@ -1,20 +1,22 @@
 use super::*;
 use crate::db::Db;
+use std::path::PathBuf;
+use std::{env, fs};
 
 struct World {
-    dir: std::path::PathBuf,
+    dir: PathBuf,
     engine: Engine,
     workspace: Uuid,
 }
 
 impl Drop for World {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
 async fn world() -> World {
-    let dir = std::env::temp_dir().join(format!("hulahoop-memory-notes-{}", Uuid::now_v7()));
+    let dir = env::temp_dir().join(format!("hulahoop-memory-notes-{}", Uuid::now_v7()));
     let db = Db::open(&dir).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     World {

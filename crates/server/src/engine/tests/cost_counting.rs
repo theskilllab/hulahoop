@@ -1,6 +1,11 @@
 use super::*;
 use crate::models::ListPrice;
+use axum::routing;
 use hulahoop_core::usage::Metrics;
+use std::path::PathBuf;
+use std::{env, fs};
+use tokio::net::TcpListener;
+use tokio::sync::Mutex;
 
 const OPUS: ListPrice = ListPrice {
     input: 4.0,
@@ -72,7 +77,7 @@ fn nothing_is_estimated_without_tokens_or_without_a_price() {
 async fn models_listing() -> String {
     let app = axum::Router::new().route(
             "/v1/models",
-            axum::routing::get(|| async {
+            routing::get(|| async {
                 axum::Json(serde_json::json!({ "object": "list", "data": [
                     { "id": "deepseek-v4.1-flash", "cost": {
                         "text": { "input": { "price": 0.15 }, "output": { "price": 0.6 } },
@@ -85,7 +90,7 @@ async fn models_listing() -> String {
                 ] }))
             }),
         );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
@@ -93,8 +98,8 @@ async fn models_listing() -> String {
     format!("http://{address}/v1/models")
 }
 
-async fn engine(tag: &str) -> (std::path::PathBuf, Engine) {
-    let directory = std::env::temp_dir().join(format!("hulahoop-cost-{tag}-{}", Uuid::now_v7()));
+async fn engine(tag: &str) -> (PathBuf, Engine) {
+    let directory = env::temp_dir().join(format!("hulahoop-cost-{tag}-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     db.seed_local().await.unwrap();
     (directory, Engine::new(db))
@@ -110,7 +115,7 @@ async fn peak_hours_are_read_for_opencode_go_models_only() {
         .is_empty());
 
     engine.opencode_models_url = models_listing().await;
-    engine.opencode_peaks = tokio::sync::Mutex::default();
+    engine.opencode_peaks = Mutex::default();
     assert_eq!(
         engine
             .peak_hours("opencode-go/deepseek-v4.1-flash")
@@ -127,7 +132,7 @@ async fn peak_hours_are_read_for_opencode_go_models_only() {
         .await
         .is_empty());
     assert!(engine.peak_hours("sonnet").await.is_empty());
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 #[tokio::test]
@@ -138,7 +143,7 @@ async fn a_list_that_cannot_be_read_leaves_costs_at_list_price() {
         .peak_hours("opencode-go/deepseek-v4.1-flash")
         .await
         .is_empty());
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A Pi transcript with one message inside the double-price window and
@@ -148,10 +153,10 @@ async fn a_run_in_peak_hours_is_counted_at_the_peak_price() {
     let (directory, mut engine) = engine("priced").await;
     engine.opencode_models_url = models_listing().await;
     let run_dir = directory.join("runs/r1");
-    std::fs::create_dir_all(&run_dir).unwrap();
+    fs::create_dir_all(&run_dir).unwrap();
     // Friday 2026-11-20 at 07:15 UTC and at 15:00 UTC.
     let (peak, off_peak) = (1_795_158_900_000_i64, 1_795_186_800_000_i64);
-    std::fs::write(
+    fs::write(
             run_dir.join("agent.jsonl"),
             format!(
                 "{}\n{}\n",
@@ -167,5 +172,5 @@ async fn a_run_in_peak_hours_is_counted_at_the_peak_price() {
     let flat = spent_metrics(&run_dir, None, Vec::new()).await;
     assert!((flat.reported_cost_usd.unwrap() - 0.02).abs() < 1e-9);
     assert_eq!(priced.output, flat.output);
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }

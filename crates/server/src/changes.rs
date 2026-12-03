@@ -15,9 +15,13 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures::stream;
 use sqlx::sqlite::{LockedSqliteHandle, SqliteOperation, SqliteRow};
 use sqlx::{Row, SqlitePool};
+use std::mem;
 use tokio::sync::{broadcast, mpsc};
+use tokio::time;
+use tokio::time::Instant;
 use uuid::Uuid;
 
 /// How long writes are gathered into one event. A turn that finishes writes a
@@ -128,7 +132,7 @@ impl Changes {
         handle.set_commit_hook(move || {
             if let Ok(mut committed) = committed.lock() {
                 if !committed.is_empty() {
-                    let _ = touched.send(std::mem::take(&mut *committed));
+                    let _ = touched.send(mem::take(&mut *committed));
                 }
             }
             // `true` lets the commit go ahead; this hook only listens.
@@ -152,15 +156,15 @@ impl Changes {
             while let Some(mut batch) = inbox.recv().await {
                 // The commit hook runs just before the commit lands, and more
                 // writes usually follow at once: wait, then read them together.
-                let settle = tokio::time::sleep(COALESCE);
+                let settle = time::sleep(COALESCE);
                 tokio::pin!(settle);
-                let mut newest = tokio::time::Instant::now();
+                let mut newest = Instant::now();
                 loop {
                     tokio::select! {
                         more = inbox.recv() => match more {
                             Some(more) => {
                                 batch.extend(more);
-                                newest = tokio::time::Instant::now();
+                                newest = Instant::now();
                             }
                             None => break,
                         },
@@ -171,7 +175,7 @@ impl Changes {
                 // that may still be landing. Reading its rows now would find
                 // nothing, and the change would go out to every workspace
                 // with no ids, as if the rows had been deleted.
-                tokio::time::sleep_until(newest + LANDING).await;
+                time::sleep_until(newest + LANDING).await;
                 if pool.is_closed() {
                     break;
                 }
@@ -207,7 +211,7 @@ pub fn watch_workspace(
     workspace: Uuid,
     user: Uuid,
 ) -> impl futures::Stream<Item = WorkspaceChange> + Send + 'static {
-    futures::stream::unfold(
+    stream::unfold(
         (changes.subscribe(), pool),
         move |(mut events, pool)| async move {
             loop {
@@ -346,7 +350,7 @@ impl Resolver {
             // is slow to land (a busy disk). Look once more before treating
             // it as gone.
             None => {
-                tokio::time::sleep(LANDING * 2).await;
+                time::sleep(LANDING * 2).await;
                 read().await?
             }
         };
@@ -487,27 +491,35 @@ async fn plan(pool: &SqlitePool, table: &str) -> anyhow::Result<Option<Plan>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::CurrentUser;
+    use crate::db;
     use crate::db::Db;
+    use crate::engine::Engine;
+    use crate::gql;
+    use std::path::PathBuf;
+    use std::pin::Pin;
+    use std::{env, fs};
+    use tokio::time;
 
     struct Fixture {
         db: Db,
         workspace: Uuid,
         events: broadcast::Receiver<Arc<Change>>,
-        dir: std::path::PathBuf,
+        dir: PathBuf,
     }
 
     impl Drop for Fixture {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.dir);
+            let _ = fs::remove_dir_all(&self.dir);
         }
     }
 
     async fn fixture() -> Fixture {
-        let dir = std::env::temp_dir().join(format!("hulahoop-changes-{}", Uuid::now_v7()));
+        let dir = env::temp_dir().join(format!("hulahoop-changes-{}", Uuid::now_v7()));
         let db = Db::open(&dir).await.unwrap();
         let workspace = db.seed_local().await.unwrap();
         // Seeding wrote rows of its own; start listening after they settle.
-        tokio::time::sleep(COALESCE * 3).await;
+        time::sleep(COALESCE * 3).await;
         let events = db.changes.subscribe();
         Fixture {
             db,
@@ -520,7 +532,7 @@ mod tests {
     /// Everything published until the hub has been quiet for a while.
     async fn settle(events: &mut broadcast::Receiver<Arc<Change>>) -> Vec<Change> {
         let mut seen = Vec::new();
-        while let Ok(Ok(change)) = tokio::time::timeout(COALESCE * 4, events.recv()).await {
+        while let Ok(Ok(change)) = time::timeout(COALESCE * 4, events.recv()).await {
             seen.push((*change).clone());
         }
         seen
@@ -534,7 +546,7 @@ mod tests {
         .bind(id)
         .bind(name)
         .bind(name.to_lowercase())
-        .bind(crate::db::now_rfc3339())
+        .bind(db::now_rfc3339())
         .execute(&db.pool)
         .await
         .unwrap();
@@ -543,7 +555,7 @@ mod tests {
 
     async fn issue(db: &Db, workspace: Uuid, key: &str) -> Uuid {
         let id = Uuid::now_v7();
-        let now = crate::db::now_rfc3339();
+        let now = db::now_rfc3339();
         sqlx::query(
             "insert into issues (id, workspace_id, issue_key, title, created_at, updated_at) values (?, ?, ?, 'A task', ?, ?)",
         )
@@ -565,7 +577,7 @@ mod tests {
         )
         .bind(id)
         .bind(issue)
-        .bind(crate::db::now_rfc3339())
+        .bind(db::now_rfc3339())
         .execute(&db.pool)
         .await
         .unwrap();
@@ -603,13 +615,13 @@ mod tests {
         )
         .bind(Uuid::now_v7())
         .bind(task)
-        .bind(crate::db::now_rfc3339())
+        .bind(db::now_rfc3339())
         .execute(&mut *tx)
         .await
         .unwrap()
         .last_insert_rowid();
         let lands = tokio::spawn(async move {
-            tokio::time::sleep(LANDING).await;
+            time::sleep(LANDING).await;
             tx.commit().await.unwrap();
         });
 
@@ -691,7 +703,7 @@ mod tests {
         let mut f = fixture().await;
         let task = issue(&f.db, f.workspace, "LOC-1").await;
         let agent = Uuid::now_v7();
-        let now = crate::db::now_rfc3339();
+        let now = db::now_rfc3339();
         sqlx::query(
             "insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?, ?, 'Developer', 'fake', '', ?, ?)",
         )
@@ -750,24 +762,24 @@ mod tests {
         assert_eq!(seen[0].issue_ids, vec![task]);
     }
 
-    type Messages = std::pin::Pin<Box<dyn futures::Stream<Item = async_graphql::Response> + Send>>;
+    type Messages = Pin<Box<dyn futures::Stream<Item = async_graphql::Response> + Send>>;
 
     /// The `workspaceChanges` subscription as `user` would open it, started so
     /// that it hears whatever is written next.
     async fn subscribe(
-        engine: &Arc<crate::engine::Engine>,
+        engine: &Arc<Engine>,
         workspace: Uuid,
         user: Uuid,
     ) -> (Messages, Option<async_graphql::Response>) {
         use futures::StreamExt;
-        let schema = crate::gql::build_schema(engine.clone());
+        let schema = gql::build_schema(engine.clone());
         let request = async_graphql::Request::new(format!(
             "subscription {{ workspaceChanges(workspaceId: \"{workspace}\") {{ tables issueIds runIds reloadAll }} }}"
         ))
-        .data(crate::auth::CurrentUser { id: user });
+        .data(CurrentUser { id: user });
         let mut messages: Messages = Box::pin(schema.execute_stream(request));
         // A refusal arrives at once; an accepted subscription says nothing yet.
-        let first = tokio::time::timeout(COALESCE, messages.next())
+        let first = time::timeout(COALESCE, messages.next())
             .await
             .ok()
             .flatten();
@@ -780,7 +792,7 @@ mod tests {
             .bind(id)
             .bind(name)
             .bind(format!("{}@example.com", name.to_lowercase()))
-            .bind(crate::db::now_rfc3339())
+            .bind(db::now_rfc3339())
             .execute(&db.pool)
             .await
             .unwrap();
@@ -800,9 +812,7 @@ mod tests {
 
     async fn next(messages: &mut Messages) -> Option<serde_json::Value> {
         use futures::StreamExt;
-        let response = tokio::time::timeout(COALESCE * 6, messages.next())
-            .await
-            .ok()??;
+        let response = time::timeout(COALESCE * 6, messages.next()).await.ok()??;
         assert!(response.errors.is_empty(), "{:?}", response.errors);
         Some(response.data.into_json().unwrap()["workspaceChanges"].clone())
     }
@@ -816,8 +826,8 @@ mod tests {
         let task = issue(&f.db, home, "LOC-1").await;
         let ben = person(&f.db, "Ben").await;
         join(&f.db, home, ben).await;
-        tokio::time::sleep(COALESCE * 3).await;
-        let engine = Arc::new(crate::engine::Engine::new(Db {
+        time::sleep(COALESCE * 3).await;
+        let engine = Arc::new(Engine::new(Db {
             pool: f.db.pool.clone(),
             data_dir: dir,
             changes: f.db.changes.clone(),
@@ -828,7 +838,7 @@ mod tests {
 
         // A write in a workspace Ben is not looking at, then one in his.
         comment(&f.db, elsewhere).await;
-        tokio::time::sleep(COALESCE * 3).await;
+        time::sleep(COALESCE * 3).await;
         comment(&f.db, task).await;
 
         let heard = next(&mut messages).await.expect("Ben hears the comment");
@@ -842,7 +852,7 @@ mod tests {
     async fn someone_who_is_not_a_member_cannot_listen() {
         let f = fixture().await;
         let stranger = person(&f.db, "Eve").await;
-        let engine = Arc::new(crate::engine::Engine::new(Db {
+        let engine = Arc::new(Engine::new(Db {
             pool: f.db.pool.clone(),
             data_dir: f.dir.clone(),
             changes: f.db.changes.clone(),
@@ -862,8 +872,8 @@ mod tests {
         let ben = person(&f.db, "Ben").await;
         join(&f.db, f.workspace, ben).await;
         let task = issue(&f.db, f.workspace, "LOC-1").await;
-        tokio::time::sleep(COALESCE * 3).await;
-        let engine = Arc::new(crate::engine::Engine::new(Db {
+        time::sleep(COALESCE * 3).await;
+        let engine = Arc::new(Engine::new(Db {
             pool: f.db.pool.clone(),
             data_dir: f.dir.clone(),
             changes: f.db.changes.clone(),
@@ -877,14 +887,14 @@ mod tests {
             .execute(&f.db.pool)
             .await
             .unwrap();
-        let ended = tokio::time::timeout(COALESCE * 6, messages.next())
+        let ended = time::timeout(COALESCE * 6, messages.next())
             .await
             .expect("the stream ends rather than going quiet");
         assert!(ended.is_none(), "{ended:?}");
 
         // Nothing written afterwards reaches them.
         comment(&f.db, task).await;
-        assert!(tokio::time::timeout(COALESCE * 4, messages.next())
+        assert!(time::timeout(COALESCE * 4, messages.next())
             .await
             .map_or(true, |message| message.is_none()));
     }
@@ -897,7 +907,7 @@ mod tests {
             "insert into sessions (token_hash, user_id, created_at, expires_at) values ('abc', ?, ?, ?)",
         )
         .bind(user)
-        .bind(crate::db::now_rfc3339())
+        .bind(db::now_rfc3339())
         .bind(4_102_444_800_i64)
         .execute(&f.db.pool)
         .await

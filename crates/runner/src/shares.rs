@@ -21,6 +21,7 @@
 use crate::resources::Rank;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use std::{env, fs, io, thread};
 
 /// The indices of `ranks`, best ranked first. Runs of equal rank keep the
 /// order they were given in, which is oldest first. Every ordering of live
@@ -89,7 +90,7 @@ pub fn own_cores() -> Vec<usize> {
             }
         }
     }
-    let count = std::thread::available_parallelism()
+    let count = thread::available_parallelism()
         .map(|cores| cores.get())
         .unwrap_or(1);
     (0..count).collect()
@@ -112,7 +113,7 @@ pub fn confine(pids: &[i64], cores: &[usize]) {
         }
         for &pid in pids {
             // Affinity is a thread's: every task of the process is set.
-            let tasks: Vec<i32> = std::fs::read_dir(format!("/proc/{pid}/task"))
+            let tasks: Vec<i32> = fs::read_dir(format!("/proc/{pid}/task"))
                 .map(|entries| {
                     entries
                         .flatten()
@@ -155,12 +156,12 @@ pub fn parse_swap_total(text: &str) -> Option<u64> {
 
 /// How stalled the host is for memory, when it can say.
 pub fn memory_pressure() -> Option<f64> {
-    parse_pressure(&std::fs::read_to_string("/proc/pressure/memory").ok()?)
+    parse_pressure(&fs::read_to_string("/proc/pressure/memory").ok()?)
 }
 
 /// Whether the host has swap to push a squeezed run's memory into.
 pub fn has_swap() -> bool {
-    std::fs::read_to_string("/proc/meminfo")
+    fs::read_to_string("/proc/meminfo")
         .ok()
         .and_then(|text| parse_swap_total(&text))
         .is_some_and(|bytes| bytes > 0)
@@ -283,10 +284,10 @@ pub struct Groups {
 impl Groups {
     /// The runner's own group on a cgroup v2 host that delegated it.
     pub fn detect() -> Option<Groups> {
-        if std::env::var("HULAHOOP_CGROUPS").ok().as_deref() != Some("1") {
+        if env::var("HULAHOOP_CGROUPS").ok().as_deref() != Some("1") {
             return None;
         }
-        let own = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+        let own = fs::read_to_string("/proc/self/cgroup").ok()?;
         let path = own.lines().find_map(|line| line.strip_prefix("0::"))?;
         let base = Path::new("/sys/fs/cgroup").join(path.trim_start_matches('/'));
         match Groups::adopt(&base) {
@@ -304,23 +305,23 @@ impl Groups {
     /// Makes `base` fit to hold a group per run: a group with processes of
     /// its own cannot hand controllers to children, so everything in it
     /// moves to a leaf first. Groups a killed runner left are removed.
-    pub fn adopt(base: &Path) -> std::io::Result<Groups> {
+    pub fn adopt(base: &Path) -> io::Result<Groups> {
         let leaf = base.join("main");
-        std::fs::create_dir_all(&leaf)?;
-        let procs = std::fs::read_to_string(base.join("cgroup.procs"))?;
+        fs::create_dir_all(&leaf)?;
+        let procs = fs::read_to_string(base.join("cgroup.procs"))?;
         for pid in procs.lines().filter(|pid| !pid.trim().is_empty()) {
             // One that exited between the read and the write is no loss.
-            let _ = std::fs::write(leaf.join("cgroup.procs"), pid.trim());
+            let _ = fs::write(leaf.join("cgroup.procs"), pid.trim());
         }
-        std::fs::write(base.join("cgroup.subtree_control"), "+memory +cpu")?;
+        fs::write(base.join("cgroup.subtree_control"), "+memory +cpu")?;
         let groups = Groups {
             base: base.to_path_buf(),
         };
-        if let Ok(entries) = std::fs::read_dir(base) {
+        if let Ok(entries) = fs::read_dir(base) {
             for entry in entries.flatten() {
                 if entry.file_name().to_string_lossy().starts_with("run-") {
-                    let _ = std::fs::write(entry.path().join("cgroup.kill"), "1");
-                    let _ = std::fs::remove_dir(entry.path());
+                    let _ = fs::write(entry.path().join("cgroup.kill"), "1");
+                    let _ = fs::remove_dir(entry.path());
                 }
             }
         }
@@ -337,7 +338,7 @@ impl Groups {
             return None;
         }
         let dir = self.base.join(format!("run-{name}"));
-        std::fs::create_dir_all(&dir).ok()?;
+        fs::create_dir_all(&dir).ok()?;
         Some(RunGroup { dir })
     }
 }
@@ -351,12 +352,12 @@ pub struct RunGroup {
 impl RunGroup {
     /// Puts `pid` in the group; what it starts afterwards is born there.
     pub fn add(&self, pid: i64) {
-        let _ = std::fs::write(self.dir.join("cgroup.procs"), pid.to_string());
+        let _ = fs::write(self.dir.join("cgroup.procs"), pid.to_string());
     }
 
     /// Every process in the group now.
     pub fn pids(&self) -> Vec<i64> {
-        std::fs::read_to_string(self.dir.join("cgroup.procs"))
+        fs::read_to_string(self.dir.join("cgroup.procs"))
             .map(|text| {
                 text.lines()
                     .filter_map(|pid| pid.trim().parse().ok())
@@ -367,14 +368,14 @@ impl RunGroup {
 
     /// Sets the hard limit, and the soft one when there is one to set.
     pub fn limit(&self, hard: u64, soft: Option<u64>) {
-        let _ = std::fs::write(self.dir.join("memory.max"), hard.to_string());
+        let _ = fs::write(self.dir.join("memory.max"), hard.to_string());
         let soft = soft.map_or("max".to_string(), |bytes| bytes.to_string());
-        let _ = std::fs::write(self.dir.join("memory.high"), soft);
+        let _ = fs::write(self.dir.join("memory.high"), soft);
     }
 
     /// How many of the run's processes the kernel killed at its limit.
     pub fn oom_kills(&self) -> u64 {
-        std::fs::read_to_string(self.dir.join("memory.events"))
+        fs::read_to_string(self.dir.join("memory.events"))
             .ok()
             .and_then(|text| {
                 text.lines()
@@ -389,16 +390,17 @@ impl RunGroup {
     /// Kills whatever is left in the group and removes it.
     pub fn close(&self) {
         if !self.pids().is_empty() {
-            let _ = std::fs::write(self.dir.join("cgroup.kill"), "1");
-            std::thread::sleep(Duration::from_millis(100));
+            let _ = fs::write(self.dir.join("cgroup.kill"), "1");
+            thread::sleep(Duration::from_millis(100));
         }
-        let _ = std::fs::remove_dir(&self.dir);
+        let _ = fs::remove_dir(&self.dir);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{env, fs, process};
 
     #[test]
     fn one_run_has_every_core_and_more_runs_split_them_evenly() {
@@ -608,24 +610,24 @@ mod tests {
     /// kernel's: what is written is what the kernel would have been told.
     #[test]
     fn a_runs_group_is_made_limited_read_and_removed() {
-        let base = std::env::temp_dir().join(format!("hulahoop-groups-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(base.join("run-stale")).unwrap();
-        std::fs::write(base.join("cgroup.procs"), "11\n12\n").unwrap();
+        let base = env::temp_dir().join(format!("hulahoop-groups-{}", process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("run-stale")).unwrap();
+        fs::write(base.join("cgroup.procs"), "11\n12\n").unwrap();
         let groups = Groups::adopt(&base).unwrap();
         // The service's own processes moved to a leaf, the last one written.
         assert_eq!(
-            std::fs::read_to_string(base.join("main/cgroup.procs")).unwrap(),
+            fs::read_to_string(base.join("main/cgroup.procs")).unwrap(),
             "12"
         );
         assert_eq!(
-            std::fs::read_to_string(base.join("cgroup.subtree_control")).unwrap(),
+            fs::read_to_string(base.join("cgroup.subtree_control")).unwrap(),
             "+memory +cpu"
         );
         // What a killed runner left is killed. The kernel's group would then
         // be removed; a plain directory keeps the file that was written.
         assert_eq!(
-            std::fs::read_to_string(base.join("run-stale/cgroup.kill")).unwrap(),
+            fs::read_to_string(base.join("run-stale/cgroup.kill")).unwrap(),
             "1"
         );
 
@@ -635,23 +637,23 @@ mod tests {
         group.add(77);
         assert_eq!(group.pids(), vec![77]);
         group.limit(9 * GIB, Some(4 * GIB));
-        let read = |name: &str| std::fs::read_to_string(base.join("run-0193-abcd").join(name));
+        let read = |name: &str| fs::read_to_string(base.join("run-0193-abcd").join(name));
         assert_eq!(read("memory.max").unwrap(), (9 * GIB).to_string());
         assert_eq!(read("memory.high").unwrap(), (4 * GIB).to_string());
         group.limit(9 * GIB, None);
         assert_eq!(read("memory.high").unwrap(), "max");
         assert_eq!(group.oom_kills(), 0);
-        std::fs::write(
+        fs::write(
             base.join("run-0193-abcd/memory.events"),
             "low 0\nhigh 4\nmax 9\noom 2\noom_kill 2\n",
         )
         .unwrap();
         assert_eq!(group.oom_kills(), 2);
-        let _ = std::fs::remove_dir_all(&base);
+        let _ = fs::remove_dir_all(&base);
     }
 
-    fn rank(tier: u8, queued_ms: i64) -> crate::resources::Rank {
-        crate::resources::Rank {
+    fn rank(tier: u8, queued_ms: i64) -> Rank {
+        Rank {
             tier,
             due_day: u32::MAX,
             priority: 2,

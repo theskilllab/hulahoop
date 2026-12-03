@@ -2,14 +2,24 @@
 //! own, and its own engine pointed at it, so tests never share a base URL.
 
 use super::*;
+use crate::db;
 use crate::db::Db;
+use crate::engine::RunCompletion;
+use crate::gql;
 use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
+use axum::routing;
 use axum::routing::{delete, get, put};
 use axum::Json;
 use futures::StreamExt;
 use serde_json::json;
+use std::future::Future;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
+use std::{env, fs};
+use tokio::net::TcpListener;
+use tokio::time;
 
 const GOOD: &str = "github_pat_goodtoken1234";
 const ME: &str = "rez";
@@ -361,7 +371,7 @@ async fn fake_github(fake: Shared) -> String {
         )
         .route(
             "/repos/{owner}/{repo}/pulls/{number}/requested_reviewers",
-            axum::routing::post(ask_again),
+            routing::post(ask_again),
         )
         .route("/repos/{owner}/{repo}/pulls/{number}/merge", put(merge))
         .route("/repos/{owner}/{repo}/git/ref/heads/{*branch}", get(branch))
@@ -378,9 +388,9 @@ async fn fake_github(fake: Shared) -> String {
             "/repos/{owner}/{repo}/check-runs/{id}/annotations",
             get(annotations),
         )
-        .route("/graphql", axum::routing::post(graphql))
+        .route("/graphql", routing::post(graphql))
         .with_state(fake);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
@@ -422,11 +432,11 @@ struct World {
     repo: Uuid,
     workspace: Uuid,
     project: Uuid,
-    directory: std::path::PathBuf,
+    directory: PathBuf,
 }
 
 async fn world() -> World {
-    let directory = std::env::temp_dir().join(format!("hulahoop-pulls-{}", Uuid::now_v7()));
+    let directory = env::temp_dir().join(format!("hulahoop-pulls-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let (project, repo, locked) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
@@ -461,7 +471,7 @@ async fn world() -> World {
 
 impl Drop for World {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.directory);
+        let _ = fs::remove_dir_all(&self.directory);
     }
 }
 
@@ -661,7 +671,7 @@ async fn a_sync_fills_the_cache_with_review_and_ci_state_and_links_tasks() {
     assert!(world.engine.pull_request_sync_problems().await.unwrap()[0].contains("acme/locked"));
 
     // Through GraphQL, the task link resolves.
-    let schema = crate::gql::build_schema(world.engine.clone());
+    let schema = gql::build_schema(world.engine.clone());
     let response = schema
             .execute("{ pullRequests(filter: BY_AGENTS) { number byAgent reviewState ciState issue { key status } liveRun { id } } openPullRequestCount }")
             .await;
@@ -708,7 +718,7 @@ async fn a_sync_records_conflicts_with_the_base_branch() {
         ])
     );
 
-    let schema = crate::gql::build_schema(world.engine.clone());
+    let schema = gql::build_schema(world.engine.clone());
     let response = schema
         .execute("{ pullRequests(filter: OPEN) { number mergeable } }")
         .await;
@@ -1208,7 +1218,7 @@ async fn run_diff_streams_the_current_diff_then_changes_then_the_final_one() {
 
     world.engine.record_live_diff(run, "first\n").await.unwrap();
 
-    let schema = crate::gql::build_schema(world.engine.clone());
+    let schema = gql::build_schema(world.engine.clone());
     let mut stream = schema.execute_stream(format!(
         "subscription {{ runDiff(runId: \"{run}\") {{ runId patch sha live updatedAt }} }}"
     ));
@@ -1229,9 +1239,9 @@ async fn run_diff_streams_the_current_diff_then_changes_then_the_final_one() {
         .unwrap();
     let update = next(stream.next().await.unwrap());
     assert_eq!(update["patch"], "second\n");
-    assert_eq!(update["sha"], crate::db::sha256_hex(b"second\n"));
+    assert_eq!(update["sha"], db::sha256_hex(b"second\n"));
 
-    let completion: crate::engine::RunCompletion =
+    let completion: RunCompletion =
         serde_json::from_value(json!({ "status": "failed", "diff": "final\n" })).unwrap();
     world.engine.complete_run(run, completion).await.unwrap();
     let last = next(stream.next().await.unwrap());
@@ -1472,7 +1482,7 @@ async fn a_review_the_gate_does_not_allow_is_refused_before_github() {
 async fn run_diff_ends_when_a_run_is_cancelled_or_reaped() {
     let world = world().await;
     let issue = world.task("in_progress", 1).await;
-    let schema = crate::gql::build_schema(world.engine.clone());
+    let schema = gql::build_schema(world.engine.clone());
     let watch = |run: Uuid| {
         schema.execute_stream(format!(
             "subscription {{ runDiff(runId: \"{run}\") {{ patch live }} }}"
@@ -1482,8 +1492,8 @@ async fn run_diff_ends_when_a_run_is_cancelled_or_reaped() {
         assert!(response.errors.is_empty(), "{:?}", response.errors);
         response.data.into_json().unwrap()["runDiff"].clone()
     };
-    async fn within<F: std::future::Future>(what: F) -> F::Output {
-        tokio::time::timeout(std::time::Duration::from_secs(5), what)
+    async fn within<F: Future>(what: F) -> F::Output {
+        time::timeout(Duration::from_secs(5), what)
             .await
             .expect("the watcher was left waiting")
     }
@@ -1525,7 +1535,7 @@ async fn a_watcher_that_falls_behind_reads_the_diff_again() {
     let issue = world.task("in_progress", 1).await;
     let run = world.run(issue, "running").await;
     world.engine.record_live_diff(run, "first\n").await.unwrap();
-    let schema = crate::gql::build_schema(world.engine.clone());
+    let schema = gql::build_schema(world.engine.clone());
     let mut stream = schema.execute_stream(format!(
         "subscription {{ runDiff(runId: \"{run}\") {{ patch live }} }}"
     ));
@@ -1541,7 +1551,7 @@ async fn a_watcher_that_falls_behind_reads_the_diff_again() {
     for _ in 0..1000 {
         world.engine.publish_diff(Uuid::now_v7());
     }
-    let update = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
+    let update = time::timeout(Duration::from_secs(5), stream.next())
         .await
         .expect("the change was lost")
         .unwrap()

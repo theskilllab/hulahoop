@@ -2,8 +2,12 @@
 
 use uuid::Uuid;
 
+use crate::db;
 use crate::engine::Engine;
+use crate::model::{Agent, Repo};
+use crate::repo_choice;
 use crate::services::SkillService;
+use hulahoop_core::runspec::SkillInput;
 
 /// The contract every turn has to read: what the server hands over, the
 /// tools a turn ends through, and how a turn ends. It is the server's own text and part
@@ -68,15 +72,12 @@ marker for this.";
 
 impl Engine {
     /// The skills that have to be written into a checkout before a run.
-    pub async fn skill_inputs(
-        &self,
-        agent_id: Uuid,
-    ) -> anyhow::Result<Vec<hulahoop_core::runspec::SkillInput>> {
+    pub async fn skill_inputs(&self, agent_id: Uuid) -> anyhow::Result<Vec<SkillInput>> {
         Ok(SkillService::new(&self.db)
             .of_agent(agent_id)
             .await?
             .into_iter()
-            .map(|skill| hulahoop_core::runspec::SkillInput {
+            .map(|skill| SkillInput {
                 name: skill.name,
                 description: skill.description,
                 body: skill.source,
@@ -102,9 +103,9 @@ impl Engine {
     /// empty when there is none.
     pub async fn compose_prompt(
         &self,
-        agent: &crate::model::Agent,
+        agent: &Agent,
         has_repo: bool,
-        choose_from: &[crate::model::Repo],
+        choose_from: &[Repo],
         memory_index: &str,
     ) -> anyhow::Result<String> {
         let skills = SkillService::new(&self.db).of_agent(agent.id).await?;
@@ -114,7 +115,7 @@ impl Engine {
         if !choose_from.is_empty() {
             prompt.push_str(&format!(
                 "{CHOOSE_REPOSITORY}\n\n{}\n\n{CHOOSE_REPOSITORY_HOW}\n\n",
-                crate::repo_choice::repository_lines(choose_from)
+                repo_choice::repository_lines(choose_from)
             ));
         } else if !has_repo {
             prompt.push_str(NO_REPOSITORY);
@@ -150,7 +151,7 @@ impl Engine {
     /// Prompt provenance: the hash now covers the role prompt and everything the
     /// agent was told, so two runs with different instructions never share a id.
     pub fn prompt_revision(&self, prompt: &str) -> String {
-        crate::db::sha256_hex(prompt.as_bytes())
+        db::sha256_hex(prompt.as_bytes())
     }
 }
 

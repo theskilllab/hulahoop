@@ -1,6 +1,12 @@
 use super::*;
+use crate::db;
 use crate::db::Db;
+use crate::engine::RunCompletion;
 use chrono::Duration;
+use std::path::PathBuf;
+use std::time::Duration as StdDuration;
+use std::{env, fs};
+use tokio::time;
 
 #[test]
 fn the_90th_percentile_is_the_nearest_rank() {
@@ -269,7 +275,7 @@ fn an_idle_runner_takes_a_run_unless_it_is_short_of_memory() {
 const DOC: &str = "# Workflows\n\nTurns: 6\n\n## Backlog\n\nUsers: human\n\nNext: In progress\n\n## In progress\n\nUsers: @Developer\n\nNext: Done\n\n## Blocked\n\nUsers: human\n\nNext: In progress\n\n## Done\n\nUsers: human\n\nNext: none\n";
 
 struct World {
-    directory: std::path::PathBuf,
+    directory: PathBuf,
     engine: Engine,
     workspace: Uuid,
     project: Uuid,
@@ -280,14 +286,13 @@ struct World {
 
 impl Drop for World {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.directory);
+        let _ = fs::remove_dir_all(&self.directory);
     }
 }
 
 /// A repository with two agents, both of which passed preflight on it.
 async fn world(tag: &str) -> World {
-    let directory =
-        std::env::temp_dir().join(format!("hulahoop-capacity-{tag}-{}", Uuid::now_v7()));
+    let directory = env::temp_dir().join(format!("hulahoop-capacity-{tag}-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let (project, repo, developer, tester) = (
@@ -352,10 +357,10 @@ async fn measured(
     let at = Utc::now() - Duration::minutes(30);
     sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, created_at, finished_at, peak_memory_bytes, cpu_cores, disk_growth_bytes, resource_scope) values (?,?,?,?,1,'main','prompt','/tmp','succeeded','model-x',?,?,?,?,?,'tree')")
             .bind(Uuid::now_v7()).bind(issue).bind(repo).bind(agent)
-            .bind(crate::db::now_rfc3339()).bind(at).bind(memory).bind(cpu).bind(disk)
+            .bind(db::now_rfc3339()).bind(at).bind(memory).bind(cpu).bind(disk)
             .execute(&world.engine.db.pool).await.unwrap();
     // Distinct creation times keep "the first run of its task" well defined.
-    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    time::sleep(StdDuration::from_millis(5)).await;
 }
 
 /// A measured run that also says its largest process and its cores.
@@ -898,7 +903,7 @@ async fn a_cleaned_up_checkout_is_predicted_in_full() {
         GIB
     );
     sqlx::query("insert into runner_jobs (id, repo_id, issue_id, kind, payload, status, created_at) values (?,?,?,'cleanup','{}','succeeded',?)")
-            .bind(Uuid::now_v7()).bind(world.repo).bind(issue).bind(crate::db::now_rfc3339())
+            .bind(Uuid::now_v7()).bind(world.repo).bind(issue).bind(db::now_rfc3339())
             .execute(&world.engine.db.pool).await.unwrap();
     assert_eq!(
         world.engine.predict_need(&run).await.unwrap().disk_bytes,
@@ -1030,7 +1035,7 @@ async fn a_completion_says_what_its_measures_cover() {
             if !scope.is_null() {
                 body["resourceScope"] = scope;
             }
-            let completion: crate::engine::RunCompletion = serde_json::from_value(body).unwrap();
+            let completion: RunCompletion = serde_json::from_value(body).unwrap();
             world.engine.complete_run(run.id, completion).await.unwrap();
             let (scope,): (Option<String>,) =
                 sqlx::query_as("select resource_scope from runs where id = ?")
@@ -1054,7 +1059,7 @@ async fn a_finished_run_keeps_what_it_measured() {
     let world = world("measured").await;
     let issue = task(&world, 1, true).await;
     let run = queued(&world, issue, world.developer).await;
-    let completion: crate::engine::RunCompletion = serde_json::from_value(serde_json::json!({
+    let completion: RunCompletion = serde_json::from_value(serde_json::json!({
         "status": "failed",
         "error": "boom",
         "peakMemoryBytes": 1_500_000_000i64,

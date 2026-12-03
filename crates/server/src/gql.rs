@@ -6,12 +6,22 @@ use hulahoop_core::IssueStatus;
 use uuid::Uuid;
 
 use crate::auth::{self, AuthError, CurrentUser};
+use crate::capacity::RunnerCapacity;
+use crate::changes::WorkspaceChange;
+use crate::decisions::{Decision, DecisionSetup};
 use crate::engine::Engine;
+use crate::engine::{priority as checked_priority, CLEANUP_MOVED};
+use crate::github::{GithubInstallation, GithubRepo};
+use crate::mentions::Mention;
+use crate::model::SkillUsage;
 use crate::model::*;
+use crate::models;
+use crate::models::ModelOption;
 use crate::pulls::{
     DiffSide, GithubAccount, MergeMethod, PullRequest, PullRequestComment, PullRequestDetail,
     PullRequestFilter, ReviewEvent, RunDiff,
 };
+use crate::repo_choice::RepoChoice;
 use crate::services::agents::{AgentChanges, NewAgent};
 use crate::services::issues::TextField;
 use crate::services::projects::{check_color, NewProject};
@@ -23,11 +33,30 @@ use crate::services::{
     MemberService, MemoryService, MilestoneService, ProjectService, RepoService, ReviewService,
     RunService, RunnerJobService, SkillService, UserService, WorkspaceService,
 };
+use crate::signin;
+use crate::signin::SignIn;
+use crate::splits::Sibling;
+use crate::tasks::{Assignee, IssueStats, NewIssue};
+use crate::transcript::Transcript;
 use crate::workflows::WorkflowDoc;
+use crate::{changes, cost, db};
+use async_graphql::http::{WebSocket, WebSocketProtocols, WsMessage, ALL_WEBSOCKET_PROTOCOLS};
+use axum::extract::WebSocketUpgrade;
+use axum::http::header::SEC_WEBSOCKET_PROTOCOL;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+use base64::engine::general_purpose::STANDARD;
+use futures::{future, stream};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::fs;
+use tokio::time;
+use tokio::time::Instant;
 
 pub type HulahoopSchema = Schema<Query, Mutation, SubscriptionRoot>;
 
-pub fn build_schema(engine: std::sync::Arc<Engine>) -> HulahoopSchema {
+pub fn build_schema(engine: Arc<Engine>) -> HulahoopSchema {
     Schema::build(Query, Mutation, SubscriptionRoot)
         .data(engine)
         .limit_depth(12)
@@ -43,7 +72,7 @@ pub const CLOSE_FORBIDDEN: u16 = 4403;
 /// `graphql-transport-ws`'s "Connection initialisation timeout".
 pub const CLOSE_INIT_TIMEOUT: u16 = 4408;
 /// How long a socket may stay open without a successful `connection_init`.
-pub const WS_INIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+pub const WS_INIT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The GraphQL WebSocket, which carries subscriptions. Speaks both
 /// `graphql-transport-ws` and the older `graphql-ws`. The client proves it holds
@@ -53,34 +82,32 @@ pub const WS_INIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 /// 1011 for a subscription sent before it.
 pub async fn serve_websocket(
     schema: HulahoopSchema,
-    auth: std::sync::Arc<auth::Authenticator>,
-    headers: axum::http::HeaderMap,
-    upgrade: axum::extract::WebSocketUpgrade,
-) -> axum::response::Response {
+    auth: Arc<auth::Authenticator>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
     use axum::response::IntoResponse;
     use futures::{SinkExt, StreamExt};
     let protocol = headers
-        .get(axum::http::header::SEC_WEBSOCKET_PROTOCOL)
+        .get(SEC_WEBSOCKET_PROTOCOL)
         .and_then(|value| value.to_str().ok())
         .and_then(|protocols| {
-            protocols.split(',').find_map(|p| {
-                p.trim()
-                    .parse::<async_graphql::http::WebSocketProtocols>()
-                    .ok()
-            })
+            protocols
+                .split(',')
+                .find_map(|p| p.trim().parse::<WebSocketProtocols>().ok())
         });
     let Some(protocol) = protocol else {
-        return axum::http::StatusCode::BAD_REQUEST.into_response();
+        return StatusCode::BAD_REQUEST.into_response();
     };
     upgrade
-        .protocols(async_graphql::http::ALL_WEBSOCKET_PROTOCOLS)
+        .protocols(ALL_WEBSOCKET_PROTOCOLS)
         .on_upgrade(move |socket| async move {
             use axum::extract::ws::{CloseFrame, Message};
             let (mut sink, stream) = socket.split();
             let input = stream
-                .take_while(|message| futures::future::ready(message.is_ok()))
+                .take_while(|message| future::ready(message.is_ok()))
                 .filter_map(|message| {
-                    futures::future::ready(match message {
+                    future::ready(match message {
                         Ok(message @ (Message::Text(_) | Message::Binary(_))) => {
                             Some(message.into_data())
                         }
@@ -91,13 +118,11 @@ pub async fn serve_websocket(
             futures::pin_mut!(output);
             while let Some(message) = output.next().await {
                 let message = match message {
-                    async_graphql::http::WsMessage::Text(text) => Message::Text(text.into()),
-                    async_graphql::http::WsMessage::Close(code, reason) => {
-                        Message::Close(Some(CloseFrame {
-                            code,
-                            reason: reason.into(),
-                        }))
-                    }
+                    WsMessage::Text(text) => Message::Text(text.into()),
+                    WsMessage::Close(code, reason) => Message::Close(Some(CloseFrame {
+                        code,
+                        reason: reason.into(),
+                    })),
                 };
                 if sink.send(message).await.is_err() {
                     break;
@@ -111,18 +136,18 @@ pub async fn serve_websocket(
 /// has to get a `connection_init` accepted.
 pub fn socket_messages<S>(
     schema: HulahoopSchema,
-    auth: std::sync::Arc<auth::Authenticator>,
+    auth: Arc<auth::Authenticator>,
     input: S,
-    protocol: async_graphql::http::WebSocketProtocols,
-    init_timeout: std::time::Duration,
-) -> impl futures::Stream<Item = async_graphql::http::WsMessage> + Send + 'static
+    protocol: WebSocketProtocols,
+    init_timeout: Duration,
+) -> impl futures::Stream<Item = WsMessage> + Send + 'static
 where
     S: futures::Stream + Send + Unpin + 'static,
     S::Item: AsRef<[u8]>,
 {
     use async_graphql::http::WsMessage;
     use futures::StreamExt;
-    let inner = async_graphql::http::WebSocket::new(schema, input, protocol)
+    let inner = WebSocket::new(schema, input, protocol)
         .on_connection_init(move |payload: serde_json::Value| async move {
             let provided = payload["token"].as_str().unwrap_or_default().to_string();
             match auth.resolve(&provided).await {
@@ -135,8 +160,8 @@ where
             }
         })
         .boxed();
-    let deadline = Some(tokio::time::Instant::now() + init_timeout);
-    futures::stream::unfold(
+    let deadline = Some(Instant::now() + init_timeout);
+    stream::unfold(
         (inner, deadline, false),
         |(mut inner, mut deadline, done)| async move {
             if done {
@@ -145,7 +170,7 @@ where
             let message = match deadline {
                 Some(at) => tokio::select! {
                     message = inner.next() => message?,
-                    _ = tokio::time::sleep_until(at) => {
+                    _ = time::sleep_until(at) => {
                         let close = WsMessage::Close(
                             CLOSE_INIT_TIMEOUT,
                             "Connection initialisation timeout".to_string(),
@@ -178,7 +203,7 @@ where
 }
 
 pub fn engine<'a>(ctx: &'a Context<'a>) -> &'a Engine {
-    ctx.data_unchecked::<std::sync::Arc<Engine>>()
+    ctx.data_unchecked::<Arc<Engine>>()
 }
 
 /// The person this request acts as, when the transport authenticated one.
@@ -218,10 +243,7 @@ pub struct Query;
 #[Object]
 impl Query {
     /// What the GitHub app can reach. Empty until an app is stored and installed.
-    async fn github_repos(
-        &self,
-        ctx: &Context<'_>,
-    ) -> async_graphql::Result<Vec<crate::github::GithubRepo>> {
+    async fn github_repos(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<GithubRepo>> {
         engine(ctx)
             .github_repositories()
             .await
@@ -233,7 +255,7 @@ impl Query {
     async fn github_installations(
         &self,
         ctx: &Context<'_>,
-    ) -> async_graphql::Result<Vec<crate::github::GithubInstallation>> {
+    ) -> async_graphql::Result<Vec<GithubInstallation>> {
         engine(ctx)
             .github_installations()
             .await
@@ -303,10 +325,7 @@ impl Query {
     }
 
     /// Who serves the decision model, which model, and what each source offers.
-    async fn decision_setup(
-        &self,
-        ctx: &Context<'_>,
-    ) -> async_graphql::Result<crate::decisions::DecisionSetup> {
+    async fn decision_setup(&self, ctx: &Context<'_>) -> async_graphql::Result<DecisionSetup> {
         Ok(engine(ctx).decision_setup().await?)
     }
 
@@ -316,8 +335,8 @@ impl Query {
         &self,
         ctx: &Context<'_>,
         sign_in_id: ID,
-    ) -> async_graphql::Result<Option<crate::signin::SignIn>> {
-        Ok(crate::signin::status(engine(ctx), &sign_in_id)?)
+    ) -> async_graphql::Result<Option<SignIn>> {
+        Ok(signin::status(engine(ctx), &sign_in_id)?)
     }
 
     async fn projects(
@@ -353,20 +372,20 @@ impl Query {
         &self,
         ctx: &Context<'_>,
         harness: String,
-    ) -> async_graphql::Result<Vec<crate::models::ModelOption>> {
+    ) -> async_graphql::Result<Vec<ModelOption>> {
         let engine = engine(ctx);
         if harness == "claude_code" {
             // The login a run would get, when it is one the environment carries.
             let credential = engine
                 .agent_credential(hulahoop_core::Adapter::ClaudeCode, None, None)
                 .await?;
-            return Ok(crate::models::claude_catalogue(&engine.claude_bin, &credential.env).await);
+            return Ok(models::claude_catalogue(&engine.claude_bin, &credential.env).await);
         }
         if harness != "pi" {
-            return Ok(crate::models::catalogue(&harness));
+            return Ok(models::catalogue(&harness));
         }
         let connected = engine.connected_pi_providers().await?;
-        Ok(crate::models::pi_catalogue(&engine.pi_bin, &connected).await)
+        Ok(models::pi_catalogue(&engine.pi_bin, &connected).await)
     }
 
     async fn issues(
@@ -454,7 +473,7 @@ impl Query {
         &self,
         ctx: &Context<'_>,
         workspace_id: Uuid,
-    ) -> async_graphql::Result<Vec<crate::model::SkillUsage>> {
+    ) -> async_graphql::Result<Vec<SkillUsage>> {
         Ok(SkillService::new(&engine(ctx).db)
             .usage(workspace_id)
             .await?)
@@ -564,7 +583,7 @@ impl Query {
     async fn runner_capacity(
         &self,
         ctx: &Context<'_>,
-    ) -> async_graphql::Result<Option<crate::capacity::RunnerCapacity>> {
+    ) -> async_graphql::Result<Option<RunnerCapacity>> {
         Ok(engine(ctx).runner_capacity().await?)
     }
 
@@ -578,7 +597,7 @@ impl Query {
         agent_id: Option<Uuid>,
         model: Option<String>,
     ) -> async_graphql::Result<async_graphql::Json<serde_json::Value>> {
-        crate::cost::report(
+        cost::report(
             &engine(ctx).db,
             workspace_id,
             &period,
@@ -660,7 +679,7 @@ impl SubscriptionRoot {
         ctx: &Context<'_>,
         run_id: Uuid,
     ) -> async_graphql::Result<impl futures::Stream<Item = RunDiff>> {
-        let engine = ctx.data_unchecked::<std::sync::Arc<Engine>>();
+        let engine = ctx.data_unchecked::<Arc<Engine>>();
         Ok(engine.watch_diff(run_id).await?)
     }
 
@@ -672,7 +691,7 @@ impl SubscriptionRoot {
         &self,
         ctx: &Context<'_>,
         workspace_id: Uuid,
-    ) -> async_graphql::Result<impl futures::Stream<Item = crate::changes::WorkspaceChange>> {
+    ) -> async_graphql::Result<impl futures::Stream<Item = WorkspaceChange>> {
         let user = signed_in(ctx)?;
         let db = &engine(ctx).db;
         if MemberService::new(db)
@@ -684,7 +703,7 @@ impl SubscriptionRoot {
                 "you are not a member of this workspace",
             ));
         }
-        Ok(crate::changes::watch_workspace(
+        Ok(changes::watch_workspace(
             &db.changes,
             db.pool.clone(),
             workspace_id,
@@ -794,7 +813,7 @@ impl Mutation {
         success_target_percent: Option<f64>,
     ) -> async_graphql::Result<bool> {
         owner_only(ctx).await?;
-        crate::cost::save_settings(
+        cost::save_settings(
             &engine(ctx).db,
             workspace_id,
             api_budget_usd,
@@ -813,7 +832,7 @@ impl Mutation {
         allowance_tokens: Option<i64>,
     ) -> async_graphql::Result<bool> {
         owner_only(ctx).await?;
-        crate::cost::save_plan(
+        cost::save_plan(
             &engine(ctx).db,
             workspace_id,
             &connector_id,
@@ -1242,7 +1261,7 @@ impl Mutation {
         content_base64: String,
     ) -> async_graphql::Result<Artifact> {
         use base64::Engine as _;
-        let bytes = base64::engine::general_purpose::STANDARD
+        let bytes = STANDARD
             .decode(content_base64.trim())
             .map_err(|e| async_graphql::Error::new(format!("the file is not valid base64: {e}")))?;
         if bytes.len() as u64 > hulahoop_core::ARTIFACT_LIMIT_BYTES {
@@ -1329,7 +1348,7 @@ impl Mutation {
         content_base64: String,
     ) -> async_graphql::Result<ArtifactFile> {
         use base64::Engine as _;
-        let bytes = base64::engine::general_purpose::STANDARD
+        let bytes = STANDARD
             .decode(content_base64.trim())
             .map_err(|e| async_graphql::Error::new(format!("the file is not valid base64: {e}")))?;
         if bytes.len() as u64 > hulahoop_core::ARTIFACT_LIMIT_BYTES {
@@ -1414,14 +1433,10 @@ impl Mutation {
 
     /// Start an OAuth sign-in for a subscription entry (`claude-sub`,
     /// `codex-sub`). Answers once there is a link or a code to show.
-    async fn start_sign_in(
-        &self,
-        ctx: &Context<'_>,
-        id: String,
-    ) -> async_graphql::Result<crate::signin::SignIn> {
+    async fn start_sign_in(&self, ctx: &Context<'_>, id: String) -> async_graphql::Result<SignIn> {
         owner_only(ctx).await?;
-        let engine = ctx.data_unchecked::<std::sync::Arc<Engine>>();
-        Ok(crate::signin::start(engine, &id).await?)
+        let engine = ctx.data_unchecked::<Arc<Engine>>();
+        Ok(signin::start(engine, &id).await?)
     }
 
     /// Pass the code the provider showed after the person signed in.
@@ -1430,9 +1445,9 @@ impl Mutation {
         ctx: &Context<'_>,
         sign_in_id: ID,
         code: String,
-    ) -> async_graphql::Result<crate::signin::SignIn> {
+    ) -> async_graphql::Result<SignIn> {
         owner_only(ctx).await?;
-        Ok(crate::signin::submit_code(engine(ctx), &sign_in_id, &code).await?)
+        Ok(signin::submit_code(engine(ctx), &sign_in_id, &code).await?)
     }
 
     /// Stop a sign-in; `false` when it had already ended.
@@ -1442,7 +1457,7 @@ impl Mutation {
         sign_in_id: ID,
     ) -> async_graphql::Result<bool> {
         owner_only(ctx).await?;
-        Ok(crate::signin::cancel(engine(ctx), &sign_in_id)?)
+        Ok(signin::cancel(engine(ctx), &sign_in_id)?)
     }
 
     /// Choose who serves the decision model (`opencode-go` or `openrouter`)
@@ -1453,7 +1468,7 @@ impl Mutation {
         ctx: &Context<'_>,
         source: String,
         model: Option<String>,
-    ) -> async_graphql::Result<crate::decisions::DecisionSetup> {
+    ) -> async_graphql::Result<DecisionSetup> {
         owner_only(ctx).await?;
         Ok(engine(ctx)
             .set_decision_source(&source, model.as_deref())
@@ -1682,7 +1697,7 @@ impl Mutation {
         milestone_id: Option<Uuid>,
     ) -> async_graphql::Result<Issue> {
         engine(ctx)
-            .create_issue(crate::tasks::NewIssue {
+            .create_issue(NewIssue {
                 workspace_id,
                 project_id,
                 repo_id,
@@ -1730,7 +1745,7 @@ impl Mutation {
         }
         let priority = match priority {
             Some(value) => Some(
-                crate::engine::priority(Some(&value))
+                checked_priority(Some(&value))
                     .map_err(|e| async_graphql::Error::new(e.to_string()))?
                     .to_string(),
             ),
@@ -2052,10 +2067,7 @@ impl Issue {
     }
 
     /// Who chose the repository and why, when an agent chose it.
-    async fn repo_choice(
-        &self,
-        ctx: &Context<'_>,
-    ) -> async_graphql::Result<Option<crate::repo_choice::RepoChoice>> {
+    async fn repo_choice(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<RepoChoice>> {
         Ok(engine(ctx).repository_choice(self.id).await?)
     }
 
@@ -2066,10 +2078,7 @@ impl Issue {
     }
 
     /// The other tasks of its split, in merge order.
-    async fn siblings(
-        &self,
-        ctx: &Context<'_>,
-    ) -> async_graphql::Result<Vec<crate::splits::Sibling>> {
+    async fn siblings(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Sibling>> {
         Ok(engine(ctx).split_of(self.id).await?.1)
     }
 
@@ -2194,10 +2203,7 @@ impl Issue {
 
     /// Who is on the task, for people to read. The workflow decides who
     /// works it; an agent becomes the assignee when it starts a turn.
-    async fn assignee(
-        &self,
-        ctx: &Context<'_>,
-    ) -> async_graphql::Result<Option<crate::tasks::Assignee>> {
+    async fn assignee(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<Assignee>> {
         Ok(engine(ctx).assignee(self).await?)
     }
 
@@ -2219,7 +2225,7 @@ impl Issue {
     }
 
     /// The effort the task has cost so far, in one aggregate over its runs.
-    async fn stats(&self, ctx: &Context<'_>) -> async_graphql::Result<crate::tasks::IssueStats> {
+    async fn stats(&self, ctx: &Context<'_>) -> async_graphql::Result<IssueStats> {
         Ok(engine(ctx).issue_stats(self.id).await?)
     }
 
@@ -2286,10 +2292,7 @@ impl Run {
     /// What a decision model read about this run, oldest first: how the turn
     /// ended, whether it needs a person, why it failed. Empty when no decision
     /// model was connected.
-    async fn decisions(
-        &self,
-        ctx: &Context<'_>,
-    ) -> async_graphql::Result<Vec<crate::decisions::Decision>> {
+    async fn decisions(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Decision>> {
         Ok(engine(ctx).run_decisions(self.id).await?)
     }
 
@@ -2303,16 +2306,16 @@ impl Run {
     /// The diff the review screen renders, read from the artifact the server
     /// wrote. Bounded: a diff is capped at the line limit, so this stays small.
     async fn diff(&self) -> async_graphql::Result<String> {
-        let path = std::path::Path::new(&self.artifact_dir).join("diff.patch");
-        match tokio::fs::read_to_string(&path).await {
+        let path = Path::new(&self.artifact_dir).join("diff.patch");
+        match fs::read_to_string(&path).await {
             Ok(text) => Ok(text),
             Err(_) => Ok(String::new()),
         }
     }
 
     async fn log(&self, lines: Option<i64>) -> async_graphql::Result<String> {
-        let path = std::path::Path::new(&self.artifact_dir).join("agent.jsonl");
-        let text = tokio::fs::read_to_string(&path).await.unwrap_or_default();
+        let path = Path::new(&self.artifact_dir).join("agent.jsonl");
+        let text = fs::read_to_string(&path).await.unwrap_or_default();
         let limit = lines.unwrap_or(400).clamp(1, 2000) as usize;
         let all: Vec<&str> = text.lines().collect();
         let start = all.len().saturating_sub(limit);
@@ -2325,7 +2328,7 @@ impl Run {
         &self,
         ctx: &Context<'_>,
         #[graphql(default = 0)] after_seq: i64,
-    ) -> async_graphql::Result<crate::transcript::Transcript> {
+    ) -> async_graphql::Result<Transcript> {
         Ok(engine(ctx).run_transcript(self, after_seq).await?)
     }
 
@@ -2364,7 +2367,7 @@ impl Comment {
     }
 
     /// The agents and Lumi the comment named.
-    async fn mentions(&self) -> Vec<crate::mentions::Mention> {
+    async fn mentions(&self) -> Vec<Mention> {
         serde_json::from_str(&self.mentions).unwrap_or_default()
     }
 }
@@ -2373,7 +2376,7 @@ impl Comment {
 impl Approval {
     /// The gate flags the human acknowledged when approving this diff.
     async fn flags(&self) -> Vec<String> {
-        crate::db::json_list(&self.acknowledged_flags)
+        db::json_list(&self.acknowledged_flags)
     }
 }
 
@@ -2399,7 +2402,7 @@ fn remote_url_to_clone(raw: &str) -> async_graphql::Result<String> {
             && !path.is_empty()
     });
     let plain = !url.starts_with('-') && !url.chars().any(char::is_control);
-    if plain && (with_scheme || std::path::Path::new(url).is_absolute() || scp_like) {
+    if plain && (with_scheme || Path::new(url).is_absolute() || scp_like) {
         Ok(url.to_string())
     } else {
         Err(async_graphql::Error::new(format!(
@@ -2449,10 +2452,7 @@ async fn set_issue_project(
         .await?;
     // Nor does a split: the task leaves it, and the order closes around it.
     engine.unlink_issue(issue.id).await?;
-    if let Err(error) = engine
-        .queue_cleanup(issue, crate::engine::CLEANUP_MOVED)
-        .await
-    {
+    if let Err(error) = engine.queue_cleanup(issue, CLEANUP_MOVED).await {
         tracing::warn!(issue = %issue.id, %error, "could not queue the cleanup of the old checkout");
     }
     let moved = engine.issue(issue.id).await?;

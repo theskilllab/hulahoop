@@ -1,2 +1,9 @@
-# A function longer than this fails `just lint` (clippy::too_many_lines).
+# The numbers two lints measure by. The lints themselves are switched on in
+# the workspace Cargo.toml, under [workspace.lints.clippy].
+
+# A function longer than this fails clippy (clippy::too_many_lines).
 too-many-lines-threshold = 100
+
+# A path written out in code with more parts than this fails clippy
+# (clippy::absolute_paths): `fs::read` passes, `std::fs::read` does not.
+absolute-paths-max-segments = 2

@@ -1,6 +1,8 @@
 //! Which sandbox a command runs in, and the dev shell it enters.
 
 use super::*;
+use std::fs;
+use std::process::Command;
 
 /// The sandbox of one turn, or `None` when the server turned it off, which is
 /// said in the log on every run. A missing or unusable tool is an error, so a
@@ -107,7 +109,7 @@ pub(super) fn repo_cache(data_dir: &Path, spec: &Value) -> Option<PathBuf> {
 pub(super) fn ensure_envrc(checkout: &Path) -> Result<()> {
     let envrc = checkout.join(".envrc");
     if !envrc.exists() {
-        std::fs::write(&envrc, "use flake\n")?;
+        fs::write(&envrc, "use flake\n")?;
     }
     Ok(())
 }
@@ -117,11 +119,11 @@ pub(super) fn ensure_envrc(checkout: &Path) -> Result<()> {
 /// It only hashes the file, so the runner does it itself, into the allow-list a
 /// sandboxed run can see (its own home) or the shared one when there is none.
 pub(super) fn allow_envrc(checkout: &Path, confine: Option<&Confinement>) {
-    let mut command = std::process::Command::new("direnv");
+    let mut command = Command::new("direnv");
     command.arg("allow").arg(checkout);
     if let Some(confine) = confine {
         let data_home = confine.direnv_data_home();
-        let _ = std::fs::create_dir_all(&data_home);
+        let _ = fs::create_dir_all(&data_home);
         command.env("XDG_DATA_HOME", data_home);
     }
     let _ = command.output();
@@ -135,7 +137,7 @@ pub(super) fn dev_shell_path(checkout: &Path, confine: Option<&Confinement>) -> 
         // The checkout's `.envrc` is code the agent can have written.
         Some(confine) => confine.command(checkout, "direnv", &args).ok()?,
         None => {
-            let mut command = std::process::Command::new("direnv");
+            let mut command = Command::new("direnv");
             command.args(args).current_dir(checkout);
             command
         }

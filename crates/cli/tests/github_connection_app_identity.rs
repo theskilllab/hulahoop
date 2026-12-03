@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+use std::{env, fs, process, thread};
 
 /// A value that cannot appear by accident in a SQLite page.
 const APP_ID: &str = "271828182845";
@@ -54,14 +55,14 @@ struct Fixture {
 impl Fixture {
     async fn start(tag: &str) -> Fixture {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let root = std::env::temp_dir().join(format!(
+        let root = env::temp_dir().join(format!(
             "hulahoop-app-identity-{tag}-{}-{}",
-            std::process::id(),
+            process::id(),
             NEXT.fetch_add(1, Ordering::SeqCst)
         ));
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
         let data = root.join("data");
-        std::fs::create_dir_all(&data).expect("create data dir");
+        fs::create_dir_all(&data).expect("create data dir");
 
         let serve_data = data.clone();
         tokio::spawn(async move {
@@ -187,7 +188,7 @@ fn wait_for_connection(data: &Path) -> Value {
     let path = data.join("connection.json");
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
-        if let Ok(contents) = std::fs::read(&path) {
+        if let Ok(contents) = fs::read(&path) {
             if let Ok(value) = serde_json::from_slice::<Value>(&contents) {
                 if value.get("url").and_then(Value::as_str).is_some() {
                     return value;
@@ -199,6 +200,6 @@ fn wait_for_connection(data: &Path) -> Value {
             "server did not write {} within 60s",
             path.display()
         );
-        std::thread::sleep(Duration::from_millis(100));
+        thread::sleep(Duration::from_millis(100));
     }
 }

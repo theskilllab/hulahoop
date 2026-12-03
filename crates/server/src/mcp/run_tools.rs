@@ -2,6 +2,7 @@
 //! Turn results are recorded here and applied by `Engine::complete_run`.
 
 use super::tools::{Args, VERDICTS};
+use crate::api;
 use crate::engine::Engine;
 use crate::model::{Issue, Run};
 use crate::services::comments::Said;
@@ -12,11 +13,14 @@ use crate::services::{
 };
 use crate::splits::{Merge, OtherEntry};
 use anyhow::{bail, Result};
+use hulahoop_core::memory;
+use hulahoop_core::memory::SCOPES;
 use hulahoop_core::memory::{
     MemoryLine, KINDS, MEMORY_BODY_MAX, MEMORY_TITLE_MAX, MEMORY_WRITES_PER_RUN,
 };
 use hulahoop_core::runspec::MAX_COMMENT_BYTES;
 use serde_json::{json, Value};
+use std::fs;
 use std::path::PathBuf;
 use uuid::Uuid;
 
@@ -148,11 +152,11 @@ async fn save_note(engine: &Engine, run: &Run, issue: &Issue, args: &Args) -> Re
     let line = MemoryLine {
         scope: args.given("scope").trim().to_string(),
         kind: args.given("kind").to_string(),
-        title: hulahoop_core::memory::one_line(args.given("title")),
-        body: hulahoop_core::memory::one_line(args.given("body")),
+        title: memory::one_line(args.given("title")),
+        body: memory::one_line(args.given("body")),
     };
     let base = line.scope.split(':').next().unwrap_or_default();
-    if !hulahoop_core::memory::SCOPES.contains(&base) {
+    if !SCOPES.contains(&base) {
         bail!("scope is workspace, project, agent, agent:<name> or person:<name>");
     }
     if !KINDS.contains(&line.kind.as_str()) {
@@ -217,7 +221,7 @@ pub(super) async fn task_json(engine: &Engine, issue: &Issue) -> Result<Value> {
             .map(|project| (project.id, project.name)),
         None => None,
     };
-    let plan = crate::api::run_plan(engine, issue.id).await?;
+    let plan = api::run_plan(engine, issue.id).await?;
     let (merge_order, siblings) = engine.split_of(issue.id).await?;
     let siblings: Vec<Value> = siblings
         .into_iter()
@@ -392,7 +396,7 @@ async fn read_artifact(engine: &Engine, issue: &Issue, id: &str) -> Result<Value
     }
     let texty = mime.starts_with("text/") || mime.contains("json") || mime.contains("markdown");
     if texty && size <= ARTIFACT_TEXT_MAX {
-        if let Ok(text) = std::fs::read_to_string(&found.path) {
+        if let Ok(text) = fs::read_to_string(&found.path) {
             return Ok(json!({ "id": id, "filename": filename, "mime": mime, "text": text }));
         }
     }

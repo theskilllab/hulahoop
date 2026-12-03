@@ -6,21 +6,25 @@
 //! They live in a file of their own, like `sandbox_tests.rs`, and fix the
 //! contract the task's plan names (see "Contracts" there).
 
+use crate::adapter;
 use crate::adapter::invocation;
 use crate::tools::{self, RunTools};
 use hulahoop_core::Adapter;
 use serde_json::{json, Value};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::{env, fs};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener as AsyncTcpListener;
 
 const URL: &str = "http://127.0.0.1:4123/mcp";
 const TOKEN: &str = "hrt_0123456789abcdef_run_token";
 const SKILL: &str = "---\nname: hulahoop\ndescription: test copy\n---\n\nUse `record_verdict`.\n";
 
 fn temp_home(tag: &str) -> PathBuf {
-    let home = std::env::temp_dir().join(format!("hulahoop-tools-{tag}-{}", uuid::Uuid::now_v7()));
-    std::fs::create_dir_all(&home).unwrap();
+    let home = env::temp_dir().join(format!("hulahoop-tools-{tag}-{}", uuid::Uuid::now_v7()));
+    fs::create_dir_all(&home).unwrap();
     home.canonicalize().unwrap()
 }
 
@@ -28,7 +32,7 @@ fn files_under(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).unwrap() {
+        for entry in fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
             if path.is_dir() {
                 stack.push(path);
@@ -76,43 +80,42 @@ fn write_lays_out_the_settings_and_the_skill_in_the_run_home() {
     assert_eq!(written.mcp_config, dir.join("mcp.json"));
     assert_eq!(written.plugin_dir, dir);
     assert_eq!(
-        std::fs::read_to_string(&written.mcp_config).unwrap(),
+        fs::read_to_string(&written.mcp_config).unwrap(),
         tools::settings(URL)
     );
     // The skill, byte for byte, where Pi's --skill and Claude Code's plugin
     // directory both find it.
     assert_eq!(
-        std::fs::read_to_string(dir.join("skills/hulahoop/SKILL.md")).unwrap(),
+        fs::read_to_string(dir.join("skills/hulahoop/SKILL.md")).unwrap(),
         SKILL
     );
     assert_eq!(
-        std::fs::read_to_string(written.skill_dir.join("SKILL.md")).unwrap(),
+        fs::read_to_string(written.skill_dir.join("SKILL.md")).unwrap(),
         SKILL,
         "--skill points at the directory holding SKILL.md"
     );
-    let plugin: Value = serde_json::from_str(
-        &std::fs::read_to_string(dir.join(".claude-plugin/plugin.json")).unwrap(),
-    )
-    .unwrap();
+    let plugin: Value =
+        serde_json::from_str(&fs::read_to_string(dir.join(".claude-plugin/plugin.json")).unwrap())
+            .unwrap();
     assert_eq!(plugin["name"], "hulahoop");
     // No plugin-named second server for Claude Code.
     assert!(!dir.join(".mcp.json").exists());
     // Pi reads its settings from the home, not from a flag.
     assert_eq!(
-        std::fs::read_to_string(home.join(".pi/agent/mcp.json")).unwrap(),
+        fs::read_to_string(home.join(".pi/agent/mcp.json")).unwrap(),
         tools::settings(URL)
     );
     for file in files_under(&home) {
-        let text = std::fs::read_to_string(&file).unwrap();
+        let text = fs::read_to_string(&file).unwrap();
         assert!(!text.contains("hrt_"), "{} holds a token", file.display());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+            let mode = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600, "{} is {mode:o}", file.display());
         }
     }
-    let _ = std::fs::remove_dir_all(home);
+    let _ = fs::remove_dir_all(home);
 }
 
 #[test]
@@ -121,7 +124,7 @@ fn only_pi_gets_settings_in_its_own_home_directory() {
     let written = tools::write(&home, Adapter::ClaudeCode, URL, SKILL).unwrap();
     assert!(written.mcp_config.is_file());
     assert!(!home.join(".pi").exists(), "a Claude Code run has no .pi");
-    let _ = std::fs::remove_dir_all(home);
+    let _ = fs::remove_dir_all(home);
 }
 
 // --- Argv (R2, R3, R7) -------------------------------------------------------
@@ -255,7 +258,7 @@ type Seen = Arc<Mutex<Vec<(String, Value)>>>;
 /// One endpoint answering every POST with `status` and `reply`; keeps each
 /// request's head and body.
 async fn endpoint(status: u16, reply: Value) -> (String, Seen) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/mcp", listener.local_addr().unwrap());
     let seen: Seen = Arc::default();
     let kept = seen.clone();
@@ -346,7 +349,7 @@ async fn the_check_fails_with_a_short_reason_and_never_the_token() {
 
     // A port nothing listens on.
     let closed = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.local_addr().unwrap().port()
     };
     let url = format!("http://127.0.0.1:{closed}/mcp");
@@ -442,8 +445,8 @@ fn the_opening_message_ends_the_turn_through_the_tools() {
     let input = Path::new("/data/runs/x/input.json");
     let work = Path::new("/data/checkouts/x");
     for message in [
-        crate::adapter::message_for("Developer", input, work),
-        crate::adapter::scratch_message_for("Developer", input, work),
+        adapter::message_for("Developer", input, work),
+        adapter::scratch_message_for("Developer", input, work),
     ] {
         assert!(
             message.contains("through Hulahoop's tools, as your instructions say"),

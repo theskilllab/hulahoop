@@ -169,6 +169,11 @@ pub async fn save_plan(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::CurrentUser;
+    use crate::engine::Engine;
+    use crate::gql;
+    use std::sync::Arc;
+    use std::{env, fs};
 
     #[test]
     fn prior_period_matches_calendar_days_and_partial_day() {
@@ -197,7 +202,7 @@ mod tests {
         reason = "longer than the limit when it was set; split it"
     )]
     async fn task_cohort_includes_failed_attempts_and_period_report_is_uncapped() {
-        let directory = std::env::temp_dir().join(format!("hulahoop-cost-{}", Uuid::now_v7()));
+        let directory = env::temp_dir().join(format!("hulahoop-cost-{}", Uuid::now_v7()));
         let db = Db::open(&directory).await.unwrap();
         let workspace = db.seed_local().await.unwrap();
         let (project, repo, agent, issue) = (
@@ -345,8 +350,7 @@ mod tests {
             data_dir: db.data_dir.clone(),
             changes: db.changes.clone(),
         };
-        let schema =
-            crate::gql::build_schema(std::sync::Arc::new(crate::engine::Engine::new(gql_db)));
+        let schema = gql::build_schema(Arc::new(Engine::new(gql_db)));
         let result = schema
             .execute(format!(
                 "query {{ costReport(workspaceId: \"{workspace}\", period: \"7d\") }}"
@@ -359,7 +363,7 @@ mod tests {
         );
         let owner = db.local_user_id().await.unwrap();
         let save = async_graphql::Request::new(format!("mutation {{ saveCostPlan(workspaceId: \"{workspace}\", connectorId: \"claude-sub\", label: \"Claude Max\", monthlyFeeUsd: 100.0, allowanceTokens: 16000000) }}"))
-            .data(crate::auth::CurrentUser { id: owner });
+            .data(CurrentUser { id: owner });
         let mutation = schema.execute(save).await;
         assert!(mutation.errors.is_empty(), "{:?}", mutation.errors);
         assert_eq!(mutation.data.into_json().unwrap()["saveCostPlan"], true);
@@ -399,7 +403,7 @@ mod tests {
             values (?, ?, ?, ?, 'main', 'prompt', ?, 'queued', 'model-x', ?)")
             .bind(queued).bind(issue).bind(repo).bind(agent).bind(artifact_dir.to_str().unwrap())
             .bind(now).execute(&db.pool).await.unwrap();
-        let engine = crate::engine::Engine::new(Db {
+        let engine = Engine::new(Db {
             pool: db.pool.clone(),
             data_dir: directory.clone(),
             changes: db.changes.clone(),
@@ -409,6 +413,6 @@ mod tests {
         assert_eq!(cancelled.actual_cost_usd, Some(0.0));
         assert_eq!(cancelled.cost_source.as_deref(), Some("never_started"));
         db.pool.close().await;
-        let _ = std::fs::remove_dir_all(directory);
+        let _ = fs::remove_dir_all(directory);
     }
 }

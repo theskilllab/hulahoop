@@ -1,10 +1,26 @@
 use super::{checkout_lock, confinement, mirror_lock, run_command, Executor, LiveRun, TestEnv};
+#[cfg(target_os = "linux")]
+use crate::adapter;
+#[cfg(target_os = "linux")]
+use crate::adapter::Invocation;
 use crate::client::{Client, Connection};
+#[cfg(target_os = "linux")]
+use crate::sandbox::{Confinement, Profile};
+use crate::tools::UNREACHABLE;
 use serde_json::{json, Value};
+use std::env;
+use std::fs;
+use std::fs::Permissions;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Arc, Mutex};
+#[cfg(target_os = "linux")]
+use std::thread;
 use std::time::Duration;
+use std::time::Instant;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::time;
 
 type Seen = Arc<Mutex<Vec<(String, Value)>>>;
 
@@ -19,7 +35,7 @@ async fn fake_server(answer: impl Fn(&str) -> Value + Send + Sync + 'static) -> 
 async fn fake_server_with_status(
     answer: impl Fn(&str, &Value) -> (u16, Value) + Send + Sync + 'static,
 ) -> (String, Seen) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let seen: Seen = Arc::default();
     let kept = seen.clone();
@@ -103,15 +119,15 @@ fn envelope(root: &Path, run_id: &str) -> Value {
 
 /// A fresh, canonical directory for one test.
 fn temp_root(tag: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(format!("hulahoop-{tag}-{}", uuid::Uuid::now_v7()));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = env::temp_dir().join(format!("hulahoop-{tag}-{}", uuid::Uuid::now_v7()));
+    fs::create_dir_all(&root).unwrap();
     root.canonicalize().unwrap()
 }
 
 fn executable(path: &Path, text: &str) {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::write(path, text).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(path, text).unwrap();
+    fs::set_permissions(path, Permissions::from_mode(0o755)).unwrap();
 }
 
 /// Hands out `envelopes` to claims, one each, then nothing; `heartbeat`
@@ -132,7 +148,7 @@ async fn until_finished(live: &[LiveRun], seconds: u64) {
         if live.iter().all(LiveRun::is_finished) {
             return;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        time::sleep(Duration::from_millis(100)).await;
     }
 }
 
@@ -223,7 +239,7 @@ printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"
         "{asked:?}"
     );
     // The settings: the address as written, the token only as a variable.
-    let settings = std::fs::read_to_string(seen_dir.join("mcp.json"))
+    let settings = fs::read_to_string(seen_dir.join("mcp.json"))
         .expect("the settings were in the run home while the agent ran");
     assert!(!settings.contains(RUN_TOKEN), "{settings}");
     let settings: Value = serde_json::from_str(&settings).unwrap();
@@ -234,16 +250,15 @@ printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"
         "Bearer ${HULAHOOP_MCP_TOKEN}"
     );
     assert_eq!(
-        std::fs::read_to_string(seen_dir.join("SKILL.md")).unwrap(),
+        fs::read_to_string(seen_dir.join("SKILL.md")).unwrap(),
         TOOLS_SKILL
     );
     let plugin: Value =
-        serde_json::from_str(&std::fs::read_to_string(seen_dir.join("plugin.json")).unwrap())
-            .unwrap();
+        serde_json::from_str(&fs::read_to_string(seen_dir.join("plugin.json")).unwrap()).unwrap();
     assert_eq!(plugin["name"], "hulahoop");
     assert!(!seen_dir.join("plugin-mcp").exists());
     drop(test_env);
-    let _ = std::fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(root);
 }
 
 /// What one repo-less run with Hulahoop's tools left behind.
@@ -298,14 +313,14 @@ async fn harness_turn_with(
         test_env.set("HULAHOOP_FAKE_SCRIPT", &path);
     } else {
         let bin = root.join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(&bin).unwrap();
         let program = if adapter == "pi" { "pi" } else { "claude" };
         executable(&bin.join(program), &text);
         executable(
             &bin.join("direnv"),
             "#!/bin/sh\ncase \"$1\" in\n  exec) shift 2; exec \"$@\" ;;\n  *) exit 0 ;;\nesac\n",
         );
-        let path = std::env::var("PATH").unwrap_or_default();
+        let path = env::var("PATH").unwrap_or_default();
         test_env.set("PATH", format!("{}:{path}", bin.display()));
         handed["spec"]["adapter"] = json!(adapter);
         handed["spec"]["model"] = json!("");
@@ -340,7 +355,7 @@ async fn harness_turn_with(
         .cloned()
         .collect();
     drop(test_env);
-    let _ = std::fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(root);
     let lines = events
         .iter()
         .filter(|event| event["kind"] == "stdout")
@@ -488,7 +503,7 @@ async fn tools_that_vanish_before_the_reminder_fail_the_run_as_unreachable() {
     assert_eq!(turn.passes, ["first"], "{body}");
     assert_eq!(body["status"], "failed", "{body}");
     let error = body["error"].as_str().unwrap_or_default();
-    assert!(error.contains(crate::tools::UNREACHABLE), "{error}");
+    assert!(error.contains(UNREACHABLE), "{error}");
     assert!(error.contains("503"), "{error}");
 }
 
@@ -599,8 +614,8 @@ async fn pi_turn_on_a_signed_in_host(tag: &str, credential: Value) -> (Vec<Strin
         verdict_recorded(),
         |root, handed, test_env| {
             let host = root.join("host");
-            std::fs::create_dir_all(host.join(".pi/agent")).unwrap();
-            std::fs::write(
+            fs::create_dir_all(host.join(".pi/agent")).unwrap();
+            fs::write(
                 host.join(".pi/agent/auth.json"),
                 r#"{"host-provider":{"type":"api_key","key":"host-key"}}"#,
             )
@@ -723,7 +738,7 @@ async fn a_run_whose_tools_cannot_be_reached_never_starts_its_agent() {
         until_finished(&live, 30).await;
         assert_stopped_before_the_agent(&seen, &run, &sentinel, &root, reason);
         drop(test_env);
-        let _ = std::fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(root);
     }
 }
 
@@ -736,7 +751,7 @@ async fn a_pi_run_without_a_token_never_starts_pi() {
     let root = temp_root("mcp-no-token");
     let sentinel = root.join("agent-ran");
     let bin = root.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&bin).unwrap();
     executable(
         &bin.join("pi"),
         &format!("#!/bin/sh\ntouch '{}'\n", sentinel.display()),
@@ -746,7 +761,7 @@ async fn a_pi_run_without_a_token_never_starts_pi() {
         &bin.join("direnv"),
         "#!/bin/sh\ncase \"$1\" in\n  exec) shift 2; exec \"$@\" ;;\n  *) exit 0 ;;\nesac\n",
     );
-    let path = std::env::var("PATH").unwrap_or_default();
+    let path = env::var("PATH").unwrap_or_default();
     test_env.set("PATH", format!("{}:{path}", bin.display()));
     let run = uuid::Uuid::now_v7().to_string();
     let mut handed = envelope(&root, &run);
@@ -763,7 +778,7 @@ async fn a_pi_run_without_a_token_never_starts_pi() {
     until_finished(&live, 30).await;
     assert_stopped_before_the_agent(&seen, &run, &sentinel, &root, "no address or token");
     drop(test_env);
-    let _ = std::fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(root);
 }
 
 /// The run with a repository goes through the same check: with the
@@ -773,13 +788,13 @@ async fn a_run_in_a_checkout_whose_tools_cannot_be_reached_never_starts_its_agen
     let mut test_env = TestEnv::new().await;
     let root = temp_root("mcp-checkout");
     let bin = root.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&bin).unwrap();
     executable(
         &bin.join("direnv"),
         "#!/bin/sh\ncase \"$1\" in\n  exec) shift 2; exec \"$@\" ;;\n  *) exit 0 ;;\nesac\n",
     );
     executable(&bin.join("just"), "#!/bin/sh\nexit 0\n");
-    let path = std::env::var("PATH").unwrap_or_default();
+    let path = env::var("PATH").unwrap_or_default();
     test_env.set("PATH", format!("{}:{path}", bin.display()));
     let sentinel = root.join("agent-ran");
     let script = root.join("fake-agent.sh");
@@ -790,11 +805,11 @@ async fn a_run_in_a_checkout_whose_tools_cannot_be_reached_never_starts_its_agen
     test_env.set("HULAHOOP_FAKE_SCRIPT", &script);
 
     let origin = root.join("origin");
-    std::fs::create_dir_all(&origin).unwrap();
+    fs::create_dir_all(&origin).unwrap();
     sh(&origin, "git", &["init", "-q", "-b", "main"]);
-    std::fs::write(origin.join("a.txt"), "one\n").unwrap();
-    std::fs::write(origin.join(".envrc"), "use flake\n").unwrap();
-    std::fs::write(origin.join(".gitignore"), ".hulahoop/\n").unwrap();
+    fs::write(origin.join("a.txt"), "one\n").unwrap();
+    fs::write(origin.join(".envrc"), "use flake\n").unwrap();
+    fs::write(origin.join(".gitignore"), ".hulahoop/\n").unwrap();
     sh(&origin, "git", &["add", "-A"]);
     sh(
         &origin,
@@ -837,7 +852,7 @@ async fn a_run_in_a_checkout_whose_tools_cannot_be_reached_never_starts_its_agen
         },
         "need": { "memoryBytes": 1_000_000, "diskBytes": 1_000_000, "cpuCores": 0.5 },
     });
-    std::fs::create_dir_all(&data).unwrap();
+    fs::create_dir_all(&data).unwrap();
     let (base, seen) = serve_with_mcp(vec![envelope], (401, json!({ "error": "no" }))).await;
     let client = Client::new(&Connection::remote(&base, "token", data.clone())).unwrap();
     let executor = Executor::new(client, data.clone());
@@ -846,7 +861,7 @@ async fn a_run_in_a_checkout_whose_tools_cannot_be_reached_never_starts_its_agen
     until_finished(&live, 60).await;
     assert_stopped_before_the_agent(&seen, &run, &sentinel, &data, "401");
     drop(test_env);
-    let _ = std::fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(root);
 }
 
 /// The runner trims a closing message before posting it: a multi-megabyte
@@ -895,7 +910,7 @@ async fn a_multi_megabyte_closing_message_is_trimmed_before_it_is_posted() {
     );
     assert!(body.to_string().len() < hulahoop_core::COMPLETION_BODY_LIMIT);
     drop(test_env);
-    let _ = std::fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(root);
 }
 
 /// A completion the server still refuses as too large is posted again in
@@ -986,8 +1001,8 @@ async fn two_runs_execute_side_by_side() {
     let root = temp_root("side-by-side");
     let marks = root.join("started");
     let homes = root.join("homes");
-    std::fs::create_dir_all(&marks).unwrap();
-    std::fs::create_dir_all(&homes).unwrap();
+    fs::create_dir_all(&marks).unwrap();
+    fs::create_dir_all(&homes).unwrap();
     let script = root.join("fake-agent.sh");
     executable(
             &script,
@@ -1038,9 +1053,9 @@ async fn two_runs_execute_side_by_side() {
         assert!(body["diskGrowthBytes"].is_u64(), "{body}");
     }
 
-    let home = |run: &str| PathBuf::from(std::fs::read_to_string(homes.join(run)).unwrap().trim());
+    let home = |run: &str| PathBuf::from(fs::read_to_string(homes.join(run)).unwrap().trim());
     let login = |run: &str| {
-        std::fs::read_to_string(homes.join(format!("{run}.login")))
+        fs::read_to_string(homes.join(format!("{run}.login")))
             .unwrap()
             .trim()
             .to_string()
@@ -1052,14 +1067,13 @@ async fn two_runs_execute_side_by_side() {
     }
     assert_eq!(login(&runs[0]), "yes", "the connector run has its login");
     assert_eq!(login(&runs[1]), "no", "the other run never sees it");
-    let cached =
-        std::fs::read_to_string(root.join("home/fake/.pi/agent/auth.json")).unwrap_or_default();
+    let cached = fs::read_to_string(root.join("home/fake/.pi/agent/auth.json")).unwrap_or_default();
     assert!(
         !cached.contains("connector-A"),
         "a connector login is never cached"
     );
     drop(test_env);
-    let _ = std::fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(root);
 }
 
 /// The runner records the task message it sends as a `prompt` run event,
@@ -1114,7 +1128,7 @@ async fn the_task_message_is_posted_as_a_prompt_event_before_any_output() {
         .expect("the agent's line was forwarded");
     assert!(prompt_at < Some(output_at), "{events:?}");
     drop(test_env);
-    let _ = std::fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(root);
 }
 
 /// With every slot taken the runner claims nothing, whatever the room:
@@ -1154,11 +1168,11 @@ async fn a_full_runner_claims_nothing_and_reports_its_room() {
     assert_eq!(reports[0]["capacity"]["running"], 1);
     assert_eq!(reports[0]["capacity"]["maxRuns"], 1);
 
-    std::fs::write(&release, "").unwrap();
+    fs::write(&release, "").unwrap();
     until_finished(&live, 30).await;
     assert!(live.iter().all(LiveRun::is_finished));
     drop(test_env);
-    let _ = std::fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(root);
 }
 
 /// A run the disk guard picked is killed and, unlike one the server
@@ -1175,7 +1189,7 @@ async fn a_run_stopped_for_disk_reports_why() {
     let client = Client::new(&Connection::remote(&base, "token", root.clone())).unwrap();
     let executor = Executor::new(client, root.clone());
 
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     let mut live: Vec<LiveRun> = Vec::new();
     assert!(executor.tick("runner", &mut live, 4).await.unwrap());
     live[0].watch.stop_for_disk();
@@ -1191,7 +1205,7 @@ async fn a_run_stopped_for_disk_reports_why() {
     let error = completions[0]["error"].as_str().unwrap_or_default();
     assert!(error.starts_with("the disk is nearly full"), "got {error}");
     drop(test_env);
-    let _ = std::fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(root);
 }
 
 /// A run the server has cancelled (or declared dead) stops on the runner
@@ -1213,7 +1227,7 @@ async fn a_run_the_server_stopped_stops_here_too() {
     let client = Client::new(&Connection::remote(&base, "token", root.clone())).unwrap();
     let executor = Executor::new(client, root.clone());
 
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     let mut live: Vec<LiveRun> = Vec::new();
     assert!(executor.tick("runner", &mut live, 4).await.unwrap());
     until_finished(&live, 30).await;
@@ -1228,7 +1242,7 @@ async fn a_run_the_server_stopped_stops_here_too() {
     );
     assert!(!root.join("home/runs").join(&run).exists());
     drop(test_env);
-    let _ = std::fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(root);
 }
 
 /// A cleanup waits for a run still in the task's checkout, and deletes it
@@ -1241,7 +1255,7 @@ async fn a_cleanup_waits_for_the_run_in_its_checkout() {
         .join("checkouts")
         .join(project.to_string())
         .join(issue.to_string());
-    std::fs::create_dir_all(&checkout).unwrap();
+    fs::create_dir_all(&checkout).unwrap();
     let (base, seen) = serve(Vec::new(), json!({})).await;
     let client = Client::new(&Connection::remote(&base, "token", root.clone())).unwrap();
     let executor = Executor::new(client, root.clone());
@@ -1258,11 +1272,11 @@ async fn a_cleanup_waits_for_the_run_in_its_checkout() {
     let in_use = checkout_lock(&checkout);
     let run = in_use.lock().await;
     let waiting = tokio::spawn(async move { executor.run_job_apart(cleanup).await });
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    time::sleep(Duration::from_millis(300)).await;
     assert!(!waiting.is_finished(), "the cleanup waits for the run");
     assert!(checkout.exists());
     drop(run);
-    tokio::time::timeout(Duration::from_secs(10), waiting)
+    time::timeout(Duration::from_secs(10), waiting)
         .await
         .expect("the cleanup goes once the run is done")
         .unwrap()
@@ -1272,11 +1286,11 @@ async fn a_cleanup_waits_for_the_run_in_its_checkout() {
         posted_to(&seen, &format!("/internal/jobs/{job}/complete")).len(),
         1
     );
-    let _ = std::fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(root);
 }
 
 fn sh(cwd: &Path, program: &str, args: &[&str]) -> String {
-    let output = std::process::Command::new(program)
+    let output = Command::new(program)
         .args(args)
         .current_dir(cwd)
         .env("JJ_USER", "t")
@@ -1341,13 +1355,13 @@ async fn checkout_turn(
     let mut test_env = TestEnv::new().await;
     let root = temp_root(tag);
     let bin = root.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&bin).unwrap();
     executable(
         &bin.join("direnv"),
         "#!/bin/sh\ncase \"$1\" in\n  exec) shift 2; exec \"$@\" ;;\n  *) exit 0 ;;\nesac\n",
     );
     executable(&bin.join("just"), "#!/bin/sh\nexit 0\n");
-    let path = std::env::var("PATH").unwrap_or_default();
+    let path = env::var("PATH").unwrap_or_default();
     test_env.set("PATH", format!("{}:{path}", bin.display()));
     let script = root.join("fake-agent.sh");
     let message = json!({"type": "message_end", "message": {"role": "assistant",
@@ -1361,11 +1375,11 @@ async fn checkout_turn(
     test_env.set("HULAHOOP_FAKE_SCRIPT", &script);
 
     let origin = root.join("origin");
-    std::fs::create_dir_all(&origin).unwrap();
+    fs::create_dir_all(&origin).unwrap();
     sh(&origin, "git", &["init", "-q", "-b", "main"]);
-    std::fs::write(origin.join("a.txt"), "one\n").unwrap();
-    std::fs::write(origin.join(".envrc"), "use flake\n").unwrap();
-    std::fs::write(origin.join(".gitignore"), ".hulahoop/\n").unwrap();
+    fs::write(origin.join("a.txt"), "one\n").unwrap();
+    fs::write(origin.join(".envrc"), "use flake\n").unwrap();
+    fs::write(origin.join(".gitignore"), ".hulahoop/\n").unwrap();
     sh(&origin, "git", &["add", "-A"]);
     sh(
         &origin,
@@ -1423,7 +1437,7 @@ async fn checkout_turn(
         _ => (200, json!({})),
     })
     .await;
-    std::fs::create_dir_all(&data).unwrap();
+    fs::create_dir_all(&data).unwrap();
     let client = Client::new(&Connection::remote(&base, "token", data.clone())).unwrap();
     let executor = Executor::new(client, data.clone());
     let mut live: Vec<LiveRun> = Vec::new();
@@ -1456,7 +1470,7 @@ async fn checkout_turn(
         .cloned()
         .collect();
     drop(test_env);
-    let _ = std::fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(root);
     CheckoutTurn {
         description,
         completion: body,
@@ -1606,24 +1620,24 @@ async fn a_turn_tidies_the_mirror_before_it_reports() {
     let mut test_env = TestEnv::new().await;
     let root = temp_root("tidy");
     let bin = root.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&bin).unwrap();
     executable(
         &bin.join("direnv"),
         "#!/bin/sh\ncase \"$1\" in\n  exec) shift 2; exec \"$@\" ;;\n  *) exit 0 ;;\nesac\n",
     );
     executable(&bin.join("just"), "#!/bin/sh\nexit 0\n");
-    let path = std::env::var("PATH").unwrap_or_default();
+    let path = env::var("PATH").unwrap_or_default();
     test_env.set("PATH", format!("{}:{path}", bin.display()));
     let script = root.join("fake-agent.sh");
     executable(&script, "#!/bin/sh\necho 'read it, changed nothing'\n");
     test_env.set("HULAHOOP_FAKE_SCRIPT", &script);
 
     let origin = root.join("origin");
-    std::fs::create_dir_all(&origin).unwrap();
+    fs::create_dir_all(&origin).unwrap();
     sh(&origin, "git", &["init", "-q", "-b", "main"]);
-    std::fs::write(origin.join("a.txt"), "one\n").unwrap();
-    std::fs::write(origin.join(".envrc"), "use flake\n").unwrap();
-    std::fs::write(origin.join(".gitignore"), ".hulahoop/\n").unwrap();
+    fs::write(origin.join("a.txt"), "one\n").unwrap();
+    fs::write(origin.join(".envrc"), "use flake\n").unwrap();
+    fs::write(origin.join(".gitignore"), ".hulahoop/\n").unwrap();
     sh(&origin, "git", &["add", "-A"]);
     sh(
         &origin,
@@ -1674,7 +1688,7 @@ async fn a_turn_tidies_the_mirror_before_it_reports() {
         "/internal/runs/claim" => queue.lock().unwrap().next().unwrap_or(Value::Null),
         "/internal/jobs/claim" => Value::Null,
         path if path.ends_with("/complete") => {
-            let output = std::process::Command::new("jj")
+            let output = Command::new("jj")
                 .args([
                     "--ignore-working-copy",
                     "op",
@@ -1694,7 +1708,7 @@ async fn a_turn_tidies_the_mirror_before_it_reports() {
         _ => json!({}),
     })
     .await;
-    std::fs::create_dir_all(&data).unwrap();
+    fs::create_dir_all(&data).unwrap();
     let client = Client::new(&Connection::remote(&base, "token", data.clone())).unwrap();
     let executor = Executor::new(client, data.clone());
 
@@ -1715,7 +1729,7 @@ async fn a_turn_tidies_the_mirror_before_it_reports() {
         "the empty commit went before the report, not after: {last:?}"
     );
     drop(test_env);
-    let _ = std::fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(root);
 }
 
 /// A turn in a real checkout runs inside the sandbox from setup to the
@@ -1727,14 +1741,14 @@ async fn a_sandboxed_turn_commits_and_cannot_read_the_data_dir() {
     let mut test_env = TestEnv::new().await;
     let root = temp_root("sandboxed-turn");
     let data = root.join("data");
-    std::fs::create_dir_all(data.join("secrets")).unwrap();
-    std::fs::write(data.join("connection.json"), "owner-token").unwrap();
-    std::fs::write(data.join("secrets/vault.key"), "vault-key").unwrap();
+    fs::create_dir_all(data.join("secrets")).unwrap();
+    fs::write(data.join("connection.json"), "owner-token").unwrap();
+    fs::write(data.join("secrets/vault.key"), "vault-key").unwrap();
     // The tools live beside the data directory, not above it: the sandbox shows
     // a program's directory, and that must not be the data's.
     let tools = root.join("tools");
     let bin = tools.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&bin).unwrap();
     executable(
         &bin.join("direnv"),
         "#!/bin/sh\ncase \"$1\" in\n  exec) shift 2; exec \"$@\" ;;\n  *) exit 0 ;;\nesac\n",
@@ -1746,7 +1760,7 @@ async fn a_sandboxed_turn_commits_and_cannot_read_the_data_dir() {
                 data.display()
             ),
         );
-    let path = std::env::var("PATH").unwrap_or_default();
+    let path = env::var("PATH").unwrap_or_default();
     test_env.set("PATH", format!("{}:{path}", bin.display()));
     let script = tools.join("fake-agent.sh");
     let run = uuid::Uuid::now_v7().to_string();
@@ -1762,11 +1776,11 @@ async fn a_sandboxed_turn_commits_and_cannot_read_the_data_dir() {
     test_env.set("HULAHOOP_FAKE_SCRIPT", &script);
 
     let origin = root.join("origin");
-    std::fs::create_dir_all(&origin).unwrap();
+    fs::create_dir_all(&origin).unwrap();
     sh(&origin, "git", &["init", "-q", "-b", "main"]);
-    std::fs::write(origin.join("a.txt"), "one\n").unwrap();
-    std::fs::write(origin.join(".envrc"), "use flake\n").unwrap();
-    std::fs::write(origin.join(".gitignore"), ".hulahoop/\n").unwrap();
+    fs::write(origin.join("a.txt"), "one\n").unwrap();
+    fs::write(origin.join(".envrc"), "use flake\n").unwrap();
+    fs::write(origin.join(".gitignore"), ".hulahoop/\n").unwrap();
     sh(&origin, "git", &["add", "-A"]);
     let identity = ["-c", "user.email=t@example.test", "-c", "user.name=t"];
     let mut commit = identity.to_vec();
@@ -1810,10 +1824,10 @@ async fn a_sandboxed_turn_commits_and_cannot_read_the_data_dir() {
     );
     assert!(artifacts.join("ran").exists(), "the agent ran");
     for leak in ["leak-connection", "leak-vault"] {
-        let read = std::fs::read_to_string(artifacts.join(leak)).unwrap_or_default();
+        let read = fs::read_to_string(artifacts.join(leak)).unwrap_or_default();
         assert!(read.is_empty(), "{leak} read the data directory: {read:?}");
     }
-    let fmt = std::fs::read_to_string(artifacts.join("just-fmt.log")).unwrap_or_default();
+    let fmt = fs::read_to_string(artifacts.join("just-fmt.log")).unwrap_or_default();
     assert!(
         !fmt.contains("owner-token"),
         "fmt read connection.json: {fmt}"
@@ -1823,7 +1837,7 @@ async fn a_sandboxed_turn_commits_and_cannot_read_the_data_dir() {
         "fmt ran, and was refused: {fmt:?}"
     );
     drop(test_env);
-    let _ = std::fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(root);
 }
 
 /// A repo-less turn runs sandboxed and says which sandbox; with the switch
@@ -1833,7 +1847,7 @@ async fn a_repo_less_turn_reports_its_sandbox_or_that_it_is_off() {
     let mut test_env = TestEnv::new().await;
     let root = temp_root("repo-less-sandbox");
     let tools = root.join("tools");
-    std::fs::create_dir_all(&tools).unwrap();
+    fs::create_dir_all(&tools).unwrap();
     let script = tools.join("fake-agent.sh");
     executable(&script, "#!/bin/sh\necho 'answered'\n");
     test_env.set("HULAHOOP_FAKE_SCRIPT", &script);
@@ -1863,7 +1877,7 @@ async fn a_repo_less_turn_reports_its_sandbox_or_that_it_is_off() {
         }
     }
     drop(test_env);
-    let _ = std::fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(root);
 }
 
 /// Cancel and timeout stop the whole run: a process the agent started in a
@@ -1875,7 +1889,7 @@ fn stopping_a_sandboxed_agent_leaves_no_process_behind() {
     let root = temp_root("sandbox-kill");
     let (workdir, home, artifacts) = (root.join("work"), root.join("home"), root.join("art"));
     for dir in [&workdir, &home, &artifacts] {
-        std::fs::create_dir_all(dir).unwrap();
+        fs::create_dir_all(dir).unwrap();
     }
     let paths = crate::sandbox::TurnPaths {
         workdir: &workdir,
@@ -1884,44 +1898,41 @@ fn stopping_a_sandboxed_agent_leaves_no_process_behind() {
         mirror: None,
         cache: None,
     };
-    let profile = crate::sandbox::Profile::for_paths(&paths, &root).unwrap();
-    let mut confine = crate::sandbox::Confinement::new(profile, &home, None);
+    let profile = Profile::for_paths(&paths, &root).unwrap();
+    let mut confine = Confinement::new(profile, &home, None);
     // `set -m` gives the background job a process group of its own.
-    let invocation = crate::adapter::Invocation {
+    let invocation = Invocation {
         program: confine.with_program("sh").unwrap(),
         args: vec!["-c".into(), "set -m; sleep 3141 & wait".into()],
         env: Vec::new(),
     };
     let env = confine.env();
-    let mut child = crate::adapter::spawn(&invocation, &workdir, &env, Some(&confine)).unwrap();
+    let mut child = adapter::spawn(&invocation, &workdir, &env, Some(&confine)).unwrap();
     let sleeper = || -> Option<u32> {
-        std::fs::read_dir("/proc")
-            .ok()?
-            .flatten()
-            .find_map(|entry| {
-                let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
-                let cmdline = std::fs::read(entry.path().join("cmdline")).ok()?;
-                let mut words = cmdline.split(|byte| *byte == 0);
-                let program = words.next()?;
-                (program.ends_with(b"sleep") && words.next() == Some(b"3141")).then_some(pid)
-            })
+        fs::read_dir("/proc").ok()?.flatten().find_map(|entry| {
+            let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
+            let cmdline = fs::read(entry.path().join("cmdline")).ok()?;
+            let mut words = cmdline.split(|byte| *byte == 0);
+            let program = words.next()?;
+            (program.ends_with(b"sleep") && words.next() == Some(b"3141")).then_some(pid)
+        })
     };
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     let host_pid = loop {
         if let Some(pid) = sleeper() {
             break pid;
         }
         assert!(started.elapsed() < Duration::from_secs(10), "no sleeper");
-        std::thread::sleep(Duration::from_millis(50));
+        thread::sleep(Duration::from_millis(50));
     };
     super::kill_group(child.id() as i64);
     let _ = child.wait();
-    let gone = std::time::Instant::now();
-    while std::path::Path::new(&format!("/proc/{host_pid}")).exists() {
+    let gone = Instant::now();
+    while Path::new(&format!("/proc/{host_pid}")).exists() {
         assert!(gone.elapsed() < Duration::from_secs(10), "{host_pid} lives");
-        std::thread::sleep(Duration::from_millis(50));
+        thread::sleep(Duration::from_millis(50));
     }
-    let _ = std::fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(root);
 }
 
 /// The real thing: a fresh jj workspace of this repository, and its whole
@@ -1937,7 +1948,7 @@ fn a_real_just_test_passes_inside_the_sandbox() {
         .unwrap();
     // A workspace of the mirror keeps its store there: `.jj/repo` is a file
     // naming it, or the store itself in the primary workspace.
-    let store = match std::fs::read_to_string(repo.join(".jj/repo")) {
+    let store = match fs::read_to_string(repo.join(".jj/repo")) {
         Ok(pointer) => repo
             .join(".jj")
             .join(pointer.trim())
@@ -1949,7 +1960,7 @@ fn a_real_just_test_passes_inside_the_sandbox() {
     let root = temp_root("real-just-test");
     let data = root.join("data");
     let checkout = data.join("checkouts/real");
-    std::fs::create_dir_all(data.join("checkouts")).unwrap();
+    fs::create_dir_all(data.join("checkouts")).unwrap();
     sh(
         &repo,
         "jj",
@@ -1962,7 +1973,7 @@ fn a_real_just_test_passes_inside_the_sandbox() {
     let (home, artifacts) = (data.join("home/runs/real"), data.join("runs/real"));
     let cache = data.join("cache/real");
     for dir in [&home, &artifacts] {
-        std::fs::create_dir_all(dir).unwrap();
+        fs::create_dir_all(dir).unwrap();
     }
     let paths = crate::sandbox::TurnPaths {
         workdir: &checkout,
@@ -1983,10 +1994,10 @@ fn a_real_just_test_passes_inside_the_sandbox() {
         Some(&confine),
     )
     .unwrap();
-    let log = std::fs::read_to_string(artifacts.join("just-test.log")).unwrap_or_default();
+    let log = fs::read_to_string(artifacts.join("just-test.log")).unwrap_or_default();
     let tail: Vec<&str> = log.lines().rev().take(15).collect();
     assert_eq!(outcome.exit_code, Some(0), "just test failed: {tail:#?}");
-    let _ = std::fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(root);
 }
 
 /// A command that fills the stderr pipe before it writes to stdout used to
@@ -2009,10 +2020,10 @@ fn a_command_flooding_stderr_before_stdout_still_finishes() {
     .unwrap();
     assert_eq!(outcome.exit_code, Some(0));
     assert!(!outcome.timed_out);
-    assert!(std::fs::read_to_string(dir.join("flood.log"))
+    assert!(fs::read_to_string(dir.join("flood.log"))
         .unwrap()
         .contains("[stdout] done"));
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = fs::remove_dir_all(dir);
 }
 
 /// Forgets a jj workspace on drop, so a failed check leaves none behind.
@@ -2023,7 +2034,7 @@ struct ForgetWorkspace<'a> {
 
 impl Drop for ForgetWorkspace<'_> {
     fn drop(&mut self) {
-        let _ = std::process::Command::new("jj")
+        let _ = Command::new("jj")
             .current_dir(self.repo)
             .args(["workspace", "forget", self.name])
             .output();
@@ -2057,10 +2068,10 @@ async fn runs_on_one_mirror_take_turns_and_other_mirrors_do_not_wait() {
         let lock = mirror_lock(&one);
         let _turn = lock.lock().await;
     });
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    time::sleep(Duration::from_millis(50)).await;
     assert!(!waiting.is_finished());
     drop(turn);
-    tokio::time::timeout(Duration::from_secs(5), waiting)
+    time::timeout(Duration::from_secs(5), waiting)
         .await
         .expect("the next one gets its turn")
         .unwrap();
@@ -2069,10 +2080,10 @@ async fn runs_on_one_mirror_take_turns_and_other_mirrors_do_not_wait() {
 /// A git origin on `main` with the given files, committed once.
 fn origin_with(root: &Path, name: &str, files: &[(&str, &str)]) -> PathBuf {
     let origin = root.join(name);
-    std::fs::create_dir_all(&origin).unwrap();
+    fs::create_dir_all(&origin).unwrap();
     sh(&origin, "git", &["init", "-q", "-b", "main"]);
     for (file, text) in files {
-        std::fs::write(origin.join(file), text).unwrap();
+        fs::write(origin.join(file), text).unwrap();
     }
     sh(&origin, "git", &["add", "-A"]);
     sh(
@@ -2095,13 +2106,13 @@ fn origin_with(root: &Path, name: &str, files: &[(&str, &str)]) -> PathBuf {
 fn stand_in_tools(root: &Path, test_env: &mut TestEnv) -> PathBuf {
     let tools = root.join("tools");
     let bin = tools.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&bin).unwrap();
     executable(
         &bin.join("direnv"),
         "#!/bin/sh\ncase \"$1\" in\n  exec) shift 2; exec \"$@\" ;;\n  *) exit 0 ;;\nesac\n",
     );
     executable(&bin.join("just"), "#!/bin/sh\nexit 0\n");
-    let path = std::env::var("PATH").unwrap_or_default();
+    let path = env::var("PATH").unwrap_or_default();
     test_env.set("PATH", format!("{}:{path}", bin.display()));
     tools
 }
@@ -2153,7 +2164,7 @@ async fn a_run_reads_its_siblings_reference_copy_and_cannot_write_it() {
     let mut test_env = TestEnv::new().await;
     let root = temp_root("sibling-reference");
     let data = root.join("data");
-    std::fs::create_dir_all(&data).unwrap();
+    fs::create_dir_all(&data).unwrap();
     let tools = stand_in_tools(&root, &mut test_env);
     let (own_id, sibling_id) = (uuid::Uuid::now_v7(), uuid::Uuid::now_v7());
     let sibling_copy = super::contract::reference_dir(&data, &sibling_id);
@@ -2202,7 +2213,7 @@ async fn a_run_reads_its_siblings_reference_copy_and_cannot_write_it() {
         "{body}"
     );
     assert_eq!(
-        std::fs::read_to_string(artifacts.join("sibling")).unwrap_or_default(),
+        fs::read_to_string(artifacts.join("sibling")).unwrap_or_default(),
         "the web side\n",
         "the agent could not read the sibling's reference copy"
     );
@@ -2212,8 +2223,7 @@ async fn a_run_reads_its_siblings_reference_copy_and_cannot_write_it() {
     );
     // The own repository has a reference copy too, at its base.
     assert_eq!(
-        std::fs::read_to_string(super::contract::reference_dir(&data, &own_id).join("a.txt"))
-            .unwrap(),
+        fs::read_to_string(super::contract::reference_dir(&data, &own_id).join("a.txt")).unwrap(),
         "one\n"
     );
     let events = posted_to(&seen, &format!("/internal/runs/{run}/events"));
@@ -2226,7 +2236,7 @@ async fn a_run_reads_its_siblings_reference_copy_and_cannot_write_it() {
     assert_eq!(ready, &json!(["api", "web"]), "{events:?}");
     assert_eq!(references[0]["payload"]["failed"], json!([]));
     drop(test_env);
-    let _ = std::fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(root);
 }
 
 /// A sibling that cannot be prepared never fails the run: the run
@@ -2236,7 +2246,7 @@ async fn a_sibling_that_cannot_be_prepared_does_not_fail_the_run() {
     let mut test_env = TestEnv::new().await;
     let root = temp_root("sibling-missing");
     let data = root.join("data");
-    std::fs::create_dir_all(&data).unwrap();
+    fs::create_dir_all(&data).unwrap();
     let tools = stand_in_tools(&root, &mut test_env);
     let script = tools.join("fake-agent.sh");
     executable(&script, "#!/bin/sh\necho changed > a.txt\necho done\n");
@@ -2282,7 +2292,7 @@ async fn a_sibling_that_cannot_be_prepared_does_not_fail_the_run() {
         "{payload}"
     );
     drop(test_env);
-    let _ = std::fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(root);
 }
 
 /// A `fetch` job of a repository in a multi-repository project makes its
@@ -2292,7 +2302,7 @@ async fn a_sibling_that_cannot_be_prepared_does_not_fail_the_run() {
 async fn a_fetch_job_makes_or_removes_the_reference_copy_and_reads_the_readme() {
     let root = temp_root("fetch-reference");
     let data = root.join("data");
-    std::fs::create_dir_all(&data).unwrap();
+    fs::create_dir_all(&data).unwrap();
     let origin = origin_with(
         &root,
         "origin",
@@ -2334,10 +2344,7 @@ async fn a_fetch_job_makes_or_removes_the_reference_copy_and_reads_the_readme() 
     let body = completed.first().expect("the fetch completed");
     assert!(body["error"].is_null(), "{body}");
     assert_eq!(body["result"]["readme_line"], "Billing API", "{body}");
-    assert_eq!(
-        std::fs::read_to_string(copy.join("a.txt")).unwrap(),
-        "one\n"
-    );
+    assert_eq!(fs::read_to_string(copy.join("a.txt")).unwrap(), "one\n");
     assert!(copy.join("README.md").exists());
 
     let second = uuid::Uuid::now_v7();
@@ -2349,5 +2356,5 @@ async fn a_fetch_job_makes_or_removes_the_reference_copy_and_reads_the_readme() 
         !copy.exists(),
         "the reference copy outlived the second repository"
     );
-    let _ = std::fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(root);
 }

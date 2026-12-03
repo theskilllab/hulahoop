@@ -5,12 +5,14 @@ use crate::model::{Run, RunnerJob};
 use chrono::{Duration, Utc};
 use hulahoop_core::contract::{mirror_dir, reference_dir};
 use serde_json::Value;
+use std::path::PathBuf;
+use std::{env, fs};
 use uuid::Uuid;
 
 /// A workspace with project "Shop" (repositories `api`, described, and
 /// `web`, never described) and project "Other" (one repository, `other`).
 struct Fixture {
-    directory: std::path::PathBuf,
+    directory: PathBuf,
     engine: Engine,
     workspace: Uuid,
     agent: Uuid,
@@ -23,7 +25,7 @@ struct Fixture {
 
 async fn fixture(tag: &str) -> Fixture {
     let directory =
-        std::env::temp_dir().join(format!("hulahoop-project-repos-{tag}-{}", Uuid::now_v7()));
+        env::temp_dir().join(format!("hulahoop-project-repos-{tag}-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let (shop, other_project, agent) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
@@ -81,7 +83,7 @@ async fn run_in(fixture: &Fixture, project: Uuid, repo: Option<Uuid>) -> Run {
             .bind(format!("PRJ-{number}")).bind(number)
             .bind(now).bind(now).execute(pool).await.unwrap();
     let artifacts = fixture.directory.join(format!("artifacts-{run_id}"));
-    std::fs::create_dir_all(&artifacts).unwrap();
+    fs::create_dir_all(&artifacts).unwrap();
     sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, created_at) values (?,?,?,?,1,'main','prompt',?,'running','opencode-go/model-x',?)")
             .bind(run_id).bind(issue).bind(repo).bind(fixture.agent)
             .bind(artifacts.to_string_lossy().to_string()).bind(now)
@@ -96,10 +98,9 @@ async fn run_in(fixture: &Fixture, project: Uuid, repo: Option<Uuid>) -> Run {
 /// The claim spec, and the `input.json` it wrote.
 async fn claim(fixture: &Fixture, run: &Run) -> (Value, Value) {
     let spec = build_run_spec(&fixture.engine, run).await.unwrap();
-    let input: Value = serde_json::from_str(
-        &std::fs::read_to_string(spec["input_path"].as_str().unwrap()).unwrap(),
-    )
-    .unwrap();
+    let input: Value =
+        serde_json::from_str(&fs::read_to_string(spec["input_path"].as_str().unwrap()).unwrap())
+            .unwrap();
     (spec, input)
 }
 
@@ -171,7 +172,7 @@ async fn a_two_repository_project_lists_both_in_the_spec_and_the_input() {
     assert_eq!(entries[0]["own"], true);
     assert_eq!(entries[1]["own"], false);
 
-    let _ = std::fs::remove_dir_all(&fixture.directory);
+    let _ = fs::remove_dir_all(&fixture.directory);
 }
 
 /// Only repositories of the run's own project are shown.
@@ -195,7 +196,7 @@ async fn a_repository_of_another_project_never_appears() {
             .to_string()
             .contains(&fixture.other.to_string()));
     }
-    let _ = std::fs::remove_dir_all(&fixture.directory);
+    let _ = fs::remove_dir_all(&fixture.directory);
 }
 
 /// A project with one repository gets no reference copy and behaves as today.
@@ -214,7 +215,7 @@ async fn a_one_repository_project_lists_nothing() {
         "input.json lists {}",
         input["project_repos"]
     );
-    let _ = std::fs::remove_dir_all(&fixture.directory);
+    let _ = fs::remove_dir_all(&fixture.directory);
 }
 
 /// A repo-less run of a multi-repository project gets the list too, with no
@@ -232,7 +233,7 @@ async fn a_repo_less_run_of_the_project_gets_the_list_with_nothing_own() {
             .iter()
             .all(|entry| entry["own"] == false));
     }
-    let _ = std::fs::remove_dir_all(&fixture.directory);
+    let _ = fs::remove_dir_all(&fixture.directory);
 }
 
 async fn fetch_job(fixture: &Fixture, repo: Uuid) -> RunnerJob {
@@ -267,5 +268,5 @@ async fn a_fetch_job_is_told_whether_to_keep_a_reference_copy() {
             spec["reference"]
         );
     }
-    let _ = std::fs::remove_dir_all(&fixture.directory);
+    let _ = fs::remove_dir_all(&fixture.directory);
 }

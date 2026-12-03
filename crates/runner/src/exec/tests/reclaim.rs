@@ -1,12 +1,17 @@
 use super::*;
+use crate::resources::Rank;
+use std::env;
+use std::fs;
+use std::fs::File;
+use std::time::{Duration, SystemTime};
 
 fn checkout(data: &Path, task: &str, age_secs: u64) -> PathBuf {
     let root = data.join("checkouts/project").join(task);
-    std::fs::create_dir_all(root.join("src")).unwrap();
-    std::fs::create_dir_all(root.join("target/debug")).unwrap();
-    std::fs::write(root.join(".gitignore"), "/target/\n").unwrap();
-    std::fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
-    std::fs::write(root.join("target/debug/app"), "x".repeat(8192)).unwrap();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::create_dir_all(root.join("target/debug")).unwrap();
+    fs::write(root.join(".gitignore"), "/target/\n").unwrap();
+    fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
+    fs::write(root.join("target/debug/app"), "x".repeat(8192)).unwrap();
     let init = Command::new("git")
         .args(["init", "-q"])
         .current_dir(&root)
@@ -19,17 +24,17 @@ fn checkout(data: &Path, task: &str, age_secs: u64) -> PathBuf {
 
 /// Makes a checkout look last worked in `age_secs` ago.
 fn idle_for(root: &Path, age_secs: u64) {
-    let at = std::time::SystemTime::now() - std::time::Duration::from_secs(age_secs);
-    for entry in std::fs::read_dir(root).unwrap().flatten() {
-        let _ = std::fs::File::open(entry.path()).and_then(|file| file.set_modified(at));
+    let at = SystemTime::now() - Duration::from_secs(age_secs);
+    for entry in fs::read_dir(root).unwrap().flatten() {
+        let _ = File::open(entry.path()).and_then(|file| file.set_modified(at));
     }
-    std::fs::File::open(root).unwrap().set_modified(at).unwrap();
+    File::open(root).unwrap().set_modified(at).unwrap();
 }
 
 fn data_dir(name: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(format!("hh-idle-{name}-{}", uuid::Uuid::now_v7()));
-    std::fs::create_dir_all(&root).unwrap();
-    std::fs::canonicalize(&root).unwrap()
+    let root = env::temp_dir().join(format!("hh-idle-{name}-{}", uuid::Uuid::now_v7()));
+    fs::create_dir_all(&root).unwrap();
+    fs::canonicalize(&root).unwrap()
 }
 
 #[test]
@@ -37,7 +42,7 @@ fn idle_checkouts_give_up_their_build_outputs_and_keep_their_work() {
     let data = data_dir("give");
     let old = checkout(&data, "old", 7200);
     let older = checkout(&data, "older", 9000);
-    std::fs::write(old.join("src/wip.rs"), "// not committed\n").unwrap();
+    fs::write(old.join("src/wip.rs"), "// not committed\n").unwrap();
     idle_for(&old, 7200);
 
     let reclaimed = reclaim_idle(&data, u64::MAX, RECLAIM_IDLE_FOR);
@@ -50,7 +55,7 @@ fn idle_checkouts_give_up_their_build_outputs_and_keep_their_work() {
         assert!(root.join("src/main.rs").exists());
     }
     assert!(old.join("src/wip.rs").exists());
-    let _ = std::fs::remove_dir_all(&data);
+    let _ = fs::remove_dir_all(&data);
 }
 
 #[test]
@@ -64,7 +69,7 @@ fn reclaiming_stops_once_enough_is_free() {
     assert_eq!(reclaimed.len(), 1);
     assert!(!older.join("target").exists());
     assert!(old.join("target").exists(), "the second was not needed");
-    let _ = std::fs::remove_dir_all(&data);
+    let _ = fs::remove_dir_all(&data);
 }
 
 const GIB: u64 = 1 << 30;
@@ -121,7 +126,7 @@ fn a_run_asked_to_stop_for_disk_is_not_one_the_server_stopped() {
         disk_bytes: GIB,
         cpu_cores: 1.0,
         max_cores: None,
-        rank: crate::resources::Rank::UNRANKED,
+        rank: Rank::UNRANKED,
     }));
     assert!(!watch.is_out_of_disk());
     watch.stop_for_disk();
@@ -145,5 +150,5 @@ async fn a_checkout_in_use_or_just_worked_in_is_left_alone() {
     assert_eq!(reclaimed, Vec::new());
     assert!(running.join("target/debug/app").exists());
     assert!(recent.join("target/debug/app").exists());
-    let _ = std::fs::remove_dir_all(&data);
+    let _ = fs::remove_dir_all(&data);
 }

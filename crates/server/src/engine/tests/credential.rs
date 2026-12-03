@@ -1,13 +1,19 @@
 //! Which stored login a run gets, and what the runner writes from it.
 
 use super::Engine;
+use crate::connectors::Credential;
 use crate::db::Db;
+use crate::{connectors, cost};
 use hulahoop_core::Adapter;
 use serde_json::{json, Value};
+use std::env;
+use std::fs;
+use std::fs::Permissions;
+use std::path;
+use std::path::PathBuf;
 
-async fn engine() -> (Engine, std::path::PathBuf) {
-    let directory =
-        std::env::temp_dir().join(format!("hulahoop-credential-{}", uuid::Uuid::now_v7()));
+async fn engine() -> (Engine, PathBuf) {
+    let directory = env::temp_dir().join(format!("hulahoop-credential-{}", uuid::Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     db.seed_local().await.unwrap();
     let mut engine = Engine::new(db);
@@ -31,12 +37,12 @@ const HOUR: i64 = 60 * 60 * 1000;
 /// A fake Pi that refreshes a Codex login: it checks it was asked the
 /// right thing with only that login in its home, counts its calls, prints
 /// a bearer token and writes a login expiring in five hours.
-fn fake_refreshing_pi(directory: &std::path::Path, exit: i32) -> std::path::PathBuf {
+fn fake_refreshing_pi(directory: &path::Path, exit: i32) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::create_dir_all(directory).unwrap();
+    fs::create_dir_all(directory).unwrap();
     let pi = directory.join("refreshing-pi");
     let count = directory.join("refresh-count");
-    std::fs::write(
+    fs::write(
             &pi,
             format!(
                 r#"#!/bin/sh
@@ -54,18 +60,18 @@ exit {exit}
             ),
         )
         .unwrap();
-    std::fs::set_permissions(&pi, std::fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&pi, Permissions::from_mode(0o755)).unwrap();
     pi
 }
 
-fn refresh_calls(directory: &std::path::Path) -> usize {
-    std::fs::read_to_string(directory.join("refresh-count"))
+fn refresh_calls(directory: &path::Path) -> usize {
+    fs::read_to_string(directory.join("refresh-count"))
         .map(|calls| calls.lines().count())
         .unwrap_or(0)
 }
 
 /// The one `auth.json` a Pi credential carries, parsed.
-fn auth_file(credential: &crate::connectors::Credential) -> Value {
+fn auth_file(credential: &Credential) -> Value {
     assert_eq!(
         credential.files.len(),
         1,
@@ -101,7 +107,7 @@ async fn nothing_stored_refuses_a_pi_run_and_names_the_connector() {
              Connect one in Connectors, then start the run again."
         )
     );
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A model whose provider no connector serves, or a model with no provider,
@@ -133,7 +139,7 @@ async fn a_provider_without_an_entry_is_refused() {
         "Pi cannot run opencode-go/glm-5: no OpenCode Go key is connected. \
          Connect one in Connectors, then start the run again."
     );
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 #[tokio::test]
@@ -176,7 +182,7 @@ async fn an_anthropic_model_takes_the_subscription_before_the_key_unless_the_age
     );
     assert_eq!(chosen.billing(), "api");
     assert!(chosen.refresh.is_none());
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A choice that cannot serve the model is ignored; the model's provider
@@ -217,7 +223,7 @@ async fn a_choice_for_another_provider_is_ignored_and_the_file_holds_one_entry()
         auth_file(&codex),
         json!({"openai-codex": oauth("codex-access", 10)})
     );
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A `claude setup-token` token reaches Pi in the environment, with no file.
@@ -237,7 +243,7 @@ async fn a_setup_token_reaches_pi_in_the_environment() {
     assert!(credential.files.is_empty());
     assert!(credential.refresh.is_none());
     assert_eq!(credential.source(), "Claude subscription");
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// Claude Code runs get exactly what they got before: the key or the setup
@@ -284,7 +290,7 @@ async fn a_claude_code_run_keeps_its_environment() {
         .await
         .unwrap();
     assert_eq!(other.source(), "Claude subscription");
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A signed-in Claude subscription reaches Claude Code as the session file
@@ -316,11 +322,11 @@ async fn a_claude_sign_in_becomes_a_claude_code_session_file() {
     );
     let refresh = credential.refresh.unwrap();
     assert_eq!((refresh.format.as_str(), refresh.key), ("claude", None));
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 async fn stored_access(engine: &Engine) -> Value {
-    let entry = crate::connectors::entry("codex-sub").unwrap();
+    let entry = connectors::entry("codex-sub").unwrap();
     let secrets = engine.secrets(entry).await.unwrap().unwrap();
     serde_json::from_str::<Value>(&secrets.oauth.unwrap()).unwrap()["access"].clone()
 }
@@ -337,7 +343,7 @@ async fn a_refreshed_login_is_kept_only_when_newer_and_for_the_same_row() {
         .set_agent_oauth("codex-sub", &first, "signed in")
         .await
         .unwrap();
-    let entry = crate::connectors::entry("codex-sub").unwrap();
+    let entry = connectors::entry("codex-sub").unwrap();
     let row = engine.secrets(entry).await.unwrap().unwrap().row;
     let connected_at = engine.connection("codex-sub").await.unwrap().connected_at;
     let mut newer = oauth("newer", in_ms(2 * HOUR));
@@ -393,7 +399,7 @@ async fn a_refreshed_login_is_kept_only_when_newer_and_for_the_same_row() {
         .await
         .unwrap());
     assert_eq!(stored_access(&engine).await, "signed-in-again");
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A login about to expire is refreshed once, centrally, before runs get
@@ -433,7 +439,7 @@ async fn a_login_about_to_expire_is_refreshed_once_before_the_run() {
     assert_eq!(refresh_calls(&directory), 1);
     // Nothing is left behind in the private homes.
     assert_eq!(
-        std::fs::read_dir(directory.join("signin"))
+        fs::read_dir(directory.join("signin"))
             .map(|entries| entries.count())
             .unwrap_or(0),
         0
@@ -451,8 +457,8 @@ async fn a_login_about_to_expire_is_refreshed_once_before_the_run() {
         .unwrap();
     assert_eq!(auth_file(&credential)["openai-codex"]["access"], "stale");
     assert_eq!(refresh_calls(&failing_directory), 1);
-    let _ = std::fs::remove_dir_all(failing_directory);
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(failing_directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A chosen entry that serves the model but is not connected is skipped
@@ -477,7 +483,7 @@ async fn a_chosen_entry_that_is_not_connected_falls_back_to_the_providers_others
         auth_file(&credential),
         json!({"anthropic": {"type": "api_key", "key": "sk-ant-api-key"}})
     );
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 #[tokio::test]
@@ -508,7 +514,7 @@ async fn a_plan_is_checked_and_fills_in_cost_control() {
         .set_connector_plan("claude-api", Some("pro"))
         .await
         .is_err());
-    crate::cost::save_plan(
+    cost::save_plan(
         &engine.db,
         workspace.0,
         "opencode-go",
@@ -557,5 +563,5 @@ async fn a_plan_is_checked_and_fills_in_cost_control() {
     assert_eq!(count.0, 1);
     let gone = engine.clear_connection("opencode-go").await.unwrap();
     assert!(gone.plan.is_none() && !gone.connected);
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }

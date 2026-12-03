@@ -9,6 +9,10 @@
 use anyhow::{anyhow, bail, Context, Result};
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN};
 use ring::rand::{SecureRandom, SystemRandom};
+use std::fs;
+use std::fs::Permissions;
+use std::io;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 /// Binds a ciphertext to this format, so a blob from another version or another
@@ -26,17 +30,17 @@ impl Vault {
     /// ciphertext it protects.
     pub fn open(data_dir: &Path) -> Result<Self> {
         let dir = data_dir.join("secrets");
-        std::fs::create_dir_all(&dir)?;
+        fs::create_dir_all(&dir)?;
         restrict_dir(&dir)?;
         let path = dir.join("vault.key");
-        let raw = match std::fs::read(&path) {
+        let raw = match fs::read(&path) {
             Ok(raw) => raw,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(error) if error.kind() == ErrorKind::NotFound => {
                 let mut bytes = vec![0u8; 32];
                 SystemRandom::new()
                     .fill(&mut bytes)
                     .map_err(|_| anyhow!("the system random source refused to make a vault key"))?;
-                std::fs::write(&path, &bytes)?;
+                fs::write(&path, &bytes)?;
                 restrict_file(&path)?;
                 bytes
             }
@@ -104,21 +108,21 @@ pub fn secret_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("secrets")
 }
 
-fn restrict_dir(path: &Path) -> std::io::Result<()> {
+fn restrict_dir(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+        fs::set_permissions(path, Permissions::from_mode(0o700))?;
     }
     let _ = path;
     Ok(())
 }
 
-fn restrict_file(path: &Path) -> std::io::Result<()> {
+fn restrict_file(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        fs::set_permissions(path, Permissions::from_mode(0o600))?;
     }
     let _ = path;
     Ok(())

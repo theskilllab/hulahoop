@@ -15,6 +15,7 @@ pub mod usage;
 pub mod workflow;
 
 use serde::{Deserialize, Serialize};
+use std::env;
 use std::fmt;
 use thiserror::Error;
 
@@ -51,7 +52,7 @@ pub const DEFAULT_GITHUB_API: &str = "https://api.github.com";
 /// The GitHub API base URL, without a trailing slash: the environment's choice
 /// when it names one, otherwise GitHub itself.
 pub fn github_api() -> String {
-    std::env::var(GITHUB_API_ENV)
+    env::var(GITHUB_API_ENV)
         .ok()
         .map(|value| value.trim().trim_end_matches('/').to_string())
         .filter(|value| !value.is_empty())

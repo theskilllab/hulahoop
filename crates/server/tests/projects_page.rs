@@ -6,7 +6,9 @@ use hulahoop_server::db::Db;
 use hulahoop_server::engine::Engine;
 use hulahoop_server::gql::build_schema;
 use serde_json::Value;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::{env, fs};
 use uuid::Uuid;
 
 const PALETTE: [&str; 8] = [
@@ -16,17 +18,17 @@ const PALETTE: [&str; 8] = [
 struct Fixture {
     engine: Arc<Engine>,
     workspace: Uuid,
-    dir: std::path::PathBuf,
+    dir: PathBuf,
 }
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
 async fn fixture(name: &str) -> Fixture {
-    let dir = std::env::temp_dir().join(format!("hulahoop-{name}-{}", Uuid::now_v7()));
+    let dir = env::temp_dir().join(format!("hulahoop-{name}-{}", Uuid::now_v7()));
     let db = Db::open(&dir).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     Fixture {

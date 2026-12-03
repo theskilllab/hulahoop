@@ -1,12 +1,13 @@
 use super::*;
 use crate::db::Db;
 use crate::services::RunnerJobService;
+use std::path::PathBuf;
+use std::{env, fs};
 
 /// An engine with one project and one repository whose url is not on
 /// GitHub, so a description can only come from the README.
-async fn fixture(description: Option<&str>) -> (Engine, Uuid, std::path::PathBuf) {
-    let directory =
-        std::env::temp_dir().join(format!("hulahoop-repo-description-{}", Uuid::now_v7()));
+async fn fixture(description: Option<&str>) -> (Engine, Uuid, PathBuf) {
+    let directory = env::temp_dir().join(format!("hulahoop-repo-description-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let (project, repo) = (Uuid::now_v7(), Uuid::now_v7());
@@ -97,7 +98,7 @@ async fn a_fetch_seeds_a_null_description_from_the_readme_line() {
         description(&engine, repo).await.as_deref(),
         Some("The billing API.")
     );
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// Seeding happens once: a later fetch with another README line keeps it.
@@ -110,7 +111,7 @@ async fn a_second_fetch_does_not_change_a_seeded_description() {
         description(&engine, repo).await.as_deref(),
         Some("First line.")
     );
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// What a person wrote, even an empty description, is never overwritten.
@@ -120,6 +121,6 @@ async fn a_description_a_person_set_is_never_overwritten() {
         let (engine, repo, directory) = fixture(Some(set)).await;
         fetched(&engine, repo, Some("From the README")).await;
         assert_eq!(description(&engine, repo).await.as_deref(), Some(set));
-        let _ = std::fs::remove_dir_all(directory);
+        let _ = fs::remove_dir_all(directory);
     }
 }

@@ -11,16 +11,29 @@
 //! tokio's process API on Linux and macOS, and adds little beyond `rustix`,
 //! which the workspace already builds.
 
+use crate::connectors;
+use crate::connectors::KIND_SUBSCRIPTION;
 use crate::engine::Engine;
 use anyhow::{anyhow, bail, Context as _, Result};
 use async_graphql::{SimpleObject, ID};
+use hulahoop_core::credential;
+use hulahoop_core::credential::PI_AUTH_FILE;
 use std::collections::HashMap;
+use std::env;
+use std::ffi::OsString;
+use std::fs;
+use std::fs::{DirBuilder, Permissions};
 use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use std::{result, str};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::process::Child;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::{mpsc, watch};
+use tokio::{sync, time};
 use uuid::Uuid;
 
 /// How long a sign-in may wait for the person before it is stopped.
@@ -53,10 +66,10 @@ const PASS_THROUGH_ENV: [&str; 10] = [
 ];
 
 /// The [`PASS_THROUGH_ENV`] variables the server has, for a Pi it starts.
-pub(crate) fn pass_through_env() -> Vec<(&'static str, std::ffi::OsString)> {
+pub(crate) fn pass_through_env() -> Vec<(&'static str, OsString)> {
     PASS_THROUGH_ENV
         .into_iter()
-        .filter_map(|name| std::env::var_os(name).map(|value| (name, value)))
+        .filter_map(|name| env::var_os(name).map(|value| (name, value)))
         .collect()
 }
 
@@ -110,7 +123,7 @@ pub struct Registry {
     /// Held while a finished sign-in checks it is still the connector's
     /// current one and stores its login, so an older sign-in can never write
     /// over a newer one.
-    store: tokio::sync::Mutex<()>,
+    store: sync::Mutex<()>,
     /// How long a sign-in may wait; a field so a test need not wait ten minutes.
     pub timeout: Duration,
 }
@@ -126,7 +139,7 @@ impl Default for Registry {
     fn default() -> Self {
         Self {
             sessions: Mutex::default(),
-            store: tokio::sync::Mutex::default(),
+            store: AsyncMutex::default(),
             timeout: SIGN_IN_TIMEOUT,
         }
     }
@@ -180,12 +193,10 @@ impl Session {
 
 /// The Pi provider a connector signs in to, for the entries that sign in.
 fn provider_for(connector_id: &str) -> Result<(&'static str, &'static str)> {
-    let entry = crate::connectors::entry(connector_id)
+    let entry = connectors::entry(connector_id)
         .ok_or_else(|| anyhow!("unknown connector `{connector_id}`"))?;
     match entry.pi_provider {
-        Some(provider) if entry.kind == crate::connectors::KIND_SUBSCRIPTION => {
-            Ok((entry.id, provider))
-        }
+        Some(provider) if entry.kind == KIND_SUBSCRIPTION => Ok((entry.id, provider)),
         _ => bail!("`{}` connects with a key, not a sign-in", entry.name),
     }
 }
@@ -204,7 +215,7 @@ pub async fn start(engine: &Arc<Engine>, connector_id: &str) -> Result<SignIn> {
     let (child, pty) = match spawned {
         Ok(spawned) => spawned,
         Err(error) => {
-            let _ = std::fs::remove_dir_all(&home);
+            let _ = fs::remove_dir_all(&home);
             return Err(error);
         }
     };
@@ -238,7 +249,7 @@ pub async fn start(engine: &Arc<Engine>, connector_id: &str) -> Result<SignIn> {
         },
         controls,
     ));
-    let _ = tokio::time::timeout(ANSWER_WITHIN, watcher.wait_for(SignIn::is_showable)).await;
+    let _ = time::timeout(ANSWER_WITHIN, watcher.wait_for(SignIn::is_showable)).await;
     let view = watcher.borrow().clone();
     Ok(view)
 }
@@ -275,7 +286,7 @@ pub async fn submit_code(engine: &Engine, id: &ID, code: &str) -> Result<SignIn>
         .control
         .send(Control::Code(code.to_string()))
         .map_err(|_| anyhow!("that sign-in has ended; start a new one"))?;
-    let _ = tokio::time::timeout(
+    let _ = time::timeout(
         ANSWER_WITHIN,
         watcher.wait_for(|view| view.is_finished() || view.needs_code),
     )
@@ -311,11 +322,11 @@ pub(crate) fn private_home(data_dir: &Path, purpose: &str) -> Result<PathBuf> {
 fn signin_root(data_dir: &Path) -> Result<PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     let root = data_dir.join("signin");
-    std::fs::DirBuilder::new()
+    DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(&root)?;
-    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))?;
+    fs::set_permissions(&root, Permissions::from_mode(0o700))?;
     Ok(root)
 }
 
@@ -323,7 +334,7 @@ fn signin_root(data_dir: &Path) -> Result<PathBuf> {
 fn private_dir(root: &Path, name: &str) -> Result<PathBuf> {
     use std::os::unix::fs::DirBuilderExt;
     let home = root.join(name);
-    std::fs::DirBuilder::new().mode(0o700).create(&home)?;
+    DirBuilder::new().mode(0o700).create(&home)?;
     Ok(home)
 }
 
@@ -331,14 +342,14 @@ fn private_dir(root: &Path, name: &str) -> Result<PathBuf> {
 /// killed between Pi writing a login and the cleanup would otherwise keep live
 /// tokens on disk. Run at start-up, before any sign-in can begin.
 pub fn sweep(data_dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(data_dir.join("signin")) else {
+    let Ok(entries) = fs::read_dir(data_dir.join("signin")) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
         let removed = match entry.file_type() {
-            Ok(kind) if kind.is_dir() => std::fs::remove_dir_all(&path),
-            _ => std::fs::remove_file(&path),
+            Ok(kind) if kind.is_dir() => fs::remove_dir_all(&path),
+            _ => fs::remove_file(&path),
         };
         if let Err(error) = removed {
             tracing::warn!(path = %path.display(), %error, "could not remove a leftover sign-in home");
@@ -349,15 +360,11 @@ pub fn sweep(data_dir: &Path) {
 struct Login {
     provider: &'static str,
     home: PathBuf,
-    child: tokio::process::Child,
+    child: Child,
     pty: pty_process::Pty,
 }
 
-fn spawn_login(
-    pi: &Path,
-    provider: &str,
-    home: &Path,
-) -> Result<(tokio::process::Child, pty_process::Pty)> {
+fn spawn_login(pi: &Path, provider: &str, home: &Path) -> Result<(Child, pty_process::Pty)> {
     let (pty, pts) = pty_process::open().context("could not open a terminal for the sign-in")?;
     // Wide enough that Pi never wraps the sign-in link across lines.
     pty.resize(pty_process::Size::new(50, 2000))?;
@@ -365,7 +372,7 @@ fn spawn_login(
         .args(["auth", "login", provider, "--no-browser"])
         .env_clear()
         .env("HOME", home)
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("PATH", env::var_os("PATH").unwrap_or_default())
         .env("NO_COLOR", "1")
         .env("TERM", "dumb")
         .envs(pass_through_env())
@@ -410,7 +417,7 @@ async fn drive(
         })
     };
 
-    let deadline = tokio::time::sleep(engine.signins.timeout);
+    let deadline = time::sleep(engine.signins.timeout);
     tokio::pin!(deadline);
     let ending = loop {
         tokio::select! {
@@ -432,7 +439,7 @@ async fn drive(
     }
     // The reader ends with the child. A grandchild still holding the terminal
     // would keep it reading, so a stuck one is stopped rather than left behind.
-    if tokio::time::timeout(Duration::from_secs(2), &mut read_task)
+    if time::timeout(Duration::from_secs(2), &mut read_task)
         .await
         .is_err()
     {
@@ -453,7 +460,7 @@ async fn drive(
         Ending::Failed(message) => Err(message),
         Ending::Cancelled => Ok("cancelled"),
     };
-    let _ = std::fs::remove_dir_all(&home);
+    let _ = fs::remove_dir_all(&home);
     session.view.send_modify(|view| {
         view.needs_code = false;
         match result {
@@ -465,13 +472,13 @@ async fn drive(
         }
     });
     tokio::spawn(async move {
-        tokio::time::sleep(KEEP_FINISHED).await;
+        time::sleep(KEEP_FINISHED).await;
         engine.signins.remove(id);
     });
 }
 
 enum Ending {
-    Exited(Option<std::process::ExitStatus>),
+    Exited(Option<ExitStatus>),
     Failed(String),
     Cancelled,
 }
@@ -485,19 +492,19 @@ async fn finish(
     session: &Session,
     provider: &str,
     home: &Path,
-) -> std::result::Result<&'static str, String> {
+) -> result::Result<&'static str, String> {
     let connector_id = session.connector_id;
     let _store = engine.signins.store.lock().await;
     if session.cancelled.load(Ordering::SeqCst) || !engine.signins.is_current(connector_id, id) {
         return Ok("cancelled");
     }
-    let auth = std::fs::read_to_string(home.join(hulahoop_core::credential::PI_AUTH_FILE))
+    let auth = fs::read_to_string(home.join(PI_AUTH_FILE))
         .map_err(|_| "Pi finished without writing a login".to_string())?;
     let auth: serde_json::Value =
         serde_json::from_str(&auth).map_err(|_| "Pi wrote a login Hulahoop cannot read")?;
     let entry = auth
         .get(provider)
-        .filter(|entry| hulahoop_core::credential::is_oauth(entry))
+        .filter(|entry| credential::is_oauth(entry))
         .ok_or_else(|| format!("Pi finished without an OAuth login for {provider}"))?;
     let label = ["email", "accountEmail"]
         .into_iter()
@@ -614,7 +621,7 @@ fn decode_complete(pending: &mut Vec<u8>) -> String {
     let mut text = String::new();
     let mut rest: &[u8] = pending;
     loop {
-        match std::str::from_utf8(rest) {
+        match str::from_utf8(rest) {
             Ok(valid) => {
                 text.push_str(valid);
                 rest = &[];
@@ -622,7 +629,7 @@ fn decode_complete(pending: &mut Vec<u8>) -> String {
             }
             Err(error) => {
                 let (valid, after) = rest.split_at(error.valid_up_to());
-                text.push_str(std::str::from_utf8(valid).unwrap_or_default());
+                text.push_str(str::from_utf8(valid).unwrap_or_default());
                 match error.error_len() {
                     Some(length) => {
                         text.push('\u{fffd}');
@@ -725,6 +732,13 @@ fn user_code(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::connectors;
+    use crate::db::Db;
+    use std::env;
+    use std::fs;
+    use std::fs::Permissions;
+    use tokio::time;
+    use tokio::time::Instant;
 
     #[test]
     fn pi_output_yields_the_link_the_code_and_the_prompt() {
@@ -814,13 +828,12 @@ printf '{"%s":{"type":"oauth","access":"a-%s","refresh":"r","expires":4102444800
     /// An engine on a fresh database whose Pi is the given script.
     async fn engine_with_pi(name: &str, script: &str, timeout: Duration) -> (Arc<Engine>, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
-        let directory =
-            std::env::temp_dir().join(format!("hulahoop-signin-{name}-{}", Uuid::now_v7()));
-        let db = crate::db::Db::open(&directory).await.unwrap();
+        let directory = env::temp_dir().join(format!("hulahoop-signin-{name}-{}", Uuid::now_v7()));
+        let db = Db::open(&directory).await.unwrap();
         db.seed_local().await.unwrap();
         let pi = directory.join("fake-pi");
-        std::fs::write(&pi, format!("#!/bin/sh\n{script}")).unwrap();
-        std::fs::set_permissions(&pi, std::fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(&pi, format!("#!/bin/sh\n{script}")).unwrap();
+        fs::set_permissions(&pi, Permissions::from_mode(0o755)).unwrap();
         let mut engine = Engine::new(db);
         engine.pi_bin = pi;
         engine.signins.timeout = timeout;
@@ -833,13 +846,13 @@ printf '{"%s":{"type":"oauth","access":"a-%s","refresh":"r","expires":4102444800
             if view.is_finished() {
                 return view;
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            time::sleep(Duration::from_millis(50)).await;
         }
         panic!("the sign-in did not finish");
     }
 
     fn scratch_homes_left(directory: &Path) -> usize {
-        std::fs::read_dir(directory.join("signin"))
+        fs::read_dir(directory.join("signin"))
             .map(|entries| entries.count())
             .unwrap_or(0)
     }
@@ -864,13 +877,10 @@ read code
         );
         // `start` answers once the link shows; the prompt can reach the pty a
         // moment later (macOS), so wait for it the way the screen polls.
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(10);
         while !status(&engine, &started.id).unwrap().unwrap().needs_code {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "the prompt never came"
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            assert!(Instant::now() < deadline, "the prompt never came");
+            time::sleep(Duration::from_millis(20)).await;
         }
 
         let answered = submit_code(&engine, &started.id, "the-code#abc")
@@ -886,11 +896,11 @@ read code
             .unwrap();
         assert!(connection.connected);
         assert_eq!(connection.label.as_deref(), Some("me@example.com"));
-        let entry = crate::connectors::entry("claude-sub").unwrap();
+        let entry = connectors::entry("claude-sub").unwrap();
         let oauth = engine.secrets(entry).await.unwrap().unwrap().oauth.unwrap();
         assert!(oauth.contains("a-the-code#abc"));
         assert_eq!(scratch_homes_left(&directory), 0);
-        let _ = std::fs::remove_dir_all(directory);
+        let _ = fs::remove_dir_all(directory);
     }
 
     #[tokio::test]
@@ -913,10 +923,10 @@ code=device
 
         let finished = wait_until_finished(&engine, &started.id).await;
         assert_eq!(finished.state, "done", "{:?}", finished.error);
-        let entry = crate::connectors::entry("codex-sub").unwrap();
+        let entry = connectors::entry("codex-sub").unwrap();
         let oauth = engine.secrets(entry).await.unwrap().unwrap().oauth.unwrap();
         assert!(oauth.contains("a-device"));
-        let _ = std::fs::remove_dir_all(directory);
+        let _ = fs::remove_dir_all(directory);
     }
 
     #[tokio::test]
@@ -930,10 +940,10 @@ code=device
             finished.error.as_deref(),
             Some("Error: device code expired")
         );
-        let entry = crate::connectors::entry("codex-sub").unwrap();
+        let entry = connectors::entry("codex-sub").unwrap();
         assert!(engine.secrets(entry).await.unwrap().is_none());
         assert_eq!(scratch_homes_left(&directory), 0);
-        let _ = std::fs::remove_dir_all(directory);
+        let _ = fs::remove_dir_all(directory);
     }
 
     #[tokio::test]
@@ -949,7 +959,7 @@ code=device
         );
         assert!(!cancel(&engine, &started.id).unwrap());
         assert!(submit_code(&engine, &started.id, "late").await.is_err());
-        let _ = std::fs::remove_dir_all(directory);
+        let _ = fs::remove_dir_all(directory);
 
         let (engine, directory) =
             engine_with_pi("timeout", script, Duration::from_millis(300)).await;
@@ -958,7 +968,7 @@ code=device
         assert_eq!(finished.state, "failed");
         assert_eq!(finished.error.as_deref(), Some("Sign-in timed out"));
         assert_eq!(scratch_homes_left(&directory), 0);
-        let _ = std::fs::remove_dir_all(directory);
+        let _ = fs::remove_dir_all(directory);
     }
 
     /// Two starts for one connector leave one live sign-in: the older one is
@@ -983,24 +993,24 @@ code=$$
             "{states:?}"
         );
         assert_eq!(scratch_homes_left(&directory), 0);
-        let _ = std::fs::remove_dir_all(directory);
+        let _ = fs::remove_dir_all(directory);
     }
 
     #[test]
     fn leftover_homes_are_swept_and_new_ones_are_private() {
         use std::os::unix::fs::PermissionsExt;
-        let directory = std::env::temp_dir().join(format!("hulahoop-sweep-{}", Uuid::now_v7()));
+        let directory = env::temp_dir().join(format!("hulahoop-sweep-{}", Uuid::now_v7()));
         let home = scratch_home(&directory, Uuid::now_v7()).unwrap();
         let refresh = private_home(&directory, "refresh").unwrap();
         for dir in [directory.join("signin"), home.clone(), refresh] {
-            let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+            let mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o700, "{}", dir.display());
         }
-        std::fs::create_dir_all(home.join(".pi/agent")).unwrap();
-        std::fs::write(home.join(".pi/agent/auth.json"), "{}").unwrap();
+        fs::create_dir_all(home.join(".pi/agent")).unwrap();
+        fs::write(home.join(".pi/agent/auth.json"), "{}").unwrap();
         sweep(&directory);
         assert_eq!(scratch_homes_left(&directory), 0);
-        let _ = std::fs::remove_dir_all(directory);
+        let _ = fs::remove_dir_all(directory);
     }
 
     #[tokio::test]
@@ -1010,6 +1020,6 @@ code=$$
             assert!(start(&engine, connector).await.is_err(), "{connector}");
         }
         assert!(status(&engine, &ID("not-a-uuid".into())).is_err());
-        let _ = std::fs::remove_dir_all(directory);
+        let _ = fs::remove_dir_all(directory);
     }
 }

@@ -7,8 +7,12 @@
 //! an error the run reports, never a run without the sandbox.
 
 use anyhow::{bail, Context, Result};
+use nix::unistd;
 use serde_json::Value;
+use std::io::Error;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::{env, fs};
 
 /// The environment variable that names the bubblewrap binary.
 pub const BWRAP_VAR: &str = "HULAHOOP_BWRAP";
@@ -99,14 +103,14 @@ impl Profile {
             }
         }
         let mut read = Vec::new();
-        for extra in std::env::var(READ_VAR).unwrap_or_default().split(':') {
+        for extra in env::var(READ_VAR).unwrap_or_default().split(':') {
             if let Ok(path) = canonical(Path::new(extra)) {
                 if !extra.is_empty() {
                     read.push(path);
                 }
             }
         }
-        if let Ok(script) = std::env::var("HULAHOOP_FAKE_SCRIPT") {
+        if let Ok(script) = env::var("HULAHOOP_FAKE_SCRIPT") {
             if let Ok(path) = canonical(Path::new(&script)) {
                 read.push(path);
             }
@@ -168,7 +172,7 @@ impl Profile {
         let found = if program.contains('/') {
             PathBuf::from(program)
         } else {
-            std::env::split_paths(path_env)
+            env::split_paths(path_env)
                 .map(|dir| dir.join(program))
                 .find(|candidate| candidate.is_file())
                 .with_context(|| format!("{program} is not on the sandbox's PATH"))?
@@ -225,18 +229,18 @@ const TOOL: &str = "seatbelt";
 const TOOL: &str = "bwrap";
 
 fn canonical(path: &Path) -> Result<PathBuf> {
-    std::fs::canonicalize(path).with_context(|| format!("resolving {}", path.display()))
+    fs::canonicalize(path).with_context(|| format!("resolving {}", path.display()))
 }
 
 fn make_dir(path: &Path) -> Result<PathBuf> {
-    std::fs::create_dir_all(path).with_context(|| format!("creating {}", path.display()))?;
+    fs::create_dir_all(path).with_context(|| format!("creating {}", path.display()))?;
     canonical(path)
 }
 
 /// An empty file when there is none; whatever is there is left alone.
 fn make_file(path: &Path) -> Result<PathBuf> {
     if !path.exists() {
-        std::fs::write(path, "").with_context(|| format!("creating {}", path.display()))?;
+        fs::write(path, "").with_context(|| format!("creating {}", path.display()))?;
     }
     canonical(path)
 }
@@ -286,15 +290,15 @@ fn system_set() -> Vec<PathBuf> {
 /// `path_env` with every entry canonical, and only the ones the sandbox shows.
 pub fn sandbox_path(path_env: &str, profile: &Profile) -> String {
     let mut kept: Vec<PathBuf> = Vec::new();
-    for entry in std::env::split_paths(path_env) {
-        let Ok(entry) = std::fs::canonicalize(&entry) else {
+    for entry in env::split_paths(path_env) {
+        let Ok(entry) = fs::canonicalize(&entry) else {
             continue;
         };
         if profile.readable(&entry) && !kept.contains(&entry) {
             kept.push(entry);
         }
     }
-    std::env::join_paths(kept)
+    env::join_paths(kept)
         .map(|joined| joined.to_string_lossy().to_string())
         .unwrap_or_default()
 }
@@ -305,7 +309,7 @@ pub fn wrap(profile: &Profile, cwd: &Path, argv: &[String]) -> Result<Vec<String
     #[cfg(target_os = "macos")]
     {
         let file = profile.artifact_dir.join("sandbox.sb");
-        std::fs::write(&file, seatbelt_profile(profile))
+        fs::write(&file, seatbelt_profile(profile))
             .with_context(|| format!("writing {}", file.display()))?;
         let mut out = vec![
             "sandbox-exec".to_string(),
@@ -329,12 +333,12 @@ pub fn wrap(profile: &Profile, cwd: &Path, argv: &[String]) -> Result<Vec<String
 /// The bubblewrap binary: `HULAHOOP_BWRAP`, else `bwrap` on the runner's PATH,
 /// made absolute because the child's own PATH is not the runner's.
 fn bwrap_program() -> String {
-    let named = std::env::var(BWRAP_VAR).unwrap_or_else(|_| "bwrap".to_string());
+    let named = env::var(BWRAP_VAR).unwrap_or_else(|_| "bwrap".to_string());
     if named.contains('/') {
         return named;
     }
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&path)
+    let path = env::var_os("PATH").unwrap_or_default();
+    env::split_paths(&path)
         .map(|dir| dir.join(&named))
         .find(|candidate| candidate.is_file())
         .map(|found| found.to_string_lossy().to_string())
@@ -353,7 +357,7 @@ fn bwrap_args(profile: &Profile, cwd: &Path) -> Vec<String> {
         .map(String::from)
         .to_vec();
     for root in system_set() {
-        match std::fs::read_link(&root) {
+        match fs::read_link(&root) {
             Ok(target) => args.extend(["--symlink".into(), text(&target), text(&root)]),
             Err(_) => bind(&mut args, "--ro-bind", &root),
         }
@@ -468,7 +472,7 @@ pub fn check_tool(program: &str) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
         let _ = program;
-        let probe = std::process::Command::new("sandbox-exec")
+        let probe = Command::new("sandbox-exec")
             .args(["-p", "(version 1)(allow default)", "true"])
             .output()
             .context(
@@ -484,7 +488,7 @@ pub fn check_tool(program: &str) -> Result<()> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let probe = std::process::Command::new(program)
+        let probe = Command::new(program)
             .args(["--ro-bind", "/", "/", "--unshare-pid", "true"])
             .output()
             .with_context(|| {
@@ -533,7 +537,7 @@ impl Confinement {
     /// Confines to `profile`. The tools the runner runs inside it (`direnv`,
     /// `just`, `jj`, `git`) are found on the runner's PATH and made readable.
     pub fn new(mut profile: Profile, home: &Path, cache: Option<&Path>) -> Self {
-        let raw_path = std::env::var("PATH").unwrap_or_default();
+        let raw_path = env::var("PATH").unwrap_or_default();
         for tool in ["direnv", "just", "jj", "git", "sh"] {
             let _ = profile.with_program(tool, &raw_path);
         }
@@ -558,7 +562,7 @@ impl Confinement {
 
     /// Shows the sandbox `path`, read-only.
     pub fn read_also(&mut self, path: &Path) {
-        if let Ok(path) = std::fs::canonicalize(path) {
+        if let Ok(path) = fs::canonicalize(path) {
             self.profile.read.push(path);
         }
     }
@@ -599,7 +603,7 @@ impl Confinement {
             set("pnpm_config_store_dir", text(&cache.join("pnpm-store")));
         }
         for key in PASS_THROUGH {
-            if let Ok(value) = std::env::var(key) {
+            if let Ok(value) = env::var(key) {
                 set(key, value);
             }
         }
@@ -617,16 +621,11 @@ impl Confinement {
 
     /// A command for `program` inside the sandbox, in `cwd`, with the shared
     /// environment and nothing of the runner's, in a session of its own.
-    pub fn command(
-        &self,
-        cwd: &Path,
-        program: &str,
-        args: &[&str],
-    ) -> Result<std::process::Command> {
+    pub fn command(&self, cwd: &Path, program: &str, args: &[&str]) -> Result<Command> {
         let mut argv = vec![program.to_string()];
         argv.extend(args.iter().map(|arg| arg.to_string()));
         let wrapped = self.wrap(cwd, &argv)?;
-        let mut command = std::process::Command::new(&wrapped[0]);
+        let mut command = Command::new(&wrapped[0]);
         command
             .args(&wrapped[1..])
             .current_dir(cwd)
@@ -641,28 +640,25 @@ impl Confinement {
 /// Starts `command` in a session of its own, so the process group id is its pid
 /// (what cancel and timeout kill) and the runner's terminal is out of reach.
 #[cfg(unix)]
-pub fn own_session(command: &mut std::process::Command) {
+pub fn own_session(command: &mut Command) {
     use std::os::unix::process::CommandExt;
     // SAFETY: setsid is async-signal-safe, which is all `pre_exec` allows.
     unsafe {
-        command.pre_exec(|| {
-            nix::unistd::setsid()
-                .map(|_| ())
-                .map_err(std::io::Error::from)
-        });
+        command.pre_exec(|| unistd::setsid().map(|_| ()).map_err(Error::from));
     }
 }
 
 #[cfg(test)]
 mod seatbelt_tests {
     use super::*;
+    use std::{env, fs, process};
 
     #[test]
     fn the_profile_shows_the_directories_above_a_shown_path_by_metadata_only() {
-        let root = std::env::temp_dir().join(format!("hh-seatbelt-{}", std::process::id()));
+        let root = env::temp_dir().join(format!("hh-seatbelt-{}", process::id()));
         let (work, home, art) = (root.join("w"), root.join("h"), root.join("a"));
         for dir in [&work, &home, &art] {
-            std::fs::create_dir_all(dir).unwrap();
+            fs::create_dir_all(dir).unwrap();
         }
         let paths = TurnPaths {
             workdir: &work,
@@ -683,6 +679,6 @@ mod seatbelt_tests {
             "{text}"
         );
         assert!(!text.contains("(literal \"/\")"), "{text}");
-        let _ = std::fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(root);
     }
 }

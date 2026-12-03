@@ -2,12 +2,15 @@
 //! is, their checkout and their comments.
 
 use super::*;
+use crate::model::Issue;
 use crate::services::comments::NewComment;
 use crate::services::reviews::Judgement;
 use crate::services::{
     AgentService, CommentService, IssueService, RepoService, ReviewService, RunService,
     RunnerJobService,
 };
+use hulahoop_core::workflow::Owner;
+use std::path::PathBuf;
 
 impl Engine {
     pub async fn issue(&self, id: Uuid) -> Result<Issue> {
@@ -116,10 +119,7 @@ impl Engine {
     /// The checkout a task with a repository works in, and the project and
     /// repository that place it. A task with no repository works in scratch
     /// directories the runner removes itself.
-    async fn task_checkout(
-        &self,
-        issue: &Issue,
-    ) -> Result<Option<(Uuid, Uuid, std::path::PathBuf)>> {
+    async fn task_checkout(&self, issue: &Issue) -> Result<Option<(Uuid, Uuid, PathBuf)>> {
         let Some(repo_id) = issue.repo_id else {
             return Ok(None);
         };
@@ -230,11 +230,7 @@ impl Engine {
     ///
     /// A task with no repository publishes no heads, so its work is the newest
     /// finished turn other than the one doing the judging (`judging`).
-    pub async fn run_under_review(
-        &self,
-        issue: &crate::model::Issue,
-        judging: Option<Uuid>,
-    ) -> Result<Uuid> {
+    pub async fn run_under_review(&self, issue: &Issue, judging: Option<Uuid>) -> Result<Uuid> {
         if let Some(id) = issue.current_run_id.filter(|id| Some(*id) != judging) {
             return Ok(id);
         }
@@ -376,9 +372,7 @@ impl Engine {
             return Ok(());
         }
         let workspace = issue.workspace_id;
-        if self.workflow_owner(workspace, issue.status_enum()).await?
-            != hulahoop_core::workflow::Owner::Agent
-        {
+        if self.workflow_owner(workspace, issue.status_enum()).await? != Owner::Agent {
             return Ok(());
         }
         // One live run per issue, and no second reviewer pass for a head that

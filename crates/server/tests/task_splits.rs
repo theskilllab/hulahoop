@@ -27,8 +27,12 @@ use hulahoop_server::db::Db;
 use hulahoop_server::engine::Engine;
 use hulahoop_server::services::MilestoneService;
 use hulahoop_server::tasks::NewIssue;
+use hulahoop_server::{auth, gql};
 use serde_json::{json, Value};
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::{env, fs};
+use tokio::net::TcpListener;
 use uuid::Uuid;
 
 const SERVER_TOKEN: &str = "server-token-for-tests";
@@ -44,7 +48,7 @@ struct Fixture {
     base: String,
     engine: Arc<Engine>,
     http: reqwest::Client,
-    dir: std::path::PathBuf,
+    dir: PathBuf,
     workspace: Uuid,
     architect: Uuid,
     /// Project "Shop": `api`, `web` and `docs`.
@@ -60,12 +64,12 @@ struct Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
 async fn fixture() -> Fixture {
-    let dir = std::env::temp_dir().join(format!("hulahoop-task-splits-{}", Uuid::now_v7()));
+    let dir = env::temp_dir().join(format!("hulahoop-task-splits-{}", Uuid::now_v7()));
     let db = Db::open(&dir).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let then = Utc::now() - Duration::minutes(10);
@@ -131,7 +135,7 @@ async fn fixture() -> Fixture {
         token: SERVER_TOKEN.into(),
         runner_id_default: "runner-test".into(),
     });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let app = hulahoop_server::router(state);
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -225,7 +229,7 @@ impl Fixture {
 
     async fn person_token(&self) -> String {
         let owner = self.engine.db.local_user_id().await.unwrap();
-        hulahoop_server::auth::create_api_token(&self.engine.db, owner, "mcp")
+        auth::create_api_token(&self.engine.db, owner, "mcp")
             .await
             .unwrap()
             .1
@@ -394,7 +398,7 @@ impl Fixture {
     async fn gql(&self, query: String) -> Result<Value, String> {
         let owner = self.engine.db.local_user_id().await.unwrap();
         let request = async_graphql::Request::new(query).data(CurrentUser { id: owner });
-        let response = hulahoop_server::gql::build_schema(self.engine.clone())
+        let response = gql::build_schema(self.engine.clone())
             .execute(request)
             .await;
         if let Some(e) = response.errors.first() {

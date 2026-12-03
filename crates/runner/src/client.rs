@@ -1,9 +1,12 @@
 //! The runner's only channel to the outside: HTTP against the server.
 
 use anyhow::{Context, Result};
+use hulahoop_core::contract;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::PathBuf;
+use std::time::Duration;
+use std::{fs, path};
 
 #[derive(Clone)]
 pub struct Client {
@@ -31,9 +34,9 @@ impl Connection {
         }
     }
 
-    pub fn load(data_dir: &std::path::Path) -> Result<Self> {
-        let path = hulahoop_core::contract::connection_file(data_dir);
-        let bytes = std::fs::read(&path).with_context(|| {
+    pub fn load(data_dir: &path::Path) -> Result<Self> {
+        let path = contract::connection_file(data_dir);
+        let bytes = fs::read(&path).with_context(|| {
             format!(
                 "cannot read {} — start the app (or `just dev`) first",
                 path.display()
@@ -95,7 +98,7 @@ impl Client {
             base: connection.base.clone(),
             token: connection.token.clone(),
             http: reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(30))
+                .timeout(Duration::from_secs(30))
                 .build()?,
         })
     }

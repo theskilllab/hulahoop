@@ -30,12 +30,24 @@ mod process;
 mod transcript;
 mod turn;
 
+use crate::resources::{Host, Rank};
+use crate::{resources, shares};
 pub use capacity::*;
 use checkout::*;
 use confine::*;
 use github::*;
 pub use home::*;
 use process::*;
+#[cfg(test)]
+use std::env;
+#[cfg(test)]
+use std::ffi::{OsStr, OsString};
+use std::thread;
+use tokio::runtime::Handle;
+#[cfg(test)]
+use tokio::sync::{Mutex, MutexGuard};
+use tokio::task;
+use tokio::task::JoinHandle;
 use transcript::*;
 
 /// Cheap to clone: a run executes on its own task with its own copy, beside
@@ -50,7 +62,7 @@ pub struct Executor {
 /// how much room the run still needs.
 pub struct LiveRun {
     run_id: String,
-    task: tokio::task::JoinHandle<()>,
+    task: JoinHandle<()>,
     watch: Arc<RunWatch>,
 }
 
@@ -62,7 +74,7 @@ impl LiveRun {
 
 /// The ranks the server gave `live` runs when it claimed them, in the order
 /// given.
-fn ranks_of<'a>(live: impl Iterator<Item = &'a LiveRun>) -> Vec<crate::resources::Rank> {
+fn ranks_of<'a>(live: impl Iterator<Item = &'a LiveRun>) -> Vec<Rank> {
     live.map(|run| run.watch.meter.need.rank).collect()
 }
 
@@ -125,7 +137,7 @@ impl RunWatch {
     /// and every group the commands it started are in.
     fn kill_apart(&self, pgid: i64) {
         let groups = run_groups(pgid, &self.meter.groups());
-        std::thread::spawn(move || kill_groups(&groups));
+        thread::spawn(move || kill_groups(&groups));
     }
 
     fn leave(&self) {
@@ -200,10 +212,10 @@ impl Executor {
         }
         self.reap(live).await;
         let used: Vec<LiveUse> = live.iter().map(|run| run.watch.meter.live_use()).collect();
-        let host = crate::resources::probe_host(&self.data_dir);
+        let host = resources::probe_host(&self.data_dir);
         let capacity = host
             .as_ref()
-            .map(|host| crate::resources::capacity(host, &used, max_runs));
+            .map(|host| resources::capacity(host, &used, max_runs));
         // Short of room for one more run: idle checkouts give up what they
         // built before the server has to keep a run waiting, and before a
         // live build runs the disk out.
@@ -247,8 +259,8 @@ impl Executor {
         // checkout walk), so it gets a thread of its own instead of a runtime
         // worker: several runs at once must not starve the loop or each
         // other's heartbeats.
-        let task = tokio::task::spawn_blocking(move || {
-            tokio::runtime::Handle::current().block_on(async move {
+        let task = task::spawn_blocking(move || {
+            Handle::current().block_on(async move {
                 if let Err(error) = executor.run_run(envelope, task_watch).await {
                     tracing::warn!(%error, "run ended with an error");
                 }
@@ -268,15 +280,15 @@ impl Executor {
     /// of the cores each, the larger ones to the better ranked, and where runs have control groups, the memory limits
     /// that go with what the others hold now. Redone on every tick, so a run
     /// that ends gives its share back within a moment.
-    fn share(&self, live: &[LiveRun], host: Option<&crate::resources::Host>) {
+    fn share(&self, live: &[LiveRun], host: Option<&Host>) {
         let mut going: Vec<&LiveRun> = live.iter().filter(|run| !run.is_finished()).collect();
-        let order = crate::shares::rank_order(&ranks_of(going.iter().copied()));
+        let order = shares::rank_order(&ranks_of(going.iter().copied()));
         going = order.into_iter().map(|index| going[index]).collect();
         let limits: Vec<Option<usize>> = going
             .iter()
             .map(|run| run.watch.meter.max_cores())
             .collect();
-        let shares = crate::shares::core_shares(host_cores(), &limits);
+        let shares = shares::core_shares(host_cores(), &limits);
         for (run, cores) in going.iter().zip(&shares) {
             if run.watch.meter.set_cores(cores) {
                 tracing::info!(
@@ -291,13 +303,13 @@ impl Executor {
         let (Some(_), Some(host)) = (run_groups_root(), host) else {
             return;
         };
-        let reserve = crate::resources::memory_reserve(host);
+        let reserve = resources::memory_reserve(host);
         let held: Vec<u64> = going.iter().map(|run| run.watch.meter.rss()).collect();
         let total: u64 = held.iter().sum();
-        let soft = crate::shares::has_swap()
-            .then(|| crate::shares::soft_limit(host.memory_total, reserve, going.len()));
+        let soft =
+            shares::has_swap().then(|| shares::soft_limit(host.memory_total, reserve, going.len()));
         for (run, own) in going.iter().zip(&held) {
-            let hard = crate::shares::hard_limit(host.memory_total, reserve, *own, total - own);
+            let hard = shares::hard_limit(host.memory_total, reserve, *own, total - own);
             run.watch.meter.limit(hard, soft);
         }
     }
@@ -330,15 +342,15 @@ impl Executor {
 /// The fake adapter's script is named by a process-wide variable, so tests that
 /// set it take turns.
 #[cfg(test)]
-static FAKE_SCRIPT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static FAKE_SCRIPT: Mutex<()> = Mutex::const_new(());
 
 /// The process-wide variables a test points the runner at (the fake agent, a
 /// PATH with stand-ins), set while this is held and put back as they were when
 /// it is dropped, so no test leaves them behind for another.
 #[cfg(test)]
 struct TestEnv {
-    _turn: tokio::sync::MutexGuard<'static, ()>,
-    previous: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    _turn: MutexGuard<'static, ()>,
+    previous: Vec<(&'static str, Option<OsString>)>,
 }
 
 #[cfg(test)]
@@ -350,11 +362,11 @@ impl TestEnv {
         }
     }
 
-    fn set(&mut self, name: &'static str, value: impl AsRef<std::ffi::OsStr>) {
+    fn set(&mut self, name: &'static str, value: impl AsRef<OsStr>) {
         if !self.previous.iter().any(|(kept, _)| *kept == name) {
-            self.previous.push((name, std::env::var_os(name)));
+            self.previous.push((name, env::var_os(name)));
         }
-        std::env::set_var(name, value);
+        env::set_var(name, value);
     }
 }
 
@@ -363,8 +375,8 @@ impl Drop for TestEnv {
     fn drop(&mut self) {
         for (name, value) in self.previous.drain(..).rev() {
             match value {
-                Some(value) => std::env::set_var(name, value),
-                None => std::env::remove_var(name),
+                Some(value) => env::set_var(name, value),
+                None => env::remove_var(name),
             }
         }
     }

@@ -7,15 +7,17 @@
 //! probes (nix, jj, ...) may fail on a bare machine, so the passing case asserts
 //! on the output, never on the exit code.
 
+use hulahoop_server::db::Db;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::{env, fs, process};
 
 /// The newest migration shipped in `crates/server/migrations`, read from the
 /// directory so a new migration moves this test with it.
 fn newest_known() -> i64 {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../server/migrations");
-    std::fs::read_dir(dir)
+    fs::read_dir(dir)
         .expect("read migrations")
         .filter_map(|entry| {
             let name = entry.ok()?.file_name().into_string().ok()?;
@@ -27,21 +29,21 @@ fn newest_known() -> i64 {
 
 fn data_dir(tag: &str) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let dir = std::env::temp_dir().join(format!(
+    let dir = env::temp_dir().join(format!(
         "hulahoop-doctor-{tag}-{}-{}",
-        std::process::id(),
+        process::id(),
         NEXT.fetch_add(1, Ordering::SeqCst)
     ));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
     dir
 }
 
 /// Open the database the way the server does, so every known migration is applied.
-async fn migrated(dir: &Path) -> hulahoop_server::db::Db {
-    hulahoop_server::db::Db::open(dir).await.expect("open db")
+async fn migrated(dir: &Path) -> Db {
+    Db::open(dir).await.expect("open db")
 }
 
-async fn applied(db: &hulahoop_server::db::Db) -> i64 {
+async fn applied(db: &Db) -> i64 {
     sqlx::query_scalar("select count(*) from _sqlx_migrations")
         .fetch_one(&db.pool)
         .await

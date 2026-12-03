@@ -3,24 +3,35 @@
 //! description as its host gives it.
 
 use super::*;
+use crate::connectors;
+use crate::connectors::{Entry, ENTRIES, KIND_API_KEY, KIND_GITHUB_APP, KIND_SUBSCRIPTION};
+use crate::decision::{Model, Source, DEFAULT_MODEL, ENTRY};
+use crate::github::{Github, TokenScope, PROVIDER};
 use crate::services::{ConnectorService, CostService, RepoService, WorkspaceService};
+use crate::vault::Vault;
+use crate::{github, signin};
+use hulahoop_core::credential;
+use hulahoop_core::credential::PI_AUTH_FILE;
+use std::env;
+use std::fs::{DirBuilder, OpenOptions};
+use std::process::Stdio;
+use std::time::Duration;
+use std::{fs, path};
+use tokio::process::Command;
+use tokio::time;
 
 impl Engine {
     /// Every provider the screen offers, stored or not. "Available" and
     /// "connected" are two different answers, and only a complete list shows both.
-    pub const ENTRIES: [crate::connectors::Entry; 6] = crate::connectors::ENTRIES;
+    pub const ENTRIES: [Entry; 6] = ENTRIES;
 
-    pub(crate) fn vault(&self) -> Result<crate::vault::Vault> {
-        crate::vault::Vault::open(&self.db.data_dir)
+    pub(crate) fn vault(&self) -> Result<Vault> {
+        Vault::open(&self.db.data_dir)
     }
 
     /// One field out of the stored payload. Each field is sealed on its own, so
     /// reading the app id never requires opening the private key.
-    pub(crate) fn open_field(
-        vault: &crate::vault::Vault,
-        payload: &str,
-        field: &str,
-    ) -> Option<String> {
+    pub(crate) fn open_field(vault: &Vault, payload: &str, field: &str) -> Option<String> {
         let sealed = Self::payload_field(payload, field)?;
         vault.open_string(&sealed).ok()
     }
@@ -79,10 +90,7 @@ impl Engine {
 
     /// Every secret field of one entry's row, opened. `None` when the entry has
     /// no row.
-    pub(crate) async fn secrets(
-        &self,
-        entry: &crate::connectors::Entry,
-    ) -> Result<Option<Secrets>> {
+    pub(crate) async fn secrets(&self, entry: &Entry) -> Result<Option<Secrets>> {
         let Some(row) = ConnectorService::new(&self.db)
             .find(entry.provider, entry.kind)
             .await?
@@ -113,9 +121,9 @@ impl Engine {
     ) -> Result<Credential> {
         let chosen = connector
             .filter(|id| !id.is_empty())
-            .and_then(crate::connectors::entry)
+            .and_then(connectors::entry)
             .filter(|entry| {
-                crate::connectors::for_adapter(adapter)
+                connectors::for_adapter(adapter)
                     .iter()
                     .any(|offered| offered.id == entry.id)
             });
@@ -129,17 +137,17 @@ impl Engine {
     async fn claude_code_credential(
         &self,
         adapter: hulahoop_core::Adapter,
-        chosen: Option<&'static crate::connectors::Entry>,
+        chosen: Option<&'static Entry>,
     ) -> Result<Credential> {
         let candidates = match chosen {
             Some(entry) => vec![entry],
-            None => crate::connectors::for_adapter(adapter),
+            None => connectors::for_adapter(adapter),
         };
         for entry in candidates {
             let Some(secrets) = self.fresh_secrets(entry).await? else {
                 continue;
             };
-            let credential = crate::connectors::claude_code_credential(entry, &secrets);
+            let credential = connectors::claude_code_credential(entry, &secrets);
             if !credential.is_empty() {
                 return Ok(credential);
             }
@@ -155,22 +163,22 @@ impl Engine {
     /// cannot start, and the error names the connector to add.
     async fn pi_credential(
         &self,
-        chosen: Option<&'static crate::connectors::Entry>,
+        chosen: Option<&'static Entry>,
         model: Option<&str>,
     ) -> Result<Credential> {
-        let provider = model.and_then(crate::connectors::pi_provider_of);
-        let mut candidates: Vec<&'static crate::connectors::Entry> = chosen
+        let provider = model.and_then(connectors::pi_provider_of);
+        let mut candidates: Vec<&'static Entry> = chosen
             .filter(|entry| entry.pi_provider.is_some() && entry.pi_provider == provider)
             .into_iter()
             .collect();
         if let Some(provider) = provider {
-            candidates.extend(crate::connectors::for_pi_provider(provider));
+            candidates.extend(connectors::for_pi_provider(provider));
         }
         for entry in candidates {
             let Some(secrets) = self.fresh_secrets(entry).await? else {
                 continue;
             };
-            let credential = crate::connectors::pi_credential(entry, &secrets);
+            let credential = connectors::pi_credential(entry, &secrets);
             if !credential.is_empty() {
                 return Ok(credential);
             }
@@ -188,10 +196,7 @@ impl Engine {
     /// token twice and lose the login. Refreshing here, one claim at a time per
     /// row, hands every run a token with at least half an hour left. A refresh
     /// that fails leaves the run on the stored login, as before.
-    async fn fresh_secrets(
-        &self,
-        entry: &'static crate::connectors::Entry,
-    ) -> Result<Option<Secrets>> {
+    async fn fresh_secrets(&self, entry: &'static Entry) -> Result<Option<Secrets>> {
         let Some(secrets) = self.secrets(entry).await? else {
             return Ok(None);
         };
@@ -216,7 +221,7 @@ impl Engine {
         let Some(login) = secrets.refreshing_entry() else {
             return Ok(Some(secrets));
         };
-        let expires = hulahoop_core::credential::oauth_expires(&login);
+        let expires = credential::oauth_expires(&login);
         if expires.is_some_and(|expires| expires > now_ms() + REFRESH_AHEAD_MS) {
             return Ok(Some(secrets));
         }
@@ -237,14 +242,14 @@ impl Engine {
     /// prints is discarded unread. Whether a newer login was stored.
     async fn refresh_centrally(
         &self,
-        entry: &'static crate::connectors::Entry,
+        entry: &'static Entry,
         key: &str,
         secrets: &Secrets,
         login: &serde_json::Value,
     ) -> Result<bool> {
-        let home = crate::signin::private_home(&self.db.data_dir, "refresh")?;
+        let home = signin::private_home(&self.db.data_dir, "refresh")?;
         let refreshed = self.run_refresh(&home, key, login).await;
-        let _ = std::fs::remove_dir_all(&home);
+        let _ = fs::remove_dir_all(&home);
         let refreshed = refreshed?;
         if refreshed == *login {
             return Ok(false);
@@ -255,25 +260,25 @@ impl Engine {
 
     async fn run_refresh(
         &self,
-        home: &std::path::Path,
+        home: &path::Path,
         key: &str,
         login: &serde_json::Value,
     ) -> Result<serde_json::Value> {
         use std::io::Write;
         use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-        let auth = home.join(hulahoop_core::credential::PI_AUTH_FILE);
+        let auth = home.join(PI_AUTH_FILE);
         let directory = auth.parent().ok_or_else(|| anyhow!("no login directory"))?;
-        std::fs::DirBuilder::new()
+        DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(directory)?;
-        std::fs::OpenOptions::new()
+        OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
             .open(&auth)?
             .write_all(serde_json::json!({ key: login }).to_string().as_bytes())?;
-        let mut command = tokio::process::Command::new(&self.pi_bin);
+        let mut command = Command::new(&self.pi_bin);
         command
             .args([
                 "auth",
@@ -285,23 +290,23 @@ impl Engine {
             ])
             .env_clear()
             .env("HOME", home)
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("PATH", env::var_os("PATH").unwrap_or_default())
             .env("NO_COLOR", "1")
-            .envs(crate::signin::pass_through_env())
+            .envs(signin::pass_through_env())
             .current_dir(home)
-            .stdin(std::process::Stdio::null())
+            .stdin(Stdio::null())
             // The bearer token itself: never read, never logged.
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .kill_on_drop(true);
-        let status = tokio::time::timeout(REFRESH_TIMEOUT, command.status())
+        let status = time::timeout(REFRESH_TIMEOUT, command.status())
             .await
             .map_err(|_| anyhow!("pi did not refresh within {REFRESH_TIMEOUT:?}"))?
             .map_err(|error| anyhow!("could not start pi: {}", error.kind()))?;
         if !status.success() {
             bail!("pi exited with {status}");
         }
-        let written = std::fs::read(&auth)?;
+        let written = fs::read(&auth)?;
         if written.len() > 64 * 1024 {
             bail!("pi wrote an oversized login file");
         }
@@ -319,7 +324,7 @@ impl Engine {
     pub async fn connections(&self) -> Result<Vec<Connection>> {
         let mut connections = Vec::with_capacity(Self::ENTRIES.len());
         let vault = self.vault()?;
-        for entry in &crate::connectors::ENTRIES {
+        for entry in &ENTRIES {
             let row = ConnectorService::new(&self.db)
                 .find(entry.provider, entry.kind)
                 .await?;
@@ -328,11 +333,7 @@ impl Engine {
         Ok(connections)
     }
 
-    fn connection_of(
-        entry: &crate::connectors::Entry,
-        row: Option<&ConnectorRow>,
-        vault: &crate::vault::Vault,
-    ) -> Connection {
+    fn connection_of(entry: &Entry, row: Option<&ConnectorRow>, vault: &Vault) -> Connection {
         let (connected, app_id) = match row {
             None => (false, None),
             Some(row) => {
@@ -346,7 +347,7 @@ impl Engine {
                     || ["secret", "token", "contents", "oauth"]
                         .into_iter()
                         .any(|field| open(field).is_some());
-                let signs = private_key.as_deref().is_none_or(crate::github::can_sign);
+                let signs = private_key.as_deref().is_none_or(github::can_sign);
                 (openable && signs, if openable { app_id } else { None })
             }
         };
@@ -363,7 +364,7 @@ impl Engine {
             app_id,
             label: row.and_then(|row| row.label.clone()),
             connected_at: row.map(|row| row.updated_at),
-            plans: crate::connectors::plans(entry.id)
+            plans: connectors::plans(entry.id)
                 .iter()
                 .map(|plan| ConnectorPlan {
                     id: plan.id.to_string(),
@@ -371,7 +372,7 @@ impl Engine {
                 })
                 .collect(),
             plan: row.and_then(|row| row.plan.clone()),
-            harnesses: crate::connectors::harnesses(entry.id)
+            harnesses: connectors::harnesses(entry.id)
                 .into_iter()
                 .map(str::to_string)
                 .collect(),
@@ -392,7 +393,7 @@ impl Engine {
         } in rows
         {
             let Some(pi_provider) =
-                crate::connectors::find(&provider, &kind).and_then(|entry| entry.pi_provider)
+                connectors::find(&provider, &kind).and_then(|entry| entry.pi_provider)
             else {
                 continue;
             };
@@ -405,7 +406,7 @@ impl Engine {
         }
         // The entries' order, so the list does not depend on row order.
         providers.sort_by_key(|provider| {
-            crate::connectors::ENTRIES
+            ENTRIES
                 .iter()
                 .position(|entry| entry.pi_provider == Some(*provider))
         });
@@ -416,8 +417,7 @@ impl Engine {
     /// next attempt goes back to what the machine has until one is stored again.
     /// The plan goes with the row.
     pub async fn clear_connection(&self, id: &str) -> Result<Connection> {
-        let entry =
-            crate::connectors::entry(id).ok_or_else(|| anyhow!("unknown connector `{id}`"))?;
+        let entry = connectors::entry(id).ok_or_else(|| anyhow!("unknown connector `{id}`"))?;
         ConnectorService::new(&self.db)
             .delete(entry.provider, entry.kind)
             .await?;
@@ -442,12 +442,7 @@ impl Engine {
             ("private_key", vault.seal_string(private_key)?),
         ]);
         ConnectorService::new(&self.db)
-            .store(
-                crate::github::PROVIDER,
-                crate::connectors::KIND_GITHUB_APP,
-                &payload,
-                None,
-            )
+            .store(PROVIDER, KIND_GITHUB_APP, &payload, None)
             .await?;
         self.refresh_slug(app_id, private_key).await;
         self.connection("github").await
@@ -456,7 +451,7 @@ impl Engine {
     /// Store an API key for an agent CLI. The key is sealed like every other
     /// secret, and the adapter it belongs to decides where it goes.
     pub async fn set_agent_key(&self, id: &str, key: &str) -> Result<Connection> {
-        let entry = crate::connectors::entry(id)
+        let entry = connectors::entry(id)
             .ok_or_else(|| anyhow!("unknown connector `{id}`"))?
             .to_owned();
         let key = key.trim();
@@ -466,10 +461,10 @@ impl Engine {
                 entry.provider
             );
         }
-        if entry.kind != crate::connectors::KIND_API_KEY {
+        if entry.kind != KIND_API_KEY {
             bail!("`{}` takes a login, not an API key", entry.name);
         }
-        if entry.id == crate::decision::ENTRY {
+        if entry.id == ENTRY {
             // One small question before anything is stored: a key that does
             // not work must not look connected. The model already chosen is
             // kept, so pasting a new key does not reset it.
@@ -477,11 +472,11 @@ impl Engine {
                 .find(entry.provider, entry.kind)
                 .await?
                 .and_then(|row| row.plan);
-            crate::decision::Model {
-                source: crate::decision::Source::OpenRouter,
+            Model {
+                source: Source::OpenRouter,
                 base: self.decision_api.clone(),
                 key: key.to_string(),
-                model: chosen.unwrap_or_else(|| crate::decision::DEFAULT_MODEL.to_string()),
+                model: chosen.unwrap_or_else(|| DEFAULT_MODEL.to_string()),
                 timeout: self.decision_timeout,
                 input_price: None,
             }
@@ -500,17 +495,17 @@ impl Engine {
     /// copied into every run's scratch home, so a subscription is used by a run and
     /// never by the host.
     pub async fn set_agent_subscription(&self, id: &str, contents: &str) -> Result<Connection> {
-        let entry = crate::connectors::entry(id)
+        let entry = connectors::entry(id)
             .ok_or_else(|| anyhow!("unknown connector `{id}`"))?
             .to_owned();
         let contents = contents.trim();
         if !contents.starts_with('{') {
             bail!("paste the contents of the credentials file, which is JSON starting with `{{`");
         }
-        if entry.kind != crate::connectors::KIND_SUBSCRIPTION {
+        if entry.kind != KIND_SUBSCRIPTION {
             bail!("`{}` takes an API key, not a login", entry.name);
         }
-        let Some(path) = crate::connectors::credentials_file(entry.provider) else {
+        let Some(path) = connectors::credentials_file(entry.provider) else {
             bail!("`{}` does not take a credentials file", entry.name);
         };
         let vault = self.vault()?;
@@ -525,7 +520,7 @@ impl Engine {
     /// environment. `claude setup-token` is the case this exists for: a token that
     /// lasts a year and rotates nothing, unlike the session file it replaces.
     pub async fn set_agent_token(&self, id: &str, token: &str) -> Result<Connection> {
-        let entry = crate::connectors::entry(id)
+        let entry = connectors::entry(id)
             .ok_or_else(|| anyhow!("unknown connector `{id}`"))?
             .to_owned();
         let token = token.trim();
@@ -552,9 +547,8 @@ impl Engine {
         oauth: &serde_json::Value,
         label: &str,
     ) -> Result<Connection> {
-        let entry =
-            crate::connectors::entry(id).ok_or_else(|| anyhow!("unknown connector `{id}`"))?;
-        if !hulahoop_core::credential::is_oauth(oauth) {
+        let entry = connectors::entry(id).ok_or_else(|| anyhow!("unknown connector `{id}`"))?;
+        if !credential::is_oauth(oauth) {
             bail!("the sign-in did not produce an OAuth login");
         }
         let vault = self.vault()?;
@@ -581,9 +575,9 @@ impl Engine {
         row_id: Uuid,
         oauth: &serde_json::Value,
     ) -> Result<bool> {
-        let entry = crate::connectors::entry(connector)
+        let entry = connectors::entry(connector)
             .ok_or_else(|| anyhow!("unknown connector `{connector}`"))?;
-        let Some(refreshed) = crate::connectors::checked_oauth(oauth, now_ms()) else {
+        let Some(refreshed) = connectors::checked_oauth(oauth, now_ms()) else {
             return Ok(false);
         };
         let Some(row) = ConnectorService::new(&self.db)
@@ -599,9 +593,7 @@ impl Engine {
         let stored = Self::open_field(&vault, &row.secret_ciphertext, "oauth")
             .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
         let newer = match (
-            stored
-                .as_ref()
-                .and_then(hulahoop_core::credential::oauth_expires),
+            stored.as_ref().and_then(credential::oauth_expires),
             refreshed
                 .get("expires")
                 .and_then(|expires| expires.as_f64()),
@@ -613,7 +605,7 @@ impl Engine {
         if !newer {
             return Ok(false);
         }
-        let merged = crate::connectors::merge_oauth(stored.as_ref(), refreshed);
+        let merged = connectors::merge_oauth(stored.as_ref(), refreshed);
         let mut payload: serde_json::Map<String, serde_json::Value> =
             serde_json::from_str(&row.secret_ciphertext).unwrap_or_default();
         payload.insert(
@@ -636,11 +628,10 @@ impl Engine {
     /// set there; a plan without one, or clearing the plan, leaves Cost control
     /// alone.
     pub async fn set_connector_plan(&self, id: &str, plan: Option<&str>) -> Result<Connection> {
-        let entry =
-            crate::connectors::entry(id).ok_or_else(|| anyhow!("unknown connector `{id}`"))?;
+        let entry = connectors::entry(id).ok_or_else(|| anyhow!("unknown connector `{id}`"))?;
         let plan = match plan.map(str::trim).filter(|plan| !plan.is_empty()) {
             Some(plan) => Some(
-                crate::connectors::plans(entry.id)
+                connectors::plans(entry.id)
                     .iter()
                     .find(|known| known.id == plan)
                     .ok_or_else(|| anyhow!("`{}` has no plan `{plan}`", entry.name))?,
@@ -682,26 +673,22 @@ impl Engine {
     /// Ask GitHub which app this key belongs to and remember the slug. Best
     /// effort: no network keeps the app, and the slug is learned on a later call.
     async fn refresh_slug(&self, app_id: &str, private_key: &str) {
-        if !crate::github::can_sign(private_key) {
+        if !github::can_sign(private_key) {
             return;
         }
-        let Ok(jwt) = crate::github::mint_token(app_id, private_key) else {
+        let Ok(jwt) = github::mint_token(app_id, private_key) else {
             return;
         };
         let Ok(http) = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(15))
+            .timeout(Duration::from_secs(15))
             .build()
         else {
             return;
         };
-        match crate::github::fetch_slug(&http, &jwt).await {
+        match github::fetch_slug(&http, &jwt).await {
             Ok(slug) => {
                 if let Err(error) = ConnectorService::new(&self.db)
-                    .set_label(
-                        crate::github::PROVIDER,
-                        crate::connectors::KIND_GITHUB_APP,
-                        &slug,
-                    )
+                    .set_label(PROVIDER, KIND_GITHUB_APP, &slug)
                     .await
                 {
                     tracing::warn!(%error, "could not remember the app slug");
@@ -714,13 +701,10 @@ impl Engine {
     }
 
     pub async fn commit_identity(&self) -> Result<(Option<String>, Option<String>)> {
-        let Some(app) = self
-            .stored_app(crate::github::PROVIDER, crate::connectors::KIND_GITHUB_APP)
-            .await?
-        else {
+        let Some(app) = self.stored_app(PROVIDER, KIND_GITHUB_APP).await? else {
             return Ok((None, None));
         };
-        if !crate::github::can_sign(&app.private_key) {
+        if !github::can_sign(&app.private_key) {
             return Ok((None, None));
         }
         let slug = match app.slug.clone() {
@@ -729,7 +713,7 @@ impl Engine {
             // commit address a GitHub bot instead of an unlinked string.
             None => {
                 self.refresh_slug(&app.app_id, &app.private_key).await;
-                self.stored_app(crate::github::PROVIDER, crate::connectors::KIND_GITHUB_APP)
+                self.stored_app(PROVIDER, KIND_GITHUB_APP)
                     .await?
                     .and_then(|app| app.slug)
             }
@@ -741,15 +725,11 @@ impl Engine {
     /// `None` when the repository is not on GitHub, no usable app is stored, or
     /// GitHub would not mint it. Never the app's JWT, which reaches every
     /// installation.
-    pub async fn repo_token(
-        &self,
-        repo: &Repo,
-        scope: &crate::github::TokenScope,
-    ) -> Option<String> {
-        let (owner, name) = crate::github::split_remote(repo.remote_url.as_deref()?)?;
+    pub async fn repo_token(&self, repo: &Repo, scope: &TokenScope) -> Option<String> {
+        let (owner, name) = github::split_remote(repo.remote_url.as_deref()?)?;
         let jwt = self.github_token().await.ok().flatten()?;
-        crate::github::installation_token_at(
-            &crate::github::http_client(),
+        github::installation_token_at(
+            &github::http_client(),
             &self.github_api,
             &jwt,
             &owner,
@@ -765,16 +745,13 @@ impl Engine {
     /// stored key cannot sign, because handing out a token nobody can verify is
     /// worse than handing out nothing.
     pub async fn github_token(&self) -> Result<Option<String>> {
-        let Some(app) = self
-            .stored_app(crate::github::PROVIDER, crate::connectors::KIND_GITHUB_APP)
-            .await?
-        else {
+        let Some(app) = self.stored_app(PROVIDER, KIND_GITHUB_APP).await? else {
             return Ok(None);
         };
-        if !crate::github::can_sign(&app.private_key) {
+        if !github::can_sign(&app.private_key) {
             return Ok(None);
         }
-        crate::github::mint_token(&app.app_id, &app.private_key).map(Some)
+        github::mint_token(&app.app_id, &app.private_key).map(Some)
     }
 
     /// The token an agent's `gh` uses: an installation token for the run's
@@ -782,10 +759,10 @@ impl Engine {
     /// repository, no GitHub remote, no usable app, or GitHub refuses the mint;
     /// the agent then has no token and the run goes on.
     pub async fn agent_github_token(&self, repo: Option<&Repo>) -> Option<String> {
-        let (owner, name) = crate::github::split_remote(repo?.remote_url.as_deref()?)?;
+        let (owner, name) = github::split_remote(repo?.remote_url.as_deref()?)?;
         let jwt = self.github_token().await.ok().flatten()?;
-        match crate::github::agent_token_at(
-            &crate::github::http_client(),
+        match github::agent_token_at(
+            &github::http_client(),
             &self.github_api,
             &jwt,
             &owner,
@@ -825,17 +802,13 @@ impl Engine {
     /// The repository's description on GitHub: `Ok(None)` when it is not on
     /// GitHub or no token can be had, an error when GitHub could not be read.
     async fn host_description(&self, repo: &Repo) -> Result<Option<String>> {
-        let Some((owner, name)) = repo
-            .remote_url
-            .as_deref()
-            .and_then(crate::github::split_remote)
-        else {
+        let Some((owner, name)) = repo.remote_url.as_deref().and_then(github::split_remote) else {
             return Ok(None);
         };
         let Some(token) = self.agent_github_token(Some(repo)).await else {
             return Ok(None);
         };
-        let body = crate::github::Github::new(&self.github_api, &token)
+        let body = Github::new(&self.github_api, &token)
             .repo(&owner, &name)
             .await?;
         Ok(body["description"].as_str().map(str::to_string))

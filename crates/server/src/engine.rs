@@ -11,8 +11,7 @@ pub use crate::services::runs::TurnResult;
 use crate::services::RunService;
 use anyhow::{anyhow, bail, Result};
 use chrono::Utc;
-use hulahoop_core::contract;
-use hulahoop_core::diff;
+use hulahoop_core::{contract, diff};
 use hulahoop_core::{IssueEvent, IssueStatus, RunFlag, RunStatus};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -27,7 +26,33 @@ mod pi_key;
 mod runner_api;
 mod runs;
 
+use crate::capacity::Report;
+#[cfg(test)]
+use crate::db;
+use crate::decision;
+use crate::decision::{Listed, TIMEOUT};
+use crate::decisions::TurnReading;
+use crate::github;
+use crate::models;
+use crate::models::ListPrice;
+use crate::pulls::{GithubCache, SyncSignal};
+use crate::signin::Registry;
+use hulahoop_core::pricing;
+use hulahoop_core::pricing::Peak;
+use hulahoop_core::usage;
+use hulahoop_core::usage::Metrics;
 pub use pi_key::MissingProviderKey;
+use std::env;
+use std::path;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time;
+use std::time::{Duration, Instant};
+use tokio::fs;
+use tokio::sync::broadcast;
+use tokio::sync::broadcast::Sender;
+use tokio::sync::Mutex as AsyncMutex;
+use tokio::{sync, task};
 
 /// The provider's own refusal, when the adapter recorded one. pi reports a rejected
 /// model as a transcript line and an exit code of 0, which is why this looks at the
@@ -51,7 +76,7 @@ fn waiting_note(
     agent: &str,
     reminded: bool,
     said_something: bool,
-    reading: Option<&crate::decisions::TurnReading>,
+    reading: Option<&TurnReading>,
 ) -> String {
     let again = if reminded {
         ", and did not when asked once more"
@@ -65,7 +90,7 @@ fn waiting_note(
     };
     let suggestion = reading
         .and_then(|reading| {
-            let model = crate::decision::short_name(&reading.model);
+            let model = decision::short_name(&reading.model);
             match (reading.asks(), reading.finished()) {
                 (Some((_, p)), _) => {
                     Some(format!(" {model} reads it as asking a person ({p:.2})."))
@@ -83,7 +108,7 @@ fn waiting_note(
 /// The sentence that names the GitHub app permission a job's error says is
 /// missing, and what Hulahoop needs it for. `None` when the error names none.
 fn missing_permission_note(error: &str) -> Option<String> {
-    let needed = crate::github::missing_permission(error)?;
+    let needed = github::missing_permission(error)?;
     let mut serves = needed.serves.chars();
     let serves = match serves.next() {
         Some(first) => first.to_lowercase().chain(serves).collect::<String>(),
@@ -185,38 +210,37 @@ pub struct Engine {
     /// Where the decision model's API lives; a field for the same reason.
     pub decision_api: String,
     /// How long the decision model has to answer.
-    pub decision_timeout: std::time::Duration,
+    pub decision_timeout: time::Duration,
     /// Where OpenCode Go publishes its models and their prices; empty reads
     /// nothing. A field so a test can point one engine at its own copy.
     pub opencode_models_url: String,
     /// The peak hours read from there, by model id, and when they were read.
-    opencode_peaks: tokio::sync::Mutex<PeakHours>,
+    opencode_peaks: sync::Mutex<PeakHours>,
     /// Where OpenCode Go answers decision requests.
     pub opencode_decision_api: String,
     /// OpenCode Go's decision models as last listed, and when.
-    pub(crate) opencode_decisions:
-        tokio::sync::Mutex<Option<(std::time::Instant, Vec<crate::decision::Listed>)>>,
+    pub(crate) opencode_decisions: sync::Mutex<Option<(Instant, Vec<Listed>)>>,
     /// The id of every run whose diff changed or that ended, for whoever is
     /// watching a run live; they read the diff itself from disk.
-    pub(crate) diffs: tokio::sync::broadcast::Sender<Uuid>,
+    pub(crate) diffs: Sender<Uuid>,
     /// Wakes the pull request sync early, and names the repositories it should
     /// look at when it does.
-    pub(crate) pull_sync: crate::pulls::SyncSignal,
+    pub(crate) pull_sync: SyncSignal,
     /// Installation tokens and rate limits, kept between calls to GitHub.
-    pub(crate) github_cache: crate::pulls::GithubCache,
+    pub(crate) github_cache: GithubCache,
     /// The Pi binary a sign-in and the model list run: `HULAHOOP_PI_BIN`, else
     /// `pi` on `PATH`. A field so a test can hand one engine a fake Pi.
-    pub pi_bin: std::path::PathBuf,
+    pub pi_bin: PathBuf,
     /// The Claude Code binary the model list asks: `claude` on `PATH`. A field
     /// so a test can hand one engine a fake.
-    pub claude_bin: std::path::PathBuf,
+    pub claude_bin: PathBuf,
     /// OAuth sign-ins in progress, by id.
-    pub signins: crate::signin::Registry,
+    pub signins: Registry,
     /// One lock per stored connector row, held while a login about to expire
     /// is refreshed, so two claims never spend the same refresh token.
-    refresh_locks: std::sync::Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>,
+    refresh_locks: Mutex<HashMap<Uuid, Arc<sync::Mutex<()>>>>,
     /// The capacity a runner sent with its last claim, for the Tasks page.
-    pub(crate) runner_capacity: std::sync::Mutex<Option<crate::capacity::Report>>,
+    pub(crate) runner_capacity: Mutex<Option<Report>>,
     /// Whether agents run inside the runner's sandbox. Process-level on purpose:
     /// it is set by `--agent-sandbox` / `HULAHOOP_AGENT_SANDBOX`, never over
     /// GraphQL, because the owner token is what a breakout would steal.
@@ -227,7 +251,7 @@ pub struct Engine {
 /// is handed it, so the harness never refreshes a token another run shares.
 const REFRESH_AHEAD_MS: i64 = 30 * 60 * 1000;
 /// How long a central refresh may take before the run goes ahead without it.
-const REFRESH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+const REFRESH_TIMEOUT: time::Duration = Duration::from_secs(60);
 
 /// Now, in milliseconds since the epoch: the unit OAuth logins expire in.
 fn now_ms() -> i64 {
@@ -236,33 +260,33 @@ fn now_ms() -> i64 {
 
 /// The Pi binary to run: `HULAHOOP_PI_BIN` when set, so a developer or a test
 /// can stand one in, else `pi` from `PATH`.
-pub fn pi_bin() -> std::path::PathBuf {
-    std::env::var_os("HULAHOOP_PI_BIN")
+pub fn pi_bin() -> PathBuf {
+    env::var_os("HULAHOOP_PI_BIN")
         .filter(|bin| !bin.is_empty())
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from("pi"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("pi"))
 }
 
 impl Engine {
     pub fn new(db: Db) -> Self {
-        let (diffs, _) = tokio::sync::broadcast::channel(256);
+        let (diffs, _) = broadcast::channel(256);
         Self {
             db,
             github_api: hulahoop_core::github_api(),
-            decision_api: crate::decision::api_base(),
-            decision_timeout: crate::decision::TIMEOUT,
+            decision_api: decision::api_base(),
+            decision_timeout: TIMEOUT,
             opencode_models_url: opencode_models_url(),
-            opencode_peaks: tokio::sync::Mutex::default(),
-            opencode_decision_api: crate::decision::opencode_api_base(),
-            opencode_decisions: tokio::sync::Mutex::default(),
+            opencode_peaks: AsyncMutex::default(),
+            opencode_decision_api: decision::opencode_api_base(),
+            opencode_decisions: AsyncMutex::default(),
             diffs,
-            pull_sync: crate::pulls::SyncSignal::default(),
-            github_cache: crate::pulls::GithubCache::default(),
+            pull_sync: SyncSignal::default(),
+            github_cache: GithubCache::default(),
             pi_bin: pi_bin(),
-            claude_bin: std::path::PathBuf::from("claude"),
-            signins: crate::signin::Registry::default(),
-            refresh_locks: std::sync::Mutex::default(),
-            runner_capacity: std::sync::Mutex::default(),
+            claude_bin: PathBuf::from("claude"),
+            signins: Registry::default(),
+            refresh_locks: Mutex::default(),
+            runner_capacity: Mutex::default(),
             agent_sandbox: true,
         }
     }
@@ -292,14 +316,14 @@ pub(crate) async fn record_turn_result(
     .bind(run)
     .bind(verdict)
     .bind(question)
-    .bind(crate::db::now_rfc3339())
+    .bind(db::now_rfc3339())
     .execute(&engine.db.pool)
     .await
     .unwrap();
 }
 
 #[cfg(test)]
-async fn spent_tokens(artifact_dir: &std::path::Path, tail: Option<&str>) -> (i64, i64) {
+async fn spent_tokens(artifact_dir: &path::Path, tail: Option<&str>) -> (i64, i64) {
     let usage = spent_metrics(artifact_dir, tail, Vec::new()).await;
     (usage.input_total(), usage.output)
 }
@@ -307,12 +331,12 @@ async fn spent_tokens(artifact_dir: &std::path::Path, tail: Option<&str>) -> (i6
 /// The peak hours OpenCode Go publishes, as last read.
 #[derive(Default)]
 struct PeakHours {
-    read_at: Option<std::time::Instant>,
-    by_model: HashMap<String, Vec<hulahoop_core::pricing::Peak>>,
+    read_at: Option<Instant>,
+    by_model: HashMap<String, Vec<Peak>>,
 }
 
 /// How long the published peak hours are believed before they are read again.
-const PEAK_HOURS_FRESH_FOR: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
+const PEAK_HOURS_FRESH_FOR: time::Duration = Duration::from_secs(6 * 60 * 60);
 
 /// `HULAHOOP_OPENCODE_MODELS` moves it; a test engine reads nothing unless
 /// the test says where.
@@ -320,7 +344,7 @@ fn opencode_models_url() -> String {
     if cfg!(test) {
         return String::new();
     }
-    std::env::var("HULAHOOP_OPENCODE_MODELS")
+    env::var("HULAHOOP_OPENCODE_MODELS")
         .unwrap_or_else(|_| "https://opencode.ai/inference/go/v1/models".to_string())
 }
 
@@ -329,7 +353,7 @@ impl Engine {
     /// OpenCode Go publishes any; every other model has none. The list is
     /// public, read at most every few hours, and a read that fails leaves the
     /// last answer standing: a cost is then counted at list price, as before.
-    pub(crate) async fn peak_hours(&self, model: &str) -> Vec<hulahoop_core::pricing::Peak> {
+    pub(crate) async fn peak_hours(&self, model: &str) -> Vec<Peak> {
         let Some(id) = model.strip_prefix("opencode-go/") else {
             return Vec::new();
         };
@@ -342,7 +366,7 @@ impl Engine {
             .is_none_or(|at| at.elapsed() >= PEAK_HOURS_FRESH_FOR);
         if stale {
             // Whatever happens, do not ask again on the very next run.
-            peaks.read_at = Some(std::time::Instant::now());
+            peaks.read_at = Some(Instant::now());
             match read_peak_hours(&self.opencode_models_url).await {
                 Ok(by_model) => peaks.by_model = by_model,
                 Err(error) => {
@@ -355,19 +379,15 @@ impl Engine {
 
     /// What a run spent, read from its transcript, with a peak-hours price
     /// applied where the run's model has one.
-    pub(crate) async fn run_usage(
-        &self,
-        run: &Run,
-        tail: Option<&str>,
-    ) -> hulahoop_core::usage::Metrics {
+    pub(crate) async fn run_usage(&self, run: &Run, tail: Option<&str>) -> Metrics {
         let peaks = self.peak_hours(&run.model).await;
-        spent_metrics(std::path::Path::new(&run.artifact_dir), tail, peaks).await
+        spent_metrics(Path::new(&run.artifact_dir), tail, peaks).await
     }
 }
 
-async fn read_peak_hours(url: &str) -> Result<HashMap<String, Vec<hulahoop_core::pricing::Peak>>> {
+async fn read_peak_hours(url: &str) -> Result<HashMap<String, Vec<Peak>>> {
     let http = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
+        .timeout(Duration::from_secs(5))
         .build()?;
     let listing: serde_json::Value = http
         .get(url)
@@ -381,7 +401,7 @@ async fn read_peak_hours(url: &str) -> Result<HashMap<String, Vec<hulahoop_core:
         let (Some(id), Some(cost)) = (model["id"].as_str(), model.get("cost")) else {
             continue;
         };
-        let peaks = hulahoop_core::pricing::peaks(cost);
+        let peaks = pricing::peaks(cost);
         if !peaks.is_empty() {
             by_model.insert(id.to_string(), peaks);
         }
@@ -395,12 +415,8 @@ async fn read_peak_hours(url: &str) -> Result<HashMap<String, Vec<hulahoop_core:
 /// file; an `agent.jsonl` the runner opened but never filled falls back to that
 /// tail. Every path that finishes a run reads through here, so a cancelled or
 /// reaped run reports what it spent too.
-async fn spent_metrics(
-    artifact_dir: &std::path::Path,
-    tail: Option<&str>,
-    peaks: Vec<hulahoop_core::pricing::Peak>,
-) -> hulahoop_core::usage::Metrics {
-    let written = tokio::fs::read_to_string(artifact_dir.join("agent.jsonl"))
+async fn spent_metrics(artifact_dir: &path::Path, tail: Option<&str>, peaks: Vec<Peak>) -> Metrics {
+    let written = fs::read_to_string(artifact_dir.join("agent.jsonl"))
         .await
         .unwrap_or_default();
     let stream = if written.trim().is_empty() {
@@ -408,13 +424,11 @@ async fn spent_metrics(
     } else {
         written
     };
-    tokio::task::spawn_blocking(move || {
+    task::spawn_blocking(move || {
         if peaks.is_empty() {
-            hulahoop_core::usage::metrics(&stream)
+            usage::metrics(&stream)
         } else {
-            hulahoop_core::usage::metrics_priced(&stream, &|_, at| {
-                hulahoop_core::pricing::factor_at(&peaks, at)
-            })
+            usage::metrics_priced(&stream, &|_, at| pricing::factor_at(&peaks, at))
         }
     })
     .await
@@ -446,9 +460,9 @@ const ESTIMATE_WITHOUT_CACHE: &str = "catalogue_estimate_excludes_cache";
 /// what an agent reads is cached input, so an estimate that leaves it out is
 /// far too low, and says so in its name.
 fn estimate(
-    usage: &hulahoop_core::usage::Metrics,
+    usage: &Metrics,
     rates: Option<(f64, f64)>,
-    list: Option<crate::models::ListPrice>,
+    list: Option<ListPrice>,
 ) -> Option<(f64, &'static str)> {
     if !usage.measured {
         return None;
@@ -505,7 +519,7 @@ fn cap_excluded_note((cancelled, runner): (i64, i64)) -> String {
 async fn persist_run_metrics(
     db: &Db,
     run: &Run,
-    usage: &hulahoop_core::usage::Metrics,
+    usage: &Metrics,
     error: Option<&str>,
 ) -> Result<()> {
     let actual_model = usage
@@ -520,7 +534,7 @@ async fn persist_run_metrics(
     let ran_configured = actual_model
         .as_deref()
         .is_none_or(|actual| actual == run.model);
-    let list = crate::models::list_price(actual_model.as_deref().unwrap_or(&run.model));
+    let list = models::list_price(actual_model.as_deref().unwrap_or(&run.model));
     let rates = if ran_configured {
         run.price_in_per_million.zip(run.price_out_per_million)
     } else {

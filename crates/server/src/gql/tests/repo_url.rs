@@ -2,8 +2,12 @@ use super::repo_less::as_owner;
 use super::{build_schema, remote_url_to_clone};
 use crate::db::Db;
 use crate::engine::Engine;
+use crate::engine::CLEANUP_MOVED;
 use chrono::Utc;
+use hulahoop_core::contract;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::{env, fs};
 use uuid::Uuid;
 
 #[test]
@@ -38,8 +42,8 @@ fn only_urls_jj_can_clone_are_accepted() {
     }
 }
 
-async fn workspace_with_repo(name: &str) -> (Arc<Engine>, Uuid, Uuid, Uuid, std::path::PathBuf) {
-    let directory = std::env::temp_dir().join(format!("hulahoop-{name}-{}", Uuid::now_v7()));
+async fn workspace_with_repo(name: &str) -> (Arc<Engine>, Uuid, Uuid, Uuid, PathBuf) {
+    let directory = env::temp_dir().join(format!("hulahoop-{name}-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let (project, repo) = (Uuid::now_v7(), Uuid::now_v7());
@@ -120,7 +124,7 @@ async fn a_new_url_forgets_the_mirror() {
         .collect();
     assert_eq!(kinds, ["forget_mirror", "fetch"]);
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A task that moves to another project leaves its checkout behind, and a
@@ -164,10 +168,9 @@ async fn moving_a_task_cleans_up_its_old_checkout() {
     assert_eq!(jobs.len(), 1);
     assert_eq!(jobs[0].0, "cleanup");
     let payload: serde_json::Value = serde_json::from_str(&jobs[0].1).unwrap();
-    let old =
-        hulahoop_core::contract::checkout_dir(&engine.db.data_dir, &project.to_string(), &issue);
+    let old = contract::checkout_dir(&engine.db.data_dir, &project.to_string(), &issue);
     assert_eq!(payload["checkout"].as_str(), old.to_str());
-    assert_eq!(payload["reason"], crate::engine::CLEANUP_MOVED);
+    assert_eq!(payload["reason"], CLEANUP_MOVED);
 
     let back = schema
         .execute(as_owner(
@@ -181,7 +184,7 @@ async fn moving_a_task_cleans_up_its_old_checkout() {
     let payload: serde_json::Value = serde_json::from_str(&jobs[0].1).unwrap();
     assert_ne!(payload["checkout"].as_str(), old.to_str());
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A person's description is stored as one line, and an emptied one is
@@ -244,7 +247,7 @@ async fn a_repository_description_is_stored_as_one_line() {
         "an emptied description became NULL"
     );
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A project left with one repository stops keeping reference copies, so
@@ -288,14 +291,14 @@ async fn unlinking_down_to_one_repository_queues_a_fetch_of_the_last() {
             .unwrap();
     assert_eq!(jobs, [(Some(first), "fetch".to_string())]);
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// With no GitHub app stored, the installations list is empty and asks
 /// GitHub nothing.
 #[tokio::test]
 async fn github_installations_is_empty_without_an_app() {
-    let directory = std::env::temp_dir().join(format!("hulahoop-gql-{}", Uuid::now_v7()));
+    let directory = env::temp_dir().join(format!("hulahoop-gql-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     db.seed_local().await.unwrap();
     let engine = Arc::new(Engine::new(db));
@@ -312,5 +315,5 @@ async fn github_installations_is_empty_without_an_app() {
         response.data.into_json().unwrap()["githubInstallations"],
         serde_json::json!([])
     );
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }

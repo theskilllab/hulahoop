@@ -2,6 +2,17 @@
 //! and stopping runs when the host is short.
 
 use super::*;
+use crate::reclaim;
+use crate::reclaim::Reclaimed;
+use crate::resources;
+use crate::resources::Host;
+use crate::shares;
+use crate::shares::{Groups, Guarded, MemoryGuard};
+use std::fs;
+use std::sync::{Mutex, OnceLock};
+use std::time;
+use std::time::{Duration, Instant};
+use tokio::task;
 
 /// How many heartbeats go by between two walks of a live run's checkout: the
 /// walk is slow on a big checkout, and what it tells changes slowly.
@@ -16,15 +27,15 @@ pub fn prune_workspace(data_dir: &Path) -> usize {
     const STALE_AFTER_SECS: u64 = 6 * 60 * 60;
     let root = data_dir.join("workspace");
     let mut pruned = 0;
-    let Ok(projects) = std::fs::read_dir(&root) else {
+    let Ok(projects) = fs::read_dir(&root) else {
         return 0;
     };
     for project in projects.flatten() {
-        let Ok(issues) = std::fs::read_dir(project.path()) else {
+        let Ok(issues) = fs::read_dir(project.path()) else {
             continue;
         };
         for issue in issues.flatten() {
-            let Ok(runs) = std::fs::read_dir(issue.path()) else {
+            let Ok(runs) = fs::read_dir(issue.path()) else {
                 continue;
             };
             for run in runs.flatten() {
@@ -34,7 +45,7 @@ pub fn prune_workspace(data_dir: &Path) -> usize {
                     .ok()
                     .and_then(|modified| modified.elapsed().ok())
                     .is_some_and(|age| age.as_secs() > STALE_AFTER_SECS);
-                if stale && std::fs::remove_dir_all(run.path()).is_ok() {
+                if stale && fs::remove_dir_all(run.path()).is_ok() {
                     pruned += 1;
                 }
             }
@@ -49,21 +60,20 @@ pub fn prune_workspace(data_dir: &Path) -> usize {
 pub(super) const RECLAIM_BELOW: u64 = 4 << 30;
 
 /// How often a reclaim may run.
-pub(super) const RECLAIM_EVERY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+pub(super) const RECLAIM_EVERY: time::Duration = Duration::from_secs(5 * 60);
 
 /// The same two limits once the disk is inside the host's reserve: act
 /// sooner, and take from a checkout as soon as it has been quiet for a minute.
-pub(super) const RECLAIM_EVERY_WHEN_LOW: std::time::Duration = std::time::Duration::from_secs(30);
+pub(super) const RECLAIM_EVERY_WHEN_LOW: time::Duration = Duration::from_secs(30);
 
-pub(super) const RECLAIM_IDLE_FOR_WHEN_LOW: std::time::Duration =
-    std::time::Duration::from_secs(60);
+pub(super) const RECLAIM_IDLE_FOR_WHEN_LOW: time::Duration = Duration::from_secs(60);
 
 /// A reclaim that finished this recently counts as tried: if the disk is
 /// still critically low after it, there was not enough to take.
-pub(super) const RECLAIM_TRIED_WITHIN: std::time::Duration = std::time::Duration::from_secs(2 * 60);
+pub(super) const RECLAIM_TRIED_WITHIN: time::Duration = Duration::from_secs(2 * 60);
 
 /// At most one run is stopped for disk in this long.
-pub(super) const STOP_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+pub(super) const STOP_EVERY: time::Duration = Duration::from_secs(60);
 
 /// Kills what is left in a run's control group and removes it, when the run
 /// is over however it ended.
@@ -76,7 +86,7 @@ impl Drop for CloseGroupOnDrop {
 }
 
 /// The memory guard takes one step in this long.
-pub(super) const MEMORY_STEP_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+pub(super) const MEMORY_STEP_EVERY: time::Duration = Duration::from_secs(10);
 
 /// Why a run the memory guard stopped ended. The server reads the opening
 /// words to know the host cut the run short, and queues it again.
@@ -84,14 +94,14 @@ pub(super) const HOST_OUT_OF_MEMORY: &str = "the host ran out of memory, so this
 
 /// The cores there are to share among runs: the ones the runner may use.
 pub(super) fn host_cores() -> &'static [usize] {
-    static CORES: std::sync::OnceLock<Vec<usize>> = std::sync::OnceLock::new();
-    CORES.get_or_init(crate::shares::own_cores)
+    static CORES: OnceLock<Vec<usize>> = OnceLock::new();
+    CORES.get_or_init(shares::own_cores)
 }
 
 /// The control groups the service was given, when it was given any.
-pub(super) fn run_groups_root() -> Option<&'static crate::shares::Groups> {
-    static GROUPS: std::sync::OnceLock<Option<crate::shares::Groups>> = std::sync::OnceLock::new();
-    GROUPS.get_or_init(crate::shares::Groups::detect).as_ref()
+pub(super) fn run_groups_root() -> Option<&'static Groups> {
+    static GROUPS: OnceLock<Option<Groups>> = OnceLock::new();
+    GROUPS.get_or_init(Groups::detect).as_ref()
 }
 
 /// Why a run the disk guard stopped ended, as its task shows it.
@@ -101,8 +111,7 @@ pub(super) const DISK_NEARLY_FULL: &str = "the disk is nearly full, so this run 
 pub(super) static RECLAIMING: AtomicBool = AtomicBool::new(false);
 
 /// When the last reclaim finished.
-pub(super) static RECLAIM_FINISHED: std::sync::Mutex<Option<std::time::Instant>> =
-    std::sync::Mutex::new(None);
+pub(super) static RECLAIM_FINISHED: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// What the disk guard should do now.
 #[derive(Debug, PartialEq)]
@@ -153,20 +162,16 @@ pub(super) fn disk_guard(
 /// A checkout worked in more recently than this is left alone: a job without
 /// the checkout's lock (a landing replay, opening a pull request) may still be
 /// building in it.
-pub(super) const RECLAIM_IDLE_FOR: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+pub(super) const RECLAIM_IDLE_FOR: time::Duration = Duration::from_secs(10 * 60);
 
 /// Removes build outputs from checkouts nothing is working in, longest idle
 /// first, until `want` bytes are free. A checkout a run or a cleanup holds is
 /// skipped, and so is one worked in within `idle_for`. Code, jj state and
 /// uncommitted work are never touched; the task rebuilds on its next turn.
-pub fn reclaim_idle(
-    data_dir: &Path,
-    want: u64,
-    idle_for: std::time::Duration,
-) -> Vec<crate::reclaim::Reclaimed> {
+pub fn reclaim_idle(data_dir: &Path, want: u64, idle_for: time::Duration) -> Vec<Reclaimed> {
     let mut done = Vec::new();
     let mut freed = 0;
-    for (checkout, active) in crate::reclaim::checkouts(data_dir) {
+    for (checkout, active) in reclaim::checkouts(data_dir) {
         if freed >= want {
             break;
         }
@@ -177,7 +182,7 @@ pub fn reclaim_idle(
         let Ok(_held) = lock.try_lock() else {
             continue;
         };
-        let reclaimed = crate::reclaim::reclaim(&checkout);
+        let reclaimed = reclaim::reclaim(&checkout);
         if reclaimed.paths.is_empty() {
             continue;
         }
@@ -199,17 +204,16 @@ impl Executor {
     /// queued again, whichever started first.
     /// One step at a time, with a wait between steps: what a step frees
     /// takes a moment to show.
-    pub(super) fn guard_memory(&self, live: &[LiveRun], host: Option<&crate::resources::Host>) {
-        static LAST_STEP: std::sync::Mutex<Option<std::time::Instant>> =
-            std::sync::Mutex::new(None);
+    pub(super) fn guard_memory(&self, live: &[LiveRun], host: Option<&Host>) {
+        static LAST_STEP: Mutex<Option<Instant>> = Mutex::new(None);
         let Some(host) = host.filter(|_| !live.is_empty()) else {
             return;
         };
-        let order = crate::shares::rank_order(&ranks_of(live.iter()));
-        let runs: Vec<crate::shares::Guarded> = order
+        let order = shares::rank_order(&ranks_of(live.iter()));
+        let runs: Vec<Guarded> = order
             .iter()
             .map(|&index| &live[index])
-            .map(|run| crate::shares::Guarded {
+            .map(|run| Guarded {
                 paused: run.watch.meter.paused_for(),
                 stopping: run.is_finished()
                     || run.watch.is_out_of_memory()
@@ -217,24 +221,24 @@ impl Executor {
                     || run.watch.is_stopped(),
             })
             .collect();
-        let step = crate::shares::memory_guard(
+        let step = shares::memory_guard(
             host.memory_available,
-            crate::resources::memory_reserve(host),
-            crate::shares::memory_pressure(),
+            resources::memory_reserve(host),
+            shares::memory_pressure(),
             &runs,
         );
         let step = match step {
-            crate::shares::MemoryGuard::Fine => return,
-            crate::shares::MemoryGuard::Pause(at) => crate::shares::MemoryGuard::Pause(order[at]),
-            crate::shares::MemoryGuard::Resume(at) => crate::shares::MemoryGuard::Resume(order[at]),
-            crate::shares::MemoryGuard::Stop(at) => crate::shares::MemoryGuard::Stop(order[at]),
+            MemoryGuard::Fine => return,
+            MemoryGuard::Pause(at) => MemoryGuard::Pause(order[at]),
+            MemoryGuard::Resume(at) => MemoryGuard::Resume(order[at]),
+            MemoryGuard::Stop(at) => MemoryGuard::Stop(order[at]),
         };
         let due = LAST_STEP
             .lock()
             .map(|mut last| {
                 let due = last.is_none_or(|at| at.elapsed() >= MEMORY_STEP_EVERY);
                 if due {
-                    *last = Some(std::time::Instant::now());
+                    *last = Some(Instant::now());
                 }
                 due
             })
@@ -244,16 +248,16 @@ impl Executor {
         }
         let free_mb = host.memory_available >> 20;
         match step {
-            crate::shares::MemoryGuard::Fine => {}
-            crate::shares::MemoryGuard::Pause(index) => {
+            MemoryGuard::Fine => {}
+            MemoryGuard::Pause(index) => {
                 tracing::warn!(run_id = %live[index].run_id, free_mb, "the host is short of memory; pausing the lowest-ranked run's builds so the others can finish");
                 live[index].watch.meter.pause();
             }
-            crate::shares::MemoryGuard::Resume(index) => {
+            MemoryGuard::Resume(index) => {
                 tracing::info!(run_id = %live[index].run_id, free_mb, "there is memory again; the paused run goes on");
                 live[index].watch.meter.resume();
             }
-            crate::shares::MemoryGuard::Stop(index) => {
+            MemoryGuard::Stop(index) => {
                 tracing::warn!(run_id = %live[index].run_id, free_mb, "the host is nearly out of memory; stopping the lowest-ranked run, which is queued again");
                 live[index].watch.stop_for_memory();
             }
@@ -331,7 +335,7 @@ impl Executor {
     /// been idle for a minute, so one whose run was just stopped gives its
     /// build outputs back.
     pub(super) fn reclaim_when_short(&self, room: u64, urgent: Option<u64>) {
-        static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+        static LAST: Mutex<Option<Instant>> = Mutex::new(None);
         if (urgent.is_none() && room >= RECLAIM_BELOW) || RECLAIMING.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -345,7 +349,7 @@ impl Executor {
             .map(|mut last| {
                 let due = last.is_none_or(|at| at.elapsed() >= every);
                 if due {
-                    *last = Some(std::time::Instant::now());
+                    *last = Some(Instant::now());
                 }
                 due
             })
@@ -359,10 +363,10 @@ impl Executor {
             Some(want) => (want, RECLAIM_IDLE_FOR_WHEN_LOW),
             None => (RECLAIM_BELOW - room, RECLAIM_IDLE_FOR),
         };
-        tokio::task::spawn_blocking(move || {
+        task::spawn_blocking(move || {
             let reclaimed = reclaim_idle(&data_dir, want, idle_for);
             if let Ok(mut finished) = RECLAIM_FINISHED.lock() {
-                *finished = Some(std::time::Instant::now());
+                *finished = Some(Instant::now());
             }
             let freed: u64 = reclaimed.iter().map(|one| one.freed).sum();
             if reclaimed.is_empty() {
@@ -387,15 +391,14 @@ impl Executor {
     /// most, with a reason, instead of letting whichever build writes next
     /// fail with "No space left on device".
     pub(super) fn guard_disk(&self, live: &[LiveRun]) {
-        static LAST_STOP: std::sync::Mutex<Option<std::time::Instant>> =
-            std::sync::Mutex::new(None);
+        static LAST_STOP: Mutex<Option<Instant>> = Mutex::new(None);
         if live.is_empty() {
             return;
         }
-        let Some(host) = crate::resources::probe_host(&self.data_dir) else {
+        let Some(host) = resources::probe_host(&self.data_dir) else {
             return;
         };
-        let reserve = crate::resources::disk_reserve(&host);
+        let reserve = resources::disk_reserve(&host);
         let grown: Vec<u64> = live
             .iter()
             .map(|run| {
@@ -426,7 +429,7 @@ impl Executor {
                     .map(|mut last| {
                         let due = last.is_none_or(|at| at.elapsed() >= STOP_EVERY);
                         if due {
-                            *last = Some(std::time::Instant::now());
+                            *last = Some(Instant::now());
                         }
                         due
                     })

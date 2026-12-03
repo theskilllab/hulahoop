@@ -1,8 +1,10 @@
 //! Starting, cancelling and reading runs.
 
 use super::*;
+use crate::models;
 use crate::services::runs::NewRun;
 use crate::services::{AgentService, IssueService, RepoService, RunService, RunnerJobService};
+use std::fs;
 
 impl Engine {
     pub async fn start_run(
@@ -160,7 +162,7 @@ impl Engine {
 
         let run_id = Uuid::now_v7();
         let artifact_dir = contract::run_artifact_dir(&self.db.data_dir, &run_id);
-        std::fs::create_dir_all(&artifact_dir)?;
+        fs::create_dir_all(&artifact_dir)?;
         // The revision names what the agent was told: the binary's version and the
         // instructions it carried. A roster edit that rewrites them changes it.
         let prompt_revision = format!(
@@ -169,7 +171,7 @@ impl Engine {
             sha256_hex(run_agent.agents_md.as_bytes())
         );
 
-        let price = crate::models::price_per_token(&run_agent.model);
+        let price = models::price_per_token(&run_agent.model);
         let mut write = self.db.pool.begin().await?;
         RunService::create_in(
             &mut write,

@@ -3,6 +3,7 @@
 //! Agents save a note with the `save_note` tool; the server checks and stores it.
 //! Everything here is free of I/O so it can be tested alone.
 
+use std::cmp::Reverse;
 use std::collections::HashSet;
 
 /// Memories one run may save.
@@ -132,8 +133,8 @@ pub fn select_index(mut candidates: Vec<IndexCandidate>, budget: usize) -> Vec<I
             c.stale,
             c.match_rank.is_none(),
             c.match_rank,
-            std::cmp::Reverse(c.use_count),
-            std::cmp::Reverse(c.updated_at),
+            Reverse(c.use_count),
+            Reverse(c.updated_at),
         )
     });
     let mut used = estimate_tokens(INDEX_HEADER);

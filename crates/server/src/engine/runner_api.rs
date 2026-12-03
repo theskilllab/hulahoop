@@ -8,6 +8,9 @@ use crate::services::{
     AgentService, ArtifactService, CommentService, IssueService, RepoService, ReviewService,
     RunService, RunnerJobService, SettingService,
 };
+use crate::{db, repo_choice};
+use std::fs;
+use std::path::Path;
 
 impl Engine {
     /// Keeps a run alive and answers with its status, so a runner still
@@ -72,7 +75,7 @@ impl Engine {
     /// started. Kept for one release; see `legacy_marker_run`.
     pub async fn record_marker_cutover(&self) -> Result<()> {
         SettingService::new(&self.db)
-            .set_if_absent("marker_cutover_at", &crate::db::now_rfc3339())
+            .set_if_absent("marker_cutover_at", &db::now_rfc3339())
             .await
     }
 
@@ -154,9 +157,9 @@ impl Engine {
         };
         let verdict = diff::classify(&payload.diff);
         let diff_sha = sha256_hex(payload.diff.as_bytes());
-        let artifact_dir = std::path::Path::new(&run.artifact_dir);
-        std::fs::create_dir_all(artifact_dir)?;
-        std::fs::write(artifact_dir.join("diff.patch"), &payload.diff)?;
+        let artifact_dir = Path::new(&run.artifact_dir);
+        fs::create_dir_all(artifact_dir)?;
+        fs::write(artifact_dir.join("diff.patch"), &payload.diff)?;
         let usage = self.run_usage(&run, payload.transcript.as_deref()).await;
         let (tokens_in, tokens_out) = (usage.input_total(), usage.output);
 
@@ -331,7 +334,7 @@ impl Engine {
             } else {
                 format!(
                     "{question}\n\nThe repositories of this project:\n{}",
-                    crate::repo_choice::repository_lines(&choosing)
+                    repo_choice::repository_lines(&choosing)
                 )
             };
             self.comment_on_run(

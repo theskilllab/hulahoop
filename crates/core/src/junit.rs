@@ -5,7 +5,10 @@
 //! children and a bare `<testsuite>` root — and ignores everything else.
 
 use regex::Regex;
+use std::collections::HashMap;
+use std::sync::Mutex;
 use std::sync::OnceLock;
+use std::{fs, io, path};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TestCase {
@@ -90,9 +93,8 @@ pub fn contains_token(haystack: &str, token: &str) -> bool {
 }
 
 fn tag_attribute(block: &str, name: &str) -> Option<String> {
-    static CACHE: OnceLock<std::sync::Mutex<std::collections::HashMap<String, Regex>>> =
-        OnceLock::new();
-    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    static CACHE: OnceLock<Mutex<HashMap<String, Regex>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let pattern = format!(r#"\b{name}\s*=\s*"([^"]*)""#);
     let regex = {
         let mut guard = cache.lock().unwrap();
@@ -198,8 +200,8 @@ pub fn parse(xml: &str) -> JUnitReport {
     JUnitReport { cases }
 }
 
-pub fn parse_file(path: &std::path::Path) -> std::io::Result<JUnitReport> {
-    let xml = std::fs::read_to_string(path)?;
+pub fn parse_file(path: &path::Path) -> io::Result<JUnitReport> {
+    let xml = fs::read_to_string(path)?;
     Ok(parse(&xml))
 }
 

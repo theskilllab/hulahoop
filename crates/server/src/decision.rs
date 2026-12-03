@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
+use std::env;
 
 /// The connector's provider name in the `connectors` table.
 pub const PROVIDER: &str = "decision";
@@ -77,7 +78,7 @@ impl Source {
 /// Where OpenCode Go answers decision requests. `HULAHOOP_OPENCODE_DECISION_API`
 /// points a test somewhere else.
 pub fn opencode_api_base() -> String {
-    std::env::var("HULAHOOP_OPENCODE_DECISION_API")
+    env::var("HULAHOOP_OPENCODE_DECISION_API")
         .ok()
         .map(|base| base.trim().trim_end_matches('/').to_string())
         .filter(|base| !base.is_empty())
@@ -125,7 +126,7 @@ pub async fn listed_models(url: &str) -> Result<Vec<Listed>> {
 /// Where the Decisions API lives. `HULAHOOP_DECISION_API` points a test, or a
 /// compatible gateway, somewhere else.
 pub fn api_base() -> String {
-    std::env::var("HULAHOOP_DECISION_API")
+    env::var("HULAHOOP_DECISION_API")
         .ok()
         .map(|base| base.trim().trim_end_matches('/').to_string())
         .filter(|base| !base.is_empty())

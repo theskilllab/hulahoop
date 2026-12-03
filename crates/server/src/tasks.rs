@@ -11,6 +11,7 @@
 use anyhow::{bail, Result};
 use uuid::Uuid;
 
+use crate::engine;
 use crate::engine::Engine;
 use crate::model::Issue;
 use crate::services::issues::IssueRecord;
@@ -66,8 +67,8 @@ pub const LOCAL_HUMAN: &str = "me";
 impl Engine {
     /// Files a task in the backlog and returns it.
     pub async fn create_issue(&self, new: NewIssue) -> Result<Issue> {
-        let priority = crate::engine::priority(new.priority.as_deref())?;
-        let due_date = crate::engine::due_date(new.due_date.as_deref().unwrap_or_default())?;
+        let priority = engine::priority(new.priority.as_deref())?;
+        let due_date = engine::due_date(new.due_date.as_deref().unwrap_or_default())?;
         // The repository follows the project: a caller may name one, a project
         // with exactly one supplies it, and otherwise the task has none yet. A
         // project with several leaves the choice to the task's first turn; a
@@ -231,7 +232,7 @@ impl Engine {
 
     /// Set or clear the due date. A blank value clears it.
     pub async fn set_due_date(&self, issue_id: Uuid, value: &str) -> Result<()> {
-        let due = crate::engine::due_date(value)?;
+        let due = engine::due_date(value)?;
         IssueService::new(&self.db)
             .set_due_date(issue_id, due)
             .await
@@ -241,10 +242,13 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use crate::db::Db;
+    use crate::engine;
     use crate::engine::Engine;
     use chrono::{Duration, Utc};
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    use std::path::PathBuf;
     use std::str::FromStr;
+    use std::{env, fs};
     use uuid::Uuid;
 
     const DOC: &str = "# Workflows\n\nTurns: 6\n\n## Backlog\n\nUsers: human\n\nNext: To do\n\n## To do\n\nUsers: human\n\nNext: In progress\n\n## In progress\n\nUsers: @Developer, @Reviewer\n\nNext: In progress - @Reviewer asks @Developer to work on it again\n\nNext: In review\n\n## Blocked\n\nUsers: human\n\nNext: In progress\n\n## In review\n\nUsers: human\n\nNext: Done\n\n## Done\n\nUsers: human\n\nNext: none\n";
@@ -253,7 +257,7 @@ mod tests {
     /// passed preflight, and the workflow above.
     struct Fixture {
         engine: Engine,
-        directory: std::path::PathBuf,
+        directory: PathBuf,
         workspace: Uuid,
         project: Uuid,
         repo: Uuid,
@@ -264,7 +268,7 @@ mod tests {
 
     impl Fixture {
         async fn new() -> Self {
-            let directory = std::env::temp_dir().join(format!("hulahoop-tasks-{}", Uuid::now_v7()));
+            let directory = env::temp_dir().join(format!("hulahoop-tasks-{}", Uuid::now_v7()));
             let db = Db::open(&directory).await.unwrap();
             let workspace = db.seed_local().await.unwrap();
             let (project, repo) = (Uuid::now_v7(), Uuid::now_v7());
@@ -335,7 +339,7 @@ mod tests {
         }
 
         fn done(self) {
-            let _ = std::fs::remove_dir_all(&self.directory);
+            let _ = fs::remove_dir_all(&self.directory);
         }
     }
 
@@ -343,8 +347,8 @@ mod tests {
     /// keeps that text in the task body, in order, and fixes stray priorities.
     #[tokio::test]
     async fn migration_keeps_criteria_in_the_body() {
-        let directory = std::env::temp_dir().join(format!("hulahoop-0022-{}", Uuid::now_v7()));
-        std::fs::create_dir_all(&directory).unwrap();
+        let directory = env::temp_dir().join(format!("hulahoop-0022-{}", Uuid::now_v7()));
+        fs::create_dir_all(&directory).unwrap();
         let options = SqliteConnectOptions::from_str(&format!(
             "sqlite://{}",
             directory.join("db.sqlite").display()
@@ -407,7 +411,7 @@ mod tests {
         .unwrap();
         assert!(criteria.is_none());
         pool.close().await;
-        let _ = std::fs::remove_dir_all(directory);
+        let _ = fs::remove_dir_all(directory);
     }
 
     /// A task moved to another project keeps its key, so the project it left
@@ -449,10 +453,10 @@ mod tests {
 
     #[test]
     fn priorities_are_the_four_rungs() {
-        assert_eq!(crate::engine::priority(None).unwrap(), "medium");
-        assert_eq!(crate::engine::priority(Some("med")).unwrap(), "medium");
-        assert_eq!(crate::engine::priority(Some("Urgent")).unwrap(), "urgent");
-        let error = crate::engine::priority(Some("p0")).unwrap_err().to_string();
+        assert_eq!(engine::priority(None).unwrap(), "medium");
+        assert_eq!(engine::priority(Some("med")).unwrap(), "medium");
+        assert_eq!(engine::priority(Some("Urgent")).unwrap(), "urgent");
+        let error = engine::priority(Some("p0")).unwrap_err().to_string();
         assert!(error.contains("urgent, high, medium, low"), "{error}");
     }
 

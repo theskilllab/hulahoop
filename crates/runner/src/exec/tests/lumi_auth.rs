@@ -3,10 +3,17 @@ use super::{
     refreshed_login, remove_home_file, seed_home_from, HostLogin, LoginFiles, CONNECTOR_MARKER,
 };
 use serde_json::json;
+use std::env;
+use std::fs;
+use std::fs::OpenOptions;
+use std::os::unix::fs::symlink;
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{path, thread};
 
-fn temp(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("hulahoop-{name}-{}", uuid::Uuid::now_v7()));
-    std::fs::create_dir_all(&dir).unwrap();
+fn temp(name: &str) -> PathBuf {
+    let dir = env::temp_dir().join(format!("hulahoop-{name}-{}", uuid::Uuid::now_v7()));
+    fs::create_dir_all(&dir).unwrap();
     dir.canonicalize().unwrap()
 }
 
@@ -19,11 +26,11 @@ fn a_connector_login_never_outlives_its_run() {
     let root = temp("leftover");
     let host = root.join("host");
     let home = root.join("home");
-    std::fs::create_dir_all(host.join(".pi/agent")).unwrap();
-    std::fs::create_dir_all(host.join(".claude")).unwrap();
-    std::fs::create_dir_all(&home).unwrap();
-    std::fs::write(host.join(".pi/agent/auth.json"), "host-pi-login").unwrap();
-    std::fs::write(host.join(".claude/.credentials.json"), "host-claude-login").unwrap();
+    fs::create_dir_all(host.join(".pi/agent")).unwrap();
+    fs::create_dir_all(host.join(".claude")).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    fs::write(host.join(".pi/agent/auth.json"), "host-pi-login").unwrap();
+    fs::write(host.join(".claude/.credentials.json"), "host-claude-login").unwrap();
 
     let connector = json!({ "credential": { "env": [], "files": [
         [".pi/agent/auth.json", "{\"opencode-go\":{\"type\":\"api_key\",\"key\":\"k\"}}"],
@@ -31,7 +38,7 @@ fn a_connector_login_never_outlives_its_run() {
     ]}});
     let login = LoginFiles::new(&connector, &home);
     apply_credential_from(&mut Vec::new(), &connector, &home, Some(&host)).unwrap();
-    assert!(std::fs::read_to_string(home.join(".pi/agent/auth.json"))
+    assert!(fs::read_to_string(home.join(".pi/agent/auth.json"))
         .unwrap()
         .contains("opencode-go"));
     drop(login);
@@ -48,17 +55,17 @@ fn a_connector_login_never_outlives_its_run() {
         "neither the connector's nor the host's Pi login is left"
     );
     assert_eq!(
-        std::fs::read_to_string(home.join(".claude/.credentials.json")).unwrap(),
+        fs::read_to_string(home.join(".claude/.credentials.json")).unwrap(),
         "host-claude-login"
     );
 
     // With no host login at all, the run has none either.
-    std::fs::remove_file(host.join(".claude/.credentials.json")).unwrap();
+    fs::remove_file(host.join(".claude/.credentials.json")).unwrap();
     apply_credential_from(&mut Vec::new(), &connector, &home, Some(&host)).unwrap();
     apply_credential_from(&mut Vec::new(), &empty, &home, Some(&host)).unwrap();
     assert!(!home.join(".claude/.credentials.json").exists());
     assert!(!home.join(".pi/agent/auth.json").exists());
-    let _ = std::fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(root);
 }
 
 /// A host-login run whose CLI refreshed the token leaves the newer login in
@@ -71,22 +78,22 @@ fn a_host_login_refresh_survives_the_next_host_login_run() {
     let host = root.join("host");
     let home = root.join("home");
     for dir in [".claude", ".pi/agent"] {
-        std::fs::create_dir_all(host.join(dir)).unwrap();
-        std::fs::create_dir_all(home.join(dir)).unwrap();
+        fs::create_dir_all(host.join(dir)).unwrap();
+        fs::create_dir_all(home.join(dir)).unwrap();
     }
-    std::fs::write(host.join(".claude/.credentials.json"), "host-claude-login").unwrap();
-    std::fs::write(home.join(".claude/.credentials.json"), "refreshed-in-a-run").unwrap();
-    std::fs::write(host.join(".pi/agent/auth.json"), "host-pi-login").unwrap();
-    std::fs::write(home.join(".pi/agent/auth.json"), "refreshed-in-a-run").unwrap();
+    fs::write(host.join(".claude/.credentials.json"), "host-claude-login").unwrap();
+    fs::write(home.join(".claude/.credentials.json"), "refreshed-in-a-run").unwrap();
+    fs::write(host.join(".pi/agent/auth.json"), "host-pi-login").unwrap();
+    fs::write(home.join(".pi/agent/auth.json"), "refreshed-in-a-run").unwrap();
 
     let empty = json!({ "credential": { "env": [], "files": [] }});
     apply_credential_from(&mut Vec::new(), &empty, &home, Some(&host)).unwrap();
     assert_eq!(
-        std::fs::read_to_string(home.join(".claude/.credentials.json")).unwrap(),
+        fs::read_to_string(home.join(".claude/.credentials.json")).unwrap(),
         "refreshed-in-a-run"
     );
     assert!(!home.join(".pi/agent/auth.json").exists());
-    let _ = std::fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(root);
 }
 
 /// Runs have homes of their own that go with them, so a host-login run's
@@ -100,58 +107,46 @@ fn a_host_login_refresh_outlives_the_run_home() {
     let (host, cache) = (root.join("host"), root.join("cache"));
     let home = |name: &str| {
         let home = root.join(name);
-        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        fs::create_dir_all(home.join(".claude")).unwrap();
         home
     };
-    let set_time = |path: &std::path::Path, seconds: u64| {
-        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
-        file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+    let set_time = |path: &path::Path, seconds: u64| {
+        let file = OpenOptions::new().write(true).open(path).unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
             .unwrap();
     };
     let auth = ".claude/.credentials.json";
-    std::fs::create_dir_all(host.join(".claude")).unwrap();
-    std::fs::write(host.join(auth), "host-login").unwrap();
+    fs::create_dir_all(host.join(".claude")).unwrap();
+    fs::write(host.join(auth), "host-login").unwrap();
     set_time(&host.join(auth), 1_000);
     let host_login = json!({ "credential": { "env": [], "files": [] }});
 
     // The first run starts on the host's file and its harness refreshes it.
     let first = home("first");
-    std::fs::write(first.join(auth), "host-login").unwrap();
+    fs::write(first.join(auth), "host-login").unwrap();
     let kept = HostLogin::take(&host_login, &first, &cache, Some(&host)).unwrap();
-    assert_eq!(
-        std::fs::read_to_string(first.join(auth)).unwrap(),
-        "host-login"
-    );
-    std::fs::write(first.join(auth), "refreshed").unwrap();
+    assert_eq!(fs::read_to_string(first.join(auth)).unwrap(), "host-login");
+    fs::write(first.join(auth), "refreshed").unwrap();
     kept.keep(&first);
-    assert_eq!(
-        std::fs::read_to_string(cache.join(auth)).unwrap(),
-        "refreshed"
-    );
+    assert_eq!(fs::read_to_string(cache.join(auth)).unwrap(), "refreshed");
     set_time(&cache.join(auth), 2_000);
 
     // The next run starts on the refresh; leaving it alone keeps it.
     let second = home("second");
-    std::fs::write(second.join(auth), "host-login").unwrap();
+    fs::write(second.join(auth), "host-login").unwrap();
     let kept = HostLogin::take(&host_login, &second, &cache, Some(&host)).unwrap();
-    assert_eq!(
-        std::fs::read_to_string(second.join(auth)).unwrap(),
-        "refreshed"
-    );
+    assert_eq!(fs::read_to_string(second.join(auth)).unwrap(), "refreshed");
     kept.keep(&second);
-    assert_eq!(
-        std::fs::read_to_string(cache.join(auth)).unwrap(),
-        "refreshed"
-    );
+    assert_eq!(fs::read_to_string(cache.join(auth)).unwrap(), "refreshed");
 
     // A person signing in again on the host makes the host's file newer.
-    std::fs::write(host.join(auth), "signed-in-again").unwrap();
+    fs::write(host.join(auth), "signed-in-again").unwrap();
     set_time(&host.join(auth), 3_000);
     let third = home("third");
-    std::fs::write(third.join(auth), "signed-in-again").unwrap();
+    fs::write(third.join(auth), "signed-in-again").unwrap();
     HostLogin::take(&host_login, &third, &cache, Some(&host)).unwrap();
     assert_eq!(
-        std::fs::read_to_string(third.join(auth)).unwrap(),
+        fs::read_to_string(third.join(auth)).unwrap(),
         "signed-in-again"
     );
 
@@ -161,18 +156,18 @@ fn a_host_login_refresh_outlives_the_run_home() {
 
     // The shared home of an older runner holding a connector's login is
     // no host login to start on.
-    std::fs::write(cache.join(CONNECTOR_MARKER), "").unwrap();
-    std::fs::write(cache.join(auth), "old-connector").unwrap();
+    fs::write(cache.join(CONNECTOR_MARKER), "").unwrap();
+    fs::write(cache.join(auth), "old-connector").unwrap();
     set_time(&cache.join(auth), 9_000);
     let fifth = home("fifth");
-    std::fs::write(fifth.join(auth), "signed-in-again").unwrap();
+    fs::write(fifth.join(auth), "signed-in-again").unwrap();
     HostLogin::take(&host_login, &fifth, &cache, Some(&host)).unwrap();
     assert_eq!(
-        std::fs::read_to_string(fifth.join(auth)).unwrap(),
+        fs::read_to_string(fifth.join(auth)).unwrap(),
         "signed-in-again"
     );
     assert!(!cache.join(auth).exists() && !cache.join(CONNECTOR_MARKER).exists());
-    let _ = std::fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(root);
 }
 
 /// Pi has no host login: the login cache neither starts a run on a cached
@@ -183,15 +178,15 @@ fn the_host_login_cache_holds_no_pi_login() {
     let (host, cache, home) = (root.join("host"), root.join("cache"), root.join("home"));
     let auth = ".pi/agent/auth.json";
     for dir in [&host, &cache, &home] {
-        std::fs::create_dir_all(dir.join(".pi/agent")).unwrap();
+        fs::create_dir_all(dir.join(".pi/agent")).unwrap();
     }
-    std::fs::write(host.join(auth), "host-pi-login").unwrap();
-    std::fs::write(cache.join(auth), "cached-pi-login").unwrap();
-    let file = std::fs::OpenOptions::new()
+    fs::write(host.join(auth), "host-pi-login").unwrap();
+    fs::write(cache.join(auth), "cached-pi-login").unwrap();
+    let file = OpenOptions::new()
         .write(true)
         .open(cache.join(auth))
         .unwrap();
-    file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(3_600))
+    file.set_modified(SystemTime::now() + Duration::from_secs(3_600))
         .unwrap();
     let host_login = json!({ "credential": { "env": [], "files": [] }});
 
@@ -200,14 +195,14 @@ fn the_host_login_cache_holds_no_pi_login() {
         !home.join(auth).exists(),
         "a run was started on a cached Pi login"
     );
-    std::fs::remove_file(cache.join(auth)).unwrap();
-    std::fs::write(home.join(auth), "written-by-the-harness").unwrap();
+    fs::remove_file(cache.join(auth)).unwrap();
+    fs::write(home.join(auth), "written-by-the-harness").unwrap();
     kept.keep(&home);
     assert!(
         !cache.join(auth).exists(),
         "a Pi login was kept in the cache"
     );
-    let _ = std::fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(root);
 }
 
 /// Neither a run without a credential nor one with a token-only credential
@@ -216,9 +211,9 @@ fn the_host_login_cache_holds_no_pi_login() {
 fn the_hosts_pi_login_never_reaches_a_run() {
     let root = temp("host-pi");
     let host = root.join("host");
-    std::fs::create_dir_all(host.join(".pi/agent")).unwrap();
-    std::fs::write(host.join(".pi/agent/auth.json"), "host-pi-login").unwrap();
-    std::fs::write(host.join(".pi/agent/models-store.json"), "catalogue").unwrap();
+    fs::create_dir_all(host.join(".pi/agent")).unwrap();
+    fs::write(host.join(".pi/agent/auth.json"), "host-pi-login").unwrap();
+    fs::write(host.join(".pi/agent/models-store.json"), "catalogue").unwrap();
     for (name, spec) in [
         ("none", json!({ "credential": { "env": [], "files": [] }})),
         (
@@ -227,17 +222,17 @@ fn the_hosts_pi_login_never_reaches_a_run() {
         ),
     ] {
         let home = root.join(name);
-        std::fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&home).unwrap();
         seed_home_from(&home, Some(&host));
         apply_credential_from(&mut Vec::new(), &spec, &home, Some(&host)).unwrap();
         assert!(!home.join(".pi/agent/auth.json").exists(), "{name}");
         assert_eq!(
-            std::fs::read_to_string(home.join(".pi/agent/models-store.json")).unwrap(),
+            fs::read_to_string(home.join(".pi/agent/models-store.json")).unwrap(),
             "catalogue",
             "{name}"
         );
     }
-    let _ = std::fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(root);
 }
 
 /// A harness home holds Claude's login and Pi's model catalogue, nothing of the
@@ -249,7 +244,7 @@ fn a_harness_home_keeps_only_the_login() {
     let host = root.join("host");
     let home = root.join("home");
     for dir in [".pi/agent/npm", ".pi/agent/skills/x", ".claude/plugins"] {
-        std::fs::create_dir_all(host.join(dir)).unwrap();
+        fs::create_dir_all(host.join(dir)).unwrap();
     }
     for (file, text) in [
         (".pi/agent/auth.json", "pi-login"),
@@ -260,17 +255,17 @@ fn a_harness_home_keeps_only_the_login() {
         (".claude/settings.json", "{\"hooks\":{}}"),
         (".claude/CLAUDE.md", "personal"),
     ] {
-        std::fs::write(host.join(file), text).unwrap();
+        fs::write(host.join(file), text).unwrap();
     }
     // What an earlier version (or the harness itself) left in the home.
-    std::fs::create_dir_all(home.join(".pi/agent/npm/node_modules")).unwrap();
-    std::fs::write(home.join(".pi/agent/settings.json"), "old").unwrap();
-    std::fs::create_dir_all(home.join(".claude/skills/y")).unwrap();
-    std::fs::write(home.join(".claude.json"), "{\"mcpServers\":{}}").unwrap();
+    fs::create_dir_all(home.join(".pi/agent/npm/node_modules")).unwrap();
+    fs::write(home.join(".pi/agent/settings.json"), "old").unwrap();
+    fs::create_dir_all(home.join(".claude/skills/y")).unwrap();
+    fs::write(home.join(".claude.json"), "{\"mcpServers\":{}}").unwrap();
 
     seed_home_from(&home, Some(&host));
     let names = |dir: &str| {
-        let mut names: Vec<String> = std::fs::read_dir(home.join(dir))
+        let mut names: Vec<String> = fs::read_dir(home.join(dir))
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
             .collect();
@@ -285,18 +280,18 @@ fn a_harness_home_keeps_only_the_login() {
     // everything it had.
     #[cfg(unix)]
     {
-        std::fs::remove_dir_all(home.join(".pi")).unwrap();
-        std::os::unix::fs::symlink(host.join(".pi"), home.join(".pi")).unwrap();
+        fs::remove_dir_all(home.join(".pi")).unwrap();
+        symlink(host.join(".pi"), home.join(".pi")).unwrap();
         seed_home_from(&home, Some(&host));
         assert!(host.join(".pi/agent/settings.json").exists());
         assert!(host.join(".pi/agent/npm").exists());
-        assert!(!std::fs::symlink_metadata(home.join(".pi"))
+        assert!(!fs::symlink_metadata(home.join(".pi"))
             .unwrap()
             .file_type()
             .is_symlink());
         assert_eq!(names(".pi/agent"), ["models-store.json"]);
     }
-    let _ = std::fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(root);
 }
 
 /// The agent owns its home. A symlinked `.pi` pointing at the host's login
@@ -307,11 +302,11 @@ fn a_symlinked_login_directory_is_neither_read_nor_removed_through() {
     let root = temp("symlinked");
     let host = root.join("host");
     let home = root.join("home");
-    std::fs::create_dir_all(host.join(".pi/agent")).unwrap();
-    std::fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(host.join(".pi/agent")).unwrap();
+    fs::create_dir_all(&home).unwrap();
     let host_login = json!({"openai-codex": {"type": "oauth", "access": "host", "refresh": "host", "expires": 9}});
-    std::fs::write(host.join(".pi/agent/auth.json"), host_login.to_string()).unwrap();
-    std::os::unix::fs::symlink(host.join(".pi"), home.join(".pi")).unwrap();
+    fs::write(host.join(".pi/agent/auth.json"), host_login.to_string()).unwrap();
+    symlink(host.join(".pi"), home.join(".pi")).unwrap();
 
     let spec = json!({ "credential": {
         "env": [],
@@ -329,9 +324,9 @@ fn a_symlinked_login_directory_is_neither_read_nor_removed_through() {
     );
 
     // A symlink in the file's own place is removed as a link.
-    std::fs::remove_file(home.join(".pi")).unwrap();
-    std::fs::create_dir_all(home.join(".pi/agent")).unwrap();
-    std::os::unix::fs::symlink(
+    fs::remove_file(home.join(".pi")).unwrap();
+    fs::create_dir_all(home.join(".pi/agent")).unwrap();
+    symlink(
         host.join(".pi/agent/auth.json"),
         home.join(".pi/agent/auth.json"),
     )
@@ -339,27 +334,27 @@ fn a_symlinked_login_directory_is_neither_read_nor_removed_through() {
     assert!(read_home_file(&home, ".pi/agent/auth.json").is_err());
     remove_home_file(&home, ".pi/agent/auth.json").unwrap();
     assert!(host.join(".pi/agent/auth.json").exists());
-    let _ = std::fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
 fn an_oversized_login_file_is_not_read() {
     let home = temp("oversized");
-    std::fs::create_dir_all(home.join(".pi/agent")).unwrap();
-    std::fs::write(home.join(".pi/agent/auth.json"), vec![b' '; 65 * 1024]).unwrap();
+    fs::create_dir_all(home.join(".pi/agent")).unwrap();
+    fs::write(home.join(".pi/agent/auth.json"), vec![b' '; 65 * 1024]).unwrap();
     assert!(read_home_file(&home, ".pi/agent/auth.json").is_err());
-    std::fs::write(home.join(".pi/agent/auth.json"), "{}").unwrap();
+    fs::write(home.join(".pi/agent/auth.json"), "{}").unwrap();
     assert_eq!(read_home_file(&home, ".pi/agent/auth.json").unwrap(), "{}");
-    let _ = std::fs::remove_dir_all(home);
+    let _ = fs::remove_dir_all(home);
 }
 
 /// A Claude setup token reaches Pi in the environment with no file, and the
 /// host's stale `auth.json` must still go, or Pi would sign in as the host.
 #[test]
 fn a_token_only_credential_still_removes_the_host_login() {
-    let home = std::env::temp_dir().join(format!("hulahoop-token-{}", uuid::Uuid::now_v7()));
-    std::fs::create_dir_all(home.join(".pi/agent")).unwrap();
-    std::fs::write(home.join(".pi/agent/auth.json"), "{\"anthropic\":{}}").unwrap();
+    let home = env::temp_dir().join(format!("hulahoop-token-{}", uuid::Uuid::now_v7()));
+    fs::create_dir_all(home.join(".pi/agent")).unwrap();
+    fs::write(home.join(".pi/agent/auth.json"), "{\"anthropic\":{}}").unwrap();
     let mut env = Vec::new();
     apply_credential(
         &mut env,
@@ -369,15 +364,15 @@ fn a_token_only_credential_still_removes_the_host_login() {
     .unwrap();
     assert!(!home.join(".pi/agent/auth.json").exists());
     assert!(env.contains(&("ANTHROPIC_OAUTH_TOKEN".into(), "sk-ant-oat".into())));
-    let _ = std::fs::remove_dir_all(home);
+    let _ = fs::remove_dir_all(home);
 }
 
 /// Only a login the harness changed is handed back, and a Claude Code file
 /// is handed back in Pi's entry format.
 #[test]
 fn a_refreshed_login_is_found_only_when_it_changed() {
-    let home = std::env::temp_dir().join(format!("hulahoop-refresh-{}", uuid::Uuid::now_v7()));
-    std::fs::create_dir_all(&home).unwrap();
+    let home = env::temp_dir().join(format!("hulahoop-refresh-{}", uuid::Uuid::now_v7()));
+    fs::create_dir_all(&home).unwrap();
     let row = uuid::Uuid::now_v7();
     let written =
         json!({"openai-codex": {"type": "oauth", "access": "a1", "refresh": "r1", "expires": 1}});
@@ -394,7 +389,7 @@ fn a_refreshed_login_is_found_only_when_it_changed() {
     );
 
     let refreshed = json!({"openai-codex": {"type": "oauth", "access": "a2", "refresh": "r2", "expires": 2, "accountId": "acc"}});
-    std::fs::write(home.join(".pi/agent/auth.json"), refreshed.to_string()).unwrap();
+    fs::write(home.join(".pi/agent/auth.json"), refreshed.to_string()).unwrap();
     let (refresh, entry) = refreshed_login(&spec, &home).expect("a changed login");
     assert_eq!(refresh.connector, "codex-sub");
     assert_eq!(refresh.row, row);
@@ -407,7 +402,7 @@ fn a_refreshed_login_is_found_only_when_it_changed() {
                     "key": null, "format": "claude"},
     }});
     apply_credential(&mut Vec::new(), &claude, &home).unwrap();
-    std::fs::write(
+    fs::write(
         home.join(".claude/.credentials.json"),
         "{\"claudeAiOauth\":{\"accessToken\":\"b\",\"refreshToken\":\"s\",\"expiresAt\":9}}",
     )
@@ -417,14 +412,14 @@ fn a_refreshed_login_is_found_only_when_it_changed() {
         entry,
         json!({"type": "oauth", "access": "b", "refresh": "s", "expires": 9})
     );
-    let _ = std::fs::remove_dir_all(home);
+    let _ = fs::remove_dir_all(home);
 }
 
 #[test]
 fn stored_connector_replaces_host_login_and_passes_its_secret() {
-    let home = std::env::temp_dir().join(format!("hulahoop-lumi-{}", uuid::Uuid::now_v7()));
-    std::fs::create_dir_all(home.join(".pi/agent")).unwrap();
-    std::fs::write(home.join(".pi/agent/auth.json"), "stale-host-login").unwrap();
+    let home = env::temp_dir().join(format!("hulahoop-lumi-{}", uuid::Uuid::now_v7()));
+    fs::create_dir_all(home.join(".pi/agent")).unwrap();
+    fs::write(home.join(".pi/agent/auth.json"), "stale-host-login").unwrap();
     let mut env = Vec::new();
     apply_credential(
         &mut env,
@@ -437,59 +432,56 @@ fn stored_connector_replaces_host_login_and_passes_its_secret() {
     .unwrap();
     assert!(!home.join(".pi/agent/auth.json").exists());
     assert!(env.contains(&("ANTHROPIC_API_KEY".into(), "connector-secret".into())));
-    let _ = std::fs::remove_dir_all(home);
+    let _ = fs::remove_dir_all(home);
 }
 
 #[test]
 fn next_question_uses_rotated_login() {
-    let dir = std::env::temp_dir().join(format!("hulahoop-login-{}", uuid::Uuid::now_v7()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = env::temp_dir().join(format!("hulahoop-login-{}", uuid::Uuid::now_v7()));
+    fs::create_dir_all(&dir).unwrap();
     let source = dir.join("source");
     let destination = dir.join("destination");
-    std::fs::write(&source, "first").unwrap();
+    fs::write(&source, "first").unwrap();
     refresh_login(&source, &destination, &dir);
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    std::fs::write(&source, "rotated").unwrap();
+    thread::sleep(Duration::from_millis(20));
+    fs::write(&source, "rotated").unwrap();
     refresh_login(&source, &destination, &dir);
-    assert_eq!(std::fs::read_to_string(destination).unwrap(), "rotated");
-    let _ = std::fs::remove_dir_all(dir);
+    assert_eq!(fs::read_to_string(destination).unwrap(), "rotated");
+    let _ = fs::remove_dir_all(dir);
 }
 
 #[test]
 fn cli_refreshed_login_survives_older_host_file() {
-    let dir = std::env::temp_dir().join(format!("hulahoop-login-{}", uuid::Uuid::now_v7()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = env::temp_dir().join(format!("hulahoop-login-{}", uuid::Uuid::now_v7()));
+    fs::create_dir_all(&dir).unwrap();
     let source = dir.join("source");
     let destination = dir.join("destination");
-    std::fs::write(&source, "expired").unwrap();
+    fs::write(&source, "expired").unwrap();
     refresh_login(&source, &destination, &dir);
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    std::fs::write(&destination, "cli-rotated").unwrap();
+    thread::sleep(Duration::from_millis(20));
+    fs::write(&destination, "cli-rotated").unwrap();
     refresh_login(&source, &destination, &dir);
-    assert_eq!(
-        std::fs::read_to_string(&destination).unwrap(),
-        "cli-rotated"
-    );
-    std::fs::remove_file(&source).unwrap();
+    assert_eq!(fs::read_to_string(&destination).unwrap(), "cli-rotated");
+    fs::remove_file(&source).unwrap();
     refresh_login(&source, &destination, &dir);
     assert!(!destination.exists());
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = fs::remove_dir_all(dir);
 }
 
 #[cfg(unix)]
 #[test]
 fn login_refresh_rejects_symlinked_destination() {
-    let dir = std::env::temp_dir().join(format!("hulahoop-login-{}", uuid::Uuid::now_v7()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = env::temp_dir().join(format!("hulahoop-login-{}", uuid::Uuid::now_v7()));
+    fs::create_dir_all(&dir).unwrap();
     let source = dir.join("source");
     let target = dir.join("checkout-file");
     let destination = dir.join("destination");
-    std::fs::write(&source, "host-secret").unwrap();
-    std::fs::write(&target, "untouched").unwrap();
-    std::os::unix::fs::symlink(&target, &destination).unwrap();
+    fs::write(&source, "host-secret").unwrap();
+    fs::write(&target, "untouched").unwrap();
+    symlink(&target, &destination).unwrap();
     refresh_login(&source, &destination, &dir);
-    assert_eq!(std::fs::read_to_string(target).unwrap(), "untouched");
-    let _ = std::fs::remove_dir_all(dir);
+    assert_eq!(fs::read_to_string(target).unwrap(), "untouched");
+    let _ = fs::remove_dir_all(dir);
 }
 
 #[test]
