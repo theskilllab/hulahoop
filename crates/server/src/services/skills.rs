@@ -64,22 +64,13 @@ impl<'a> SkillService<'a> {
         let old = named(OLD_CONTRACT_SKILL).await?;
         let own = named(HOUSE_RULES_NAME).await?;
         match (own, old) {
-            // The workspace already wrote its own: the old contract row just goes.
-            (Some(_), Some(old)) => {
-                sqlx::query("delete from agent_skills where skill_id = ?")
-                    .bind(old)
-                    .execute(&self.db.pool)
-                    .await?;
-                sqlx::query("delete from skills where id = ? and builtin = 1")
-                    .bind(old)
-                    .execute(&self.db.pool)
-                    .await?;
-            }
-            (Some(_), None) => {}
+            // The workspace already wrote its own. A skill it also named
+            // like the old contract is its own too, and stays.
+            (Some(_), _) => {}
             // The agents that read the contract read the house rules instead.
             (None, Some(old)) => {
                 sqlx::query(
-                    "update skills set name = ?, description = ?, source = ?, builtin = 0,
+                    "update skills set name = ?, description = ?, source = ?,
                         updated_at = ? where id = ?",
                 )
                 .bind(HOUSE_RULES_NAME)

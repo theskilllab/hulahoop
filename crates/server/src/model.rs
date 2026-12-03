@@ -98,12 +98,6 @@ pub struct Skill {
     pub description: String,
     /// The whole `SKILL.md`, front matter included.
     pub source: String,
-    /// Unused, and always zero for a skill made since: the run contract was
-    /// once stored as a skill and marked here. It stays in the API because an
-    /// app released before that asks for it in its first query, and a field
-    /// the server no longer knows fails that whole query.
-    #[graphql(deprecation = "No skill is built in any more.")]
-    pub builtin: i64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
