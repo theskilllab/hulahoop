@@ -41,7 +41,7 @@ export function DiffTab({ run, blocked, agentName }: { run: RecentRun | null; bl
         {files.map((file, index) => (
           <li key={file.path}>
             <button type="button" onClick={() => scrollTo(file.path)} title={file.path}>
-              <span className="mono truncate fill">{file.path}</span>
+              <span className="mono fill">{file.path}</span>
               <span className="mono small">
                 <span className="diff-plus">+{file.additions}</span> <span className="diff-minus">−{file.deletions}</span>
               </span>
