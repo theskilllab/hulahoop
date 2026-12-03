@@ -1,12 +1,14 @@
 import { useState } from "react";
-import { probe, saveRemote, signIn, signUp, forgetRemoteServer } from "../api";
+import { forgetRemoteServer, probe, savedRemote, saveRemote, signIn, signUp } from "../api";
+import Welcome, { WelcomeChoices, WelcomeField, type Where } from "../components/Welcome";
 
-type Mode = "signin" | "signup" | "token";
+type View = "signin" | "token" | "register";
 
 /**
- * Where the work runs. Hulahoop's server owns the repository, the database, and
- * the runner, so the desktop only needs an address and a token: point it at a
- * machine with nix, direnv, jj, and the agent CLIs and the loop runs there.
+ * The first screen: work on this Mac, or on a server. Hulahoop's server owns the
+ * repository, the database and the runner, so for a server the desktop only needs
+ * an address and an account or token: point it at a machine with nix, direnv, jj
+ * and the agent CLIs and the loop runs there.
  */
 export default function Connect({
   onConnected,
@@ -18,9 +20,12 @@ export default function Connect({
   /** Why the last attempt did not get as far as the board. */
   failure?: string | null;
 }) {
-  const [url, setUrl] = useState("http://");
+  // A person who logged out of a server, or whose server failed, lands back on its form.
+  const [saved] = useState(savedRemote);
+  const [where, setWhere] = useState<Where>(saved ? "server" : "local");
+  const [view, setView] = useState<View>("signin");
+  const [url, setUrl] = useState(saved?.url ?? "");
   const [token, setToken] = useState("");
-  const [mode, setMode] = useState<Mode>("signin");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -28,13 +33,23 @@ export default function Connect({
   const [error, setError] = useState<string | null>(failure ?? null);
   const [busy, setBusy] = useState(false);
 
+  function choose(next: Where) {
+    setWhere(next);
+    setError(null);
+  }
+
+  function show(next: View) {
+    setView(next);
+    setError(null);
+  }
+
   async function submit() {
     setBusy(true);
     setError(null);
     try {
-      if (mode === "signin") {
+      if (view === "signin") {
         await signIn(url, email, password);
-      } else if (mode === "signup") {
+      } else if (view === "register") {
         await signUp(url, { name, email, password, invite: invite.trim() });
       } else {
         await probe(url, token);
@@ -49,111 +64,140 @@ export default function Connect({
   }
 
   const ready =
-    mode === "token"
+    view === "token"
       ? token.trim() !== ""
-      : email.trim() !== "" && password !== "" && (mode === "signin" || name.trim() !== "");
+      : email.trim() !== "" && password !== "" && (view === "signin" || name.trim() !== "");
+
+  const failed = error && (
+    <p className="err wl-fail" role="alert">
+      {error}
+    </p>
+  );
+  const cancel = onCancel && (
+    <button type="button" className="linkbtn" onClick={onCancel}>
+      Cancel
+    </button>
+  );
 
   return (
-    <main className="connect">
-      <h1>connect to a server</h1>
-      <p className="hint">
-        The server runs the agents, so this machine needs the app and nothing else. Sign in with
-        your account, or use the server token from <code>connection.json</code> on the host.
-      </p>
-
-      <div className="seg" role="tablist" aria-label="How to connect">
-        {(["signin", "signup", "token"] as const).map((option) => (
-          <button
-            key={option}
-            type="button"
-            role="tab"
-            aria-selected={mode === option}
-            onClick={() => { setMode(option); setError(null); }}
-          >
-            {option === "signin" ? "sign in" : option === "signup" ? "sign up" : "server token"}
-          </button>
-        ))}
-      </div>
-
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          void submit();
-        }}
-      >
-        <label>
-          <span>server</span>
-          <input value={url} onChange={(event) => setUrl(event.target.value)} spellCheck={false} />
-        </label>
-        {mode === "token" ? (
-          <label>
-            <span>token</span>
-            <input
-              value={token}
-              onChange={(event) => setToken(event.target.value)}
-              spellCheck={false}
-              placeholder="the token in connection.json"
-            />
-          </label>
-        ) : (
-          <>
-            {mode === "signup" && (
-              <label>
-                <span>name</span>
-                <input value={name} onChange={(event) => setName(event.target.value)} autoComplete="name" />
-              </label>
-            )}
-            <label>
-              <span>email</span>
-              <input type="email" value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="email" />
-            </label>
-            <label>
-              <span>password</span>
-              <input
-                type="password"
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-                autoComplete={mode === "signin" ? "current-password" : "new-password"}
-              />
-            </label>
-            {mode === "signup" && (
-              <label>
-                <span>invite code</span>
-                <input
-                  value={invite}
-                  onChange={(event) => setInvite(event.target.value)}
-                  spellCheck={false}
-                  placeholder="only when registration is not open"
-                />
-              </label>
-            )}
-          </>
-        )}
-        {error && <p className="error">{error}</p>}
-        <div className="actions">
-          <button type="submit" className="primary" disabled={busy || !ready}>
-            {busy ? "connecting…" : mode === "signup" ? "create account" : mode === "signin" ? "sign in" : "connect"}
-          </button>
+    <Welcome title="Welcome to Hulahoop" subtitle="Choose where your workspace lives.">
+      <WelcomeChoices value={where} onChange={choose} />
+      {where === "local" ? (
+        <div className="wl-panel">
+          <p className="muted">Agents run on this Mac. To use a server later, choose Log out in the workspace menu.</p>
+          {failed}
           <button
             type="button"
+            className="primary wl-go"
             onClick={() => {
               forgetRemoteServer();
               onConnected();
             }}
           >
-            use this machine
+            Continue
           </button>
-          {onCancel && (
-            <button type="button" onClick={onCancel}>
-              cancel
-            </button>
-          )}
+          {cancel && <div className="wl-links">{cancel}</div>}
         </div>
-      </form>
-      <p className="hint dim">
-        Your password and the token travel over plain HTTP unless the server sits behind HTTPS, so keep the port on a private network: a
-        Tailscale address, or an SSH tunnel like <code>ssh -L 9000:localhost:9000 host</code>.
-      </p>
-    </main>
+      ) : (
+        <form
+          className="wl-panel"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submit();
+          }}
+        >
+          <WelcomeField
+            label="Server address"
+            type="text"
+            inputMode="url"
+            autoComplete="url"
+            spellCheck={false}
+            placeholder="https://hulahoop.yourteam.com"
+            value={url}
+            onChange={(event) => setUrl(event.target.value)}
+          />
+          {view === "token" ? (
+            <WelcomeField
+              label="Access token"
+              type="password"
+              autoComplete="off"
+              spellCheck={false}
+              hint={
+                <>
+                  The token in <code>connection.json</code> on the server.
+                </>
+              }
+              value={token}
+              onChange={(event) => setToken(event.target.value)}
+            />
+          ) : (
+            <>
+              {view === "register" && (
+                <WelcomeField
+                  label="Name"
+                  type="text"
+                  autoComplete="name"
+                  value={name}
+                  onChange={(event) => setName(event.target.value)}
+                />
+              )}
+              <WelcomeField
+                label="Email"
+                type="email"
+                autoComplete={view === "signin" ? "username" : "email"}
+                spellCheck={false}
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+              />
+              <WelcomeField
+                label="Password"
+                type="password"
+                autoComplete={view === "signin" ? "current-password" : "new-password"}
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+              />
+              {view === "register" && (
+                <WelcomeField
+                  label="Invite code"
+                  type="text"
+                  spellCheck={false}
+                  placeholder="Only if the server asks for one"
+                  value={invite}
+                  onChange={(event) => setInvite(event.target.value)}
+                />
+              )}
+            </>
+          )}
+          {failed}
+          <button type="submit" className="primary wl-go" disabled={busy || !ready}>
+            {busy ? "Connecting…" : SUBMIT[view]}
+          </button>
+          <div className="wl-links">
+            {LINKS[view].map((link) => (
+              <button key={link.to} type="button" className="linkbtn" onClick={() => show(link.to)}>
+                {link.label}
+              </button>
+            ))}
+            {cancel}
+          </div>
+          <p className="hint">
+            Your password and the token travel over plain HTTP unless the server sits behind HTTPS, so keep the port on a
+            private network: a Tailscale address, or an SSH tunnel like <code>ssh -L 9000:localhost:9000 host</code>.
+          </p>
+        </form>
+      )}
+    </Welcome>
   );
 }
+
+const SUBMIT: Record<View, string> = { signin: "Sign in", token: "Connect", register: "Create account" };
+
+/** The links under each server view's button, to the other views. */
+const LINKS: Record<View, { to: View; label: string }[]> = {
+  signin: [
+    { to: "token", label: "Use an access token instead" },
+    { to: "register", label: "Register for an account" },
+  ],
+  token: [{ to: "signin", label: "Use email and password instead" }],
+  register: [{ to: "signin", label: "Back to sign in" }],
+};

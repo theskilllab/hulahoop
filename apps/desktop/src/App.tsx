@@ -25,6 +25,7 @@ import {
 } from "./api";
 import { invoke, WORKSPACE_KEY } from "./api";
 import Artifacts from "./screens/Artifacts";
+import Logo from "./components/Logo";
 import NewArtifactDialog from "./components/NewArtifactDialog";
 import { useToast } from "./components/Toast";
 import Agents from "./screens/Agents";
@@ -96,14 +97,6 @@ const GO_TARGETS: ReadonlySet<string> = new Set([...GO_VIEWS, "skills", "workflo
 function isTyping(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   return Boolean(target.closest("input, textarea, select, [contenteditable='true'], [contenteditable='']")) || target.isContentEditable;
-}
-
-function Logo() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-      <circle cx="8" cy="8" r="7" fill="var(--brand)" />
-    </svg>
-  );
 }
 
 export default function App() {
