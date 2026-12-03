@@ -1,12 +1,11 @@
 use super::{CONTRACT, HOUSE_RULES, HOUSE_RULES_NAME};
+use crate::db;
 use crate::db::Db;
 use crate::engine::Engine;
 use crate::model::Agent;
 use crate::model::Skill;
 use crate::services::SkillService;
-use crate::{db, gql};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::{env, fs};
 use uuid::Uuid;
 
@@ -105,7 +104,6 @@ async fn a_workspace_starts_with_house_rules_every_agent_reads() {
         .unwrap();
 
     let rules = world.rules().await.expect("the starter skill");
-    assert_eq!(rules.builtin, 0);
     assert!(
         !rules.source.starts_with("---"),
         "the body is stored without front matter"
@@ -216,7 +214,7 @@ async fn an_old_built_in_contract_becomes_the_house_rules() {
     let reviewer = world.agent("Reviewer").await;
     let old = Uuid::now_v7();
     let now = db::now_rfc3339();
-    sqlx::query("insert into skills (id, workspace_id, name, description, source, builtin, created_at, updated_at) values (?,?, 'run-contract', 'old', '# Run contract', 1, ?, ?)")
+    sqlx::query("insert into skills (id, workspace_id, name, description, source, created_at, updated_at) values (?,?, 'run-contract', 'old', '# Run contract', ?, ?)")
             .bind(old).bind(world.workspace).bind(&now).bind(&now)
             .execute(&world.engine.db.pool).await.unwrap();
     sqlx::query("insert into agent_skills (agent_id, skill_id) values (?, ?)")
@@ -237,7 +235,6 @@ async fn an_old_built_in_contract_becomes_the_house_rules() {
     assert_eq!(skills.len(), 1);
     let rules = &skills[0];
     assert_eq!((rules.id, rules.name.as_str()), (old, HOUSE_RULES_NAME));
-    assert_eq!(rules.builtin, 0);
     assert!(rules.source.contains("only judges"));
     assert_eq!(world.carries(developer.id).await, vec![HOUSE_RULES_NAME]);
     assert!(world.carries(reviewer.id).await.is_empty());
@@ -249,8 +246,10 @@ async fn an_old_built_in_contract_becomes_the_house_rules() {
     assert_eq!(world.rules().await.unwrap().source, "Ours.");
 }
 
-/// A workspace that already wrote a skill called house-rules keeps it; the
-/// old contract row just goes.
+/// A workspace that already wrote a skill called house-rules keeps it. A
+/// skill it also named like the old contract is its own, and stays on the
+/// agents that carry it: the built-in row of that name is removed by the
+/// migration that drops the flag (see `services/skills/tests/builtin_removed.rs`).
 #[tokio::test]
 async fn a_workspaces_own_house_rules_are_kept() {
     let world = world().await;
@@ -259,14 +258,13 @@ async fn a_workspaces_own_house_rules_are_kept() {
         .create(world.workspace, "house-rules", "ours", "Never on Fridays.")
         .await
         .unwrap();
-    let old = Uuid::now_v7();
-    let now = db::now_rfc3339();
-    sqlx::query("insert into skills (id, workspace_id, name, description, source, builtin, created_at, updated_at) values (?,?, 'run-contract', 'old', '# Run contract', 1, ?, ?)")
-            .bind(old).bind(world.workspace).bind(&now).bind(&now)
-            .execute(&world.engine.db.pool).await.unwrap();
+    let named_alike = SkillService::new(&world.engine.db)
+        .create(world.workspace, "run-contract", "ours too", "How we run.")
+        .await
+        .unwrap();
     sqlx::query("insert into agent_skills (agent_id, skill_id) values (?, ?)")
         .bind(developer.id)
-        .bind(old)
+        .bind(named_alike.id)
         .execute(&world.engine.db.pool)
         .await
         .unwrap();
@@ -278,38 +276,8 @@ async fn a_workspaces_own_house_rules_are_kept() {
         .list(world.workspace)
         .await
         .unwrap();
-    assert_eq!(skills.len(), 1);
-    assert_eq!(
-        (skills[0].id, skills[0].source.as_str()),
-        (own.id, "Never on Fridays.")
-    );
-    assert!(world.carries(developer.id).await.is_empty());
-}
-
-/// v0.0.49 and older ask for `builtin` on every skill when they load a
-/// workspace. Dropping the field locked those apps out at sign-in.
-#[tokio::test]
-async fn an_app_released_before_this_can_still_read_skills() {
-    let world = world().await;
-    let db = &world.engine.db;
-    let schema = gql::build_schema(Arc::new(Engine::new(Db {
-        pool: db.pool.clone(),
-        data_dir: db.data_dir.clone(),
-        changes: db.changes.clone(),
-    })));
-    let asked = schema
-        .execute(r#"{ __type(name: "Skill") { fields(includeDeprecated: true) { name } } }"#)
-        .await;
-    assert!(asked.errors.is_empty(), "{:?}", asked.errors);
-    let fields = asked.data.into_json().unwrap().to_string();
-    for field in [
-        "id",
-        "name",
-        "description",
-        "source",
-        "builtin",
-        "updatedAt",
-    ] {
-        assert!(fields.contains(&format!("\"name\":\"{field}\"")), "{field}");
-    }
+    assert_eq!(skills.len(), 2);
+    assert_eq!(world.rules().await.unwrap().id, own.id);
+    assert_eq!(world.rules().await.unwrap().source, "Never on Fridays.");
+    assert_eq!(world.carries(developer.id).await, vec!["run-contract"]);
 }
