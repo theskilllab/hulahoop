@@ -2,10 +2,10 @@
 //!
 //! The catalogue belongs to the harness, not to Hulahoop. pi keeps its store at
 //! `~/.pi/agent/models-store.json` — providers, model ids, names and the prices a
-//! cost report needs — and marks which providers are signed in in
-//! `~/.pi/agent/auth.json`. Reading those two files means a model that pi learns
-//! about appears in the app without a release, and a price that changes is read
-//! fresh instead of being frozen into a constant.
+//! cost report needs. Reading that file means a model that pi learns about
+//! appears in the app without a release, and a price that changes is read fresh
+//! instead of being frozen into a constant. Which providers are offered is up to
+//! the connectors: a Pi run signs in through them only.
 //!
 //! Claude Code keeps no such file, but it lists its models when a program
 //! starts it, so that list is asked of Claude Code itself ([`claude_catalogue`]).
@@ -37,10 +37,10 @@ fn pi_home() -> Option<PathBuf> {
 }
 
 /// Every model a harness offers that can be read without starting it, in the
-/// order its owner lists them. Claude Code's come from [`claude_catalogue`].
+/// order its owner lists them. Claude Code's come from [`claude_catalogue`] and
+/// Pi's from [`pi_catalogue`].
 pub fn catalogue(harness: &str) -> Vec<ModelOption> {
     match harness {
-        "pi" => pi_models(),
         "fake" => vec![ModelOption {
             id: "fake".into(),
             label: "Fake (development)".into(),
@@ -53,23 +53,20 @@ pub fn catalogue(harness: &str) -> Vec<ModelOption> {
     }
 }
 
-/// pi's store, filtered to the providers this machine is signed in to.
-fn pi_models() -> Vec<ModelOption> {
-    let Some(home) = pi_home() else {
-        return Vec::new();
-    };
-    store_models(&home, &signed_in_providers(&home))
-}
-
-/// Pi's models for a model dropdown: the host's own logins, plus every provider
-/// a connected entry serves. A provider the host has never signed in to has no
-/// models in the host's store, so those come from Pi's built-in catalogue.
+/// Pi's models for a model dropdown: those of the providers a connected entry
+/// serves, because a run can start on no other. A provider missing from the
+/// host's store comes from Pi's built-in catalogue.
 pub async fn pi_catalogue(pi: &Path, connected: &[&str]) -> Vec<ModelOption> {
+    if connected.is_empty() {
+        return Vec::new();
+    }
     let Some(home) = pi_home() else {
         return cached_catalogue_models(pi, connected).await;
     };
-    let mut available = signed_in_providers(&home);
-    available.extend(connected.iter().map(|provider| provider.to_string()));
+    let available: Vec<String> = connected
+        .iter()
+        .map(|provider| provider.to_string())
+        .collect();
     let mut out = store_models(&home, &available);
     let missing: Vec<&str> = connected
         .iter()
@@ -83,7 +80,7 @@ pub async fn pi_catalogue(pi: &Path, connected: &[&str]) -> Vec<ModelOption> {
 }
 
 /// The models in a Pi home's `models-store.json`, for the given providers. An
-/// empty provider list means we could not tell, and shows everything.
+/// empty provider list shows everything, which a price lookup wants.
 fn store_models(home: &Path, available: &[String]) -> Vec<ModelOption> {
     let store = std::fs::read_to_string(home.join("models-store.json")).unwrap_or_default();
     let Ok(store) = serde_json::from_str::<serde_json::Value>(&store) else {
@@ -95,8 +92,6 @@ fn store_models(home: &Path, available: &[String]) -> Vec<ModelOption> {
 
     let mut out = Vec::new();
     for (provider, entry) in providers {
-        // An empty sign-in list means we could not tell; show everything rather
-        // than an empty dropdown.
         if !available.is_empty() && !available.iter().any(|name| name == provider) {
             continue;
         }
@@ -256,14 +251,6 @@ fn parse_size(size: &str) -> Option<i64> {
         .parse::<f64>()
         .ok()
         .map(|value| (value * scale).round() as i64)
-}
-
-fn signed_in_providers(home: &Path) -> Vec<String> {
-    let auth = std::fs::read_to_string(home.join("auth.json")).unwrap_or_default();
-    match serde_json::from_str::<serde_json::Value>(&auth) {
-        Ok(serde_json::Value::Object(map)) => map.keys().cloned().collect(),
-        _ => Vec::new(),
-    }
 }
 
 /// How long Claude Code's list is reused. It changes with a Claude Code
@@ -441,7 +428,7 @@ pub fn price_per_token(model: &str) -> Option<(f64, f64)> {
     if !model.contains('/') {
         return None;
     }
-    catalogue("pi")
+    store_models(&pi_home()?, &[])
         .into_iter()
         .find(|entry| entry.id == model)
         .and_then(|entry| entry.cost_in.zip(entry.cost_out))

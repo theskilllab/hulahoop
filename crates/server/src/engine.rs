@@ -23,8 +23,11 @@ mod gate;
 mod housekeeping;
 mod issues;
 mod next_agent;
+mod pi_key;
 mod runner_api;
 mod runs;
+
+pub use pi_key::MissingProviderKey;
 
 /// The provider's own refusal, when the adapter recorded one. pi reports a rejected
 /// model as a transcript line and an exit code of 0, which is why this looks at the

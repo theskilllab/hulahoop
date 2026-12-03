@@ -102,7 +102,7 @@ async fn fixture() -> Fixture {
     }
     let (architect, developer) = (Uuid::now_v7(), Uuid::now_v7());
     for (id, name) in [(architect, "Architect"), (developer, "Developer")] {
-        sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?,?,'pi','model-x',?,?)")
+        sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?,?,'pi','opencode-go/model-x',?,?)")
             .bind(id).bind(workspace).bind(name).bind(then).bind(then)
             .execute(&db.pool).await.unwrap();
         for repo in [api, web, docs, solo] {
@@ -112,6 +112,7 @@ async fn fixture() -> Fixture {
         }
     }
     let engine = Arc::new(Engine::new(db));
+    engine.set_agent_key("opencode-go", "k").await.unwrap();
     engine.set_workflow(workspace, WORKFLOW).await.unwrap();
     let milestone = MilestoneService::new(&engine.db)
         .create(

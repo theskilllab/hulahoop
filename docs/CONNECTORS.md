@@ -7,8 +7,9 @@ your subscription.
 | provider | kind | what is stored | what a run gets |
 | --- | --- | --- | --- |
 | `github` | `github_app` | app id + private key | `GITHUB_TOKEN` and `GH_TOKEN` (an installation token for the run's repository only, read-only: metadata, contents, pull requests, checks, statuses, issues, code scanning, actions), the bot commit identity, the pull request |
-| `claude_code` | `subscription` or `api_key` | `.claude/.credentials.json` or `ANTHROPIC_API_KEY` | a copy of that file in the run's scratch home, or the variable |
-| `pi` | `subscription` or `api_key` | `.pi/agent/auth.json` or `PI_API_KEY` | the same |
+| `claude_code` | `subscription` or `api_key` | `.claude/.credentials.json` or `ANTHROPIC_API_KEY` | a copy of that file in the run's scratch home, or the variable; a Pi run on a Claude model gets the same login as `.pi/agent/auth.json` |
+| `openai_codex` | `subscription` | a sign-in | `.pi/agent/auth.json` holding that provider's login |
+| `opencode_go` | `api_key` | the key | `.pi/agent/auth.json` holding that provider's key |
 | `decision` | `api_key` | an OpenRouter key, and the model chosen (Jev or Clef); not needed when OpenCode Go serves the model | nothing: the server asks the model itself |
 
 The decision model is optional. When one is connected, the server asks it two things:
@@ -26,6 +27,11 @@ marks as decision models, asks one test question before keeping the choice, and 
 calls count against the Go plan. Connecting OpenCode Go for agents does not turn this on.
 An OpenRouter key serves Jev or Clef, billed to that account. Choosing one keeps the
 other's key and model, and Hulahoop never falls back from one to the other.
+
+Pi has no login of its own. The server builds each Pi run's `auth.json` from the
+connector that serves the run's model, never from the host's own Pi files. A Pi run
+whose model no connected connector serves fails before it starts, and its message names
+the connector to add.
 
 Codex is not a harness of its own: pi runs those providers with its own sign-in, so the `codex` connector was removed rather than maintained twice.
 

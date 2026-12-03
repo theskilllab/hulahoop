@@ -274,6 +274,19 @@ async fn harness_turn(
     mcp: Answer,
     turn_result: Answer,
 ) -> ToolTurn {
+    harness_turn_with(tag, adapter, script, mcp, turn_result, |_, _, _| {}).await
+}
+
+/// [`harness_turn`], with `prepare` given the test's root, the envelope
+/// about to be handed out and the environment, before the run is claimed.
+async fn harness_turn_with(
+    tag: &str,
+    adapter: &str,
+    script: &str,
+    mcp: Answer,
+    turn_result: Answer,
+    prepare: impl FnOnce(&Path, &mut Value, &mut TestEnv),
+) -> ToolTurn {
     let mut test_env = TestEnv::new().await;
     let root = temp_root(tag);
     let text = format!("#!/bin/sh\necho \"pass=${{HULAHOOP_TURN_PASS:-first}}\"\n{script}\n");
@@ -300,6 +313,7 @@ async fn harness_turn(
     handed["spec"]["sandbox"] = json!("off");
     handed["spec"]["mcp_token"] = json!(RUN_TOKEN);
     handed["spec"]["tools_skill"] = json!(TOOLS_SKILL);
+    prepare(&root, &mut handed, &mut test_env);
     let queue = Arc::new(Mutex::new(vec![handed].into_iter()));
     let (lookups, calls) = (Arc::new(Mutex::new(0usize)), Arc::new(Mutex::new(0usize)));
     let (base, seen) = fake_server_with_status(move |path, _| match path {
@@ -563,6 +577,75 @@ async fn a_pi_turn_is_reminded_in_its_own_session() {
     let dir = flag_value(&argvs[0], "--session-dir").expect("a session directory");
     assert!(dir.ends_with(".pi/agent/sessions"), "{dir}");
     assert_eq!(flag_value(&argvs[1], "--session-dir"), Some(dir));
+}
+
+/// A stand-in `pi` that reports which providers the login file in its home
+/// holds and whether `PI_API_KEY` is set, never the keys themselves: the
+/// redactor strips secrets from posted output.
+const REPORTS_ITS_LOGIN: &str = r#"for provider in opencode-go host-provider; do
+  grep -q "\"$provider\"" "$HOME/.pi/agent/auth.json" 2>/dev/null && echo "login=$provider"
+done
+echo "pi_api_key=${PI_API_KEY:-unset}""#;
+
+/// Runs a Pi turn on a host whose own `~/.pi/agent/auth.json` and
+/// `PI_API_KEY` hold another provider's login, handed `credential`; returns
+/// the `login=` and `pi_api_key=` lines the stand-in printed.
+async fn pi_turn_on_a_signed_in_host(tag: &str, credential: Value) -> (Vec<String>, Value) {
+    let turn = harness_turn_with(
+        tag,
+        "pi",
+        REPORTS_ITS_LOGIN,
+        tools_up(),
+        verdict_recorded(),
+        |root, handed, test_env| {
+            let host = root.join("host");
+            std::fs::create_dir_all(host.join(".pi/agent")).unwrap();
+            std::fs::write(
+                host.join(".pi/agent/auth.json"),
+                r#"{"host-provider":{"type":"api_key","key":"host-key"}}"#,
+            )
+            .unwrap();
+            test_env.set("HOME", &host);
+            test_env.set("PI_API_KEY", "host-pi-key");
+            handed["spec"]["model"] = json!("opencode-go/glm-5");
+            handed["spec"]["credential"] = credential;
+        },
+    )
+    .await;
+    let reported = turn
+        .lines
+        .iter()
+        .filter(|line| line.starts_with("login=") || line.starts_with("pi_api_key="))
+        .cloned()
+        .collect();
+    (reported, turn.completion)
+}
+
+/// A Pi turn signs in with the `auth.json` the server generated from the
+/// OpenCode Go key, never with the host's own Pi login or `PI_API_KEY`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pi_turn_signs_in_with_the_generated_auth_file_only() {
+    let (reported, completion) = pi_turn_on_a_signed_in_host(
+        "pi-generated-login",
+        json!({
+            "env": [],
+            "files": [[".pi/agent/auth.json",
+                       r#"{"opencode-go":{"type":"api_key","key":"ocg-key"}}"#]],
+        }),
+    )
+    .await;
+    assert_eq!(completion["status"], "succeeded", "{completion}");
+    assert_eq!(reported, ["login=opencode-go", "pi_api_key=unset"]);
+}
+
+/// Pi has no host login: a Pi turn handed no credential gets neither the
+/// host's `auth.json` nor its `PI_API_KEY`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pi_turn_without_a_credential_gets_nothing_from_the_host() {
+    let (reported, completion) =
+        pi_turn_on_a_signed_in_host("pi-no-host-login", json!({ "env": [], "files": [] })).await;
+    assert_eq!(completion["status"], "succeeded", "{completion}");
+    assert_eq!(reported, ["pi_api_key=unset"]);
 }
 
 /// Asserts a run stopped before its agent: `sentinel` was never written,

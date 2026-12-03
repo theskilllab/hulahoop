@@ -286,9 +286,9 @@ pub struct Run {
     #[graphql(skip)]
     pub chosen_connector: Option<String>,
     pub billing_source: Option<String>,
-    /// What the run started with: a connector's name, `Pi login` or `host
-    /// login`. Recorded at claim, so a run that quietly fell back to the host
-    /// login says so.
+    /// What the run started with: a connector's name or `host login`.
+    /// Recorded at claim, so a run that quietly fell back to the host login
+    /// says so.
     pub credential_source: Option<String>,
     pub actual_model: Option<String>,
     pub cache_read_tokens: Option<i64>,

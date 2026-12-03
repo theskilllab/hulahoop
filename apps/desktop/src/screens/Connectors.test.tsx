@@ -54,7 +54,6 @@ const entries = (): ConnectorRow[] => [
   row({ id: "claude-api", kind: "api_key", name: "Claude API key", enables: "Claude models in Claude Code and Pi" }),
   row({ id: "codex-sub", provider: "openai_codex", name: "Codex subscription", enables: "OpenAI Codex models in Pi", harnesses: ["pi"] }),
   row({ id: "opencode-go", provider: "opencode_go", kind: "api_key", name: "OpenCode Go key", enables: "OpenCode Go models in Pi", harnesses: ["pi"] }),
-  row({ id: "pi", provider: "pi", name: "Pi login", enables: "Pi", harnesses: ["pi"] }),
 ];
 
 const signIn = (over: Partial<SignIn> = {}): SignIn => ({
@@ -275,13 +274,7 @@ describe("Connectors", () => {
     expect(screen.getByText(/Claude Code ready/)).toBeTruthy();
   });
 
-  it("calls Pi ready with the Pi login or every provider, and asks for a connector with none", async () => {
-    api.loadConnections.mockResolvedValue(entries().map((entry) => ({ ...entry, connected: entry.id === "pi" })));
-    const { unmount } = render(<Connectors />);
-    expect(await screen.findByText(/^\s*Pi ready$/)).toBeTruthy();
-    expect(screen.getByText("Claude Code needs a connector")).toBeTruthy();
-    unmount();
-
+  it("calls Pi ready only with every provider connected, and asks for a connector with none", async () => {
     api.loadConnections.mockResolvedValue(
       entries().map((entry) => ({ ...entry, connected: ["claude-api", "codex-sub", "opencode-go"].includes(entry.id) })),
     );
@@ -292,6 +285,38 @@ describe("Connectors", () => {
     api.loadConnections.mockResolvedValue(entries());
     render(<Connectors />);
     expect(await screen.findByText("Pi needs a connector")).toBeTruthy();
+  });
+
+  it("has no Pi login: a leftover pi row neither makes Pi ready nor offers a pasted auth.json", async () => {
+    // What a server from before the Pi login was removed would still send.
+    const leftover = row({ id: "pi", provider: "pi", name: "Leftover", enables: "Pi", harnesses: ["pi"], connected: true });
+    api.loadConnections.mockResolvedValue([
+      ...entries().map((entry) => ({ ...entry, connected: entry.id === "opencode-go" })),
+      leftover,
+    ]);
+    render(<Connectors />);
+    expect(await screen.findByText(/Pi ready for OpenCode Go models/)).toBeTruthy();
+    expect(screen.queryByText(/^\s*Pi ready$/)).toBeNull();
+    expect(screen.queryByText(/Pi login/)).toBeNull();
+    expect(screen.queryByText(/auth\.json/)).toBeNull();
+  });
+
+  it("still disconnects an OpenCode Go key, and connects it again with a new one", async () => {
+    api.gql.mockReset();
+    api.gql.mockResolvedValue({});
+    api.loadConnections.mockResolvedValue(entries().map((entry) => ({ ...entry, connected: entry.id === "opencode-go" })));
+    render(<Connectors />);
+    const go = (await screen.findByText("OpenCode Go key")).closest(".cn-row") as HTMLElement;
+    api.loadConnections.mockResolvedValue(entries());
+    await userEvent.click(within(go).getByRole("button", { name: "Disconnect" }));
+    expect(api.gql).toHaveBeenCalledWith(expect.stringContaining("disconnectConnection"), { id: "opencode-go" });
+
+    const again = (await screen.findByText("OpenCode Go key")).closest(".cn-row") as HTMLElement;
+    await userEvent.click(await within(again).findByRole("button", { name: "Connect" }));
+    const dialog = screen.getByRole("dialog", { name: "Connect OpenCode Go key" });
+    await userEvent.type(within(dialog).getByLabelText(/^API key/), "new-go-key");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
+    expect(api.gql).toHaveBeenCalledWith(expect.stringContaining("setAgentKey"), { id: "opencode-go", key: "new-go-key" });
   });
 
   it("signs in, then closes, refreshes and says so", async () => {

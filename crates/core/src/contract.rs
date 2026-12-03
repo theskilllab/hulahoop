@@ -95,13 +95,12 @@ pub const HULAHOOP_ENV: [&str; 9] = [
 ];
 
 /// Adapter credentials that must survive the clean environment.
-pub const CREDENTIAL_ENV: [&str; 8] = [
+pub const CREDENTIAL_ENV: [&str; 7] = [
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
     "ANTHROPIC_BASE_URL",
     "OPENAI_API_KEY",
     "OPENAI_BASE_URL",
-    "PI_API_KEY",
     "PI_MODEL",
     "CLAUDE_CONFIG_DIR",
 ];
@@ -321,6 +320,14 @@ pub fn database_file(data_dir: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Pi has no login of its own: the host's `PI_API_KEY` is not a
+    /// credential a run may inherit.
+    #[test]
+    fn the_hosts_pi_key_is_not_a_run_credential() {
+        assert!(!CREDENTIAL_ENV.contains(&"PI_API_KEY"));
+        assert!(CREDENTIAL_ENV.contains(&"ANTHROPIC_API_KEY"));
+    }
 
     /// The model is text a person typed. It reaches the scripted adapter's
     /// probe as an argument, so the shell prints it and never runs it.

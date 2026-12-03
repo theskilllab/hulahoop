@@ -25,6 +25,8 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
 
+mod missing_key;
+
 pub struct ApiState {
     pub engine: Arc<Engine>,
     pub token: String,
@@ -240,9 +242,20 @@ async fn claim_run(
     let Some((run, need)) = run else {
         return Ok(Json(None));
     };
-    let (spec, memory) = build_spec(&state.engine, &run)
-        .await
-        .map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let (spec, memory) = match build_spec(&state.engine, &run).await {
+        Ok(built) => built,
+        Err(error) => {
+            let Some(reason) = missing_key::refusal(&error) else {
+                return Err(fail(StatusCode::INTERNAL_SERVER_ERROR, error));
+            };
+            state
+                .engine
+                .fail_before_start(run.id, &reason)
+                .await
+                .map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            return Ok(Json(None));
+        }
+    };
     // Only a claim counts as using the notes; a spec re-read must not.
     MemoryService::new(&state.engine.db)
         .record_use(&memory)
@@ -484,18 +497,15 @@ async fn claim_job(
     };
     let spec = match build_job_spec(&state.engine, &job).await {
         Ok(spec) => spec,
-        Err(_) => {
+        Err(error) => {
             // Claiming already moved the job to running. Complete it so Lumi's
             // question gets an answer even when credential resolution fails.
+            let reason = missing_key::refusal(&error).unwrap_or_else(|| {
+                "Runner job setup failed; check the repository and model connector".into()
+            });
             state
                 .engine
-                .complete_job(
-                    job.id,
-                    Value::Null,
-                    Some(
-                        "Runner job setup failed; check the repository and model connector".into(),
-                    ),
-                )
+                .complete_job(job.id, Value::Null, Some(reason))
                 .await
                 .map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e))?;
             return Ok(Json(None));

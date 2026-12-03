@@ -8,7 +8,7 @@ use crate::services::{ConnectorService, CostService, RepoService, WorkspaceServi
 impl Engine {
     /// Every provider the screen offers, stored or not. "Available" and
     /// "connected" are two different answers, and only a complete list shows both.
-    pub const ENTRIES: [crate::connectors::Entry; 7] = crate::connectors::ENTRIES;
+    pub const ENTRIES: [crate::connectors::Entry; 6] = crate::connectors::ENTRIES;
 
     pub(crate) fn vault(&self) -> Result<crate::vault::Vault> {
         crate::vault::Vault::open(&self.db.data_dir)
@@ -147,21 +147,17 @@ impl Engine {
         Ok(Credential::default())
     }
 
-    /// Pi's precedence while both paths exist: the agent's choice when it serves
-    /// the model's provider, then that provider's own entries, then the stored Pi
-    /// login, then nothing — which leaves the run on the host login. A choice
-    /// that cannot serve the model (a Claude key for an OpenCode model) is
-    /// ignored rather than failing the run, and so is a chosen entry that is not
-    /// connected: the provider's other entries are the next best answer.
+    /// Pi's precedence: the agent's choice when it serves the model's provider,
+    /// then that provider's own entries. A choice that cannot serve the model
+    /// (a Claude key for an OpenCode model) is ignored rather than failing the
+    /// run, and so is a chosen entry that is not connected: the provider's other
+    /// entries are the next best answer. With none of them connected the run
+    /// cannot start, and the error names the connector to add.
     async fn pi_credential(
         &self,
         chosen: Option<&'static crate::connectors::Entry>,
         model: Option<&str>,
     ) -> Result<Credential> {
-        let pi_login = crate::connectors::entry(crate::connectors::PI);
-        if let Some(entry) = chosen.filter(|entry| entry.provider == crate::connectors::PI) {
-            return self.pi_login_credential(entry).await;
-        }
         let provider = model.and_then(crate::connectors::pi_provider_of);
         let mut candidates: Vec<&'static crate::connectors::Entry> = chosen
             .filter(|entry| entry.pi_provider.is_some() && entry.pi_provider == provider)
@@ -179,10 +175,10 @@ impl Engine {
                 return Ok(credential);
             }
         }
-        match pi_login {
-            Some(entry) => self.pi_login_credential(entry).await,
-            None => Ok(Credential::default()),
+        Err(MissingProviderKey {
+            model: model.unwrap_or_default().to_string(),
         }
+        .into())
     }
 
     /// A row's secrets, with its OAuth login refreshed first when it is about
@@ -315,21 +311,6 @@ impl Engine {
             .get(key)
             .cloned()
             .ok_or_else(|| anyhow!("pi's login file lost the provider"))
-    }
-
-    async fn pi_login_credential(
-        &self,
-        entry: &'static crate::connectors::Entry,
-    ) -> Result<Credential> {
-        let Some(secrets) = self.secrets(entry).await? else {
-            return Ok(Credential::default());
-        };
-        let credential = crate::connectors::pi_login_credential(entry, &secrets);
-        Ok(if credential.is_empty() {
-            Credential::default()
-        } else {
-            credential
-        })
     }
 
     /// Whether a stored secret can still act is the only honest definition of

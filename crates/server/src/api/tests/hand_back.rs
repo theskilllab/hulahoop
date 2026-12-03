@@ -133,8 +133,9 @@ async fn the_agent_that_asked_is_told_the_answer_is_its_own() {
     let fixture = fixture().await;
     let engine = &fixture.state.engine;
     let pool = &engine.db.pool;
-    let asker = running_run(&fixture, "model-x", None).await;
-    let other = running_run(&fixture, "model-x", None).await;
+    engine.set_agent_key("opencode-go", "k").await.unwrap();
+    let asker = running_run(&fixture, "opencode-go/model-x", None).await;
+    let other = running_run(&fixture, "opencode-go/model-x", None).await;
     for (reader, expects_note) in [(asker, true), (other, false)] {
         let (issue,): (Uuid,) = sqlx::query_as("select issue_id from runs where id = ?")
             .bind(reader)
@@ -261,8 +262,9 @@ async fn a_run_hands_back_only_the_login_it_was_issued() {
     let _ = std::fs::remove_dir_all(&fixture.directory);
 }
 
-/// A run that fell back to the host login counts against no connector, and
-/// a re-claim still resolves the agent's own choice.
+/// A Claude Code run that fell back to the host login counts against no
+/// connector, and a re-claim still resolves the agent's own choice. A Pi run
+/// has no host login to fall back to: its claim is refused.
 #[tokio::test]
 async fn a_host_login_run_records_no_connector_and_keeps_the_choice() {
     let fixture = fixture().await;
@@ -271,7 +273,14 @@ async fn a_host_login_run_records_no_connector_and_keeps_the_choice() {
         .set_agent_key("opencode-go", "ocg-key")
         .await
         .unwrap();
-    let run = running_run(&fixture, "anthropic/claude-sonnet-4-5", Some("opencode-go")).await;
+    let run = running_run(&fixture, "sonnet", Some("opencode-go")).await;
+    sqlx::query(
+        "update agents set adapter = 'claude_code' where id = (select agent_id from runs where id = ?)",
+    )
+    .bind(run)
+    .execute(&engine.db.pool)
+    .await
+    .unwrap();
     let (spec, recorded) = claim(&fixture, run).await;
     assert_eq!(recorded.credential_source.as_deref(), Some("host login"));
     assert_eq!(recorded.connector_id, None);
@@ -280,6 +289,18 @@ async fn a_host_login_run_records_no_connector_and_keeps_the_choice() {
     let (_, again) = claim(&fixture, run).await;
     assert_eq!(again.connector_id, None);
     assert_eq!(again.billing_source.as_deref(), Some("unknown"));
+
+    let pi = running_run(&fixture, "anthropic/claude-sonnet-4-5", Some("opencode-go")).await;
+    let run: Run = sqlx::query_as("select * from runs where id = ?")
+        .bind(pi)
+        .fetch_one(&engine.db.pool)
+        .await
+        .unwrap();
+    let refused = build_run_spec(engine, &run).await.unwrap_err().to_string();
+    assert!(
+        refused.contains("no Claude subscription or Claude API key is connected"),
+        "{refused}"
+    );
 
     // The agent's choice serves this one and is what it records.
     let run = running_run(&fixture, "opencode-go/glm-5", Some("opencode-go")).await;
