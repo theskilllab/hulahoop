@@ -15,6 +15,7 @@ Run these before handing work over, and quote their result:
 - `just fmt-check`
 - `just lint`
 - `just test`
+- `just lint-ui` and `just test-ui`, when the change touches `apps/desktop`
 
 ## Changes
 
@@ -78,3 +79,7 @@ Run these before handing work over, and quote their result:
   `styles.css` (`--fs-sm`, `--s2` and the rest), never from literal values.
 - **Do not repeat a selector.** Before adding a rule, look for one that already
   does it.
+- **`just lint-ui` checks what a tool can**: a colour or font size that is not
+  a token, a screen importing CSS, a file past 500 lines and a misused hook
+  fail it. A repeated selector and an inline `style=` are warnings for now;
+  do not add new ones.

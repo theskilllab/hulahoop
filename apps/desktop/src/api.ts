@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- longer than the limit when it was set; split it */
 /** The six columns of the board, plus the states a task can leave it through. */
 export type IssueStatus =
   | "backlog"
@@ -476,7 +477,7 @@ export function saveRemote(url: string, token: string) {
 }
 
 /** Forget the saved host and fall back to the server this machine runs. */
-export function useLocalServer() {
+export function forgetRemoteServer() {
   localStorage.removeItem(REMOTE_KEY);
   connection = null;
 }
@@ -1973,7 +1974,7 @@ export async function signOut(): Promise<void> {
   await fetch(`${url}/auth/logout`, { method: "POST", headers: { authorization: `Bearer ${token}` } }).catch(
     () => undefined,
   );
-  useLocalServer();
+  forgetRemoteServer();
 }
 
 export async function loadMe(): Promise<Me> {

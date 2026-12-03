@@ -58,12 +58,18 @@ check-ui:
       HULAHOOP_TOKEN="$(jq -r .token "$data/connection.json")" \
       node scripts/check-ui-queries.mjs
 
-# What CI runs.
 # Run the desktop app's component tests.
 test-ui:
     pnpm --prefix apps/desktop test
 
-ci: fmt-check lint test test-ui check-ui
+# Lint the desktop app: stylelint for the CSS, ESLint for the code. An error
+# fails; a warning is a rule still being brought in.
+lint-ui:
+    pnpm --prefix apps/desktop exec stylelint "src/**/*.css"
+    pnpm --prefix apps/desktop exec eslint src
+
+# What CI runs.
+ci: fmt-check lint test lint-ui test-ui check-ui
     pnpm --prefix apps/desktop build
 
 # Start the server and the runner against a scratch data directory.

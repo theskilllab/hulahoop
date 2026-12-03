@@ -295,8 +295,14 @@ in several places, and they drift apart.
 - **CI**, for what a machine can check: function length and long paths in
   code, through `just lint`. Both lints are switched on in the workspace
   `Cargo.toml`, so a plain `cargo clippy` and an editor enforce them too.
-  Planned: no SQL outside `services/`, once that directory exists. File size
-  is left to the reviewer.
+- **CI, for the desktop app**, through `just lint-ui`: stylelint
+  (`apps/desktop/stylelint.config.mjs`) and ESLint
+  (`apps/desktop/eslint.config.mjs`). Each rule's comment there says which
+  rule of this document it checks. An error fails; a warning marks a rule that
+  is still being brought in, and becomes an error once the places that already
+  break it are fixed. What no tool can judge, whether something belongs in a
+  component, is left to the reviewer.
+  File size in Rust is left to the reviewer.
 
 ## Security scanning
 

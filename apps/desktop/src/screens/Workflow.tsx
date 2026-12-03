@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- longer than the limit when it was set; split it */
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { loadWorkflow, saveWorkflow, type Agent, type WorkflowDoc, type WorkflowSection } from "../api";

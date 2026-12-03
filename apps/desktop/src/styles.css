@@ -83,6 +83,7 @@
   --warn-soft: #fbefd9;
   --bad: #b42318;
   --bad-soft: #fde8e6;
+  --bad-fg: #ffffff;
 
   --add-bg: #e4f5ea;
   --add-fg: #124d2a;
@@ -1337,7 +1338,7 @@ label > select {
   padding: 0 var(--s3);
   border-radius: var(--r-sm);
   background: var(--bad);
-  color: #fff;
+  color: var(--bad-fg);
   font-size: var(--fs-sm);
   margin-top: var(--s2);
 }
@@ -1695,6 +1696,7 @@ label > select {
   padding: 0;
   border: 2px solid transparent;
   border-radius: 50%;
+  /* stylelint-disable-next-line scale-unlimited/declaration-strict-value -- the tick on a project's own colour, which no theme token follows */
   color: #fff;
 }
 .pj-swatch[aria-checked="true"] { border-color: var(--bg); box-shadow: 0 0 0 2px var(--muted); }
@@ -1834,7 +1836,7 @@ label > select {
 
 .tally.hot {
   background: var(--bad);
-  color: #fff;
+  color: var(--bad-fg);
 }
 
 @keyframes pop {
@@ -2422,7 +2424,7 @@ label > select {
 .diagram-edge-label {
   fill: var(--muted);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--fs-2xs);
   text-anchor: middle;
 }
 
@@ -4048,9 +4050,9 @@ table.transitions td {
 .cost-scatter { display: block; width: 100%; min-width: 420px; max-height: 320px; }
 .cost-scatter .grid { stroke: var(--line); shape-rendering: crispEdges; }
 .cost-scatter .target { stroke: var(--muted); stroke-dasharray: 4 3; shape-rendering: crispEdges; }
-.cost-scatter .tick { font-size: 11px; fill: var(--muted); }
-.cost-scatter .axis { font-size: 11px; fill: var(--text-2); }
-.cost-scatter .name { font-size: 12px; fill: var(--text); }
+.cost-scatter .tick { font-size: var(--fs-xs); fill: var(--muted); }
+.cost-scatter .axis { font-size: var(--fs-xs); fill: var(--text-2); }
+.cost-scatter .name { font-size: var(--fs-sm); fill: var(--text); }
 .cost-scatter .dot { stroke: var(--bg); stroke-width: 2; }
 .cost-scatter .hit { fill: transparent; cursor: pointer; outline: none; }
 .cost-scatter .hit:hover, .cost-scatter .hit:focus-visible { stroke: var(--accent); stroke-width: 2; }
@@ -4124,6 +4126,7 @@ button.link.danger-link { color: var(--bad); }
   font-weight: 650;
   line-height: 1;
 }
+/* stylelint-disable-next-line scale-unlimited/declaration-strict-value -- one initial in a 16px circle; smaller than the smallest size token */
 .av.sm { width: 16px; height: 16px; font-size: 9px; }
 /* An agent is the prototype's `.av.bot`: the robot in a rounded square. */
 .av.agent { border-radius: var(--r-sm); background: var(--accent-soft); color: var(--accent-text); }
@@ -4397,7 +4400,7 @@ button.link.danger-link { color: var(--bad); }
   background: transparent;
   color: var(--text);
   font: inherit;
-  font-size: 20px;
+  font-size: var(--fs-title);
   font-weight: 650;
   line-height: 1.3;
   resize: none;
@@ -4742,7 +4745,7 @@ pre.tx-out {
   font-size: var(--fs-sm);
   animation: toast-in var(--t-med) ease-out;
 }
-.toast.bad { background: var(--bad); color: #fff; }
+.toast.bad { background: var(--bad); color: var(--bad-fg); }
 @keyframes toast-in {
   from { transform: translate(-50%, 6px); opacity: 0; }
 }
