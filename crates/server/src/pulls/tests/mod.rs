@@ -655,7 +655,13 @@ async fn a_sync_fills_the_cache_with_review_and_ci_state_and_links_tasks() {
         ),
         vec![2]
     );
-    assert_eq!(world.engine.open_pull_request_count().await.unwrap(), 3);
+    assert_eq!(
+        PullRequestService::new(&world.engine.db)
+            .open_count()
+            .await
+            .unwrap(),
+        3
+    );
     assert!(world
         .engine
         .pull_requests_synced_at()

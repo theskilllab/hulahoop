@@ -120,12 +120,15 @@ impl Engine {
             self.apply_split(issue.id, run).await?;
             return Ok(true);
         }
-        let choice = self.turn_result(run.id).await?.and_then(|result| {
-            let repo = result
-                .repo_id
-                .filter(|id| repos.iter().any(|known| known.id == *id))?;
-            Some((repo, result.repo_reason.unwrap_or_default()))
-        });
+        let choice = RunService::new(&self.db)
+            .turn_result(run.id)
+            .await?
+            .and_then(|result| {
+                let repo = result
+                    .repo_id
+                    .filter(|id| repos.iter().any(|known| known.id == *id))?;
+                Some((repo, result.repo_reason.unwrap_or_default()))
+            });
         let Some((repo_id, reason)) = choice else {
             let agent = self
                 .author_name("agent", Some(&run.agent_id.to_string()))

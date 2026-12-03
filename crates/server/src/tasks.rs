@@ -131,35 +131,6 @@ impl Engine {
         })
     }
 
-    /// A workspace's tasks, newest first, optionally within one project and one
-    /// status. Finished tasks are left out unless asked for, because a board
-    /// that keeps every finished task forever buries the work in flight.
-    pub async fn list_issues(
-        &self,
-        workspace_id: Uuid,
-        project_id: Option<Uuid>,
-        status: Option<&str>,
-        include_done: bool,
-    ) -> Result<Vec<Issue>> {
-        IssueService::new(&self.db)
-            .list(workspace_id, project_id, status, include_done)
-            .await
-    }
-
-    /// How many finished tasks the Active view is hiding. No projects and
-    /// `no_project` off means no filter; otherwise a task counts when it is in
-    /// one of `project_ids` or, with `no_project`, in none.
-    pub async fn done_issue_count(
-        &self,
-        workspace_id: Uuid,
-        project_ids: &[Uuid],
-        no_project: bool,
-    ) -> Result<i64> {
-        IssueService::new(&self.db)
-            .finished_count(workspace_id, project_ids, no_project)
-            .await
-    }
-
     /// One aggregate over the task's runs. A run that never reported a metric
     /// adds nothing, so legacy rows count as zero rather than unknown.
     pub async fn issue_stats(&self, issue_id: Uuid) -> Result<IssueStats> {
@@ -532,24 +503,24 @@ mod tests {
         fixture.issue(3, "cancelled", &[]).await;
         let engine = &fixture.engine;
 
-        let active = engine
-            .list_issues(fixture.workspace, None, None, false)
+        let active = IssueService::new(&engine.db)
+            .list(fixture.workspace, None, None, false)
             .await
             .unwrap();
         assert_eq!(active.iter().map(|i| i.id).collect::<Vec<_>>(), vec![open]);
-        let all = engine
-            .list_issues(fixture.workspace, Some(fixture.project), None, true)
+        let all = IssueService::new(&engine.db)
+            .list(fixture.workspace, Some(fixture.project), None, true)
             .await
             .unwrap();
         assert_eq!(all.len(), 3);
-        let done = engine
-            .list_issues(fixture.workspace, None, Some("done"), true)
+        let done = IssueService::new(&engine.db)
+            .list(fixture.workspace, None, Some("done"), true)
             .await
             .unwrap();
         assert_eq!(done.len(), 1);
         assert_eq!(
-            engine
-                .done_issue_count(fixture.workspace, &[fixture.project], false)
+            IssueService::new(&engine.db)
+                .finished_count(fixture.workspace, &[fixture.project], false)
                 .await
                 .unwrap(),
             2
@@ -592,8 +563,8 @@ mod tests {
             let engine = &fixture.engine;
             let workspace = fixture.workspace;
             async move {
-                engine
-                    .done_issue_count(workspace, &projects, none)
+                IssueService::new(&engine.db)
+                    .finished_count(workspace, &projects, none)
                     .await
                     .unwrap()
             }

@@ -468,11 +468,6 @@ impl Engine {
         self.use_decision(id).await;
         Some(answer.answer.clone())
     }
-
-    /// Every question a decision model was asked about a run, oldest first.
-    pub async fn run_decisions(&self, run_id: Uuid) -> Result<Vec<Decision>> {
-        DecisionService::new(&self.db).of_run(run_id).await
-    }
 }
 
 #[cfg(test)]
@@ -687,7 +682,10 @@ mod tests {
         }
 
         async fn decisions(&self) -> Vec<Decision> {
-            self.engine.run_decisions(self.run).await.unwrap()
+            DecisionService::new(&self.engine.db)
+                .of_run(self.run)
+                .await
+                .unwrap()
         }
 
         /// What the `record_verdict` tool writes for the run.

@@ -327,8 +327,7 @@ async fn turn_result(
     Path(id): Path<Uuid>,
 ) -> ApiResult<TurnResult> {
     authorize(&state, &headers).map_err(|s| fail(s, "bad token"))?;
-    let result = state
-        .engine
+    let result = RunService::new(&state.engine.db)
         .turn_result(id)
         .await
         .map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e))?;
