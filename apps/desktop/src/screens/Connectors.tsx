@@ -767,6 +767,9 @@ export function SignInDialog({
     if (signIn?.state !== "done") return;
     settled.current = true;
     onDone();
+    // Told once, when the login finishes. A parent that passes a new function on
+    // each render must not be told again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- fires on the state alone
   }, [signIn?.state]);
 
   const cancel = () => {

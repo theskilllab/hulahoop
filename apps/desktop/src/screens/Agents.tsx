@@ -129,6 +129,8 @@ export default function Agents({
 
   useEffect(() => {
     void loadPreflight();
+    // Asked again for another project or when an agent is added or removed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- loadPreflight is made anew on every render
   }, [projectId, agents.length]);
 
   useEffect(() => {
@@ -181,7 +183,7 @@ export default function Agents({
     <section className="screen fill agents-screen">
       <PageHeader
         title="Agents"
-        subtitle={`${runningCount} running · Local runner`}
+        subtitle={`${runningCount} running`}
         actions={
           <button className="primary" onClick={() => setEditing("new")}>
             <Icon name="plus" size={14} /> New agent

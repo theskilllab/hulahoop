@@ -211,9 +211,11 @@ export default function Tasks({
     if (issue) updateDraft(issue.id, key, update);
   };
 
+  // The fields, not the task: a reload hands over a new object for the same task.
+  const [detailId, detailKey, detailTitle] = [issue?.id, issue?.key, issue?.title];
   useEffect(() => {
-    onDetail?.(issue ? { id: issue.id, key: issue.key, title: issue.title } : null);
-  }, [onDetail, issue?.id, issue?.key, issue?.title]);
+    onDetail?.(detailId && detailKey && detailTitle !== undefined ? { id: detailId, key: detailKey, title: detailTitle } : null);
+  }, [onDetail, detailId, detailKey, detailTitle]);
 
   return (
     <section className="screen fill tasks-screen">

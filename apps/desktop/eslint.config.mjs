@@ -19,8 +19,8 @@ export default [
       // A hook called in a branch or a loop breaks React's bookkeeping.
       "react-hooks/rules-of-hooks": "error",
       // An effect that reads a value it does not list runs with a stale one.
-      // A warning until the ones already there are looked at.
-      "react-hooks/exhaustive-deps": "warn",
+      // One left out on purpose says why on its line.
+      "react-hooks/exhaustive-deps": "error",
       // "A component owns its styles": a look that never changes belongs in
       // a class. An inline style is for a value only known when the app runs:
       // a project's colour, a bar's width, where a popup opens.

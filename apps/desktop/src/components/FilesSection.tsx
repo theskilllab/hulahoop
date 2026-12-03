@@ -47,6 +47,8 @@ export function Preview({ file }: { file: Previewable }) {
       alive = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
+    // A reload hands over a new object for the same file; only a new file is fetched.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the file's id
   }, [file.id, kind]);
 
   if (error) return <p className="error">{error}</p>;

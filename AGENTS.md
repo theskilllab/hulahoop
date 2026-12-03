@@ -80,7 +80,7 @@ Run these before handing work over, and quote their result:
 - **Do not repeat a selector.** Before adding a rule, look for one that already
   does it.
 - **`just lint-ui` checks what a tool can**: a colour, font size or spacing value
-  that is not a token, a screen importing CSS, a file past 500 lines, a misused hook and a
+  that is not a token, a screen importing CSS, a file past 500 lines, a misused hook, an effect that leaves out a value it reads and a
   fixed look written as an inline `style=` fail it. An inline style is for a
   value only known when the app runs (a project's colour, a bar's width). A
   repeated selector is a warning for now; do not add new ones.
