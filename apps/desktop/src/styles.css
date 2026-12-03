@@ -3070,7 +3070,8 @@ table.transitions td {
   background: var(--bg);
   padding: var(--s2);
 }
-.wf-svg { display: block; color: var(--muted); }
+.wf-svg { display: block; color: var(--muted); transform-origin: top left; }
+.wf-add { justify-self: start; }
 .wf-node rect { fill: var(--bg); stroke: var(--muted); stroke-width: 1.25; }
 .wf-node.ag rect { fill: var(--accent-soft); stroke: var(--accent); }
 .wf-node.end rect { fill: var(--ok-soft); stroke: var(--ok); }
@@ -3214,6 +3215,8 @@ table.transitions td {
   border-radius: var(--r-md);
   box-shadow: var(--shadow);
 }
+/* Opened above the caret: lifted by its own height and a small gap. */
+.wf-at.above { transform: translateY(-100%) translateY(-4px); }
 
 .wf-at button {
   display: flex;
@@ -3591,6 +3594,8 @@ table.transitions td {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.as-who { min-width: 0; flex: 1; }
+.as-fine { font-size: var(--fs-xs); }
 
 .as-body {
   overflow-y: auto;

@@ -650,12 +650,8 @@ export default function Workflow({
               )}
               {!rich && mention && candidates.length > 0 ? (
                 <ul
-                  className="wf-at"
-                  style={
-                    mention.above
-                      ? { left: mention.x, top: mention.y, transform: "translateY(-100%) translateY(-4px)" }
-                      : { left: mention.x, top: mention.y + 20 }
-                  }
+                  className={mention.above ? "wf-at above" : "wf-at"}
+                  style={{ left: mention.x, top: mention.above ? mention.y : mention.y + 20 }}
                   role="listbox"
                 >
                   {candidates.map((name, index) => (
@@ -780,10 +776,7 @@ export default function Workflow({
                     >
                     <svg
                       className="wf-svg"
-                      style={{
-                        transform: `scale(${scale})`,
-                        transformOrigin: "top left",
-                      }}
+                      style={{ transform: `scale(${scale})` }}
                       width={diagram.width}
                       height={diagram.height}
                       viewBox={`0 0 ${diagram.width} ${diagram.height}`}
@@ -1064,7 +1057,7 @@ function Inspector({
             </div>
           ))
         )}
-        <button className="btn" onClick={onAdd} style={{ justifySelf: "start" }}>
+        <button className="btn wf-add" onClick={onAdd}>
           <Icon name="plus" size={14} />
           Add transition
         </button>
