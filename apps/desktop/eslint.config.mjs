@@ -21,14 +21,15 @@ export default [
       // An effect that reads a value it does not list runs with a stale one.
       // A warning until the ones already there are looked at.
       "react-hooks/exhaustive-deps": "warn",
-      // "A component owns its styles": looks belong in a class. A value only
-      // known when the app runs (a dragged width) goes in as a CSS variable.
-      // A warning until the ones already there are sorted.
+      // "A component owns its styles": a look that never changes belongs in
+      // a class. An inline style is for a value only known when the app runs:
+      // a project's colour, a bar's width, where a popup opens.
       "no-restricted-syntax": [
-        "warn",
+        "error",
         {
-          selector: "JSXAttribute[name.name='style']",
-          message: "Use a class from a stylesheet. For a value computed at runtime, set a CSS variable.",
+          selector:
+            "JSXAttribute[name.name='style'] Property[value.type='Literal'], JSXAttribute[name.name='style'] Property[value.type='TemplateLiteral'][value.expressions.length=0]",
+          message: "A fixed look goes in a stylesheet class. Keep inline styles for values computed at runtime.",
         },
       ],
     },

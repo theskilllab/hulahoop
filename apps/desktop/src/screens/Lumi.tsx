@@ -167,13 +167,13 @@ export default function Lumi({
         <span className="av bot">
           <Icon name="spark" size={14} />
         </span>
-        <div style={{ minWidth: 0, flex: 1 }}>
+        <div className="as-who">
           <strong>Lumi</strong>
-          <span className="muted" style={{ fontSize: "var(--fs-xs)" }}>
+          <span className="muted as-fine">
             {" "}
             · {workspace.lumiModel ?? "no model yet"}
           </span>
-          <div className="muted as-ctx" style={{ fontSize: "var(--fs-xs)" }}>
+          <div className="muted as-ctx as-fine">
             Looking at: {context}
           </div>
         </div>
@@ -355,7 +355,7 @@ function Proposal({
           <Icon name="check" size={12} /> Applied
         </span>
       ) : message.proposalState === "dismissed" ? (
-        <span className="muted" style={{ fontSize: "var(--fs-xs)" }}>
+        <span className="muted as-fine">
           Dismissed
         </span>
       ) : (
