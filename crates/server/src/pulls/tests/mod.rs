@@ -511,7 +511,11 @@ impl World {
     }
 
     async fn status_of(&self, issue: Uuid) -> String {
-        self.engine.issue(issue).await.unwrap().status
+        IssueService::new(&self.engine.db)
+            .get(issue)
+            .await
+            .unwrap()
+            .status
     }
 }
 
@@ -1180,7 +1184,10 @@ async fn merging_a_linked_pull_request_closes_its_task() {
     // The merge is pinned to the head the person saw.
     assert_eq!(sent["sha"], "sha1");
 
-    let task = world.engine.issue(issue).await.unwrap();
+    let task = IssueService::new(&world.engine.db)
+        .get(issue)
+        .await
+        .unwrap();
     assert_eq!(task.status, "done");
     assert_eq!(
         task.merge_revision.as_deref(),
@@ -1348,7 +1355,10 @@ async fn a_merge_github_refuses_leaves_the_task_alone() {
 
     let refused = merge_refusal(&world, MergeMethod::Squash, Some("sha1")).await;
     assert!(refused.contains("not mergeable"), "{refused}");
-    let task = world.engine.issue(issue).await.unwrap();
+    let task = IssueService::new(&world.engine.db)
+        .get(issue)
+        .await
+        .unwrap();
     assert_eq!(task.status, "in_review");
     assert_eq!(task.merge_revision, None);
     let cached = world

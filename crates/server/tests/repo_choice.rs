@@ -20,6 +20,7 @@ use hulahoop_server::api::ApiState;
 use hulahoop_server::auth::CurrentUser;
 use hulahoop_server::db::Db;
 use hulahoop_server::engine::Engine;
+use hulahoop_server::services::{IssueService, RunService};
 use hulahoop_server::skills::NO_REPOSITORY;
 use hulahoop_server::tasks::NewIssue;
 use hulahoop_server::{auth, gql};
@@ -169,11 +170,19 @@ impl Fixture {
     }
 
     async fn repo_of(&self, task: Uuid) -> Option<Uuid> {
-        self.engine.issue(task).await.unwrap().repo_id
+        IssueService::new(&self.engine.db)
+            .get(task)
+            .await
+            .unwrap()
+            .repo_id
     }
 
     async fn status(&self, task: Uuid) -> String {
-        self.engine.issue(task).await.unwrap().status
+        IssueService::new(&self.engine.db)
+            .get(task)
+            .await
+            .unwrap()
+            .status
     }
 
     /// The task's live run, if any.
@@ -193,7 +202,14 @@ impl Fixture {
         let Some(run) = self.live_run(task).await else {
             panic!("no run started in To do: {:?}", self.comments(task).await)
         };
-        assert_eq!(self.engine.run(run).await.unwrap().agent_id, self.architect);
+        assert_eq!(
+            RunService::new(&self.engine.db)
+                .get(run)
+                .await
+                .unwrap()
+                .agent_id,
+            self.architect
+        );
         run
     }
 
@@ -338,7 +354,11 @@ impl Fixture {
     }
 
     async fn pinned(&self, task: Uuid) -> Option<String> {
-        let id = self.engine.issue(task).await.unwrap().pinned_comment_id?;
+        let id = IssueService::new(&self.engine.db)
+            .get(task)
+            .await
+            .unwrap()
+            .pinned_comment_id?;
         sqlx::query_scalar("select body from comments where id = ?")
             .bind(id)
             .fetch_optional(&self.engine.db.pool)
@@ -584,7 +604,11 @@ async fn a_task_about_the_second_repository_lands_there_and_opens_its_pull_reque
 
     let planning = f.plan(task).await;
     assert_eq!(
-        f.engine.run(planning).await.unwrap().repo_id,
+        RunService::new(&f.engine.db)
+            .get(planning)
+            .await
+            .unwrap()
+            .repo_id,
         None,
         "the planning turn runs without a checkout"
     );
@@ -607,7 +631,7 @@ async fn a_task_about_the_second_repository_lands_there_and_opens_its_pull_reque
         .live_run(task)
         .await
         .expect("the Developer's turn started");
-    let run = f.engine.run(building).await.unwrap();
+    let run = RunService::new(&f.engine.db).get(building).await.unwrap();
     assert_eq!(run.agent_id, f.developer);
     assert_eq!(run.repo_id, Some(f.web));
     assert_eq!(run.base_bookmark, "trunk", "web's base, not api's");
@@ -667,7 +691,14 @@ async fn a_task_that_names_its_repository_lands_there() {
         .live_run(task)
         .await
         .expect("the Developer's turn started");
-    assert_eq!(f.engine.run(building).await.unwrap().repo_id, Some(f.web));
+    assert_eq!(
+        RunService::new(&f.engine.db)
+            .get(building)
+            .await
+            .unwrap()
+            .repo_id,
+        Some(f.web)
+    );
 }
 
 /// Done when: a project with one repository behaves exactly as before. The
@@ -679,7 +710,14 @@ async fn a_one_repository_project_behaves_as_before() {
     let task = f.file(Some(f.solo_project), "Solo work", "").await;
     assert_eq!(f.repo_of(task).await, Some(f.solo));
     let planning = f.plan(task).await;
-    assert_eq!(f.engine.run(planning).await.unwrap().repo_id, Some(f.solo));
+    assert_eq!(
+        RunService::new(&f.engine.db)
+            .get(planning)
+            .await
+            .unwrap()
+            .repo_id,
+        Some(f.solo)
+    );
     let token = f.run_token(planning).await;
     assert!(!f
         .tool_names(&token)
@@ -737,7 +775,7 @@ async fn a_handover_without_a_choice_blocks_the_task_with_the_repositories_liste
         .live_run(task)
         .await
         .expect("the answer starts the turn again");
-    let run = f.engine.run(again).await.unwrap();
+    let run = RunService::new(&f.engine.db).get(again).await.unwrap();
     assert_eq!(run.agent_id, f.architect);
     assert_eq!(run.repo_id, None);
     let token = f.run_token(again).await;
@@ -841,7 +879,14 @@ async fn moving_back_before_anything_was_written_gives_the_choice_back() {
         .live_run(task)
         .await
         .expect("the status's turn plans again");
-    assert_eq!(f.engine.run(again).await.unwrap().repo_id, None);
+    assert_eq!(
+        RunService::new(&f.engine.db)
+            .get(again)
+            .await
+            .unwrap()
+            .repo_id,
+        None
+    );
     let token = f.run_token(again).await;
     assert!(f
         .tool_names(&token)
@@ -868,7 +913,14 @@ async fn once_a_head_is_published_the_repository_is_fixed() {
     assert_eq!(f.repo_of(task).await, Some(f.api));
     assert!(f.choice_row(task).await.is_some());
     let again = f.live_run(task).await.expect("the Architect plans again");
-    assert_eq!(f.engine.run(again).await.unwrap().repo_id, Some(f.api));
+    assert_eq!(
+        RunService::new(&f.engine.db)
+            .get(again)
+            .await
+            .unwrap()
+            .repo_id,
+        Some(f.api)
+    );
     let token = f.run_token(again).await;
     assert!(!f
         .tool_names(&token)
@@ -892,7 +944,14 @@ async fn the_task_shows_its_repository_and_that_an_agent_chose_it() {
     let keys: Vec<(Uuid, String)> = {
         let mut keys = Vec::new();
         for task in [chosen, open, solo] {
-            keys.push((task, f.engine.issue(task).await.unwrap().issue_key));
+            keys.push((
+                task,
+                IssueService::new(&f.engine.db)
+                    .get(task)
+                    .await
+                    .unwrap()
+                    .issue_key,
+            ));
         }
         keys
     };

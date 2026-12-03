@@ -1,5 +1,6 @@
 use super::{Engine, RunCompletion};
 use crate::db::Db;
+use crate::services::IssueService;
 use chrono::{Duration, Utc};
 use std::path::{Path, PathBuf};
 use std::time::Duration as StdDuration;
@@ -85,7 +86,14 @@ async fn a_failed_run_does_not_start_another() {
     .await
     .unwrap();
     assert_eq!(live, 0);
-    assert_eq!(engine.issue(issue).await.unwrap().status, "in_progress");
+    assert_eq!(
+        IssueService::new(&engine.db)
+            .get(issue)
+            .await
+            .unwrap()
+            .status,
+        "in_progress"
+    );
 
     let _ = fs::remove_dir_all(directory);
 }
@@ -175,7 +183,7 @@ async fn a_turn_that_asks_still_publishes_its_work() {
         )
         .await
         .unwrap();
-    let task = engine.issue(issue).await.unwrap();
+    let task = IssueService::new(&engine.db).get(issue).await.unwrap();
     assert_eq!(task.status, "blocked");
     assert_eq!(task.current_run_id, Some(run.id));
 
@@ -213,7 +221,7 @@ async fn allowing_more_runs_restarts_the_waiting_agent() {
                 .bind(Uuid::now_v7()).bind(issue).bind(developer).bind(earlier)
                 .execute(&engine.db.pool).await.unwrap();
     }
-    let task_row = engine.issue(issue).await.unwrap();
+    let task_row = IssueService::new(&engine.db).get(issue).await.unwrap();
     assert_eq!(
         engine.runs_since_cap(&task_row).await.unwrap(),
         hulahoop_core::RUNS_PER_ISSUE
@@ -261,7 +269,7 @@ async fn runner_failures_do_not_use_the_run_cap() {
     let issue = task(&engine, workspace, 1).await;
     earlier_runs(&engine, issue, developer, 11, "failed", Some("other")).await;
     earlier_runs(&engine, issue, developer, 3, "failed", Some("runner")).await;
-    let row = engine.issue(issue).await.unwrap();
+    let row = IssueService::new(&engine.db).get(issue).await.unwrap();
     assert_eq!(engine.runs_since_cap(&row).await.unwrap(), 11);
     engine
         .start_run(issue, Some(developer), None)
@@ -279,7 +287,7 @@ async fn cancelled_runs_do_not_use_the_run_cap() {
     let issue = task(&engine, workspace, 1).await;
     earlier_runs(&engine, issue, developer, 11, "failed", None).await;
     earlier_runs(&engine, issue, developer, 2, "cancelled", None).await;
-    let row = engine.issue(issue).await.unwrap();
+    let row = IssueService::new(&engine.db).get(issue).await.unwrap();
     assert_eq!(engine.runs_since_cap(&row).await.unwrap(), 11);
 
     earlier_runs(&engine, issue, developer, 1, "failed", None).await;
@@ -314,7 +322,7 @@ async fn a_reaped_run_does_not_use_the_run_cap() {
         .await
         .unwrap();
     assert_eq!(engine.reap_dead_runs().await.unwrap().len(), 1);
-    let row = engine.issue(issue).await.unwrap();
+    let row = IssueService::new(&engine.db).get(issue).await.unwrap();
     let (counted, excluded) = (
         engine.runs_since_cap(&row).await.unwrap(),
         engine.runs_excluded_from_cap(&row).await.unwrap(),
@@ -409,7 +417,7 @@ async fn a_repo_less_turn_moves_the_task_without_a_merge() {
         .unwrap();
     assert_eq!(run.status, "succeeded", "no changed files is normal here");
 
-    let task = engine.issue(issue).await.unwrap();
+    let task = IssueService::new(&engine.db).get(issue).await.unwrap();
     assert_eq!(task.status, "done");
     assert_eq!(task.pr_number, None);
     assert_eq!(jobs(&engine).await, 0, "no pull request, no checks");
@@ -451,7 +459,14 @@ async fn a_repo_less_question_blocks_the_task() {
         .await
         .unwrap();
 
-    assert_eq!(engine.issue(issue).await.unwrap().status, "blocked");
+    assert_eq!(
+        IssueService::new(&engine.db)
+            .get(issue)
+            .await
+            .unwrap()
+            .status,
+        "blocked"
+    );
     assert_eq!(jobs(&engine).await, 0);
 
     let _ = fs::remove_dir_all(directory);

@@ -13,6 +13,8 @@ use crate::auth::{self, Authenticator};
 use crate::engine::Engine;
 use crate::model::{Issue, Run};
 use crate::services::mcp_calls::NewMcpCall;
+use crate::services::IssueService;
+use crate::services::RunService;
 use crate::services::{McpCallService, SettingService};
 use axum::body::Bytes;
 use axum::extract::State;
@@ -112,13 +114,13 @@ pub async fn resolve(state: &ApiState, bearer: &str) -> anyhow::Result<Option<Ca
         let Some(run_id) = run_of_token(engine, bearer).await? else {
             return Ok(None);
         };
-        let Ok(run) = engine.run(run_id).await else {
+        let Ok(run) = RunService::new(&engine.db).get(run_id).await else {
             return Ok(None);
         };
         if !run.status_enum().is_live() {
             return Ok(None);
         }
-        let issue = engine.issue(run.issue_id).await?;
+        let issue = IssueService::new(&engine.db).get(run.issue_id).await?;
         return Ok(Some(Caller::Run {
             run: Box::new(run),
             issue: Box::new(issue),
@@ -229,7 +231,7 @@ async fn choosing(engine: &Engine, caller: &Caller) -> Result<bool, (i64, String
         return Ok(false);
     };
     let open = async {
-        let issue = engine.issue(issue.id).await?;
+        let issue = IssueService::new(&engine.db).get(issue.id).await?;
         engine.open_repository_choice(&issue).await
     };
     match open.await {

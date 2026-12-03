@@ -310,7 +310,7 @@ impl PullRequest {
     /// The task this pull request was opened for, if any.
     async fn issue(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<Issue>> {
         match self.issue_id {
-            Some(id) => Ok(Some(gql::engine(ctx).issue(id).await?)),
+            Some(id) => Ok(Some(IssueService::new(&gql::engine(ctx).db).get(id).await?)),
             None => Ok(None),
         }
     }
@@ -2308,7 +2308,7 @@ impl Engine {
     /// whoever is watching. A report for a run that already finished is
     /// dropped: its final diff has been published and nothing follows it.
     pub async fn record_live_diff(&self, run_id: Uuid, patch: &str) -> Result<()> {
-        let run = self.run(run_id).await?;
+        let run = RunService::new(&self.db).get(run_id).await?;
         if !run.status_enum().is_live() {
             return Ok(());
         }
@@ -2331,7 +2331,7 @@ impl Engine {
     /// is live, the final one once it finished. A run that ended without one
     /// (cancelled, declared dead) keeps showing its last working diff.
     pub async fn current_diff(&self, run_id: Uuid) -> Result<RunDiff> {
-        let run = self.run(run_id).await?;
+        let run = RunService::new(&self.db).get(run_id).await?;
         let live = run.status_enum().is_live();
         let dir = Path::new(&run.artifact_dir);
         let mut file = dir.join(if live {

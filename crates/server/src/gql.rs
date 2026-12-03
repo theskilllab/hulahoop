@@ -1732,7 +1732,7 @@ impl Mutation {
         project_id: MaybeUndefined<Uuid>,
     ) -> async_graphql::Result<Issue> {
         let engine = engine(ctx);
-        let issue = engine.issue(id).await?;
+        let issue = IssueService::new(&engine.db).get(id).await?;
         let project = match project_id {
             MaybeUndefined::Undefined => None,
             MaybeUndefined::Null => Some(None),
@@ -1778,7 +1778,7 @@ impl Mutation {
                     .await?;
             }
         }
-        Ok(engine.issue(id).await?)
+        Ok(IssueService::new(&engine.db).get(id).await?)
     }
 
     /// The pull request merged, which is what closes a task.
@@ -1981,7 +1981,7 @@ impl Mutation {
         issue_id: Uuid,
     ) -> async_graphql::Result<Issue> {
         let engine = engine(ctx);
-        let issue = engine.issue(issue_id).await?;
+        let issue = IssueService::new(&engine.db).get(issue_id).await?;
         let number = issue
             .pr_number
             .ok_or_else(|| async_graphql::Error::new("this issue has no pull request yet"))?;
@@ -2005,7 +2005,7 @@ impl Mutation {
                 serde_json::json!({ "number": number, "sha": sha }),
             )
             .await?;
-        Ok(engine.issue(issue_id).await?)
+        Ok(IssueService::new(&engine.db).get(issue_id).await?)
     }
 
     async fn clear_run_cap(
@@ -2461,7 +2461,7 @@ async fn set_issue_project(
     if let Err(error) = engine.queue_cleanup(issue, CLEANUP_MOVED).await {
         tracing::warn!(issue = %issue.id, %error, "could not queue the cleanup of the old checkout");
     }
-    let moved = engine.issue(issue.id).await?;
+    let moved = IssueService::new(&engine.db).get(issue.id).await?;
     if let Err(error) = engine.keep_current_checkout(&moved).await {
         tracing::warn!(issue = %issue.id, %error, "could not keep the checkout of the new place");
     }

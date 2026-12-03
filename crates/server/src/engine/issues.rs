@@ -13,10 +13,6 @@ use hulahoop_core::workflow::Owner;
 use std::path::PathBuf;
 
 impl Engine {
-    pub async fn issue(&self, id: Uuid) -> Result<Issue> {
-        IssueService::new(&self.db).get(id).await
-    }
-
     pub async fn transition(&self, issue_id: Uuid, event: IssueEvent) -> Result<Issue> {
         self.transition_as(issue_id, event, None).await
     }
@@ -28,7 +24,7 @@ impl Engine {
         event: IssueEvent,
         actor: Option<Uuid>,
     ) -> Result<Issue> {
-        let issue = self.issue(issue_id).await?;
+        let issue = IssueService::new(&self.db).get(issue_id).await?;
         let from = issue.status_enum();
         let to = hulahoop_core::next(from, &event).map_err(|error| anyhow!(error))?;
         let now = Utc::now().to_rfc3339();
@@ -55,7 +51,7 @@ impl Engine {
             }
             self.record_status_event(issue_id, from, to, actor).await?;
         }
-        let issue = self.issue(issue_id).await?;
+        let issue = IssueService::new(&self.db).get(issue_id).await?;
         self.retire_checkout_when_finished(&issue, from).await;
         // A run that failed or was cancelled leaves the task where it is, for a
         // person to decide: starting the next attempt here retried at once, and a
@@ -77,7 +73,7 @@ impl Engine {
                 )
                 .await;
         }
-        self.issue(issue_id).await
+        IssueService::new(&self.db).get(issue_id).await
     }
 
     /// Who moved a task where: the history a person reads, with the actor's name.
@@ -174,7 +170,7 @@ impl Engine {
     /// The document names the team; nothing starts until the queue exists, and the
     /// order in `Users:` *is* the order of turns.
     pub(super) async fn reset_turns(&self, issue_id: Uuid, status: IssueStatus) -> Result<()> {
-        let issue = self.issue(issue_id).await?;
+        let issue = IssueService::new(&self.db).get(issue_id).await?;
         let agents = self.turn_agents(issue.workspace_id, status).await?;
         IssueService::new(&self.db)
             .start_turns(issue_id, &serde_json::json!(agents).to_string())
@@ -200,7 +196,7 @@ impl Engine {
         target: IssueStatus,
         actor: Option<Uuid>,
     ) -> Result<Issue> {
-        let issue = self.issue(issue_id).await?;
+        let issue = IssueService::new(&self.db).get(issue_id).await?;
         let moves = self
             .workflow_moves(issue.workspace_id, issue.status_enum())
             .await?;
@@ -295,7 +291,7 @@ impl Engine {
         target: IssueStatus,
         actor: Option<Uuid>,
     ) -> Result<Issue> {
-        let issue_before = self.issue(issue_id).await?;
+        let issue_before = IssueService::new(&self.db).get(issue_id).await?;
         if issue_before.status_enum() == target {
             return Ok(issue_before);
         }
@@ -321,11 +317,11 @@ impl Engine {
             .await?;
         // Back where its repository was chosen, before anything was written
         // there, a task chooses again.
-        let issue = self.issue(issue_id).await?;
+        let issue = IssueService::new(&self.db).get(issue_id).await?;
         if let Err(error) = self.reopen_repository_choice(&issue, target).await {
             tracing::warn!(issue = %issue_id, %error, "could not give the repository choice back");
         }
-        let issue = self.issue(issue_id).await?;
+        let issue = IssueService::new(&self.db).get(issue_id).await?;
         self.retire_checkout_when_finished(&issue, issue_before.status_enum())
             .await;
         // In review is where a person reads the work, and they read it on the
@@ -354,7 +350,7 @@ impl Engine {
                 )
                 .await;
         }
-        self.issue(issue_id).await
+        IssueService::new(&self.db).get(issue_id).await
     }
 
     /// What a run on this status *is*, for the record: a review, or work.
@@ -487,7 +483,7 @@ impl Engine {
             .workable_in_repo(repo_id)
             .await?;
         for issue_id in rows {
-            let issue = match self.issue(issue_id).await {
+            let issue = match IssueService::new(&self.db).get(issue_id).await {
                 Ok(issue) => issue,
                 Err(_) => continue,
             };
@@ -527,7 +523,7 @@ impl Engine {
         run_id: Uuid,
     ) -> Result<()> {
         let message = format!("the server could not finish this run: {error}");
-        let run = self.run(run_id).await?;
+        let run = RunService::new(&self.db).get(run_id).await?;
         let usage = self.run_usage(&run, None).await;
         RunService::new(&self.db)
             .end_without_report(run_id, "failed", &message, None)

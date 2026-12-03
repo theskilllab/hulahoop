@@ -107,7 +107,7 @@ impl Engine {
             self.assign_issue(id, new.assignee_type.as_deref(), new.assignee_id.as_deref())
                 .await?;
         }
-        self.issue(id).await
+        IssueService::new(&self.db).get(id).await
     }
 
     /// The workspace a project, or else a repository, belongs to.
@@ -206,7 +206,7 @@ impl Engine {
         kind: Option<&str>,
         id: Option<&str>,
     ) -> Result<()> {
-        let issue = self.issue(issue_id).await?;
+        let issue = IssueService::new(&self.db).get(issue_id).await?;
         let (kind, id) = match kind.map(str::trim).filter(|k| !k.is_empty()) {
             None => (None, None),
             Some("human") => (Some("human"), Some(LOCAL_HUMAN.to_string())),
@@ -244,6 +244,7 @@ mod tests {
     use crate::db::Db;
     use crate::engine;
     use crate::engine::Engine;
+    use crate::services::IssueService;
     use chrono::{Duration, Utc};
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
     use std::path::PathBuf;
@@ -469,7 +470,10 @@ mod tests {
             .set_due_date(issue, "2026-03-31")
             .await
             .unwrap();
-        let task = fixture.engine.issue(issue).await.unwrap();
+        let task = IssueService::new(&fixture.engine.db)
+            .get(issue)
+            .await
+            .unwrap();
         assert_eq!(task.due_date.as_deref(), Some("2026-03-31"));
         assert!(fixture
             .engine
@@ -477,7 +481,14 @@ mod tests {
             .await
             .is_err());
         fixture.engine.set_due_date(issue, "").await.unwrap();
-        assert_eq!(fixture.engine.issue(issue).await.unwrap().due_date, None);
+        assert_eq!(
+            IssueService::new(&fixture.engine.db)
+                .get(issue)
+                .await
+                .unwrap()
+                .due_date,
+            None
+        );
         fixture.done();
     }
 
@@ -497,7 +508,10 @@ mod tests {
             .start_run(issue, Some(fixture.developer), None)
             .await
             .unwrap();
-        let task = fixture.engine.issue(issue).await.unwrap();
+        let task = IssueService::new(&fixture.engine.db)
+            .get(issue)
+            .await
+            .unwrap();
         let assignee = fixture.engine.assignee(&task).await.unwrap().unwrap();
         assert_eq!(assignee.kind, "agent");
         assert_eq!(assignee.id, fixture.developer.to_string());

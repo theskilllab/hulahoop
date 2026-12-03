@@ -7,6 +7,7 @@ use crate::engine::Engine;
 use crate::model::{Issue, Run};
 use crate::services::comments::Said;
 use crate::services::memories::Saved;
+use crate::services::IssueService;
 use crate::services::{
     AgentService, ArtifactService, CommentService, MemoryService, ProjectService, RepoService,
     RunService,
@@ -46,7 +47,7 @@ pub(super) async fn call(
         "name_commit" => name_commit(engine, run, args.given("title")).await,
         "save_note" => save_note(engine, run, issue, args).await,
         "search_notes" => search_notes(engine, run, issue, args).await,
-        "read_task" => task_json(engine, &engine.issue(issue.id).await?).await,
+        "read_task" => task_json(engine, &IssueService::new(&engine.db).get(issue.id).await?).await,
         "read_comments" => comments_json(engine, issue.id, args.text("since")).await,
         "list_artifacts" => {
             let listed = artifacts(engine, issue).await?;
@@ -67,7 +68,7 @@ async fn choose_repository(
     issue: &Issue,
     args: &Args,
 ) -> Result<Value> {
-    let issue = engine.issue(issue.id).await?;
+    let issue = IssueService::new(&engine.db).get(issue.id).await?;
     let mut others = Vec::new();
     for item in args.items("others") {
         let Some(merge) = Merge::parse(item.given("merge")) else {

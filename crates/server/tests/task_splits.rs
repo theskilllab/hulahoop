@@ -25,7 +25,7 @@ use hulahoop_server::api::ApiState;
 use hulahoop_server::auth::CurrentUser;
 use hulahoop_server::db::Db;
 use hulahoop_server::engine::Engine;
-use hulahoop_server::services::MilestoneService;
+use hulahoop_server::services::{IssueService, MilestoneService, RunService};
 use hulahoop_server::tasks::NewIssue;
 use hulahoop_server::{auth, gql};
 use serde_json::{json, Value};
@@ -184,7 +184,11 @@ impl Fixture {
     }
 
     async fn key(&self, task: Uuid) -> String {
-        self.engine.issue(task).await.unwrap().issue_key
+        IssueService::new(&self.engine.db)
+            .get(task)
+            .await
+            .unwrap()
+            .issue_key
     }
 
     async fn live_run(&self, task: Uuid) -> Option<Uuid> {
@@ -203,7 +207,14 @@ impl Fixture {
         let Some(run) = self.live_run(task).await else {
             panic!("no run started in To do: {:?}", self.comments(task).await)
         };
-        assert_eq!(self.engine.run(run).await.unwrap().agent_id, self.architect);
+        assert_eq!(
+            RunService::new(&self.engine.db)
+                .get(run)
+                .await
+                .unwrap()
+                .agent_id,
+            self.architect
+        );
         run
     }
 
@@ -576,7 +587,14 @@ async fn a_later_call_without_others_clears_the_split() {
     f.choose_with(run, "api", Value::Null).await.unwrap();
     f.verdict(run, "done").await;
     f.finish_planning(run).await;
-    assert_eq!(f.engine.issue(task).await.unwrap().repo_id, Some(f.api));
+    assert_eq!(
+        IssueService::new(&f.engine.db)
+            .get(task)
+            .await
+            .unwrap()
+            .repo_id,
+        Some(f.api)
+    );
     assert!(f.others_than(task).await.is_empty());
     assert!(f.order(task).await["siblings"]
         .as_array()
@@ -653,7 +671,7 @@ async fn each_refusal_stores_nothing() {
         assert!(!refusal.trim().is_empty(), "{case}: the refusal says why");
         f.verdict(run, "done").await;
         f.finish_planning(run).await;
-        let issue = f.engine.issue(task).await.unwrap();
+        let issue = IssueService::new(&f.engine.db).get(task).await.unwrap();
         assert_eq!(
             issue.repo_id, None,
             "{case}: the refused call recorded a repository"
@@ -684,7 +702,11 @@ async fn a_task_in_a_split_cannot_split_again() {
     f.engine.cancel_run(building).await.unwrap();
     f.engine.move_to(task, IssueStatus::Todo).await.unwrap();
     assert_eq!(
-        f.engine.issue(task).await.unwrap().repo_id,
+        IssueService::new(&f.engine.db)
+            .get(task)
+            .await
+            .unwrap()
+            .repo_id,
         None,
         "the choice was given back"
     );
@@ -718,7 +740,7 @@ async fn a_two_repository_task_ends_planning_on_one_with_a_linked_backlog_task_o
         .await;
     f.split(task, "api", web_before()).await;
 
-    let origin = f.engine.issue(task).await.unwrap();
+    let origin = IssueService::new(&f.engine.db).get(task).await.unwrap();
     assert_eq!(
         origin.repo_id,
         Some(f.api),
@@ -728,7 +750,10 @@ async fn a_two_repository_task_ends_planning_on_one_with_a_linked_backlog_task_o
 
     let created = f.others_than(task).await;
     assert_eq!(created.len(), 1, "one task per other repository");
-    let follow = f.engine.issue(created[0]).await.unwrap();
+    let follow = IssueService::new(&f.engine.db)
+        .get(created[0])
+        .await
+        .unwrap();
     assert_eq!(
         follow.repo_id,
         Some(f.web),
@@ -787,7 +812,11 @@ async fn an_entry_title_names_the_new_task() {
     .await;
     let follow = f.follow_up(task, f.web).await;
     assert_eq!(
-        f.engine.issue(follow).await.unwrap().title,
+        IssueService::new(&f.engine.db)
+            .get(follow)
+            .await
+            .unwrap()
+            .title,
         "Storefront: accept plus signs"
     );
 }

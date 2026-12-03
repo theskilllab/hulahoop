@@ -2,6 +2,7 @@ use super::*;
 use crate::db;
 use crate::db::Db;
 use crate::engine::RunCompletion;
+use crate::services::IssueService;
 use chrono::Duration;
 use std::path::PathBuf;
 use std::time::Duration as StdDuration;
@@ -598,7 +599,7 @@ async fn a_run_that_does_not_fit_waits_with_its_reason_until_it_does() {
         .await
         .unwrap()
         .is_none());
-    let waiting = world.engine.run(run.id).await.unwrap();
+    let waiting = RunService::new(&world.engine.db).get(run.id).await.unwrap();
     assert_eq!(
         waiting.wait_reason.as_deref(),
         Some("Waiting for memory: needs ~3.2 GB, 1.1 GB free")
@@ -742,7 +743,10 @@ async fn a_run_that_waited_too_long_is_not_overtaken() {
         .await
         .unwrap()
         .is_none());
-    let held = world.engine.run(newer.id).await.unwrap();
+    let held = RunService::new(&world.engine.db)
+        .get(newer.id)
+        .await
+        .unwrap();
     assert!(
         held.wait_reason
             .as_deref()
@@ -751,7 +755,10 @@ async fn a_run_that_waited_too_long_is_not_overtaken() {
         "the held run names the task it waits behind: {:?}",
         held.wait_reason
     );
-    let older = world.engine.run(older.id).await.unwrap();
+    let older = RunService::new(&world.engine.db)
+        .get(older.id)
+        .await
+        .unwrap();
     assert!(older
         .wait_reason
         .unwrap()
@@ -796,9 +803,8 @@ async fn an_idle_runner_never_stalls_on_a_big_prediction() {
         .unwrap()
         .is_none());
     assert_eq!(
-        world
-            .engine
-            .run(run.id)
+        RunService::new(&world.engine.db)
+            .get(run.id)
             .await
             .unwrap()
             .wait_reason
@@ -838,7 +844,12 @@ async fn a_full_runner_takes_nothing_and_says_so() {
         .is_none());
     for run in [a.id, b.id] {
         assert_eq!(
-            world.engine.run(run).await.unwrap().wait_reason.as_deref(),
+            RunService::new(&world.engine.db)
+                .get(run)
+                .await
+                .unwrap()
+                .wait_reason
+                .as_deref(),
             Some("Waiting for a free slot: 4 of 4 runs are going")
         );
     }
@@ -921,24 +932,44 @@ async fn a_refused_start_does_not_spend_a_turn() {
         .execute(&world.engine.db.pool)
         .await
         .unwrap();
-    let task_row = world.engine.issue(issue).await.unwrap();
+    let task_row = IssueService::new(&world.engine.db)
+        .get(issue)
+        .await
+        .unwrap();
     assert!(world
         .engine
         .dispatch_if_agent_owns(&task_row)
         .await
         .is_err());
-    let after = world.engine.issue(issue).await.unwrap();
+    let after = IssueService::new(&world.engine.db)
+        .get(issue)
+        .await
+        .unwrap();
     assert_eq!(after.turns_used, 0);
 
     sqlx::query("insert into agent_preflight (agent_id, repo_id, ok, detail, checked_at) values (?,?,1,'ok',?)")
             .bind(world.developer).bind(world.repo).bind(Utc::now())
             .execute(&world.engine.db.pool).await.unwrap();
     world.engine.dispatch_if_agent_owns(&after).await.unwrap();
-    assert_eq!(world.engine.issue(issue).await.unwrap().turns_used, 1);
+    assert_eq!(
+        IssueService::new(&world.engine.db)
+            .get(issue)
+            .await
+            .unwrap()
+            .turns_used,
+        1
+    );
     // The turn was spent with the run, so a run that fails at once gets
     // it back however soon it fails.
     world.engine.refund_turn(issue, world.developer).await;
-    assert_eq!(world.engine.issue(issue).await.unwrap().turns_used, 0);
+    assert_eq!(
+        IssueService::new(&world.engine.db)
+            .get(issue)
+            .await
+            .unwrap()
+            .turns_used,
+        0
+    );
 }
 
 /// The heartbeat's reply says what the server thinks of the run, so a
@@ -957,12 +988,20 @@ async fn a_heartbeat_answers_with_the_run_status() {
         .unwrap();
     assert_eq!(beat.as_deref(), Some("running"));
     assert_eq!(
-        world.engine.run(run.id).await.unwrap().pgid,
+        RunService::new(&world.engine.db)
+            .get(run.id)
+            .await
+            .unwrap()
+            .pgid,
         Some(4_242_424)
     );
     world.engine.heartbeat(run.id, None, None).await.unwrap();
     assert_eq!(
-        world.engine.run(run.id).await.unwrap().pgid,
+        RunService::new(&world.engine.db)
+            .get(run.id)
+            .await
+            .unwrap()
+            .pgid,
         Some(4_242_424)
     );
     world
@@ -970,7 +1009,7 @@ async fn a_heartbeat_answers_with_the_run_status() {
         .heartbeat(run.id, Some(0), Some(0))
         .await
         .unwrap();
-    let cleared = world.engine.run(run.id).await.unwrap();
+    let cleared = RunService::new(&world.engine.db).get(run.id).await.unwrap();
     assert_eq!((cleared.pid, cleared.pgid), (None, None));
     world.engine.cancel_run(run.id).await.unwrap();
     let beat = world.engine.heartbeat(run.id, None, None).await.unwrap();
@@ -1068,7 +1107,7 @@ async fn a_finished_run_keeps_what_it_measured() {
     }))
     .unwrap();
     world.engine.complete_run(run.id, completion).await.unwrap();
-    let run = world.engine.run(run.id).await.unwrap();
+    let run = RunService::new(&world.engine.db).get(run.id).await.unwrap();
     assert_eq!(run.peak_memory_bytes, Some(1_500_000_000));
     assert_eq!(run.cpu_cores, Some(1.5));
     assert_eq!(
@@ -1243,13 +1282,19 @@ async fn a_to_do_run_is_held_while_started_work_waits() {
     standing(&world, small, "todo", "medium", None).await;
     // The small run would fit, but the task that is further along waits.
     assert_eq!(claimed_with(&world, half).await, None);
-    let held = world.engine.run(fresh.id).await.unwrap();
+    let held = RunService::new(&world.engine.db)
+        .get(fresh.id)
+        .await
+        .unwrap();
     let reason = held.wait_reason.unwrap();
     assert!(
         reason.starts_with("held: KEP-1 is further along"),
         "{reason}"
     );
-    let waiting = world.engine.run(started.id).await.unwrap();
+    let waiting = RunService::new(&world.engine.db)
+        .get(started.id)
+        .await
+        .unwrap();
     assert!(waiting
         .wait_reason
         .unwrap()
@@ -1310,7 +1355,10 @@ async fn a_lower_ranked_small_run_starts_only_while_the_top_run_is_within_the_fa
         .await
         .unwrap();
     assert_eq!(claimed_with(&world, half).await, None);
-    let held = world.engine.run(small_run.id).await.unwrap();
+    let held = RunService::new(&world.engine.db)
+        .get(small_run.id)
+        .await
+        .unwrap();
     assert!(
         held.wait_reason.unwrap().starts_with("behind KEP-1 ("),
         "the reason names the run it waits behind"
@@ -1327,10 +1375,20 @@ async fn a_waiting_run_shows_its_place_in_the_queue() {
     let b = queued_ago(&world, second, 5).await;
     let none = beside_one(GIB, 500 * GIB, 8.0);
     assert_eq!(claimed_with(&world, none).await, None);
-    let top = world.engine.run(a.id).await.unwrap().wait_reason.unwrap();
+    let top = RunService::new(&world.engine.db)
+        .get(a.id)
+        .await
+        .unwrap()
+        .wait_reason
+        .unwrap();
     assert!(top.starts_with("Waiting for memory"), "{top}");
     assert!(!top.contains("in the queue"), "{top}");
-    let next = world.engine.run(b.id).await.unwrap().wait_reason.unwrap();
+    let next = RunService::new(&world.engine.db)
+        .get(b.id)
+        .await
+        .unwrap()
+        .wait_reason
+        .unwrap();
     assert!(next.ends_with("(#2 in the queue)"), "{next}");
 }
 

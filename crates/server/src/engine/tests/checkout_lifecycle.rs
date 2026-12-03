@@ -1,5 +1,6 @@
 use super::Engine;
 use crate::db::Db;
+use crate::services::IssueService;
 use crate::services::RunnerJobService;
 use chrono::Utc;
 use hulahoop_core::contract;
@@ -108,7 +109,7 @@ async fn a_rework_pushes_its_head_to_the_open_pull_request() {
         .unwrap();
 
     // The head already on the pull request is not pushed again.
-    let task = engine.issue(issue).await.unwrap();
+    let task = IssueService::new(&engine.db).get(issue).await.unwrap();
     engine.ensure_pull_request(&task).await.unwrap();
     assert_eq!(jobs(&engine, "open_pr").await.len(), 1);
 

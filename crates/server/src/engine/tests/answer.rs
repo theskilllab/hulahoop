@@ -4,6 +4,7 @@
 
 use super::Engine;
 use crate::db::Db;
+use crate::services::IssueService;
 use chrono::{DateTime, Duration, Utc};
 use hulahoop_core::{AuthorType, IssueEvent, IssueStatus};
 use std::path::PathBuf;
@@ -127,7 +128,10 @@ impl Task {
     }
 
     async fn next(&self) -> Option<String> {
-        let issue = self.engine.issue(self.issue).await.unwrap();
+        let issue = IssueService::new(&self.engine.db)
+            .get(self.issue)
+            .await
+            .unwrap();
         self.engine.next_turn_agent(&issue).await.unwrap()
     }
 
@@ -196,7 +200,10 @@ async fn an_answer_to_the_first_agent_runs_it_and_then_the_rest() {
 async fn the_turn_count_carries_on_after_an_answer() {
     let task = in_progress("answer-count", &["Developer"], 2, true).await;
     task.ask(task.reviewer).await;
-    let blocked = task.engine.issue(task.issue).await.unwrap();
+    let blocked = IssueService::new(&task.engine.db)
+        .get(task.issue)
+        .await
+        .unwrap();
     assert_eq!(blocked.status, "blocked");
     assert_eq!(blocked.turns_used, 2, "kept while blocked");
 

@@ -128,7 +128,7 @@ impl Engine {
     /// The task a mention came from, written out for Lumi: what it is and what
     /// was said on it lately, newest last, so the reply fits the thread.
     async fn lumi_task_brief(&self, issue_id: Uuid) -> Result<String> {
-        let issue = self.issue(issue_id).await?;
+        let issue = IssueService::new(&self.db).get(issue_id).await?;
         let comments = CommentService::new(&self.db).latest(issue_id, 10).await?;
         let mut brief = format!(
             "## Task {}: {}\n\nStatus: {}. Priority: {}.\n\n{}\n",

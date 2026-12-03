@@ -4,6 +4,7 @@
 use super::{router, ApiState};
 use crate::db::Db;
 use crate::engine::Engine;
+use crate::services::RunService;
 use chrono::{Duration, Utc};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -81,7 +82,10 @@ async fn a_completion_over_two_mebibytes_is_recorded_with_a_trimmed_summary() {
     let body = "x".repeat(3 * 1024 * 1024);
     let status = complete(&served, json!({"status": "succeeded", "body": body})).await;
     assert_eq!(status, 200);
-    let run = served.engine.run(served.run).await.unwrap();
+    let run = RunService::new(&served.engine.db)
+        .get(served.run)
+        .await
+        .unwrap();
     assert_eq!(run.status, "succeeded");
     let summary = run.summary.expect("a summary is stored");
     assert!(summary.chars().count() < 8_200, "{}", summary.len());
@@ -95,7 +99,10 @@ async fn a_short_summary_carries_no_trimmed_note() {
     let served = served().await;
     let status = complete(&served, json!({"status": "succeeded", "body": "All done."})).await;
     assert_eq!(status, 200);
-    let run = served.engine.run(served.run).await.unwrap();
+    let run = RunService::new(&served.engine.db)
+        .get(served.run)
+        .await
+        .unwrap();
     assert_eq!(run.summary.as_deref(), Some("All done."));
     let _ = fs::remove_dir_all(&served.directory);
 }

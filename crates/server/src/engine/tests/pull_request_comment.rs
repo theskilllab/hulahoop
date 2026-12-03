@@ -1,5 +1,6 @@
 use super::Engine;
 use crate::db::Db;
+use crate::services::IssueService;
 use crate::services::RunnerJobService;
 use chrono::{Duration, Utc};
 use std::{env, fs};
@@ -76,7 +77,14 @@ async fn an_opened_pull_request_is_announced_on_the_run() {
     assert!(body.contains("Added the button."), "{body}");
     assert_eq!(author, "agent");
     assert_eq!(linked, Some(run));
-    assert_eq!(engine.issue(issue).await.unwrap().pr_number, Some(7));
+    assert_eq!(
+        IssueService::new(&engine.db)
+            .get(issue)
+            .await
+            .unwrap()
+            .pr_number,
+        Some(7)
+    );
 
     let _ = fs::remove_dir_all(directory);
 }

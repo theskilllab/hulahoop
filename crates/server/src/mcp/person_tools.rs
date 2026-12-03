@@ -95,7 +95,7 @@ async fn task(engine: &Engine, user: Uuid, args: &Args, touched: &mut Touched) -
         [] => bail!("no such task: {named}"),
         _ => bail!("{named} names a task in more than one of your workspaces; pass its id"),
     };
-    let issue = engine.issue(id).await?;
+    let issue = IssueService::new(&engine.db).get(id).await?;
     touched.workspace = Some(issue.workspace_id);
     touched.issue = Some(issue.id);
     Ok(issue)
@@ -275,7 +275,7 @@ async fn cancel_run(
             .ok_or_else(|| anyhow::anyhow!("{} has no run in progress", issue.issue_key))?,
     };
     engine.cancel_run(run).await?;
-    let after = engine.issue(issue.id).await?;
+    let after = IssueService::new(&engine.db).get(issue.id).await?;
     Ok(json!({ "key": after.issue_key, "cancelled": run, "agent": agent, "status": after.status }))
 }
 

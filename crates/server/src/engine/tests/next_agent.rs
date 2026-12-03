@@ -1,5 +1,6 @@
 use super::Engine;
 use crate::db::Db;
+use crate::services::IssueService;
 use chrono::{Duration, Utc};
 use std::path::PathBuf;
 use std::{env, fs};
@@ -51,7 +52,7 @@ async fn the_next_agent_is_the_one_a_start_runs() {
     .await;
 
     let next = engine
-        .next_agent(&engine.issue(issue).await.unwrap())
+        .next_agent(&IssueService::new(&engine.db).get(issue).await.unwrap())
         .await
         .unwrap()
         .expect("the workflow names an agent for To do");
@@ -72,7 +73,7 @@ async fn nobody_is_next_where_the_workflow_names_nobody() {
     let issue = task(&engine, workspace, "backlog", "[]", "[]").await;
 
     let next = engine
-        .next_agent(&engine.issue(issue).await.unwrap())
+        .next_agent(&IssueService::new(&engine.db).get(issue).await.unwrap())
         .await
         .unwrap();
     assert!(next.is_none(), "{:?}", next.map(|agent| agent.name));
@@ -96,7 +97,7 @@ async fn nobody_is_next_when_every_queued_agent_has_served() {
     .await;
 
     let next = engine
-        .next_agent(&engine.issue(issue).await.unwrap())
+        .next_agent(&IssueService::new(&engine.db).get(issue).await.unwrap())
         .await
         .unwrap();
     assert!(next.is_none(), "{:?}", next.map(|agent| agent.name));
