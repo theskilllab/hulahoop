@@ -113,6 +113,13 @@ Everything else (style, naming, refactors, performance without a defect, missing
 nice-to-haves, problems that were there before) goes under "Follow-ups" and
 never changes the verdict. A review with no blocking finding approves.
 
+A follow-up that is worth its own task is also proposed: call `propose_task`
+with a title, what to do and one line of why. A person accepts or dismisses it;
+it is not a task until then. This holds for any turn, not only a review: work
+you noticed and will not do in this task is proposed, not done in passing and
+not left in a closing message for someone to copy out. Keep it to what a person
+would want filed: at most three a run.
+
 **Later rounds.** When `previous_review` is present, first check each earlier
 blocking finding against the new work and report it as fixed or still open. Raise
 a new blocking finding only for something the rework itself introduced, or a

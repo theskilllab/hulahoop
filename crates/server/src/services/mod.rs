@@ -27,6 +27,7 @@ pub mod runs;
 pub mod sessions;
 pub mod settings;
 pub mod skills;
+pub mod task_proposals;
 #[cfg(test)]
 pub mod testing;
 pub mod users;
@@ -59,6 +60,7 @@ pub use runs::RunService;
 pub use sessions::SessionService;
 pub use settings::SettingService;
 pub use skills::SkillService;
+pub use task_proposals::TaskProposalService;
 pub use users::UserService;
 pub use workflows::WorkflowService;
 pub use workspaces::WorkspaceService;

@@ -14,7 +14,8 @@ use crate::services::comments::NewComment;
 use crate::services::issues::{IssueRecord, TextField};
 use crate::services::{
     AgentService, CommentService, IssueService, LumiMessageService, MemoryService,
-    MilestoneService, ProjectService, RepoService, RunService, RunnerJobService, WorkspaceService,
+    MilestoneService, ProjectService, RepoService, RunService, RunnerJobService,
+    TaskProposalService, WorkspaceService,
 };
 
 mod named_tasks;
@@ -31,6 +32,8 @@ pub const LUMI_PROMPT: &str = include_str!("lumi.md");
 const LUMI_HISTORY: i64 = 12;
 /// How many of the newest memories Lumi's snapshot carries.
 const LUMI_MEMORIES: usize = 40;
+/// How many of the newest open proposals Lumi's snapshot carries.
+const LUMI_PROPOSALS: usize = 20;
 
 impl Engine {
     pub async fn set_workspace_lumi(
@@ -204,7 +207,13 @@ impl Engine {
         let memories = MemoryService::new(&self.db)
             .list(workspace_id, None, None, false)
             .await?;
+        let proposals = TaskProposalService::new(&self.db)
+            .list(workspace_id, "open")
+            .await?;
         Ok(json!({
+            "proposals": proposals.iter().take(LUMI_PROPOSALS).map(|p| json!({
+                "id": p.id, "title": p.title, "reason": p.reason,
+            })).collect::<Vec<_>>(),
             "projects": projects.iter().map(|project| &project.name).collect::<Vec<_>>(),
             "memories": memories.iter().take(LUMI_MEMORIES).map(|m| json!({
                 "scope": m.scope, "kind": m.kind, "title": m.title, "body": m.body,

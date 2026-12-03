@@ -5,6 +5,7 @@
 //! leaves a row in `mcp_calls`. `docs/MCP.md` is the published contract.
 
 mod person_tools;
+mod proposal_tools;
 mod run_tools;
 mod tools;
 

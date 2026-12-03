@@ -36,10 +36,11 @@ const WORKFLOW: &str = "# Workflows\n\nTurns: 6\n\n## Backlog\n\nUsers: human\n\
 /// A change to either list breaks the contract `docs/MCP.md` publishes and the
 /// settings in `hulahoop-extensions` depend on: tools may be added, never
 /// renamed or removed.
-const RUN_TOOLS: [&str; 10] = [
+const RUN_TOOLS: [&str; 11] = [
     "ask_question",
     "list_artifacts",
     "name_commit",
+    "propose_task",
     "read_artifact",
     "read_comments",
     "read_pull_request",
@@ -48,14 +49,17 @@ const RUN_TOOLS: [&str; 10] = [
     "save_note",
     "search_notes",
 ];
-const PERSON_TOOLS: [&str; 15] = [
+const PERSON_TOOLS: [&str; 18] = [
+    "accept_proposal",
     "answer_question",
     "archive_note",
     "cancel_run",
     "comment",
     "create_task",
+    "dismiss_proposal",
     "list_notes",
     "list_projects",
+    "list_proposals",
     "list_runs",
     "list_tasks",
     "move_task",
@@ -1755,4 +1759,172 @@ async fn a_person_changes_a_priority_and_a_run_cannot_do_any_of_it() {
         .await
         .unwrap();
     assert_eq!(status, "queued");
+}
+
+/// An agent proposes a task; it is not one until a person accepts it, and an
+/// accepted one lands in Backlog with where it came from.
+#[tokio::test]
+async fn a_run_proposes_a_task_and_a_person_accepts_it() {
+    let f = fixture().await;
+    let run = f.run_token(f.run).await;
+    let person = f.person_token().await;
+    let tasks_before = f
+        .count(
+            "select count(*) from issues where workspace_id = ?",
+            f.workspace,
+        )
+        .await;
+
+    let proposed = f
+        .ok(
+            &run,
+            "propose_task",
+            json!({"title": "Retry a failed upload", "body": "The upload gives up on the first error.", "reason": "seen in the log, outside this task"}),
+        )
+        .await;
+    assert_eq!(proposed["proposed"], true);
+    assert_eq!(
+        f.count(
+            "select count(*) from issues where workspace_id = ?",
+            f.workspace
+        )
+        .await,
+        tasks_before,
+        "a proposal files no task"
+    );
+
+    let listed = f.ok(&person, "list_proposals", json!({})).await;
+    let open = listed["proposals"].as_array().unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0]["title"], "Retry a failed upload");
+    assert_eq!(open[0]["proposed_by"], "Reviewer");
+    assert_eq!(open[0]["from_task"], "TSK-1");
+    assert_eq!(open[0]["state"], "open");
+
+    let accepted = f
+        .ok(
+            &person,
+            "accept_proposal",
+            json!({"proposal": proposed["id"], "priority": "high"}),
+        )
+        .await;
+    assert_eq!(accepted["state"], "accepted");
+    assert_eq!(
+        accepted["task"]["status"], "backlog",
+        "it starts nothing by itself"
+    );
+    let key = accepted["task"]["key"].as_str().unwrap();
+    let task = f.ok(&person, "read_task", json!({"task": key})).await;
+    let body = task["body"].as_str().unwrap_or_default();
+    assert!(
+        body.starts_with("The upload gives up on the first error."),
+        "{task}"
+    );
+    assert!(
+        body.ends_with(
+            "Proposed by Reviewer while working on TSK-1: seen in the log, outside this task"
+        ),
+        "{body}"
+    );
+    assert_eq!(task["priority"], "high");
+
+    assert!(
+        f.ok(&person, "list_proposals", json!({})).await["proposals"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let done = f
+        .ok(&person, "list_proposals", json!({"state": "accepted"}))
+        .await;
+    assert_eq!(done["proposals"][0]["task"], key);
+    let again = f
+        .refused(
+            &person,
+            "accept_proposal",
+            json!({"proposal": proposed["id"]}),
+        )
+        .await;
+    assert!(again.contains("already accepted"), "{again}");
+}
+
+/// A dismissed idea is not filed again, an open one is not filed twice, and a
+/// run proposes at most three.
+#[tokio::test]
+async fn a_proposal_is_not_repeated_and_a_run_proposes_at_most_three() {
+    let f = fixture().await;
+    let run = f.run_token(f.run).await;
+    let person = f.person_token().await;
+    let propose = |title: &'static str| {
+        let (f, run) = (&f, run.clone());
+        async move {
+            f.call(
+                &run,
+                "propose_task",
+                json!({"title": title, "body": "what to do", "reason": "why"}),
+            )
+            .await
+        }
+    };
+
+    let first = f
+        .ok(
+            &run,
+            "propose_task",
+            json!({"title": "Rename the module", "body": "what to do", "reason": "why"}),
+        )
+        .await;
+    let twice = f
+        .ok(
+            &run,
+            "propose_task",
+            json!({"title": "rename the MODULE", "body": "again", "reason": "why"}),
+        )
+        .await;
+    assert_eq!(
+        (twice["proposed"].clone(), twice["already"].clone()),
+        (json!(false), json!("open"))
+    );
+    assert_eq!(twice["id"], first["id"]);
+
+    let dismissed = f
+        .ok(
+            &person,
+            "dismiss_proposal",
+            json!({"proposal": first["id"]}),
+        )
+        .await;
+    assert_eq!(dismissed["state"], "dismissed");
+    let after = f
+        .ok(
+            &run,
+            "propose_task",
+            json!({"title": "Rename the module", "body": "once more", "reason": "why"}),
+        )
+        .await;
+    assert_eq!(after["already"], "dismissed");
+
+    // The repeats did not count: two more are filed, and the next is refused.
+    for title in ["Second idea", "Third idea"] {
+        let filed = propose(title).await;
+        assert_eq!(filed["isError"], json!(false), "{filed}");
+    }
+    let refused = f
+        .refused(
+            &run,
+            "propose_task",
+            json!({"title": "Fourth idea", "body": "what to do", "reason": "why"}),
+        )
+        .await;
+    assert!(refused.contains("at most 3"), "{refused}");
+
+    // A person cannot propose, and a run cannot accept.
+    assert!(!f
+        .tool_names(&person)
+        .await
+        .contains(&"propose_task".to_string()));
+    assert!(!f
+        .tool_names(&run)
+        .await
+        .contains(&"accept_proposal".to_string()));
 }

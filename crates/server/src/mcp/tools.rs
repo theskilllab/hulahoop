@@ -2,6 +2,7 @@
 //! call record. Contract version 1: tools and optional arguments may be added;
 //! names, required arguments and result fields are never renamed or removed.
 
+use super::proposal_tools;
 use anyhow::{anyhow, Result};
 use hulahoop_core::memory::KINDS;
 use serde_json::{json, Map, Value};
@@ -14,7 +15,7 @@ pub(crate) enum Kind {
 }
 
 #[derive(Clone, Copy)]
-enum Type {
+pub(super) enum Type {
     Text,
     Flag,
     Number,
@@ -23,7 +24,7 @@ enum Type {
     Objects(&'static [Param]),
 }
 
-struct Param {
+pub(super) struct Param {
     name: &'static str,
     kind: Type,
     required: bool,
@@ -32,7 +33,7 @@ struct Param {
 
 /// When a tool is offered to a caller of its kind.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum When {
+pub(super) enum When {
     Always,
     /// Only to a run whose task's repository is open to choose.
     ChoosingRepository,
@@ -40,13 +41,13 @@ enum When {
 
 pub(crate) struct Tool {
     pub name: &'static str,
-    kind: Kind,
-    when: When,
-    about: &'static str,
-    params: &'static [Param],
+    pub(super) kind: Kind,
+    pub(super) when: When,
+    pub(super) about: &'static str,
+    pub(super) params: &'static [Param],
 }
 
-const fn required(name: &'static str, kind: Type, about: &'static str) -> Param {
+pub(super) const fn required(name: &'static str, kind: Type, about: &'static str) -> Param {
     Param {
         name,
         kind,
@@ -55,7 +56,7 @@ const fn required(name: &'static str, kind: Type, about: &'static str) -> Param 
     }
 }
 
-const fn optional(name: &'static str, kind: Type, about: &'static str) -> Param {
+pub(super) const fn optional(name: &'static str, kind: Type, about: &'static str) -> Param {
     Param {
         name,
         kind,
@@ -70,7 +71,7 @@ const OWN_TASK: Param = optional(
     "The run's own task, by id or key; any other task is refused.",
 );
 const TASK: Param = required("task", Type::Text, "A task id, or a key such as HUL-4.");
-const WORKSPACE: Param = optional(
+pub(super) const WORKSPACE: Param = optional(
     "workspace",
     Type::Text,
     "A workspace id; the server's primary workspace when left out.",
@@ -92,7 +93,7 @@ const STATUSES: [&str; 6] = [
     "blocked",
     "done",
 ];
-const PRIORITIES: [&str; 4] = ["urgent", "high", "medium", "low"];
+pub(super) const PRIORITIES: [&str; 4] = ["urgent", "high", "medium", "low"];
 const MERGES: [&str; 2] = ["before", "after"];
 /// One `choose_repository` entry for another repository the work needs.
 const OTHER_REPOSITORY: &[Param] = &[
@@ -338,6 +339,7 @@ static TOOLS: &[Tool] = &[
 fn offered(kind: Kind, choosing: bool) -> impl Iterator<Item = &'static Tool> {
     TOOLS
         .iter()
+        .chain(proposal_tools::TOOLS)
         .filter(move |tool| tool.kind == kind && (tool.when == When::Always || choosing))
 }
 

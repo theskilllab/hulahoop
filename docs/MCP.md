@@ -269,6 +269,28 @@ the merge order. Applying it twice files nothing twice.
 `read_task`'s `repository` is null while the task has none; `chosen_by` and
 `reason` are null when the project supplied it.
 
+### `propose_task`
+
+For work a turn noticed and will not do itself: a follow-up, a bug outside the
+task, debt.
+
+| Argument | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `title` | string | yes | what changes, in a line a person can read alone; at most 120 characters |
+| `body` | string | yes | what to do and how to tell it is done; at most 8 KiB |
+| `reason` | string | yes | one line, at most 300 characters: why this is worth a task |
+
+Result: `{"proposed": true, "id": <proposal id>, "takes_effect": "when a person accepts it"}`.
+
+A proposal is not a task. It has no key and is on no board until a person
+accepts it with `accept_proposal`, which files it in Backlog; nothing starts
+from there until a person moves it. At most 3 per run; the fourth is refused.
+
+A proposal with the same title (letters compared without case) that is still
+open, or that a person dismissed, is not filed again: the result is
+`{"proposed": false, "already": "open" | "dismissed", "id": <that proposal>}`,
+and it does not count against the 3.
+
 ## Person tools
 
 `workspace` (a workspace id) defaults to the server's primary workspace, and the
@@ -293,6 +315,9 @@ with a request for the id.
 | `cancel_run` | **`task`**, `run` (id; the task's live run when left out) | `{"key", "cancelled": <run id>, "agent", "status"}`; refused when the task has no queued or running run, or `run` is not one of them. The task stays where it is |
 | `retry_run` | **`task`** | `{"key", "run", "agent", "status"}`; starts the task's newest run again with the same agent. Refused while a run is live, and unless the newest run `failed`, `timed_out` or was `cancelled` |
 | `set_priority` | **`task`**, **`priority`** (`urgent`, `high`, `medium` or `low`) | `{"key", "priority"}` |
+| `list_proposals` | `state` (`open`, `accepted` or `dismissed`; default `open`), `workspace` | `{"proposals": [{"id", "title", "body", "reason", "state", "proposed_by", "from_task", "task", "created_at"}]}`, newest first. `proposed_by` is the agent's name, `from_task` the key of the task it was working on, `task` the key of the task an accepted proposal became |
+| `accept_proposal` | **`proposal`** (id), `priority` (`urgent`, `high`, `medium` or `low`; default `medium`) | `{"id", "state": "accepted", "task": {"id", "key", "status": "backlog"}}`; the task is filed in the project the proposal came from, and its description ends with who proposed it and why. Refused when the proposal is not open. A proposal in a workspace the caller is not a member of is "no such proposal" |
+| `dismiss_proposal` | **`proposal`** (id) | `{"id", "state": "dismissed"}`; kept, so the same title is not proposed again. Refused when the proposal is not open |
 | `updates` | **`since`** (RFC 3339), `workspace` | below |
 
 ### `updates`
