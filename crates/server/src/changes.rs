@@ -35,6 +35,12 @@ pub const COALESCE: Duration = Duration::from_millis(300);
 /// may not be there yet.
 const LANDING: Duration = Duration::from_millis(50);
 
+/// How much longer, in multiples of [`LANDING`], to wait before each further
+/// look for a written row that is not there yet: 0.7 seconds in all. A row
+/// given up on is announced to every workspace with no ids, so each watcher
+/// reloads everything; waiting a little longer on a busy machine is cheaper.
+const LATE_LOOKS: [u32; 3] = [2, 4, 8];
+
 /// Tables nobody watches: bookkeeping, and rows that belong to one person
 /// (their sessions and tokens), which no other member should hear about.
 const SILENT: &[&str] = &[
@@ -319,16 +325,17 @@ impl Resolver {
         let Some(plan) = self.plans.get(&touched.table).and_then(Option::as_ref) else {
             return Ok(Placed::Gone);
         };
-        let found = match rows.locate(plan, touched.rowid).await? {
-            Some(found) => Some(found),
-            // The row was written, not deleted, and is not there: its commit
-            // is slow to land (a busy disk). Look once more before treating
-            // it as gone.
-            None => {
-                time::sleep(LANDING * 2).await;
-                rows.locate(plan, touched.rowid).await?
+        // The row was written, not deleted. When it is not there, its commit
+        // is slow to land (a busy disk), so it is looked for again, a little
+        // later each time, before it is treated as gone.
+        let mut found = rows.locate(plan, touched.rowid).await?;
+        for wait in LATE_LOOKS {
+            if found.is_some() {
+                break;
             }
-        };
+            time::sleep(LANDING * wait).await;
+            found = rows.locate(plan, touched.rowid).await?;
+        }
         let Some(found) = found else {
             return Ok(Placed::Gone);
         };
@@ -495,8 +502,9 @@ mod tests {
         .await
         .unwrap()
         .last_insert_rowid();
+        // Later than the first two looks, as on a busy machine.
         let lands = tokio::spawn(async move {
-            time::sleep(LANDING).await;
+            time::sleep(LANDING * 5).await;
             tx.commit().await.unwrap();
         });
 
