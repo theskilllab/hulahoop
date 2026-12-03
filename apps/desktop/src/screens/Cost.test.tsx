@@ -89,6 +89,15 @@ const offered = async (filter: string) => {
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
 describe("Cost", () => {
+  it("is a filling screen, so the header stays put and the body scrolls", async () => {
+    api.loadCostReport.mockResolvedValue(report);
+    const view = render(<Cost workspaceId="w" agents={[]} onOpen={() => {}} />);
+    await screen.findByText(/1,050 tokens used/);
+    const section = view.container.querySelector("section.cost-control") as HTMLElement;
+    expect(section.classList.contains("screen")).toBe(true);
+    expect(section.classList.contains("fill")).toBe(true);
+  });
+
   it("shows plan usage as input plus output without counting cached input twice", async () => {
     api.loadCostReport.mockResolvedValue(report);
     render(<Cost workspaceId="w" agents={[]} onOpen={() => {}} />);

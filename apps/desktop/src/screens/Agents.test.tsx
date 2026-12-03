@@ -162,6 +162,14 @@ describe("status derivation", () => {
 });
 
 describe("roster", () => {
+  it("is a filling screen, so the roster split takes the window's height", async () => {
+    open();
+    await screen.findByText("No task assigned");
+    const section = document.querySelector("section.agents-screen") as HTMLElement;
+    expect(section.classList.contains("screen")).toBe(true);
+    expect(section.classList.contains("fill")).toBe(true);
+  });
+
   it("shows each card's own task, harness line and status chip", async () => {
     open([agent(), agent({ id: "a2", name: "Reviewer", adapter: "claude_code", model: "" })], {
       issues: [issue(), issue({ id: "i2", key: "HUL-2", title: "Second task" })],
