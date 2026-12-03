@@ -110,3 +110,20 @@ describe("small fixes", () => {
     expect(bodiesFor(css, ".activity-row.head").some((body) => declares(body, "position", "sticky"))).toBe(true);
   });
 });
+
+describe("diffs scroll sideways without losing their look", () => {
+  it("the diff code is a one-column grid that scrolls, so every row is as wide as the widest", () => {
+    const bodies = bodiesFor(css, ".diff-code");
+    expect(bodies.some((body) => declares(body, "display", "grid"))).toBe(true);
+    expect(bodies.some((body) => declares(body, "overflow-x", "auto"))).toBe(true);
+  });
+
+  it("a diff row does not size itself to its own text, which cut its background short", () => {
+    for (const body of bodiesFor(css, ".diff-line")) expect(body).not.toMatch(/(^|[;\s])width\s*:\s*max-content/);
+  });
+
+  it("the Live diff file list scrolls sideways and its rows do not wrap", () => {
+    expect(bodiesFor(css, ".ftree").some((body) => declares(body, "overflow-x", "auto"))).toBe(true);
+    for (const body of bodiesFor(css, ".ftree button")) expect(body).not.toMatch(/flex-wrap\s*:\s*wrap\b/);
+  });
+});
