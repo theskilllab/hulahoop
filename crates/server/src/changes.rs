@@ -15,9 +15,11 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::services::changes::Plan;
+use crate::services::{ChangeService, MemberService};
 use futures::stream;
-use sqlx::sqlite::{LockedSqliteHandle, SqliteOperation, SqliteRow};
-use sqlx::{Row, SqlitePool};
+use sqlx::sqlite::{LockedSqliteHandle, SqliteOperation};
+use sqlx::SqlitePool;
 use std::mem;
 use tokio::sync::{broadcast, mpsc};
 use tokio::time;
@@ -44,18 +46,6 @@ const SILENT: &[&str] = &[
     "invites",
     "repo_locks",
     "checkouts",
-];
-
-/// Columns of `runs` a live run rewrites every few seconds. A change to these
-/// alone is not something a screen shows, so it is not announced; otherwise a
-/// running agent would reload every watcher on each heartbeat.
-const RUN_BOOKKEEPING: &[&str] = &[
-    "last_heartbeat_at",
-    "pid",
-    "pgid",
-    "peak_memory_bytes",
-    "cpu_cores",
-    "disk_growth_bytes",
 ];
 
 /// One row a committed transaction inserted, updated or deleted.
@@ -252,15 +242,13 @@ pub fn watch_workspace(
 }
 
 async fn is_member(pool: &SqlitePool, workspace: Uuid, user: Uuid) -> bool {
-    sqlx::query_scalar::<_, i64>(
-        "select count(*) from workspace_members where workspace_id = ? and user_id = ?",
-    )
-    .bind(workspace)
-    .bind(user)
-    .fetch_one(pool)
-    .await
+    let Ok(mut connection) = pool.acquire().await else {
+        return false;
+    };
     // A failed check is not a reason to keep sending.
-    .is_ok_and(|members| members > 0)
+    MemberService::is_member_in(&mut connection, workspace, user)
+        .await
+        .unwrap_or(false)
 }
 
 /// The receiving end of the touched rows, handed to [`Changes::publish_from`].
@@ -268,15 +256,6 @@ pub struct Inbox(mpsc::UnboundedReceiver<Vec<Touched>>);
 
 fn silent(table: &str) -> bool {
     SILENT.contains(&table) || table.starts_with("sqlite_") || table.starts_with("memories_fts")
-}
-
-/// How to read one table's rows: the query that answers which workspace, task
-/// and run a row belongs to.
-struct Plan {
-    sql: String,
-    /// Whether the query also returns a fingerprint of the columns a screen
-    /// shows, so a rewrite of bookkeeping columns can be told apart.
-    fingerprinted: bool,
 }
 
 #[derive(Default)]
@@ -332,33 +311,28 @@ impl Resolver {
     }
 
     async fn place(&mut self, pool: &SqlitePool, touched: &Touched) -> anyhow::Result<Placed> {
+        let rows = ChangeService::new(pool);
         if !self.plans.contains_key(&touched.table) {
-            let plan = plan(pool, &touched.table).await?;
+            let plan = rows.plan(&touched.table).await?;
             self.plans.insert(touched.table.clone(), plan);
         }
         let Some(plan) = self.plans.get(&touched.table).and_then(Option::as_ref) else {
             return Ok(Placed::Gone);
         };
-        let read = || {
-            sqlx::query(&plan.sql)
-                .bind(touched.rowid)
-                .fetch_optional(pool)
-        };
-        let row: Option<SqliteRow> = match read().await? {
-            Some(row) => Some(row),
+        let found = match rows.locate(plan, touched.rowid).await? {
+            Some(found) => Some(found),
             // The row was written, not deleted, and is not there: its commit
             // is slow to land (a busy disk). Look once more before treating
             // it as gone.
             None => {
                 time::sleep(LANDING * 2).await;
-                read().await?
+                rows.locate(plan, touched.rowid).await?
             }
         };
-        let Some(row) = row else {
+        let Some(found) = found else {
             return Ok(Placed::Gone);
         };
-        if plan.fingerprinted {
-            let fingerprint: String = row.try_get("fingerprint")?;
+        if let Some(fingerprint) = found.fingerprint {
             let key = (touched.table.clone(), touched.rowid);
             if self.fingerprints.get(&key) == Some(&fingerprint) {
                 return Ok(Placed::Unchanged);
@@ -366,9 +340,9 @@ impl Resolver {
             self.fingerprints.insert(key, fingerprint);
         }
         Ok(Placed::At((
-            id(&row, "workspace"),
-            id(&row, "issue"),
-            id(&row, "run"),
+            found.workspace_id,
+            found.issue_id,
+            found.run_id,
         )))
     }
 }
@@ -387,105 +361,6 @@ enum Placed {
     Gone,
     /// Only bookkeeping columns were rewritten.
     Unchanged,
-}
-
-/// An id column, however the table stores it: most hold 16 bytes, a few text.
-fn id(row: &SqliteRow, column: &str) -> Option<Uuid> {
-    if let Ok(value) = row.try_get::<Option<Uuid>, _>(column) {
-        return value;
-    }
-    row.try_get::<Option<String>, _>(column)
-        .ok()
-        .flatten()
-        .and_then(|text| Uuid::parse_str(&text).ok())
-}
-
-/// Builds the query for one table from its columns, so a table added by a later
-/// migration is placed without anyone remembering to list it here.
-async fn plan(pool: &SqlitePool, table: &str) -> anyhow::Result<Option<Plan>> {
-    let columns: Vec<String> = sqlx::query_scalar("select name from pragma_table_info(?)")
-        .bind(table)
-        .fetch_all(pool)
-        .await?;
-    if columns.is_empty() {
-        return Ok(None);
-    }
-    let has = |name: &str| columns.iter().any(|column| column == name);
-
-    // The workspace, by the nearest thing the row points at.
-    let mut workspace = Vec::new();
-    if table == "workspaces" {
-        workspace.push("t.id".to_string());
-    }
-    if has("workspace_id") {
-        workspace.push("t.workspace_id".to_string());
-    }
-    if has("issue_id") {
-        workspace.push("(select workspace_id from issues where id = t.issue_id)".to_string());
-    }
-    if has("run_id") {
-        workspace.push(
-            "(select i.workspace_id from runs r join issues i on i.id = r.issue_id where r.id = t.run_id)"
-                .to_string(),
-        );
-    }
-    if has("artifact_id") {
-        workspace.push("(select workspace_id from artifacts where id = t.artifact_id)".to_string());
-    }
-    if has("agent_id") {
-        workspace.push("(select workspace_id from agents where id = t.agent_id)".to_string());
-    }
-    if has("project_id") {
-        workspace.push("(select workspace_id from projects where id = t.project_id)".to_string());
-    }
-    if has("repo_id") {
-        workspace.push(
-            "(select p.workspace_id from repos r join projects p on p.id = r.project_id where r.id = t.repo_id)"
-                .to_string(),
-        );
-    }
-    let workspace = match workspace.len() {
-        0 => "null".to_string(),
-        1 => workspace.remove(0),
-        _ => format!("coalesce({})", workspace.join(", ")),
-    };
-
-    let issue = if table == "issues" {
-        "t.id"
-    } else if has("issue_id") {
-        "t.issue_id"
-    } else if has("run_id") {
-        "(select issue_id from runs where id = t.run_id)"
-    } else {
-        "null"
-    };
-    let run = if table == "runs" {
-        "t.id"
-    } else if has("run_id") {
-        "t.run_id"
-    } else {
-        "null"
-    };
-
-    let fingerprinted = table == "runs";
-    let fingerprint = if fingerprinted {
-        columns
-            .iter()
-            .filter(|column| !RUN_BOOKKEEPING.contains(&column.as_str()))
-            .map(|column| format!("quote(t.\"{column}\")"))
-            .collect::<Vec<_>>()
-            .join(" || ',' || ")
-    } else {
-        "null".to_string()
-    };
-
-    Ok(Some(Plan {
-        sql: format!(
-            "select {workspace} as workspace, {issue} as issue, {run} as run, {fingerprint} as fingerprint \
-               from \"{table}\" t where t.rowid = ?"
-        ),
-        fingerprinted,
-    }))
 }
 
 #[cfg(test)]

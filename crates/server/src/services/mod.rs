@@ -4,6 +4,7 @@
 pub mod agents;
 pub mod api_tokens;
 pub mod artifacts;
+pub mod changes;
 pub mod comments;
 pub mod connectors;
 pub mod costs;
@@ -35,6 +36,7 @@ pub mod workspaces;
 pub use agents::AgentService;
 pub use api_tokens::ApiTokenService;
 pub use artifacts::ArtifactService;
+pub use changes::ChangeService;
 pub use comments::CommentService;
 pub use connectors::ConnectorService;
 pub use costs::CostService;
