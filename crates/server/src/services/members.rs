@@ -50,6 +50,22 @@ impl<'a> MemberService<'a> {
         .await?)
     }
 
+    /// The same question on a connection the caller holds, for code that runs
+    /// without a `Db`: the change feed, which is part of opening one.
+    pub async fn is_member_in(
+        connection: &mut SqliteConnection,
+        workspace_id: Uuid,
+        user_id: Uuid,
+    ) -> Result<bool> {
+        Ok(sqlx::query_scalar(
+            "select exists (select 1 from workspace_members where workspace_id = ? and user_id = ?)",
+        )
+        .bind(workspace_id)
+        .bind(user_id)
+        .fetch_one(connection)
+        .await?)
+    }
+
     /// A workspace's members with their names, by name.
     pub async fn list(&self, workspace_id: Uuid) -> Result<Vec<WorkspaceMember>> {
         Ok(sqlx::query_as::<_, WorkspaceMember>(

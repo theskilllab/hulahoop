@@ -126,3 +126,31 @@ async fn someone_who_is_not_a_member_cannot_be_changed_and_is_not_listed() {
         Some("member")
     );
 }
+
+#[tokio::test]
+async fn membership_can_be_asked_on_a_connection_the_caller_holds() {
+    let (db, workspace) = TestDb::new("members").await;
+    let member: Uuid =
+        sqlx::query_scalar("select user_id from workspace_members where workspace_id = ? limit 1")
+            .bind(workspace)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    let mut connection = db.pool.acquire().await.unwrap();
+
+    assert!(
+        MemberService::is_member_in(&mut connection, workspace, member)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !MemberService::is_member_in(&mut connection, workspace, Uuid::now_v7())
+            .await
+            .unwrap()
+    );
+    assert!(
+        !MemberService::is_member_in(&mut connection, Uuid::now_v7(), member)
+            .await
+            .unwrap()
+    );
+}
