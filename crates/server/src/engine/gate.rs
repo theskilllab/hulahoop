@@ -16,7 +16,7 @@ impl Engine {
         answer: &str,
         actor: Option<Uuid>,
     ) -> Result<Issue> {
-        let issue = self.issue(issue_id).await?;
+        let issue = IssueService::new(&self.db).get(issue_id).await?;
         if issue.status_enum() != IssueStatus::Blocked {
             bail!("the issue is {}, not blocked", issue.status_enum());
         }
@@ -98,7 +98,7 @@ impl Engine {
         {
             tracing::warn!(%issue_id, "resuming the turns of the status: {error:#}");
         }
-        let issue = self.issue(issue_id).await?;
+        let issue = IssueService::new(&self.db).get(issue_id).await?;
         if let Err(error) = Box::pin(self.dispatch_if_agent_owns(&issue)).await {
             let _ = self
                 .comment(
@@ -110,7 +110,7 @@ impl Engine {
                 )
                 .await;
         }
-        self.issue(issue_id).await
+        IssueService::new(&self.db).get(issue_id).await
     }
 
     /// Set up the turns of the status an answered task returns to.
@@ -127,7 +127,7 @@ impl Engine {
         asked: bool,
         asking_run: Option<Uuid>,
     ) -> Result<()> {
-        let issue = self.issue(issue_id).await?;
+        let issue = IssueService::new(&self.db).get(issue_id).await?;
         let queue: Vec<String> = serde_json::from_str(&issue.turn_queue).unwrap_or_default();
         if !asked || queue.is_empty() {
             self.reset_turns(issue_id, restored).await?;
@@ -137,7 +137,7 @@ impl Engine {
         }
         // An answer nobody is left to read would be lost: start the status
         // again so it is read.
-        let issue = self.issue(issue_id).await?;
+        let issue = IssueService::new(&self.db).get(issue_id).await?;
         if asked && self.next_turn_agent(&issue).await?.is_none() {
             self.reset_turns(issue_id, restored).await?;
             if let Some(run) = asking_run {
@@ -159,7 +159,7 @@ impl Engine {
             return Ok(());
         };
         let asker = asking.agent_id;
-        let issue = self.issue(issue_id).await?;
+        let issue = IssueService::new(&self.db).get(issue_id).await?;
         let mut queue: Vec<String> = serde_json::from_str(&issue.turn_queue).unwrap_or_default();
         let Some(place) = self.place_in_queue(&issue, &queue, asker).await? else {
             return Ok(());
@@ -172,7 +172,7 @@ impl Engine {
                 .set_turn_served(issue_id, &serde_json::json!(served).to_string())
                 .await?;
         }
-        let issue = self.issue(issue_id).await?;
+        let issue = IssueService::new(&self.db).get(issue_id).await?;
         let Some(next) = self.next_turn_agent(&issue).await? else {
             return Ok(());
         };

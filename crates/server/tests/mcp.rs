@@ -16,6 +16,7 @@ use hulahoop_server::api::ApiState;
 use hulahoop_server::auth;
 use hulahoop_server::db::Db;
 use hulahoop_server::engine::Engine;
+use hulahoop_server::services::{IssueService, RunService};
 use hulahoop_server::skills::TOOLS_SKILL;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -270,7 +271,11 @@ impl Fixture {
     }
 
     async fn status(&self, task: Uuid) -> String {
-        self.engine.issue(task).await.unwrap().status
+        IssueService::new(&self.engine.db)
+            .get(task)
+            .await
+            .unwrap()
+            .status
     }
 
     async fn review(&self, run: Uuid) -> Option<(String, String)> {
@@ -282,7 +287,7 @@ impl Fixture {
     }
 
     async fn pinned(&self, task: Uuid) -> Option<String> {
-        let issue = self.engine.issue(task).await.unwrap();
+        let issue = IssueService::new(&self.engine.db).get(task).await.unwrap();
         let id = issue.pinned_comment_id?;
         sqlx::query_scalar("select body from comments where id = ?")
             .bind(id)
@@ -449,7 +454,7 @@ async fn the_spec_hands_the_run_its_token_and_input_json_never_does() {
         token,
         "a re-read gives the same token"
     );
-    let run = f.engine.run(f.run).await.unwrap();
+    let run = RunService::new(&f.engine.db).get(f.run).await.unwrap();
     let input = fs::read_to_string(Path::new(&run.artifact_dir).join("input.json")).unwrap();
     assert!(!input.contains(&token));
 }
@@ -528,7 +533,11 @@ async fn a_closing_message_that_names_a_verdict_changes_nothing() {
         plain.status(plain.task).await
     );
     assert_eq!(
-        named.engine.run(named.run).await.unwrap().status,
+        RunService::new(&named.engine.db)
+            .get(named.run)
+            .await
+            .unwrap()
+            .status,
         "succeeded"
     );
     assert_eq!(named.pinned(named.task).await, Some(waiting_note(false)));
@@ -551,7 +560,14 @@ async fn a_turn_with_no_recorded_result_waits_for_a_person() {
     .await;
     assert!(f.review(f.run).await.is_none());
     assert_eq!(f.status(f.task).await, "blocked");
-    assert_eq!(f.engine.run(f.run).await.unwrap().status, "succeeded");
+    assert_eq!(
+        RunService::new(&f.engine.db)
+            .get(f.run)
+            .await
+            .unwrap()
+            .status,
+        "succeeded"
+    );
     assert_eq!(f.pinned(f.task).await, Some(waiting_note(true)));
     let shown = f
         .count(
@@ -991,7 +1007,7 @@ async fn a_person_lists_creates_and_asks_what_changed() {
     assert_eq!(created["status"], "backlog");
     let id: Uuid = created["id"].as_str().unwrap().parse().unwrap();
     let key = created["key"].as_str().unwrap().to_string();
-    let stored = f.engine.issue(id).await.unwrap();
+    let stored = IssueService::new(&f.engine.db).get(id).await.unwrap();
     assert_eq!(
         (stored.title.as_str(), stored.body.as_str()),
         ("Try MCP", "From a tool.")
@@ -1410,7 +1426,7 @@ async fn the_spec_hands_the_run_the_tools_skill_and_input_json_never_does() {
         Some(TOOLS_SKILL),
         "the spec carries the skill"
     );
-    let run = f.engine.run(f.run).await.unwrap();
+    let run = RunService::new(&f.engine.db).get(f.run).await.unwrap();
     let input = fs::read_to_string(Path::new(&run.artifact_dir).join("input.json")).unwrap();
     let input: Value = serde_json::from_str(&input).unwrap();
     assert!(
@@ -1426,7 +1442,7 @@ async fn the_spec_hands_the_run_the_tools_skill_and_input_json_never_does() {
 #[tokio::test]
 async fn a_run_that_could_not_reach_the_tools_is_a_host_failure() {
     let f = fixture().await;
-    let issue = f.engine.issue(f.task).await.unwrap();
+    let issue = IssueService::new(&f.engine.db).get(f.task).await.unwrap();
     let counted = f.engine.runs_since_cap(&issue).await.unwrap();
     let error = "the run could not reach Hulahoop's tools: the endpoint answered 401. The agent \
                  was not started, so nothing was spent and the task stays where it is. Check that \
@@ -1434,7 +1450,7 @@ async fn a_run_that_could_not_reach_the_tools_is_a_host_failure() {
     f.complete(f.run, json!({"status": "failed", "error": error}))
         .await;
 
-    let run = f.engine.run(f.run).await.unwrap();
+    let run = RunService::new(&f.engine.db).get(f.run).await.unwrap();
     assert_eq!(run.status, "failed");
     assert_eq!(
         run.error.as_deref(),
@@ -1442,7 +1458,7 @@ async fn a_run_that_could_not_reach_the_tools_is_a_host_failure() {
         "the reason is on the run"
     );
     assert_eq!(run.failure_category.as_deref(), Some("runner"));
-    let issue = f.engine.issue(f.task).await.unwrap();
+    let issue = IssueService::new(&f.engine.db).get(f.task).await.unwrap();
     assert_eq!(issue.status, "in_progress", "the task stays where it is");
     assert_eq!(
         f.engine.runs_since_cap(&issue).await.unwrap(),
@@ -1597,7 +1613,14 @@ async fn a_person_moves_a_task_where_the_workflow_allows() {
         json!({"task": "TSK-2", "status": "cancelled"}),
     )
     .await;
-    assert_eq!(f.engine.issue(f.other).await.unwrap().status, "in_review");
+    assert_eq!(
+        IssueService::new(&f.engine.db)
+            .get(f.other)
+            .await
+            .unwrap()
+            .status,
+        "in_review"
+    );
 
     // Blocked leads back to In progress, which agents own: the move starts a
     // run, and the answer names it.
@@ -1695,7 +1718,14 @@ async fn a_person_changes_a_priority_and_a_run_cannot_do_any_of_it() {
         )
         .await;
     assert_eq!(set["priority"], "urgent");
-    assert_eq!(f.engine.issue(f.other).await.unwrap().priority, "urgent");
+    assert_eq!(
+        IssueService::new(&f.engine.db)
+            .get(f.other)
+            .await
+            .unwrap()
+            .priority,
+        "urgent"
+    );
     f.refused(
         &token,
         "set_priority",
@@ -1714,7 +1744,7 @@ async fn a_person_changes_a_priority_and_a_run_cannot_do_any_of_it() {
         let result = f.call(&run, tool, arguments).await;
         assert!(result["rpc_error"].is_object(), "{tool}: {result}");
     }
-    let issue = f.engine.issue(f.task).await.unwrap();
+    let issue = IssueService::new(&f.engine.db).get(f.task).await.unwrap();
     assert_eq!(
         (issue.status.as_str(), issue.priority.as_str()),
         ("in_progress", "medium")

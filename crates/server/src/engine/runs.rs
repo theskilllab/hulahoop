@@ -30,7 +30,7 @@ impl Engine {
         parent_run_id: Option<Uuid>,
         spend_turn: bool,
     ) -> Result<Run> {
-        let issue = self.issue(issue_id).await?;
+        let issue = IssueService::new(&self.db).get(issue_id).await?;
         // A task with no repository still runs: the agent works in an empty
         // scratch directory, and its output is what it says and attaches.
         let repo: Option<Repo> = match issue.repo_id {
@@ -222,15 +222,11 @@ impl Engine {
         // and the move happens when the run finishes and the workflow hands over.
         // The old pipeline advanced on Start; with turns that would skip the rest
         // of a status's team.
-        self.run(run_id).await
-    }
-
-    pub async fn run(&self, id: Uuid) -> Result<Run> {
-        RunService::new(&self.db).get(id).await
+        RunService::new(&self.db).get(run_id).await
     }
 
     pub async fn cancel_run(&self, run_id: Uuid) -> Result<Run> {
-        let run = self.run(run_id).await?;
+        let run = RunService::new(&self.db).get(run_id).await?;
         if !run.status_enum().is_live() {
             bail!("run {run_id} is already {}", run.status_enum());
         }
@@ -256,6 +252,6 @@ impl Engine {
         self.transition(run.issue_id, IssueEvent::CancelRun)
             .await
             .ok();
-        self.run(run_id).await
+        RunService::new(&self.db).get(run_id).await
     }
 }

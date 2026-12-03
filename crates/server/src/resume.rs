@@ -67,7 +67,7 @@ impl Engine {
     }
 
     async fn resume_one(&self, issue_id: Uuid) -> Result<bool> {
-        let issue = self.issue(issue_id).await?;
+        let issue = IssueService::new(&self.db).get(issue_id).await?;
         // Only a turn the workflow names: with nobody named, a dispatch falls
         // back to the project's binding, which is a guess the sweep must not make.
         if self.next_turn_agent(&issue).await?.is_none() {
@@ -101,7 +101,7 @@ impl Engine {
             self.refund_turn(issue_id, agent_id).await;
         }
         let before = self.live_run_id(issue_id).await?;
-        let issue = self.issue(issue_id).await?;
+        let issue = IssueService::new(&self.db).get(issue_id).await?;
         Box::pin(self.dispatch_if_agent_owns(&issue)).await?;
         let after = self.live_run_id(issue_id).await?;
         let resumed = after.is_some() && after != before;
@@ -135,6 +135,7 @@ impl Engine {
 mod tests {
     use crate::db::Db;
     use crate::engine::Engine;
+    use crate::services::IssueService;
     use chrono::{DateTime, Duration, Utc};
     use std::path::PathBuf;
     use std::{env, fs};
@@ -312,7 +313,14 @@ mod tests {
         );
         assert_eq!(task.live_runs().await, 1);
         // The lost turn came back before the new one was spent.
-        assert_eq!(task.engine.issue(task.issue).await.unwrap().turns_used, 1);
+        assert_eq!(
+            IssueService::new(&task.engine.db)
+                .get(task.issue)
+                .await
+                .unwrap()
+                .turns_used,
+            1
+        );
 
         let again = fixture(Duration::minutes(10)).await;
         again
@@ -339,7 +347,14 @@ mod tests {
             vec![task.issue]
         );
         assert_eq!(task.live_runs().await, 1);
-        assert_eq!(task.engine.issue(task.issue).await.unwrap().turns_used, 1);
+        assert_eq!(
+            IssueService::new(&task.engine.db)
+                .get(task.issue)
+                .await
+                .unwrap()
+                .turns_used,
+            1
+        );
     }
 
     /// A run that could not reach Hulahoop's tools was stopped by the host,
@@ -362,7 +377,14 @@ mod tests {
             vec![task.issue]
         );
         assert_eq!(task.live_runs().await, 1);
-        assert_eq!(task.engine.issue(task.issue).await.unwrap().turns_used, 1);
+        assert_eq!(
+            IssueService::new(&task.engine.db)
+                .get(task.issue)
+                .await
+                .unwrap()
+                .turns_used,
+            1
+        );
 
         let again = fixture(Duration::minutes(10)).await;
         for minutes in [6, 5] {

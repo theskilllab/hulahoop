@@ -84,7 +84,7 @@ impl Engine {
         reason = "longer than the limit when it was set; split it"
     )]
     pub async fn complete_run(&self, run_id: Uuid, mut payload: RunCompletion) -> Result<Run> {
-        let run = self.run(run_id).await?;
+        let run = RunService::new(&self.db).get(run_id).await?;
         // What the run used is kept whatever happens below: a completion the
         // server then fails to process still measured the host.
         self.record_resources(
@@ -124,7 +124,7 @@ impl Engine {
                 payload.question = None;
             }
         }
-        let issue = self.issue(run.issue_id).await?;
+        let issue = IssueService::new(&self.db).get(run.issue_id).await?;
         let status = RunStatus::parse(&payload.status)
             .ok_or_else(|| anyhow!("unknown run status {}", payload.status))?;
 
@@ -354,7 +354,7 @@ impl Engine {
                     .await?;
             }
             self.transition(run.issue_id, IssueEvent::Blocked).await?;
-            return self.run(run_id).await;
+            return RunService::new(&self.db).get(run_id).await;
         }
 
         if parked && final_status == RunStatus::Succeeded {
@@ -380,7 +380,7 @@ impl Engine {
             )
             .await?;
             self.transition(run.issue_id, IssueEvent::Blocked).await?;
-            return self.run(run_id).await;
+            return RunService::new(&self.db).get(run_id).await;
         }
 
         if judged {
@@ -391,7 +391,7 @@ impl Engine {
                 // the new head. `Turns:` is what stops the loop.
                 if verdict == "approved" {
                     if !self.settle_repository(&issue, &run).await? {
-                        return self.run(run_id).await;
+                        return RunService::new(&self.db).get(run_id).await;
                     }
                     self.advance_after_turn(run.issue_id, run.agent_id).await?;
                 } else {
@@ -418,7 +418,7 @@ impl Engine {
                     // A turn that had to choose a repository hands over only
                     // with one.
                     if !self.settle_repository(&issue, &run).await? {
-                        return self.run(run_id).await;
+                        return RunService::new(&self.db).get(run_id).await;
                     }
                     self.advance_after_turn(run.issue_id, run.agent_id).await?;
                 }
@@ -430,7 +430,7 @@ impl Engine {
             }
         }
 
-        self.run(run_id).await
+        RunService::new(&self.db).get(run_id).await
     }
 
     /// Runs the task has used since a person last allowed more. Failed runs
@@ -455,9 +455,9 @@ impl Engine {
     /// event, which may never come.
     pub async fn clear_run_cap(&self, issue_id: Uuid) -> Result<Issue> {
         IssueService::new(&self.db).clear_run_cap(issue_id).await?;
-        let issue = self.issue(issue_id).await?;
+        let issue = IssueService::new(&self.db).get(issue_id).await?;
         Box::pin(self.dispatch_if_agent_owns(&issue)).await?;
-        self.issue(issue_id).await
+        IssueService::new(&self.db).get(issue_id).await
     }
 
     /// A review asked for changes: everybody in the status is owed a turn again,
@@ -466,7 +466,7 @@ impl Engine {
         IssueService::new(&self.db)
             .clear_turn_served(issue_id)
             .await?;
-        let issue = self.issue(issue_id).await?;
+        let issue = IssueService::new(&self.db).get(issue_id).await?;
         if let Err(error) = Box::pin(self.dispatch_if_agent_owns(&issue)).await {
             let _ = self
                 .comment(
@@ -488,9 +488,9 @@ impl Engine {
     /// declares out of it. A handover into review is what earns a pull request,
     /// and the reviewer is shown the run that put it there.
     async fn advance_after_turn(&self, issue_id: Uuid, agent_id: Uuid) -> Result<()> {
-        let issue = self.issue(issue_id).await?;
+        let issue = IssueService::new(&self.db).get(issue_id).await?;
         let _ = self.mark_served(&issue, agent_id).await;
-        let issue = self.issue(issue_id).await?;
+        let issue = IssueService::new(&self.db).get(issue_id).await?;
         if let Some(next) = self.next_turn_agent(&issue).await? {
             if let Err(error) = Box::pin(self.dispatch_if_agent_owns(&issue)).await {
                 let _ = self
@@ -541,7 +541,7 @@ impl Engine {
             // An open pull request follows the work: a rework that publishes a new
             // head pushes it there, so what a person reads and merges is never an
             // older version.
-            let issue = self.issue(issue.id).await?;
+            let issue = IssueService::new(&self.db).get(issue.id).await?;
             if issue.pr_number.is_some() {
                 self.ensure_pull_request(&issue).await?;
             }
@@ -559,7 +559,7 @@ impl Engine {
     }
 
     async fn block_if_stalled(&self, issue_id: Uuid, agent_id: Uuid, next: &str) -> Result<()> {
-        let issue = self.issue(issue_id).await?;
+        let issue = IssueService::new(&self.db).get(issue_id).await?;
         if issue.status_enum() == IssueStatus::Blocked || issue.status_enum().is_terminal() {
             return Ok(());
         }
@@ -677,7 +677,7 @@ impl Engine {
             return Ok(());
         }
         let run = match run_id {
-            Some(id) => self.run(id).await.ok(),
+            Some(id) => RunService::new(&self.db).get(id).await.ok(),
             None => None,
         };
         let summary = run
@@ -883,7 +883,7 @@ impl Engine {
                     payload.get("pr_number").and_then(|v| v.as_i64()),
                     job.issue_id,
                 ) {
-                    let before = self.issue(issue_id).await?.pr_number;
+                    let before = IssueService::new(&self.db).get(issue_id).await?.pr_number;
                     IssueService::new(&self.db)
                         .set_pull_request(
                             issue_id,
@@ -909,7 +909,7 @@ impl Engine {
                             tracing::warn!(%issue_id, number, "asking for review again: {error:#}");
                         }
                     }
-                    let issue = self.issue(issue_id).await?;
+                    let issue = IssueService::new(&self.db).get(issue_id).await?;
                     self.ensure_pull_request(&issue).await?;
                 }
                 // The pull request list should show the new or updated pull

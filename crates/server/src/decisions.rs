@@ -480,6 +480,7 @@ mod tests {
     use super::*;
     use crate::db::Db;
     use crate::engine::RunCompletion;
+    use crate::services::IssueService;
     use axum::routing;
     use chrono::Duration;
     use chrono::Utc;
@@ -668,7 +669,11 @@ mod tests {
         }
 
         async fn status(&self) -> String {
-            self.engine.issue(self.issue).await.unwrap().status
+            IssueService::new(&self.engine.db)
+                .get(self.issue)
+                .await
+                .unwrap()
+                .status
         }
 
         async fn last_note(&self) -> Option<(String, bool)> {

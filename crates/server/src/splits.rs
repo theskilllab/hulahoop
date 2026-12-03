@@ -13,6 +13,7 @@ use crate::engine::Engine;
 use crate::model::{Issue, Repo, Run};
 use crate::services::issue_links::Member;
 pub use crate::services::issue_links::Sibling;
+use crate::services::IssueService;
 use crate::services::{IssueLinkService, RepoService};
 use crate::tasks::NewIssue;
 use anyhow::{bail, Result};
@@ -279,7 +280,7 @@ impl Engine {
         let Some(raw) = result.split.as_deref() else {
             return Ok(());
         };
-        let issue = self.issue(issue_id).await?;
+        let issue = IssueService::new(&self.db).get(issue_id).await?;
         if issue.repo_id.is_none() || issue.repo_id != result.repo_id {
             return Ok(());
         }

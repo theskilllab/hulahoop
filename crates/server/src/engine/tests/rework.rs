@@ -1,5 +1,6 @@
 use super::Engine;
 use crate::db::Db;
+use crate::services::IssueService;
 use chrono::{Duration, Utc};
 use std::path::PathBuf;
 use std::{env, fs};
@@ -39,9 +40,9 @@ async fn a_task_stopped_at_the_turn_limit_resumes_with_a_fresh_count() {
     let engine = Engine::new(db);
     engine.set_workflow(workspace, DOC).await.unwrap();
 
-    let task = engine.issue(issue).await.unwrap();
+    let task = IssueService::new(&engine.db).get(issue).await.unwrap();
     engine.dispatch_if_agent_owns(&task).await.unwrap();
-    let blocked = engine.issue(issue).await.unwrap();
+    let blocked = IssueService::new(&engine.db).get(issue).await.unwrap();
     assert_eq!(blocked.status, "blocked");
     let reason: String = sqlx::query_scalar("select body from comments where id = ?")
         .bind(blocked.pinned_comment_id.expect("the reason is pinned"))
@@ -95,7 +96,14 @@ async fn a_task_stopped_at_the_turn_limit_resumes_with_a_fresh_count() {
         .unwrap();
     let refused = engine.resume_issue(issue, "").await.unwrap_err();
     assert!(refused.to_string().contains("answer it"), "{refused}");
-    assert_eq!(engine.issue(issue).await.unwrap().status, "blocked");
+    assert_eq!(
+        IssueService::new(&engine.db)
+            .get(issue)
+            .await
+            .unwrap()
+            .status,
+        "blocked"
+    );
     let answered = engine.resume_issue(issue, "Postgres").await.unwrap();
     assert_eq!(answered.status, "in_progress");
     assert!(
@@ -248,7 +256,7 @@ async fn rounds_between_two_agents_are_noticed_once() {
     };
 
     // Three turns: below two rounds, nothing is said.
-    let task = engine.issue(issue).await.unwrap();
+    let task = IssueService::new(&engine.db).get(issue).await.unwrap();
     // No preflight is seeded, so the turn itself is refused after the notice.
     let _ = engine.dispatch_if_agent_owns(&task).await;
     assert!(notices(&engine).await.is_empty());
@@ -259,7 +267,7 @@ async fn rounds_between_two_agents_are_noticed_once() {
         .execute(&engine.db.pool)
         .await
         .unwrap();
-    let task = engine.issue(issue).await.unwrap();
+    let task = IssueService::new(&engine.db).get(issue).await.unwrap();
     // No preflight is seeded, so the turn itself is refused after the notice.
     let _ = engine.dispatch_if_agent_owns(&task).await;
     let said = notices(&engine).await;
@@ -271,7 +279,11 @@ async fn rounds_between_two_agents_are_noticed_once() {
     );
     assert!(said[0].contains("2 rounds"), "{}", said[0]);
     assert_eq!(
-        engine.issue(issue).await.unwrap().status,
+        IssueService::new(&engine.db)
+            .get(issue)
+            .await
+            .unwrap()
+            .status,
         "in_progress",
         "not blocking"
     );
@@ -287,7 +299,7 @@ async fn rounds_between_two_agents_are_noticed_once() {
         .execute(&engine.db.pool)
         .await
         .unwrap();
-    let task = engine.issue(issue).await.unwrap();
+    let task = IssueService::new(&engine.db).get(issue).await.unwrap();
     // No preflight is seeded, so the turn itself is refused after the notice.
     let _ = engine.dispatch_if_agent_owns(&task).await;
     assert_eq!(notices(&engine).await.len(), 1);
@@ -317,7 +329,7 @@ async fn rounds_between_two_agents_are_noticed_once() {
         )
         .await
         .unwrap();
-    let task = engine.issue(issue).await.unwrap();
+    let task = IssueService::new(&engine.db).get(issue).await.unwrap();
     let _ = engine.dispatch_if_agent_owns(&task).await;
     assert!(notices(&engine).await.is_empty());
     sqlx::query("update runs set agent_id = ? where created_at = (select max(created_at) from runs where issue_id = ?)")
@@ -377,7 +389,7 @@ async fn changes_requested_hands_the_task_back_to_the_first_agent() {
     engine.set_workflow(workspace, DOC).await.unwrap();
     engine.hand_back_for_rework(issue).await.unwrap();
 
-    let task = engine.issue(issue).await.unwrap();
+    let task = IssueService::new(&engine.db).get(issue).await.unwrap();
     assert_eq!(task.turn_served, "[]");
     assert_eq!(task.status, "in_progress");
     assert_eq!(
@@ -456,7 +468,7 @@ async fn a_rework_without_changes_blocks_the_task() {
     super::record_turn_result(&engine, rework, Some("done"), None).await;
     engine.complete_run(rework, unchanged).await.unwrap();
 
-    let task = engine.issue(issue).await.unwrap();
+    let task = IssueService::new(&engine.db).get(issue).await.unwrap();
     assert_eq!(task.status, "blocked");
     let said: String = sqlx::query_scalar(
             "select body from comments where issue_id = ? and author_type = 'server' order by created_at desc limit 1",
@@ -577,7 +589,7 @@ async fn a_review_without_a_verdict_is_posted_and_left_to_a_person() {
 
     assert_eq!(run.status, "succeeded", "error: {:?}", run.error);
     assert_eq!(run.error, None);
-    let task = engine.issue(issue).await.unwrap();
+    let task = IssueService::new(&engine.db).get(issue).await.unwrap();
     assert_eq!(task.status, "blocked");
     assert!(task.pinned_comment_id.is_some());
     let said = comments(&engine, issue).await;
@@ -614,7 +626,14 @@ async fn work_that_ends_without_a_verdict_is_posted_and_left_to_a_person() {
     let run = engine.complete_run(turn, unmarked).await.unwrap();
 
     assert_eq!(run.status, "succeeded", "error: {:?}", run.error);
-    assert_eq!(engine.issue(issue).await.unwrap().status, "blocked");
+    assert_eq!(
+        IssueService::new(&engine.db)
+            .get(issue)
+            .await
+            .unwrap()
+            .status,
+        "blocked"
+    );
     let said = comments(&engine, issue).await;
     let (_, note, pinned) = &said[said.len() - 1];
     assert!(pinned);
@@ -638,7 +657,14 @@ async fn a_turn_with_no_closing_message_still_fails() {
 
     assert_eq!(run.status, "failed");
     assert!(run.error.unwrap().contains("said nothing"));
-    assert_ne!(engine.issue(issue).await.unwrap().status, "blocked");
+    assert_ne!(
+        IssueService::new(&engine.db)
+            .get(issue)
+            .await
+            .unwrap()
+            .status,
+        "blocked"
+    );
 
     let _ = fs::remove_dir_all(directory);
 }
@@ -659,7 +685,14 @@ async fn a_harness_failure_is_not_mistaken_for_a_missing_verdict() {
 
     assert_eq!(run.status, "failed");
     assert!(run.error.unwrap().contains("404 model not found"));
-    assert_ne!(engine.issue(issue).await.unwrap().status, "blocked");
+    assert_ne!(
+        IssueService::new(&engine.db)
+            .get(issue)
+            .await
+            .unwrap()
+            .status,
+        "blocked"
+    );
 
     let _ = fs::remove_dir_all(directory);
 }
@@ -730,7 +763,7 @@ async fn requesting_changes_after_an_approval_starts_the_developer() {
     .unwrap();
     super::record_turn_result(&engine, rework, Some("done"), None).await;
     engine.complete_run(rework, completion).await.unwrap();
-    let task = engine.issue(issue).await.unwrap();
+    let task = IssueService::new(&engine.db).get(issue).await.unwrap();
     assert_eq!(task.current_run_id, Some(rework));
     let agent: Uuid =
         sqlx::query_scalar("select agent_id from runs where issue_id = ? and status = 'queued'")

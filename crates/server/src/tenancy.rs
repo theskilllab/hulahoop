@@ -251,7 +251,7 @@ impl Engine {
     ) -> Result<Issue> {
         if let Some(id) = milestone_id {
             let milestone = MilestoneService::new(&self.db).get(id).await?;
-            let issue = self.issue(issue_id).await?;
+            let issue = IssueService::new(&self.db).get(issue_id).await?;
             if milestone.workspace_id != issue.workspace_id {
                 bail!("that milestone belongs to another workspace");
             }
@@ -259,7 +259,7 @@ impl Engine {
         IssueService::new(&self.db)
             .set_milestone(issue_id, milestone_id)
             .await?;
-        self.issue(issue_id).await
+        IssueService::new(&self.db).get(issue_id).await
     }
 }
 
@@ -334,7 +334,7 @@ impl Engine {
     /// from the pull request instead of typed by a person: a hand-pasted hash is
     /// the kind of fact that is right once and stale afterwards.
     pub async fn merge_issue(&self, issue_id: uuid::Uuid) -> anyhow::Result<Issue> {
-        let issue = self.issue(issue_id).await?;
+        let issue = IssueService::new(&self.db).get(issue_id).await?;
         let Some(repo_id) = issue.repo_id else {
             return self.close_without_repository(&issue).await;
         };

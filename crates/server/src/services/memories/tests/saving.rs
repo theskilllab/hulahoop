@@ -2,6 +2,7 @@ use super::*;
 use crate::db::Db;
 use crate::engine;
 use crate::engine::RunCompletion;
+use crate::services::IssueService;
 use chrono::Utc;
 use hulahoop_core::memory::estimate_tokens;
 use hulahoop_core::memory::MemoryLine;
@@ -73,7 +74,7 @@ async fn finish(w: &World, issue: Uuid, notes: &[(&str, &str, &str, &str)]) {
         .start_run(issue, Some(w.developer), None)
         .await
         .unwrap();
-    let task = w.engine.issue(issue).await.unwrap();
+    let task = IssueService::new(&w.engine.db).get(issue).await.unwrap();
     for (scope, kind, title, body) in notes {
         let line = MemoryLine {
             scope: scope.to_string(),
@@ -386,7 +387,7 @@ async fn agent_and_person_scopes_resolve_to_a_name() {
 }
 
 async fn index_for(w: &World, issue: Uuid, budget: usize) -> MemoryIndex {
-    let issue = w.engine.issue(issue).await.unwrap();
+    let issue = IssueService::new(&w.engine.db).get(issue).await.unwrap();
     MemoryService::new(&w.engine.db)
         .index(&issue, "Developer", budget)
         .await
@@ -622,7 +623,7 @@ async fn matches_ignore_other_workspaces() {
             .unwrap();
     }
     finish(&w, issue, &[("workspace", "fact", "task notes", "mine")]).await;
-    let issue = w.engine.issue(issue).await.unwrap();
+    let issue = IssueService::new(&w.engine.db).get(issue).await.unwrap();
     assert_eq!(
         MemoryService::new(&w.engine.db)
             .matching_rows(&issue)

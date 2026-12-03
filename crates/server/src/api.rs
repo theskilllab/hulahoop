@@ -283,9 +283,8 @@ async fn get_spec(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Value> {
     authorize(&state, &headers).map_err(|s| fail(s, "bad token"))?;
-    let run = state
-        .engine
-        .run(id)
+    let run = RunService::new(&state.engine.db)
+        .get(id)
         .await
         .map_err(|e| fail(StatusCode::NOT_FOUND, e))?;
     if !run.status_enum().is_live() {
@@ -392,7 +391,7 @@ async fn complete_run(
             // The agent did its part; the server did not. Record what happened,
             // give the turn back so the next attempt is not charged for it, and
             // answer 200 so the runner stops retrying a request that cannot work.
-            if let Ok(failed) = state.engine.run(id).await {
+            if let Ok(failed) = RunService::new(&state.engine.db).get(id).await {
                 let _ = state
                     .engine
                     .finish_server_error(failed.issue_id, failed.agent_id, &error.to_string(), id)
@@ -643,7 +642,7 @@ async fn build_run_spec(engine: &Engine, run: &Run) -> anyhow::Result<Value> {
     reason = "longer than the limit when it was set; split it"
 )]
 async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, MemoryIndex)> {
-    let issue = engine.issue(run.issue_id).await?;
+    let issue = IssueService::new(&engine.db).get(run.issue_id).await?;
     // A run on a task with no repository has no checkout: the runner gives it an
     // empty scratch directory instead.
     let repo: Option<Repo> = match run.repo_id {

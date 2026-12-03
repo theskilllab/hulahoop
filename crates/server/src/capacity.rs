@@ -7,6 +7,7 @@ use crate::engine::Engine;
 use crate::model::Run;
 use crate::rank::{self, Rank, Standing};
 use crate::services::runs::{Measured, Resources};
+use crate::services::IssueService;
 use crate::services::{RunService, RunnerJobService};
 use anyhow::Result;
 use async_graphql::SimpleObject;
@@ -509,7 +510,7 @@ impl Engine {
         if cleaned > 0 {
             return Ok(false);
         }
-        let issue = self.issue(run.issue_id).await?;
+        let issue = IssueService::new(&self.db).get(run.issue_id).await?;
         Ok(!issue.status_enum().is_terminal())
     }
 
@@ -831,7 +832,7 @@ impl Engine {
         if !RunService::new(&self.db).claim(run_id, runner_id).await? {
             return Ok(None);
         }
-        self.run(run_id).await.map(Some)
+        RunService::new(&self.db).get(run_id).await.map(Some)
     }
 
     /// What the runner last reported, with the runs going and waiting now;

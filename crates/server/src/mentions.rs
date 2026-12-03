@@ -164,7 +164,7 @@ impl Engine {
         author: Option<Uuid>,
         body: &str,
     ) -> Result<Uuid> {
-        let issue = self.issue(issue_id).await?;
+        let issue = IssueService::new(&self.db).get(issue_id).await?;
         let mentions = self.parse_mentions(issue.workspace_id, body).await?;
         let id = self
             .comment(
@@ -210,7 +210,7 @@ impl Engine {
     /// `@Agent`: give the agent the turn the workflow owes it, when the task is
     /// waiting on nobody, and say what happened either way.
     async fn mention_agent(&self, issue_id: Uuid, mention: &Mention) -> Result<Option<String>> {
-        let issue = self.issue(issue_id).await?;
+        let issue = IssueService::new(&self.db).get(issue_id).await?;
         let name = &mention.name;
         let status = issue.status_enum();
         let Ok(agent_id) = Uuid::parse_str(&mention.id) else {
@@ -248,7 +248,7 @@ impl Engine {
         IssueService::new(&self.db)
             .set_turn_served(issue_id, &serde_json::json!(served).to_string())
             .await?;
-        let issue = self.issue(issue_id).await?;
+        let issue = IssueService::new(&self.db).get(issue_id).await?;
         if let Err(error) = self.dispatch_if_agent_owns(&issue).await {
             return Ok(Some(format!(
                 "Notified {name}, but its turn could not start: {error}"
