@@ -1,0 +1,28 @@
+# What CodeQL leaves out when it scans this repository.
+#
+# Test code is left out. A test signs in with a made-up password and calls
+# things with made-up tokens, and CodeQL reports each one as a hard-coded
+# credential; ten such alerts were dismissed by hand as "used in tests" before
+# this file existed. Nothing under these paths is built into a release.
+#
+# Two limits to know:
+# - A test written at the bottom of a source file is still scanned. The code
+#   standards put tests in a `tests/` folder, which this covers.
+# - Secret scanning is separate and still reads these files, so a real key
+#   pasted into a test is still caught.
+#
+# The scan is GitHub's default setup, which reads this file through the
+# repository property `github-codeql-config-file` (see "Security scanning" in
+# docs/CODE-STANDARDS.md).
+paths-ignore:
+  # Rust: a crate's own tests, tests inside a module, and the two older test
+  # files that sit beside their source.
+  - "crates/*/tests/**"
+  - "crates/*/src/**/tests/**"
+  - "crates/**/*_tests.rs"
+  # The desktop app's tests.
+  - "apps/desktop/src/**/*.test.ts"
+  - "apps/desktop/src/**/*.test.tsx"
+  # Sample repositories the tests run against.
+  - "fixtures/**"
+  - "tests/**"

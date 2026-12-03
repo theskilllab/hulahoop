@@ -276,3 +276,22 @@ in several places, and they drift apart.
 - **CI**, for what a machine can check: function length, through `just lint`.
   Planned: no SQL outside `services/`, once that directory exists. File size
   is left to the reviewer.
+
+## Security scanning
+
+CodeQL scans every pull request and `main`, through GitHub's default setup;
+there is no workflow file for it. A serious alert in code a pull request
+changes fails its `CodeQL` check; the severity that counts is set under the
+repository's code scanning settings.
+
+Test code is not scanned. `.github/codeql/codeql-config.yml` lists the paths
+that are left out and says why: a test's made-up password is not a leaked
+credential, and each such alert had to be dismissed by hand.
+
+That file only takes effect because the repository has the custom property
+`github-codeql-config-file` set to `./.github/codeql/codeql-config.yml`
+(organization settings, Repository, Custom properties). If the scan starts
+reporting test files again, check that the property is still set.
+
+An alert in code that ships is never dismissed to make a check pass. Fix it,
+or say in the dismissal why it is not a risk.
