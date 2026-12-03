@@ -17,6 +17,11 @@ use crate::services::{
     MilestoneService, ProjectService, RepoService, RunService, RunnerJobService, WorkspaceService,
 };
 
+mod named_tasks;
+
+#[cfg(test)]
+mod tests;
+
 /// The system prompt: what Hulahoop is, what Lumi may propose, and the output
 /// contract. Shipped with the server so every workspace speaks the same one.
 pub const LUMI_PROMPT: &str = include_str!("lumi.md");
@@ -98,6 +103,12 @@ impl Engine {
             Some(context) => format!("Looking at: {context}\n\n{text}"),
             None => text.to_string(),
         };
+        let named = self
+            .lumi_named_tasks(workspace_id, context, text, issue_id)
+            .await?;
+        if !named.is_empty() {
+            message = format!("{named}\n{message}");
+        }
         if let Some(issue_id) = issue_id {
             message = format!("{}\n\n{message}", self.lumi_task_brief(issue_id).await?);
         }
