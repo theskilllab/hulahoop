@@ -28,10 +28,6 @@ const LUMI_HISTORY: i64 = 12;
 const LUMI_MEMORIES: usize = 40;
 
 impl Engine {
-    pub async fn lumi_messages(&self, workspace_id: Uuid) -> Result<Vec<LumiMessage>> {
-        LumiMessageService::new(&self.db).list(workspace_id).await
-    }
-
     pub async fn set_workspace_lumi(
         &self,
         workspace_id: Uuid,
@@ -307,10 +303,6 @@ impl Engine {
                 })?;
         }
         messages.mark_applied(message_id).await
-    }
-
-    pub async fn dismiss_lumi_proposal(&self, message_id: Uuid) -> Result<LumiMessage> {
-        LumiMessageService::new(&self.db).dismiss(message_id).await
     }
 
     async fn lumi_issue(&self, workspace_id: Uuid, args: &Value) -> Result<Issue> {

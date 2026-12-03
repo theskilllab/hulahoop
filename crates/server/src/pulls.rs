@@ -1282,11 +1282,6 @@ impl Engine {
             .collect())
     }
 
-    /// How many cached pull requests are open, for the sidebar.
-    pub async fn open_pull_request_count(&self) -> Result<i64> {
-        PullRequestService::new(&self.db).open_count().await
-    }
-
     /// When the last sync finished.
     pub async fn pull_requests_synced_at(&self) -> Result<Option<DateTime<Utc>>> {
         let value = SettingService::new(&self.db).get(SYNCED_AT_KEY).await?;
@@ -1313,12 +1308,6 @@ impl Engine {
             .find(repo_id, number)
             .await?;
         Ok(row.map(|row| row.into_pull(me.as_deref(), bot.as_deref())))
-    }
-
-    async fn cached_row(&self, repo_id: Uuid, number: i64) -> Result<Option<CachedPull>> {
-        PullRequestService::new(&self.db)
-            .find(repo_id, number)
-            .await
     }
 
     // ---------------------------------------------------------- the sync
@@ -1923,7 +1912,9 @@ impl Engine {
         )?;
         let review = review(&pull, &reviews);
         let ci = ci_state(&runs, &combined);
-        let before = self.cached_row(repo.id, number).await?;
+        let before = PullRequestService::new(&self.db)
+            .find(repo.id, number)
+            .await?;
         // The conflict check is stored too, so the list shows what the person
         // just saw; the gate reads it back from the row.
         let mergeable = MergeableState::from_github(&pull["mergeable"]);
@@ -1970,7 +1961,10 @@ impl Engine {
     /// an agent still working on it, or a task that never reached review.
     /// A task already done is fine, as is a pull request with no task.
     async fn task_merge_block(&self, repo_id: Uuid, number: i64) -> Result<Option<String>> {
-        let Some(issue) = self.linked_issue(repo_id, number).await? else {
+        let Some(issue) = IssueService::new(&self.db)
+            .find_by_pull_request(repo_id, number)
+            .await?
+        else {
             return Ok(None);
         };
         if RunService::new(&self.db).live_on(issue.id).await?.is_some() {
@@ -2115,7 +2109,10 @@ impl Engine {
         }
 
         if event == ReviewEvent::RequestChanges {
-            if let Some(issue) = self.linked_issue(repo_id, number).await? {
+            if let Some(issue) = IssueService::new(&self.db)
+                .find_by_pull_request(repo_id, number)
+                .await?
+            {
                 if issue.status_enum() == IssueStatus::InReview {
                     let mut text = format!("Changes requested on pull request #{number}.");
                     if let Some(note) = note {
@@ -2186,8 +2183,8 @@ impl Engine {
         };
         let seen = match head_sha.map(str::trim).filter(|sha| !sha.is_empty()) {
             Some(sha) => Some(sha.to_string()),
-            None => self
-                .cached_row(repo_id, number)
+            None => PullRequestService::new(&self.db)
+                .find(repo_id, number)
                 .await?
                 .map(|row| row.head_sha)
                 .filter(|sha| !sha.is_empty()),
@@ -2260,7 +2257,9 @@ impl Engine {
 
         let pull = github.pull(&repo.owner, &repo.name, number).await.ok();
         if let Some(pull) = &pull {
-            let before = self.cached_row(repo.id, number).await?;
+            let before = PullRequestService::new(&self.db)
+                .find(repo.id, number)
+                .await?;
             self.store_pull(
                 repo,
                 pull,
@@ -2280,7 +2279,10 @@ impl Engine {
             .forget_mergeable(repo.id, number)
             .await?;
 
-        if let Some(issue) = self.linked_issue(repo.id, number).await? {
+        if let Some(issue) = IssueService::new(&self.db)
+            .find_by_pull_request(repo.id, number)
+            .await?
+        {
             if issue.status_enum() == IssueStatus::InReview {
                 let revision = merged["sha"]
                     .as_str()
@@ -2294,12 +2296,6 @@ impl Engine {
             }
         }
         Ok(())
-    }
-
-    async fn linked_issue(&self, repo_id: Uuid, number: i64) -> Result<Option<Issue>> {
-        IssueService::new(&self.db)
-            .find_by_pull_request(repo_id, number)
-            .await
     }
 
     // ------------------------------------------------------ the live diff

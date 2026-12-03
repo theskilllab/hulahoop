@@ -14,7 +14,7 @@ use crate::model::{Issue, Repo, Run};
 use crate::services::issue_links::Member;
 pub use crate::services::issue_links::Sibling;
 use crate::services::IssueService;
-use crate::services::{IssueLinkService, RepoService};
+use crate::services::{IssueLinkService, RepoService, RunService};
 use crate::tasks::NewIssue;
 use anyhow::{bail, Result};
 use hulahoop_core::AuthorType;
@@ -196,14 +196,6 @@ impl Engine {
         Ok(self.split_root(issue_id).await?.is_some())
     }
 
-    /// Keys of the unsettled tasks before (`true`) or after (`false`) the
-    /// task in the merge order, oldest first.
-    pub async fn merge_keys(&self, issue_id: Uuid, before: bool) -> Result<Vec<String>> {
-        IssueLinkService::new(&self.db)
-            .unsettled_keys(issue_id, before)
-            .await
-    }
-
     /// Every member of the split the task is in, the task included, in merge
     /// order with positions from 1. Empty outside a split.
     async fn split_members(&self, issue_id: Uuid) -> Result<Vec<Sibling>> {
@@ -274,7 +266,7 @@ impl Engine {
     /// is not filed again, so a retried completion finishes an interrupted
     /// split.
     pub(crate) async fn apply_split(&self, issue_id: Uuid, run: &Run) -> Result<()> {
-        let Some(result) = self.turn_result(run.id).await? else {
+        let Some(result) = RunService::new(&self.db).turn_result(run.id).await? else {
             return Ok(());
         };
         let Some(raw) = result.split.as_deref() else {
@@ -313,7 +305,9 @@ impl Engine {
             .collect();
         let now = db::now_rfc3339();
         for pair in order.windows(2) {
-            self.link(pair[1].0, pair[0].0, "after", &now).await?;
+            IssueLinkService::new(&self.db)
+                .link(pair[1].0, pair[0].0, "after", &now)
+                .await?;
         }
         if created.is_empty() {
             return Ok(());
@@ -354,15 +348,10 @@ impl Engine {
                 ..Default::default()
             })
             .await?;
-        self.link(task.id, issue.id, "split_from", &db::now_rfc3339())
+        IssueLinkService::new(&self.db)
+            .link(task.id, issue.id, "split_from", &db::now_rfc3339())
             .await?;
         Ok(Some((task.id, task.issue_key, repo, true)))
-    }
-
-    async fn link(&self, issue_id: Uuid, linked_id: Uuid, kind: &str, now: &str) -> Result<()> {
-        IssueLinkService::new(&self.db)
-            .link(issue_id, linked_id, kind, now)
-            .await
     }
 
     /// One Server comment on the origin and one on each task filed now.
@@ -401,12 +390,6 @@ impl Engine {
                 .await?;
         }
         Ok(())
-    }
-
-    /// Takes a task out of every link: the `after` chain is bridged around it
-    /// first, so the task after it still waits on the one before it.
-    pub(crate) async fn unlink_issue(&self, issue_id: Uuid) -> Result<()> {
-        IssueLinkService::new(&self.db).unlink(issue_id).await
     }
 }
 

@@ -29,9 +29,10 @@ use crate::services::repos::NewRepo;
 use crate::services::runs::RunEvent;
 use crate::services::users::UserName;
 use crate::services::{
-    AgentService, ApiTokenService, ArtifactService, CommentService, IssueService, McpCallService,
-    MemberService, MemoryService, MilestoneService, ProjectService, RepoService, ReviewService,
-    RunService, RunnerJobService, SkillService, UserService, WorkspaceService,
+    AgentService, ApiTokenService, ArtifactService, CommentService, DecisionService,
+    IssueLinkService, IssueService, LumiMessageService, McpCallService, MemberService,
+    MemoryService, MilestoneService, ProjectService, PullRequestService, RepoService,
+    ReviewService, RunService, RunnerJobService, SkillService, UserService, WorkspaceService,
 };
 use crate::signin;
 use crate::signin::SignIn;
@@ -315,7 +316,9 @@ impl Query {
         ctx: &Context<'_>,
         workspace_id: Uuid,
     ) -> async_graphql::Result<Vec<LumiMessage>> {
-        Ok(engine(ctx).lumi_messages(workspace_id).await?)
+        Ok(LumiMessageService::new(&engine(ctx).db)
+            .list(workspace_id)
+            .await?)
     }
 
     /// Every provider the loop can act as, with whether the stored credential
@@ -399,8 +402,8 @@ impl Query {
         #[graphql(default = false)] include_done: bool,
     ) -> async_graphql::Result<Vec<Issue>> {
         let include_done = include_done || status.is_some();
-        Ok(engine(ctx)
-            .list_issues(workspace_id, project_id, status.as_deref(), include_done)
+        Ok(IssueService::new(&engine(ctx).db)
+            .list(workspace_id, project_id, status.as_deref(), include_done)
             .await?)
     }
 
@@ -412,8 +415,8 @@ impl Query {
         #[graphql(default)] project_ids: Vec<Uuid>,
         #[graphql(default = false)] no_project: bool,
     ) -> async_graphql::Result<i64> {
-        Ok(engine(ctx)
-            .done_issue_count(workspace_id, &project_ids, no_project)
+        Ok(IssueService::new(&engine(ctx).db)
+            .finished_count(workspace_id, &project_ids, no_project)
             .await?)
     }
 
@@ -638,7 +641,9 @@ impl Query {
     }
 
     async fn open_pull_request_count(&self, ctx: &Context<'_>) -> async_graphql::Result<i64> {
-        Ok(engine(ctx).open_pull_request_count().await?)
+        Ok(PullRequestService::new(&engine(ctx).db)
+            .open_count()
+            .await?)
     }
 
     async fn pull_requests_synced_at(
@@ -923,8 +928,8 @@ impl Mutation {
         ctx: &Context<'_>,
         message_id: Uuid,
     ) -> async_graphql::Result<LumiMessage> {
-        engine(ctx)
-            .dismiss_lumi_proposal(message_id)
+        LumiMessageService::new(&engine(ctx).db)
+            .dismiss(message_id)
             .await
             .map_err(|e| async_graphql::Error::new(e.to_string()))
     }
@@ -2090,12 +2095,16 @@ impl Issue {
 
     /// Keys of the unsettled tasks that merge before this one.
     async fn merge_after(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<String>> {
-        Ok(engine(ctx).merge_keys(self.id, true).await?)
+        Ok(IssueLinkService::new(&engine(ctx).db)
+            .unsettled_keys(self.id, true)
+            .await?)
     }
 
     /// Keys of the unsettled tasks that merge after this one.
     async fn merge_before(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<String>> {
-        Ok(engine(ctx).merge_keys(self.id, false).await?)
+        Ok(IssueLinkService::new(&engine(ctx).db)
+            .unsettled_keys(self.id, false)
+            .await?)
     }
 
     /// Whether the task's next turn chooses its repository: it has none and
@@ -2299,7 +2308,9 @@ impl Run {
     /// ended, whether it needs a person, why it failed. Empty when no decision
     /// model was connected.
     async fn decisions(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Decision>> {
-        Ok(engine(ctx).run_decisions(self.id).await?)
+        Ok(DecisionService::new(&engine(ctx).db)
+            .of_run(self.id)
+            .await?)
     }
 
     async fn flags(&self) -> Vec<String> {
@@ -2457,7 +2468,7 @@ async fn set_issue_project(
         .forget_repo_choice(issue.id)
         .await?;
     // Nor does a split: the task leaves it, and the order closes around it.
-    engine.unlink_issue(issue.id).await?;
+    IssueLinkService::new(&engine.db).unlink(issue.id).await?;
     if let Err(error) = engine.queue_cleanup(issue, CLEANUP_MOVED).await {
         tracing::warn!(issue = %issue.id, %error, "could not queue the cleanup of the old checkout");
     }

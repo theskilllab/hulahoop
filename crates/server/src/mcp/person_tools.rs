@@ -111,8 +111,8 @@ async fn list_projects(engine: &Engine, workspace: Uuid) -> Result<Value> {
 }
 
 async fn list_tasks(engine: &Engine, workspace: Uuid, args: &Args) -> Result<Value> {
-    let issues = engine
-        .list_issues(
+    let issues = IssueService::new(&engine.db)
+        .list(
             workspace,
             args.id("project")?,
             args.text("status"),

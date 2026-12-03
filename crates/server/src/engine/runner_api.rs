@@ -44,13 +44,6 @@ impl Engine {
             .await
     }
 
-    /// Records what a run reported and moves its task on from there.
-    /// What a run recorded through MCP's turn-result tools; `None` when it
-    /// recorded nothing.
-    pub async fn turn_result(&self, run_id: Uuid) -> Result<Option<TurnResult>> {
-        RunService::new(&self.db).turn_result(run_id).await
-    }
-
     /// Whether `run` was created before the server that dropped the text
     /// markers first started: an old runner may still be finishing it, and
     /// what that runner read from the closing message is honoured once.
@@ -79,6 +72,7 @@ impl Engine {
             .await
     }
 
+    /// Records what a run reported and moves its task on from there.
     #[expect(
         clippy::too_many_lines,
         reason = "longer than the limit when it was set; split it"
@@ -109,7 +103,7 @@ impl Engine {
         // How the turn ended is what it recorded through the tools, and
         // nothing else. Only a run an old runner started before the upgrade
         // may still carry what that runner read out of its closing message.
-        match self.turn_result(run_id).await? {
+        match RunService::new(&self.db).turn_result(run_id).await? {
             Some(result) if result.question.is_some() => {
                 payload.question = result.question;
                 payload.verdict = None;
