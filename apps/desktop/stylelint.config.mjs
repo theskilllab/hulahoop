@@ -9,9 +9,11 @@ export default {
   rules: {
     // "Use the tokens": a colour or a font size is a variable from styles.css,
     // never a literal.
+    // The same for spacing: a step of the scale (`--s0` to `--s6`), nothing, or
+    // a hairline. A one-off that has to stay says why on its line.
     "scale-unlimited/declaration-strict-value": [
-      ["/color$/", "fill", "stroke", "font-size"],
-      { ignoreValues: UNSET, disableFix: true },
+      ["/color$/", "fill", "stroke", "font-size", "/^padding/", "/^margin/", "gap", "row-gap", "column-gap"],
+      { ignoreValues: [...UNSET, "1px", "-1px"], disableFix: true, expandShorthand: true },
     ],
     // "Do not repeat a selector": two rules for one selector hide which wins.
     // A warning until the ones already there are merged, each checked by eye.

@@ -53,7 +53,7 @@ Change a token and every control in that group follows.
 | Group | Tokens |
 |---|---|
 | Text | `--fs-2xs 10`, `--fs-xs 11`, `--fs-sm 12`, `--fs-md 13` (body), `--fs-lg 15`, `--fs-xl 18`, `--fs-title 20`, `--fs-stat 24` |
-| Spacing | `--s1 4`, `--s2 8`, `--s3 12`, `--s4 16`, `--s5 24`, `--s6 32` |
+| Spacing | `--s0 2`, `--s1 4`, `--s1h 6`, `--s2 8`, `--s3 12`, `--s4 16`, `--s5 24`, `--s6 32`. The prototype wrote 2 and 6 as bare pixels; the app names them |
 | Control heights | `--h-chip 20`, `--h-compact 24` (toolbar, menu rows), `--h-control 28` (buttons, fields, pills), `--h-row 36` (list rows), `--toolbar-h 44`, `--menubar-h 28` |
 | Corners | `--r-xs 4`, `--r-sm 6`, `--r-md 8`, `--r-lg 12`, `--r-pill` |
 | Icons | `--icon-2xs 10`, `--icon-xs 12`, `--icon-sm 14`, `--icon-md 16`, `--icon-lg 18` |
