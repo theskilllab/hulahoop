@@ -232,6 +232,13 @@ export default function NewTaskDialog({
   const onKeyDown = (event: KeyboardEvent) => {
     // The editor handles its own ⌘↵ and marks the event handled.
     if (event.defaultPrevented) return;
+    // The web view raises no `cancel` for an Escape the editor takes, so the
+    // sheet closes on the key itself.
+    if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      dismiss();
+      return;
+    }
     if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
       event.preventDefault();
       void create(event.shiftKey);
@@ -343,11 +350,6 @@ export default function NewTaskDialog({
               event.target.value = "";
             }}
           />
-          {title ? (
-            <p className="new-task-preview">
-              <span className="dim">Title:</span> {title}
-            </p>
-          ) : null}
           {error ? (
             <p className="error" role="alert">
               {error}

@@ -156,7 +156,7 @@ export default function Cost({ workspaceId, agents, onOpen }: {
   const bestModel = (report?.models ?? []).filter((row) => row.knownCostRuns >= 3 && row.succeeded > 0)
     .sort((a, b) => a.equivalentUsd / a.succeeded - b.equivalentUsd / b.succeeded)[0];
 
-  return <section className="screen cost-control">
+  return <section className="screen fill cost-control">
     <PageHeader
       title="Cost control"
       subtitle={report ? `${report.start.slice(0, 10)} – ${report.end.slice(0, 10)} · UTC` : "Task efficiency · UTC periods"}

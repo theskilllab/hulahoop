@@ -105,7 +105,7 @@ async fn list_projects(engine: &Engine, workspace: Uuid) -> Result<Value> {
     let rows = ProjectService::new(&engine.db).list(workspace).await?;
     let projects: Vec<Value> = rows
         .into_iter()
-        .map(|project| json!({ "id": project.id, "name": project.name, "prefix": project.prefix }))
+        .map(|project| json!({ "id": project.id, "name": project.name, "prefix": project.key_prefix() }))
         .collect();
     Ok(json!({ "projects": projects }))
 }

@@ -1340,7 +1340,6 @@ label > select {
   background: var(--bad);
   color: var(--bad-fg);
   font-size: var(--fs-sm);
-  margin-top: var(--s2);
 }
 
 /* --- workflow diagram ---------------------------------------------------- */
@@ -1823,6 +1822,29 @@ label > select {
   background: var(--bg-2);
 }
 
+.activity-table {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding-bottom: var(--s5);
+}
+
+.activity-row.head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  border-radius: 0;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.activity-row.head:hover {
+  background: var(--bg);
+}
+
 .activity-row .who {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1852,14 +1874,8 @@ label > select {
 
 /* --- agents: roster on the left, one agent on the right ------------------- */
 
-.agents-screen {
-  display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr);
-  min-height: 0;
-  overflow: hidden;
-}
-
 .split {
+  flex: 1 1 0;
   display: grid;
   grid-template-columns: 280px minmax(0, 1fr);
   min-height: 0;
@@ -2170,6 +2186,8 @@ label > select {
    page gutter stops at the header. */
 .screen.fill > .wf-body,
 .screen.fill > .skills-body,
+.screen.fill > .split-pane,
+.screen.fill > .split,
 .screen > .wf-body {
   padding-left: 0;
   padding-right: 0;
@@ -2211,6 +2229,14 @@ label > select {
   font-weight: 400;
   color: var(--muted);
   letter-spacing: 0;
+}
+
+/* A split carries its own top border for when a notice sits above it; right
+   under the header that border would double the header's line. */
+.page-head + .prsplit,
+.page-head + .split-pane,
+.page-head + .split {
+  border-top: 0;
 }
 
 /* One height for every control the bar carries, so a segmented switch, a
@@ -3137,7 +3163,7 @@ table.transitions td {
 }
 .review-bar .od-fill { min-width: 200px; font-size: var(--fs-sm); }
 .field { display: grid; gap: var(--s1); align-content: start; }
-.field-label { font-size: var(--fs-sm); color: var(--text-2); font-weight: 600; }
+.field-label { display: block; font-size: var(--fs-sm); color: var(--text-2); font-weight: 600; }
 .tgl-group { display: flex; flex-wrap: wrap; gap: var(--s2); }
 /* DESIGN.md:90 — the multi-select toggle chip: 28px outlined, pressed fills
    with the accent wash. Keyed on aria-pressed so a caller cannot forget the
@@ -3963,6 +3989,7 @@ table.transitions td {
 
 /* Cost control: compact ledger cards and chart/table twins from the prototype. */
 .cost-control .cost-body {
+  flex: 1 1 0;
   overflow: auto;
   min-height: 0;
   padding-top: var(--s4);
@@ -4771,7 +4798,6 @@ pre.tx-out {
 .new-task-text.over .richtext { background: transparent; }
 /* The keyboard's way to attach files: a quiet link tucked under the text box. */
 button.link.new-task-choose { justify-self: start; margin-top: calc(-1 * var(--s2)); font-size: var(--fs-xs); }
-.new-task-preview { margin: 0; font-size: var(--fs-xs); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .new-task-files { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s1); }
 .new-task-files li { display: flex; align-items: center; gap: var(--s2); font-size: var(--fs-sm); }
 /* The prototype's `.nt-pills`: on the right, wrapping leftwards. */
@@ -4879,13 +4905,13 @@ button.link.new-milestone-choose { justify-self: start; font-size: var(--fs-xs);
 /* A conflict with the base branch: the failing CI chip's colours, as a line of its own under the branch. */
 .pr-conflict { display: flex; align-items: center; gap: var(--s2); margin: 0; padding: var(--s2) var(--s3); border-radius: var(--r-sm); background: var(--bad-soft); color: var(--bad); font-size: var(--fs-sm); font-weight: 550; }
 .pr-actions { gap: var(--s2); margin-top: var(--s1); }
-.prs a.btn { text-decoration: none; }
+:is(.prs, .pr-pane) a.btn { text-decoration: none; }
 .pr-actions button.pr-delete-branch { text-decoration: underline; }
-.prs .btn.ok { background: var(--ok); border-color: var(--ok); color: var(--bg); }
-.prs .btn.ok:hover:not(:disabled) { filter: brightness(1.06); }
-.prs .btn[aria-pressed="true"] { background: var(--bg-3); }
-.prs .btn:disabled { cursor: not-allowed; }
-.prs .btn:focus-visible, .prs a.btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+:is(.prs, .pr-pane) .btn.ok { background: var(--ok); border-color: var(--ok); color: var(--bg); }
+:is(.prs, .pr-pane) .btn.ok:hover:not(:disabled) { filter: brightness(1.06); }
+:is(.prs, .pr-pane) .btn[aria-pressed="true"] { background: var(--bg-3); }
+:is(.prs, .pr-pane) .btn:disabled { cursor: not-allowed; }
+:is(.prs, .pr-pane) .btn:focus-visible, :is(.prs, .pr-pane) a.btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .prback { display: none; }
 .pr-why { margin: 0; color: var(--muted); }
 .pr-merge { position: relative; display: inline-flex; }
