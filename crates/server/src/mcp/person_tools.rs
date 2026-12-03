@@ -1,10 +1,10 @@
 //! The tools a person's credential has, with that person's workspace
 //! membership: what the same GraphQL operations allow a member.
 
-use super::proposal_tools;
 use super::run_tools::{comments_json, task_json};
 use super::tools::Args;
 use super::Touched;
+use super::{checklist_tools, proposal_tools};
 use crate::auth;
 use crate::engine::Engine;
 use crate::model::Issue;
@@ -54,6 +54,10 @@ pub(super) async fn call(
         "retry_run" => retry_run(engine, user, args, touched).await,
         "set_priority" => set_priority(engine, user, args, touched).await,
         "updates" => updates(engine, workspace(engine, user, args, touched).await?, args).await,
+        "read_checklist" => {
+            let issue = task(engine, user, args, touched).await?;
+            checklist_tools::read(engine, &issue, args).await
+        }
         "list_proposals" => {
             let workspace = workspace(engine, user, args, touched).await?;
             proposal_tools::list(engine, workspace, args).await

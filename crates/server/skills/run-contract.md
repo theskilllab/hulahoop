@@ -113,6 +113,13 @@ Everything else (style, naming, refactors, performance without a defect, missing
 nice-to-haves, problems that were there before) goes under "Follow-ups" and
 never changes the verdict. A review with no blocking finding approves.
 
+**Checklists.** A task can carry two checklists: the items of its plan, and
+the items in its description, such as a "Done when" list. Read one with
+`read_checklist` and tick an item with `check_item` when you have finished it,
+or, reviewing, when you have verified it. Tick only what is true of the work as
+it stands: a tick is a claim a person will rely on. Ticks take effect when
+your turn ends with a verdict.
+
 A follow-up that is worth its own task is also proposed: call `propose_task`
 with a title, what to do and one line of why. A person accepts or dismisses it;
 it is not a task until then. This holds for any turn, not only a review: work

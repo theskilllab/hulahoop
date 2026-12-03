@@ -22,6 +22,9 @@ pub struct TurnResult {
     /// The other repositories the turn listed through `choose_repository`,
     /// as JSON; applied with the repository choice (see `splits.rs`).
     pub split: Option<String>,
+    /// The checklist items the turn ticked through `check_item`, as JSON;
+    /// applied when the turn ends with a verdict (see `checklists.rs`).
+    pub checks: Option<String>,
 }
 
 impl RunService<'_> {
@@ -58,7 +61,7 @@ impl RunService<'_> {
     /// What a run recorded, or `None` when it recorded nothing.
     pub async fn turn_result(&self, id: Uuid) -> Result<Option<TurnResult>> {
         Ok(sqlx::query_as::<_, TurnResult>(
-            "select verdict, question, commit_title, repo_id, repo_reason, split from run_turn_results where run_id = ?",
+            "select verdict, question, commit_title, repo_id, repo_reason, split, checks from run_turn_results where run_id = ?",
         )
         .bind(id)
         .fetch_optional(&self.db.pool)
@@ -128,6 +131,20 @@ impl RunService<'_> {
         .bind(repo_id)
         .bind(reason)
         .bind(split)
+        .bind(now_rfc3339())
+        .execute(&self.db.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Replace the checklist items a run has ticked, as JSON.
+    pub async fn record_checks(&self, id: Uuid, checks: &str) -> Result<()> {
+        sqlx::query(
+            "insert into run_turn_results (run_id, checks, updated_at) values (?, ?, ?)
+             on conflict(run_id) do update set checks = excluded.checks, updated_at = excluded.updated_at",
+        )
+        .bind(id)
+        .bind(checks)
         .bind(now_rfc3339())
         .execute(&self.db.pool)
         .await?;
