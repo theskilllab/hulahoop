@@ -1,6 +1,8 @@
 //! Lumi's jobs: asking the model and reading its reply.
 
 use super::*;
+use std::{env, fs, thread};
+use tokio::time;
 
 /// Lumi's output contract is one JSON object `{reply, proposal?}`. A model
 /// that wrapped it in a fence, or answered in prose, still gets through: the
@@ -122,12 +124,12 @@ impl Executor {
         }
 
         let workdir = PathBuf::from(spec["artifact_dir"].as_str().unwrap_or_default());
-        std::fs::create_dir_all(&workdir)?;
+        fs::create_dir_all(&workdir)?;
 
         let has_envrc = repo_path.join(".envrc").exists();
         let direnv_home = self.data_dir.join("direnv");
         if has_envrc {
-            std::fs::create_dir_all(&direnv_home).ok();
+            fs::create_dir_all(&direnv_home).ok();
             let _ = Command::new("direnv")
                 .arg("allow")
                 .arg(repo_path)
@@ -139,23 +141,22 @@ impl Executor {
         // changes cannot replace another question's live login files.
         let id = uuid::Uuid::parse_str(job_id).context("invalid Lumi job id")?;
         let home = self.data_dir.join("home/lumi").join(id.to_string());
-        std::fs::create_dir_all(&home)?;
+        fs::create_dir_all(&home)?;
         seed_home(&home);
-        let home = std::fs::canonicalize(&home).unwrap_or(home);
+        let home = fs::canonicalize(&home).unwrap_or(home);
         // The repository's own dev shell is asked from outside the sandbox: its
         // `.envrc` is the merged one, in the mirror an agent cannot write.
         let path = if adapter == Adapter::Fake {
-            std::env::var("PATH").unwrap_or_default()
+            env::var("PATH").unwrap_or_default()
         } else {
-            dev_shell_path(repo_path, None)
-                .unwrap_or_else(|| std::env::var("PATH").unwrap_or_default())
+            dev_shell_path(repo_path, None).unwrap_or_else(|| env::var("PATH").unwrap_or_default())
         };
         let mut env: Vec<(String, String)> = vec![
             ("PATH".into(), path),
             ("HOME".into(), home.to_string_lossy().to_string()),
             (
                 "TMPDIR".into(),
-                std::env::temp_dir().to_string_lossy().to_string(),
+                env::temp_dir().to_string_lossy().to_string(),
             ),
             ("NO_COLOR".into(), "1".into()),
             (
@@ -191,7 +192,7 @@ impl Executor {
         // stdout streams to prevent a full pipe from blocking the process.
         // Keep only a bounded in-memory sample for a safe category on failure.
         let stderr = child.stderr.take().context("the harness has no stderr")?;
-        let stderr_task = std::thread::spawn(move || {
+        let stderr_task = thread::spawn(move || {
             let mut sample = String::new();
             let mut reader = BufReader::new(stderr);
             let mut chunk = [0u8; 4096];
@@ -211,7 +212,7 @@ impl Executor {
             sample
         });
         let (line_tx, mut line_rx) = mpsc::unbounded_channel::<String>();
-        std::thread::spawn(move || {
+        thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                 let _ = line_tx.send(line);
             }
@@ -238,7 +239,7 @@ impl Executor {
                         None => break,
                     }
                 }
-                _ = tokio::time::sleep(left) => {
+                _ = time::sleep(left) => {
                     timed_out = true;
                     kill_group(pid);
                     break;
@@ -248,7 +249,7 @@ impl Executor {
         let status = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break Ok(status),
-                Ok(None) => tokio::time::sleep(Duration::from_millis(100)).await,
+                Ok(None) => time::sleep(Duration::from_millis(100)).await,
                 Err(error) => break Err(error),
             }
         };

@@ -11,10 +11,15 @@
 use crate::client::{Client, LiveDiffSent};
 use crate::sandbox::Confinement;
 use anyhow::{bail, Context, Result};
+use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
 use std::time::Duration;
 use tokio::process::Command;
+use tokio::task::JoinHandle;
+use tokio::time;
+use tokio::time::{Instant, MissedTickBehavior};
 
 /// A checkout git can read, and the commit its diff is taken from.
 #[derive(Debug, Clone)]
@@ -65,7 +70,7 @@ impl LiveDiffSource {
         Ok(String::from_utf8_lossy(&stdout).into_owned())
     }
 
-    async fn git_raw(&self, args: &[&str]) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>)> {
+    async fn git_raw(&self, args: &[&str]) -> Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
         // What the agent can write in the checkout must not make git run code:
         // no fsmonitor, no hooks, no external diff.
         let mut full = vec![
@@ -151,7 +156,7 @@ impl LiveDiffTracker {
     /// or `None` when it is the one sent last.
     pub(crate) fn changed(&mut self, patch: &str) -> Option<String> {
         let capped = hulahoop_core::cap_patch(patch, hulahoop_core::LIVE_DIFF_BYTE_LIMIT);
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut hasher = DefaultHasher::new();
         capped.hash(&mut hasher);
         let hash = hasher.finish();
         if self.last == Some(hash) {
@@ -169,7 +174,7 @@ impl LiveDiffTracker {
 
 /// The live diff task of one run. Dropping it stops the task, however the run
 /// ends.
-pub(crate) struct LiveDiffTask(tokio::task::JoinHandle<()>);
+pub(crate) struct LiveDiffTask(JoinHandle<()>);
 
 impl Drop for LiveDiffTask {
     fn drop(&mut self) {
@@ -186,9 +191,9 @@ pub(crate) fn spawn(
     limit: Duration,
 ) -> LiveDiffTask {
     LiveDiffTask(tokio::spawn(async move {
-        let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+        let mut ticker = time::interval_at(Instant::now() + every, every);
         // A tick that ran long is followed by a full interval, never a burst.
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut tracker = LiveDiffTracker::default();
         loop {
             ticker.tick().await;
@@ -206,7 +211,7 @@ async fn tick(
     tracker: &mut LiveDiffTracker,
     limit: Duration,
 ) {
-    let patch = match tokio::time::timeout(limit, source.take()).await {
+    let patch = match time::timeout(limit, source.take()).await {
         Ok(Ok(patch)) => patch,
         Ok(Err(error)) => {
             tracing::debug!(run_id, %error, "could not take the live diff");
@@ -220,7 +225,7 @@ async fn tick(
     let Some(patch) = tracker.changed(&patch) else {
         return;
     };
-    match tokio::time::timeout(limit, client.live_diff(run_id, &patch)).await {
+    match time::timeout(limit, client.live_diff(run_id, &patch)).await {
         Ok(Ok(LiveDiffSent::Sent)) => {}
         // The same diff would be refused again; the next change is tried.
         Ok(Ok(LiveDiffSent::TooLarge)) => {
@@ -245,7 +250,12 @@ async fn tick(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::Connection;
     use std::process::Command as StdCommand;
+    use std::time::Instant;
+    use std::{env, fs, iter};
+    use tokio::net::TcpListener;
+    use tokio::time;
 
     #[test]
     fn an_unchanged_diff_is_sent_once() {
@@ -270,7 +280,7 @@ mod tests {
         let limit = hulahoop_core::LIVE_DIFF_BYTE_LIMIT;
         let small = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -0,0 +1 @@\n+a\n";
         let big: String =
-            std::iter::once("diff --git a/b b/b\n--- a/b\n+++ b/b\n@@ -0,0 +1 @@\n".to_string())
+            iter::once("diff --git a/b b/b\n--- a/b\n+++ b/b\n@@ -0,0 +1 @@\n".to_string())
                 .chain((0..limit / 8).map(|i| format!("+{i:07}\n")))
                 .collect();
         let sent = tracker.changed(&format!("{small}{big}")).unwrap();
@@ -304,13 +314,13 @@ mod tests {
     /// deletions, jj commits made since the base, and files nobody added.
     #[tokio::test]
     async fn a_workspace_checkout_diffs_with_git_including_untracked_files() {
-        let root = std::env::temp_dir().join(format!("hh-live-{}", uuid::Uuid::now_v7()));
+        let root = env::temp_dir().join(format!("hh-live-{}", uuid::Uuid::now_v7()));
         let origin = root.join("origin");
-        std::fs::create_dir_all(&origin).unwrap();
+        fs::create_dir_all(&origin).unwrap();
         run(&origin, "git", &["init", "-q", "-b", "main"]);
-        std::fs::write(origin.join("a.txt"), "a\n").unwrap();
-        std::fs::write(origin.join("b.txt"), "b\n").unwrap();
-        std::fs::write(origin.join(".gitignore"), "ignored.txt\n").unwrap();
+        fs::write(origin.join("a.txt"), "a\n").unwrap();
+        fs::write(origin.join("b.txt"), "b\n").unwrap();
+        fs::write(origin.join(".gitignore"), "ignored.txt\n").unwrap();
         run(&origin, "git", &["add", "-A"]);
         run(&origin, "git", &["commit", "-qm", "init"]);
         run(
@@ -346,11 +356,11 @@ mod tests {
             .expect("git reads the checkout");
         assert_eq!(source.take().await.unwrap(), "");
 
-        std::fs::write(checkout.join("a.txt"), "changed\n").unwrap();
-        std::fs::remove_file(checkout.join("b.txt")).unwrap();
-        std::fs::create_dir_all(checkout.join("d")).unwrap();
-        std::fs::write(checkout.join("d/new.txt"), "new\n").unwrap();
-        std::fs::write(checkout.join("ignored.txt"), "secret\n").unwrap();
+        fs::write(checkout.join("a.txt"), "changed\n").unwrap();
+        fs::remove_file(checkout.join("b.txt")).unwrap();
+        fs::create_dir_all(checkout.join("d")).unwrap();
+        fs::write(checkout.join("d/new.txt"), "new\n").unwrap();
+        fs::write(checkout.join("ignored.txt"), "secret\n").unwrap();
         let patch = source.take().await.unwrap();
         assert!(patch.contains("diff --git a/a.txt b/a.txt"), "{patch}");
         assert!(patch.contains("+changed"), "{patch}");
@@ -365,8 +375,8 @@ mod tests {
 
         // The agent commits with jj, then keeps editing: both still show.
         run(&checkout, "jj", &["commit", "-m", "wip"]);
-        std::fs::write(checkout.join("d/new.txt"), "new\nmore\n").unwrap();
-        std::fs::write(checkout.join("later.txt"), "later\n").unwrap();
+        fs::write(checkout.join("d/new.txt"), "new\nmore\n").unwrap();
+        fs::write(checkout.join("later.txt"), "later\n").unwrap();
         let patch = source.take().await.unwrap();
         assert!(patch.contains("+changed"), "{patch}");
         assert!(patch.contains("+more"), "{patch}");
@@ -375,17 +385,17 @@ mod tests {
             "{patch}"
         );
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
     async fn a_checkout_git_cannot_read_has_no_live_diff() {
-        let root = std::env::temp_dir().join(format!("hh-live-none-{}", uuid::Uuid::now_v7()));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = env::temp_dir().join(format!("hh-live-none-{}", uuid::Uuid::now_v7()));
+        fs::create_dir_all(&root).unwrap();
         assert!(LiveDiffSource::new(&root, "0123456789abcdef", None)
             .await
             .is_none());
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// The live diff runs beside the run loop: a server that never answers
@@ -394,7 +404,7 @@ mod tests {
     #[tokio::test]
     async fn a_stuck_live_diff_does_not_hold_up_the_run() {
         // A server that accepts the connection and never answers.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let accepted = tokio::spawn(async move {
             let mut held = Vec::new();
@@ -402,17 +412,16 @@ mod tests {
                 held.push(socket);
             }
         });
-        let root = std::env::temp_dir().join(format!("hh-live-stuck-{}", uuid::Uuid::now_v7()));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = env::temp_dir().join(format!("hh-live-stuck-{}", uuid::Uuid::now_v7()));
+        fs::create_dir_all(&root).unwrap();
         run(&root, "git", &["init", "-q", "-b", "main"]);
-        std::fs::write(root.join("a.txt"), "a\n").unwrap();
+        fs::write(root.join("a.txt"), "a\n").unwrap();
         run(&root, "git", &["add", "-A"]);
         run(&root, "git", &["commit", "-qm", "init"]);
         let base = run(&root, "git", &["rev-parse", "HEAD"]);
-        std::fs::write(root.join("a.txt"), "b\n").unwrap();
+        fs::write(root.join("a.txt"), "b\n").unwrap();
         let source = LiveDiffSource::new(&root, &base, None).await.unwrap();
-        let connection =
-            crate::client::Connection::remote(&format!("http://{address}"), "token", root.clone());
+        let connection = Connection::remote(&format!("http://{address}"), "token", root.clone());
         let client = Client::new(&connection).unwrap();
 
         let task = spawn(
@@ -423,9 +432,9 @@ mod tests {
             Duration::from_secs(60),
         );
         // The "heartbeat" keeps its schedule while the send hangs.
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let mut beats = 0;
-        let mut ticker = tokio::time::interval(Duration::from_millis(20));
+        let mut ticker = time::interval(Duration::from_millis(20));
         while beats < 10 {
             ticker.tick().await;
             beats += 1;
@@ -434,9 +443,9 @@ mod tests {
         let stopper = task.0.abort_handle();
         assert!(!stopper.is_finished());
         drop(task);
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        time::sleep(Duration::from_millis(50)).await;
         assert!(stopper.is_finished(), "dropping the task stops it");
         accepted.abort();
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&root);
     }
 }

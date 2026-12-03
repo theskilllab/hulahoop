@@ -2,12 +2,14 @@ use super::Engine;
 use crate::db::Db;
 use crate::services::RunnerJobService;
 use chrono::Utc;
+use hulahoop_core::contract;
 use hulahoop_core::IssueEvent;
+use std::env;
 use uuid::Uuid;
 
 /// A task in review on a repository with one published head, ready to merge.
 async fn task_in_review(name: &str) -> (Engine, Uuid, Uuid, Uuid) {
-    let directory = std::env::temp_dir().join(format!("hulahoop-{name}-{}", Uuid::now_v7()));
+    let directory = env::temp_dir().join(format!("hulahoop-{name}-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let (project, repo, agent, issue, run) = (
@@ -220,8 +222,7 @@ async fn a_merge_without_a_pull_request_lands_and_cleans_up() {
     let (cleanup_repo, cleanup_issue, payload) = &cleanups[0];
     assert_eq!((*cleanup_repo, *cleanup_issue), (Some(repo), Some(issue)));
     let payload: serde_json::Value = serde_json::from_str(payload).unwrap();
-    let expected =
-        hulahoop_core::contract::checkout_dir(&engine.db.data_dir, &project.to_string(), &issue);
+    let expected = contract::checkout_dir(&engine.db.data_dir, &project.to_string(), &issue);
     assert_eq!(payload["checkout"].as_str(), expected.to_str());
 }
 

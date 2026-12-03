@@ -1,24 +1,29 @@
 use super::{CONTRACT, HOUSE_RULES, HOUSE_RULES_NAME};
 use crate::db::Db;
 use crate::engine::Engine;
+use crate::model::Agent;
 use crate::model::Skill;
 use crate::services::SkillService;
+use crate::{db, gql};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::{env, fs};
 use uuid::Uuid;
 
 struct World {
     engine: Engine,
-    directory: std::path::PathBuf,
+    directory: PathBuf,
     workspace: Uuid,
 }
 
 impl Drop for World {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.directory);
+        let _ = fs::remove_dir_all(&self.directory);
     }
 }
 
 async fn world() -> World {
-    let directory = std::env::temp_dir().join(format!("hulahoop-starter-{}", Uuid::now_v7()));
+    let directory = env::temp_dir().join(format!("hulahoop-starter-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     World {
@@ -29,9 +34,9 @@ async fn world() -> World {
 }
 
 impl World {
-    async fn agent(&self, name: &str) -> crate::model::Agent {
+    async fn agent(&self, name: &str) -> Agent {
         let id = Uuid::now_v7();
-        let now = crate::db::now_rfc3339();
+        let now = db::now_rfc3339();
         sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?,?,'pi','model-x',?,?)")
                 .bind(id).bind(self.workspace).bind(name).bind(&now).bind(&now)
                 .execute(&self.engine.db.pool).await.unwrap();
@@ -210,7 +215,7 @@ async fn an_old_built_in_contract_becomes_the_house_rules() {
     let developer = world.agent("Developer").await;
     let reviewer = world.agent("Reviewer").await;
     let old = Uuid::now_v7();
-    let now = crate::db::now_rfc3339();
+    let now = db::now_rfc3339();
     sqlx::query("insert into skills (id, workspace_id, name, description, source, builtin, created_at, updated_at) values (?,?, 'run-contract', 'old', '# Run contract', 1, ?, ?)")
             .bind(old).bind(world.workspace).bind(&now).bind(&now)
             .execute(&world.engine.db.pool).await.unwrap();
@@ -255,7 +260,7 @@ async fn a_workspaces_own_house_rules_are_kept() {
         .await
         .unwrap();
     let old = Uuid::now_v7();
-    let now = crate::db::now_rfc3339();
+    let now = db::now_rfc3339();
     sqlx::query("insert into skills (id, workspace_id, name, description, source, builtin, created_at, updated_at) values (?,?, 'run-contract', 'old', '# Run contract', 1, ?, ?)")
             .bind(old).bind(world.workspace).bind(&now).bind(&now)
             .execute(&world.engine.db.pool).await.unwrap();
@@ -287,7 +292,7 @@ async fn a_workspaces_own_house_rules_are_kept() {
 async fn an_app_released_before_this_can_still_read_skills() {
     let world = world().await;
     let db = &world.engine.db;
-    let schema = crate::gql::build_schema(std::sync::Arc::new(Engine::new(Db {
+    let schema = gql::build_schema(Arc::new(Engine::new(Db {
         pool: db.pool.clone(),
         data_dir: db.data_dir.clone(),
         changes: db.changes.clone(),

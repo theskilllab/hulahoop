@@ -7,6 +7,7 @@ use crate::db::Db;
 use chrono::{DateTime, Duration, Utc};
 use hulahoop_core::{AuthorType, IssueEvent, IssueStatus};
 use std::path::PathBuf;
+use std::{env, fs};
 use uuid::Uuid;
 
 const DOC: &str = "# Workflows\n\nTurns: 6\n\n## Backlog\n\nUsers: human\n\nNext: To do\n\n## To do\n\nUsers: human\n\nNext: In progress\n\n## In progress\n\nUsers: @Developer, @Reviewer\n\nNext: In progress - @Reviewer asks @Developer to work on it again\n\nNext: In review\n\n## Blocked\n\nUsers: human\n\nNext: In progress\n\n## In review\n\nUsers: human\n\nNext: Done\n\n## Done\n\nUsers: human\n\nNext: none\n";
@@ -25,7 +26,7 @@ struct Task {
 /// Which agents have served before the question, and whether a run can start
 /// (an agent starts a run only once it passed its probe on the repository).
 async fn in_progress(tag: &str, served: &[&str], turns_used: i64, preflight: bool) -> Task {
-    let directory = std::env::temp_dir().join(format!("hulahoop-{tag}-{}", Uuid::now_v7()));
+    let directory = env::temp_dir().join(format!("hulahoop-{tag}-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let (project, repo, developer, reviewer, issue) = (
@@ -136,7 +137,7 @@ impl Task {
     }
 
     fn clean_up(self) {
-        let _ = std::fs::remove_dir_all(self.directory);
+        let _ = fs::remove_dir_all(self.directory);
     }
 }
 

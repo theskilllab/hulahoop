@@ -11,6 +11,8 @@
 //! ignored directory is by definition none of those, and the few ignored things
 //! that are not rebuildable are on the keep list.
 
+use crate::resources;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
@@ -38,14 +40,14 @@ fn git_dir(checkout: &Path) -> Option<PathBuf> {
     }
     let pointer = checkout.join(".jj/repo");
     let repo = if pointer.is_file() {
-        let named = std::fs::read_to_string(&pointer).ok()?;
+        let named = fs::read_to_string(&pointer).ok()?;
         checkout.join(".jj").join(named.trim())
     } else {
         pointer
     };
     let store = repo.join("store");
-    let target = std::fs::read_to_string(store.join("git_target")).ok()?;
-    std::fs::canonicalize(store.join(target.trim())).ok()
+    let target = fs::read_to_string(store.join("git_target")).ok()?;
+    fs::canonicalize(store.join(target.trim())).ok()
 }
 
 /// A path is kept when any part of it is version-control state, the runner's
@@ -112,12 +114,12 @@ pub fn reclaim(checkout: &Path) -> Reclaimed {
     for relative in reclaimable(checkout) {
         let path = checkout.join(&relative);
         // A real directory inside the checkout, never a link out of it.
-        let is_dir = std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir());
+        let is_dir = fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir());
         if !is_dir {
             continue;
         }
-        let size = crate::resources::dir_size(&path);
-        if std::fs::remove_dir_all(&path).is_ok() {
+        let size = resources::dir_size(&path);
+        if fs::remove_dir_all(&path).is_ok() {
             reclaimed.freed += size;
             reclaimed.paths.push((relative, size));
         }
@@ -129,16 +131,16 @@ pub fn reclaim(checkout: &Path) -> Reclaimed {
 /// in, longest idle first.
 pub fn checkouts(data_dir: &Path) -> Vec<(PathBuf, SystemTime)> {
     let mut found = Vec::new();
-    let Ok(projects) = std::fs::read_dir(data_dir.join("checkouts")) else {
+    let Ok(projects) = fs::read_dir(data_dir.join("checkouts")) else {
         return found;
     };
     for project in projects.flatten() {
-        let Ok(tasks) = std::fs::read_dir(project.path()) else {
+        let Ok(tasks) = fs::read_dir(project.path()) else {
             continue;
         };
         for task in tasks.flatten() {
             let path = task.path();
-            if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir()) {
+            if fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir()) {
                 let active = last_activity(&path);
                 found.push((path, active));
             }
@@ -151,10 +153,10 @@ pub fn checkouts(data_dir: &Path) -> Vec<(PathBuf, SystemTime)> {
 /// When a checkout was last worked in: the newest change among its top-level
 /// entries and jj's record of the working copy, which every turn rewrites.
 fn last_activity(checkout: &Path) -> SystemTime {
-    let modified = |path: &Path| std::fs::symlink_metadata(path).and_then(|meta| meta.modified());
+    let modified = |path: &Path| fs::symlink_metadata(path).and_then(|meta| meta.modified());
     let mut newest = modified(checkout).unwrap_or(SystemTime::UNIX_EPOCH);
     for dir in [checkout.to_path_buf(), checkout.join(".jj/working_copy")] {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+        let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
         for entry in entries.flatten() {
@@ -172,11 +174,11 @@ fn last_activity(checkout: &Path) -> SystemTime {
 pub fn sweep_orphans(data_dir: &Path) -> usize {
     let mut swept = 0;
     for left in ["home/lumi", "scratch"] {
-        let Ok(entries) = std::fs::read_dir(data_dir.join(left)) else {
+        let Ok(entries) = fs::read_dir(data_dir.join(left)) else {
             continue;
         };
         for entry in entries.flatten() {
-            if std::fs::remove_dir_all(entry.path()).is_ok() {
+            if fs::remove_dir_all(entry.path()).is_ok() {
                 swept += 1;
             }
         }
@@ -187,21 +189,24 @@ pub fn sweep_orphans(data_dir: &Path) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::env;
+    use std::fs;
+    use std::fs::File;
+    use std::time::Duration;
 
     struct Scratch(PathBuf);
 
     impl Scratch {
         fn new(name: &str) -> Self {
-            let root =
-                std::env::temp_dir().join(format!("hh-reclaim-{name}-{}", uuid::Uuid::now_v7()));
-            std::fs::create_dir_all(&root).unwrap();
-            Scratch(std::fs::canonicalize(&root).unwrap())
+            let root = env::temp_dir().join(format!("hh-reclaim-{name}-{}", uuid::Uuid::now_v7()));
+            fs::create_dir_all(&root).unwrap();
+            Scratch(fs::canonicalize(&root).unwrap())
         }
     }
 
     impl Drop for Scratch {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            let _ = fs::remove_dir_all(&self.0);
         }
     }
 
@@ -226,8 +231,8 @@ mod tests {
 
     fn write(root: &Path, relative: &str, contents: &str) {
         let path = root.join(relative);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, contents).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
     }
 
     /// A repository with a Rust crate, a Node app and a Python package, each
@@ -327,7 +332,7 @@ mod tests {
             assert!(root.join(kept).exists(), "{kept} is still there");
         }
         assert_eq!(
-            std::fs::read_to_string(root.join("src/main.rs")).unwrap(),
+            fs::read_to_string(root.join("src/main.rs")).unwrap(),
             "fn main() { println!(\"wip\"); }\n"
         );
         // A second pass finds nothing left to take.
@@ -347,11 +352,11 @@ mod tests {
     fn a_jj_workspace_gives_up_its_build_outputs(worktree: bool) {
         let scratch = Scratch::new("jj");
         let mirror = scratch.0.join("mirror");
-        std::fs::create_dir_all(&mirror).unwrap();
+        fs::create_dir_all(&mirror).unwrap();
         polyglot(&mirror);
         run(&mirror, "jj", &["git", "init", "--colocate"]);
         let checkout = scratch.0.join("checkouts/p/task");
-        std::fs::create_dir_all(checkout.parent().unwrap()).unwrap();
+        fs::create_dir_all(checkout.parent().unwrap()).unwrap();
         run(
             &mirror,
             "jj",
@@ -368,7 +373,7 @@ mod tests {
         if !worktree {
             // What an older jj leaves: no `.git` here, only the pointer in
             // `.jj/repo` to the repository the workspace belongs to.
-            let _ = std::fs::remove_file(checkout.join(".git"));
+            let _ = fs::remove_file(checkout.join(".git"));
             assert!(git_dir(&checkout).is_some(), "found through .jj/repo");
         }
         build(&checkout);
@@ -405,12 +410,9 @@ mod tests {
         for (task, age_secs) in [("new", 10_u64), ("old", 10_000), ("middle", 1_000)] {
             let checkout = data.join("checkouts/project").join(task);
             write(&checkout, "file", "x");
-            let at = SystemTime::now() - std::time::Duration::from_secs(age_secs);
+            let at = SystemTime::now() - Duration::from_secs(age_secs);
             for path in [checkout.join("file"), checkout.clone()] {
-                std::fs::File::open(&path)
-                    .unwrap()
-                    .set_modified(at)
-                    .unwrap();
+                File::open(&path).unwrap().set_modified(at).unwrap();
             }
         }
         let order: Vec<String> = checkouts(data)

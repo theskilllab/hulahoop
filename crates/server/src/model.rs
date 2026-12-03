@@ -1,6 +1,7 @@
 //! Row types. Each struct is both the `sqlx` decode target and the GraphQL
 //! object, so a column and its field can never drift apart silently.
 
+use crate::db;
 use async_graphql::SimpleObject;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -335,7 +336,7 @@ impl Run {
     }
 
     pub fn flags_enum(&self) -> Vec<hulahoop_core::RunFlag> {
-        crate::db::json_list_of_flags(&self.flags)
+        db::json_list_of_flags(&self.flags)
     }
 }
 

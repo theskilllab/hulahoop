@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
+use std::{env, fs};
 
 /// The MCP server's name in every settings file, and so the prefix of its
 /// tools in Claude Code (`mcp__hulahoop__<tool>`).
@@ -87,7 +88,7 @@ fn plugin_manifest() -> String {
 /// Writes one owner-only file, creating its directory.
 fn write_file(path: &Path, contents: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        fs::create_dir_all(parent)?;
     }
     write_private_file(path, contents).with_context(|| format!("writing {}", path.display()))
 }
@@ -165,14 +166,14 @@ fn request_failure(error: &reqwest::Error) -> String {
 /// with the token handed only through its environment. Ok holds what to
 /// print after `<harness>: `.
 pub fn probe(adapter: Adapter, url: &str, token: &str) -> Result<String, String> {
-    let home = std::env::temp_dir().join(format!("hulahoop-doctor-{}", uuid::Uuid::now_v7()));
-    std::fs::create_dir_all(&home).map_err(|error| error.to_string())?;
+    let home = env::temp_dir().join(format!("hulahoop-doctor-{}", uuid::Uuid::now_v7()));
+    fs::create_dir_all(&home).map_err(|error| error.to_string())?;
     let result = match adapter {
         Adapter::Pi => probe_pi(&home, url, token),
         Adapter::ClaudeCode => probe_claude(&home, url, token),
         Adapter::Fake => Err("the fake adapter has no tools".to_string()),
     };
-    let _ = std::fs::remove_dir_all(&home);
+    let _ = fs::remove_dir_all(&home);
     result
 }
 
@@ -216,7 +217,7 @@ fn harness_output(
         .args(args)
         .current_dir(home)
         .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("PATH", env::var("PATH").unwrap_or_default())
         .env("HOME", home)
         .env("HULAHOOP_MCP_TOKEN", token)
         .envs(extra.iter().copied());

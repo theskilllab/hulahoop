@@ -1,6 +1,7 @@
 //! A blocked task: the answer to its question, and where the task resumes.
 
 use super::*;
+use crate::db;
 use crate::services::{CommentService, IssueService, MemoryService, RunService};
 
 impl Engine {
@@ -86,7 +87,7 @@ impl Engine {
         // the pair in the next run's input, so it retires with the run that reads
         // it (`build_run_spec`), not with the answer that is only half of it.
         IssueService::new(&self.db)
-            .set_status(issue_id, restored.as_str(), None, &crate::db::now_rfc3339())
+            .set_status(issue_id, restored.as_str(), None, &db::now_rfc3339())
             .await?;
         // An answer resumes the status where it stopped: only the asker needs
         // it, so agents that had their turn before the question stay served.

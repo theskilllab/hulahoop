@@ -4,13 +4,17 @@ use crate::engine::Engine;
 use crate::model::Run;
 use crate::services::{ArtifactService, SkillService};
 use chrono::{Duration, Utc};
+use hulahoop_core::contract;
+use std::path;
+use std::path::PathBuf;
+use std::{env, fs};
 use uuid::Uuid;
 
 /// The runner writes skill files from the claim spec, not from input.json:
 /// a skill missing there is advertised in the prompt but absent on disk.
 #[tokio::test]
 async fn claim_spec_carries_the_agent_skills() {
-    let directory = std::env::temp_dir().join(format!("hulahoop-claim-{}", Uuid::now_v7()));
+    let directory = env::temp_dir().join(format!("hulahoop-claim-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let (project, repo, agent, issue, run_id) = (
@@ -38,7 +42,7 @@ async fn claim_spec_carries_the_agent_skills() {
             .bind(issue).bind(workspace).bind(project).bind(repo)
             .bind(now).bind(now).execute(&db.pool).await.unwrap();
     let artifacts = directory.join("claim-artifacts");
-    std::fs::create_dir_all(&artifacts).unwrap();
+    fs::create_dir_all(&artifacts).unwrap();
     sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, created_at) values (?,?,?,?,1,'main','prompt',?,'running','opencode-go/model-x',?)")
             .bind(run_id).bind(issue).bind(repo).bind(agent)
             .bind(artifacts.to_string_lossy().to_string()).bind(now)
@@ -77,7 +81,7 @@ async fn claim_spec_carries_the_agent_skills() {
         .unwrap()
         .contains("Hulahoop context"));
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A turn reads the task's files and what people said since the last turn
@@ -88,7 +92,7 @@ async fn claim_spec_carries_the_agent_skills() {
     reason = "longer than the limit when it was set; split it"
 )]
 async fn run_input_carries_files_and_recent_comments() {
-    let directory = std::env::temp_dir().join(format!("hulahoop-input-{}", Uuid::now_v7()));
+    let directory = env::temp_dir().join(format!("hulahoop-input-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let (project, repo, agent, issue, previous, run_id) = (
@@ -117,7 +121,7 @@ async fn run_input_carries_files_and_recent_comments() {
             .bind(issue).bind(workspace).bind(project).bind(repo)
             .bind(now).bind(now).execute(&db.pool).await.unwrap();
     let artifacts = directory.join("input-artifacts");
-    std::fs::create_dir_all(&artifacts).unwrap();
+    fs::create_dir_all(&artifacts).unwrap();
     let started = now + Duration::minutes(2);
     for (id, status, started_at) in [
         (previous, "succeeded", Some(started)),
@@ -213,15 +217,14 @@ async fn run_input_carries_files_and_recent_comments() {
         .unwrap();
     let claim = build_run_spec(&engine, &run).await.unwrap();
     let input: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(artifacts.join("input.json")).unwrap())
-            .unwrap();
+        serde_json::from_str(&fs::read_to_string(artifacts.join("input.json")).unwrap()).unwrap();
 
     let files = input["files"].as_array().unwrap();
     assert_eq!(files.len(), 1);
     assert_eq!(files[0]["filename"], "spec.md");
-    let path = std::path::PathBuf::from(files[0]["path"].as_str().unwrap());
+    let path = PathBuf::from(files[0]["path"].as_str().unwrap());
     assert_eq!(path, ArtifactService::new(&engine.db).path(&file));
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "# Spec");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "# Spec");
 
     // The project's artifacts come beside the task's files, and not the
     // task's own file a second time.
@@ -237,9 +240,9 @@ async fn run_input_carries_files_and_recent_comments() {
         prototype_path.to_str().unwrap()
     );
     // The document's text is a file in the run's own directory.
-    let notes_path = std::path::PathBuf::from(project_files[1]["path"].as_str().unwrap());
+    let notes_path = PathBuf::from(project_files[1]["path"].as_str().unwrap());
     assert!(notes_path.starts_with(&artifacts), "{notes_path:?}");
-    assert_eq!(std::fs::read_to_string(&notes_path).unwrap(), "# Notes");
+    assert_eq!(fs::read_to_string(&notes_path).unwrap(), "# Notes");
 
     // The runner is told which files in the artifact store to show the
     // sandbox: the task's and its project's, by name, and no others.
@@ -279,7 +282,7 @@ async fn run_input_carries_files_and_recent_comments() {
         ]
     );
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A task with no project has no repository: its claim spec names no
@@ -288,7 +291,7 @@ async fn run_input_carries_files_and_recent_comments() {
 /// that says where the work goes.
 #[tokio::test]
 async fn a_repo_less_claim_spec_names_no_repository() {
-    let directory = std::env::temp_dir().join(format!("hulahoop-claim-scratch-{}", Uuid::now_v7()));
+    let directory = env::temp_dir().join(format!("hulahoop-claim-scratch-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let (agent, issue, run_id) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
@@ -298,7 +301,7 @@ async fn a_repo_less_claim_spec_names_no_repository() {
     sqlx::query("insert into issues (id, workspace_id, project_id, repo_id, issue_key, number, title, status, created_at, updated_at) values (?,?,null,null, 'TSK-1',1,'Task','in_progress',?,?)")
             .bind(issue).bind(workspace).bind(now).bind(now).execute(&db.pool).await.unwrap();
     let artifacts = directory.join("scratch-artifacts");
-    std::fs::create_dir_all(&artifacts).unwrap();
+    fs::create_dir_all(&artifacts).unwrap();
     sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, created_at) values (?,?,null,?,1,'','prompt',?,'running','opencode-go/model-x',?)")
             .bind(run_id).bind(issue).bind(agent)
             .bind(artifacts.to_string_lossy().to_string()).bind(now)
@@ -333,7 +336,7 @@ async fn a_repo_less_claim_spec_names_no_repository() {
     }
     assert_eq!(
         spec["checkout_path"].as_str().unwrap(),
-        hulahoop_core::contract::scratch_dir(&engine.db.data_dir, &run_id).to_string_lossy()
+        contract::scratch_dir(&engine.db.data_dir, &run_id).to_string_lossy()
     );
     let skills = spec["skills"].as_array().expect("claim spec names skills");
     assert!(skills.iter().any(|s| s["name"] == "report-style"));
@@ -342,21 +345,19 @@ async fn a_repo_less_claim_spec_names_no_repository() {
         .unwrap()
         .contains("This task has no repository"));
 
-    let input: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(spec["input_path"].as_str().unwrap()).unwrap(),
-    )
-    .unwrap();
+    let input: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(spec["input_path"].as_str().unwrap()).unwrap())
+            .unwrap();
     assert!(input["repo"].is_null(), "{}", input["repo"]);
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A claim records which credential the run used and how it bills, once:
 /// a later claim of the same run keeps what the first one wrote.
 #[tokio::test]
 async fn a_claim_records_the_credential_the_run_used() {
-    let directory =
-        std::env::temp_dir().join(format!("hulahoop-claim-credential-{}", Uuid::now_v7()));
+    let directory = env::temp_dir().join(format!("hulahoop-claim-credential-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let now = Utc::now() - Duration::seconds(3);
@@ -373,7 +374,7 @@ async fn a_claim_records_the_credential_the_run_used() {
                 .bind(agent).bind(workspace).bind(model).bind(adapter).bind(model).bind(now).bind(now)
                 .execute(&db.pool).await.unwrap();
         let artifacts = directory.join(run.to_string());
-        std::fs::create_dir_all(&artifacts).unwrap();
+        fs::create_dir_all(&artifacts).unwrap();
         sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, created_at) values (?,?,null,?,1,'','prompt',?,'running',?,?)")
                 .bind(run).bind(issue).bind(agent)
                 .bind(artifacts.to_string_lossy().to_string()).bind(model).bind(now)
@@ -418,14 +419,14 @@ async fn a_claim_records_the_credential_the_run_used() {
     let (_, again) = claim(runs[0]).await;
     assert_eq!(again.credential_source, run.credential_source);
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A rework's parent is the reviewer's run, which wrote the review but
 /// published nothing: the spec carries that review as the handover.
 #[tokio::test]
 async fn a_rework_reads_the_review_its_parent_wrote() {
-    let directory = std::env::temp_dir().join(format!("hulahoop-claim-rework-{}", Uuid::now_v7()));
+    let directory = env::temp_dir().join(format!("hulahoop-claim-rework-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let (agent, issue, head, review, rework) = (
@@ -441,7 +442,7 @@ async fn a_rework_reads_the_review_its_parent_wrote() {
     sqlx::query("insert into issues (id, workspace_id, project_id, repo_id, issue_key, number, title, status, created_at, updated_at) values (?,?,null,null, 'TSK-1',1,'Task','in_progress',?,?)")
             .bind(issue).bind(workspace).bind(now).bind(now).execute(&db.pool).await.unwrap();
     let artifacts = directory.join("rework-artifacts");
-    std::fs::create_dir_all(&artifacts).unwrap();
+    fs::create_dir_all(&artifacts).unwrap();
     for (id, parent, status) in [
         (head, None, "succeeded"),
         (review, None, "succeeded"),
@@ -464,14 +465,13 @@ async fn a_rework_reads_the_review_its_parent_wrote() {
         .await
         .unwrap();
     let spec = build_run_spec(&engine, &run).await.unwrap();
-    let input: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(spec["input_path"].as_str().unwrap()).unwrap(),
-    )
-    .unwrap();
+    let input: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(spec["input_path"].as_str().unwrap()).unwrap())
+            .unwrap();
     assert_eq!(input["parent"]["verdict"], "changes_requested");
     assert_eq!(input["parent"]["body"], "Fix the target date field.");
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A reviewer's input carries its own earlier review and the handover that
@@ -479,7 +479,7 @@ async fn a_rework_reads_the_review_its_parent_wrote() {
 /// has none.
 #[tokio::test]
 async fn a_second_review_carries_the_first_review_and_its_handover() {
-    let directory = std::env::temp_dir().join(format!("hulahoop-prev-review-{}", Uuid::now_v7()));
+    let directory = env::temp_dir().join(format!("hulahoop-prev-review-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let (dev, rev, other, issue) = (
@@ -497,7 +497,7 @@ async fn a_second_review_carries_the_first_review_and_its_handover() {
     sqlx::query("insert into issues (id, workspace_id, project_id, repo_id, issue_key, number, title, status, created_at, updated_at) values (?,?,null,null, 'TSK-1',1,'Task','in_review',?,?)")
             .bind(issue).bind(workspace).bind(t0).bind(t0).execute(&db.pool).await.unwrap();
     let artifacts = directory.join("artifacts");
-    std::fs::create_dir_all(&artifacts).unwrap();
+    fs::create_dir_all(&artifacts).unwrap();
     let (work, first, rework, second, third, outsider) = (
         Uuid::now_v7(),
         Uuid::now_v7(),
@@ -535,7 +535,7 @@ async fn a_second_review_carries_the_first_review_and_its_handover() {
                 .unwrap();
             let spec = build_run_spec(engine, &run).await.unwrap();
             serde_json::from_str::<serde_json::Value>(
-                &std::fs::read_to_string(spec["input_path"].as_str().unwrap()).unwrap(),
+                &fs::read_to_string(spec["input_path"].as_str().unwrap()).unwrap(),
             )
             .unwrap()
         }
@@ -557,22 +557,13 @@ async fn a_second_review_carries_the_first_review_and_its_handover() {
     let input = input_of(outsider).await;
     assert!(input["previous_review"].is_null(), "{input}");
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A repo-less task with a planner, a test author and a developer, and the
 /// developer's run ready to claim. Returns what a test needs.
-async fn plan_fixture(
-    tag: &str,
-) -> (
-    std::path::PathBuf,
-    Engine,
-    Uuid,
-    Uuid,
-    Uuid,
-    std::path::PathBuf,
-) {
-    let directory = std::env::temp_dir().join(format!("hulahoop-plan-{tag}-{}", Uuid::now_v7()));
+async fn plan_fixture(tag: &str) -> (PathBuf, Engine, Uuid, Uuid, Uuid, PathBuf) {
+    let directory = env::temp_dir().join(format!("hulahoop-plan-{tag}-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let (agent, issue, planner, author, developer) = (
@@ -588,7 +579,7 @@ async fn plan_fixture(
     sqlx::query("insert into issues (id, workspace_id, project_id, repo_id, issue_key, number, title, status, created_at, updated_at) values (?,?,null,null, 'PLN-1',1,'Task','in_progress',?,?)")
             .bind(issue).bind(workspace).bind(now).bind(now).execute(&db.pool).await.unwrap();
     let artifacts = directory.join("plan-artifacts");
-    std::fs::create_dir_all(&artifacts).unwrap();
+    fs::create_dir_all(&artifacts).unwrap();
     for (minute, id, status) in [
         (1, planner, "succeeded"),
         (3, author, "succeeded"),
@@ -606,14 +597,14 @@ async fn plan_fixture(
 }
 
 /// Claim the run and read the `input.json` it was handed.
-async fn input_of(engine: &Engine, run_id: Uuid, artifacts: &std::path::Path) -> serde_json::Value {
+async fn input_of(engine: &Engine, run_id: Uuid, artifacts: &path::Path) -> serde_json::Value {
     let run: Run = sqlx::query_as("select * from runs where id = ?")
         .bind(run_id)
         .fetch_one(&engine.db.pool)
         .await
         .unwrap();
     build_run_spec(engine, &run).await.unwrap();
-    serde_json::from_str(&std::fs::read_to_string(artifacts.join("input.json")).unwrap()).unwrap()
+    serde_json::from_str(&fs::read_to_string(artifacts.join("input.json")).unwrap()).unwrap()
 }
 
 /// The plan reaches a turn two turns after the planner, whole, with its
@@ -656,7 +647,7 @@ async fn run_input_carries_the_whole_plan_and_its_edits() {
     let input = input_of(&engine, developer, &artifacts).await;
     assert_eq!(input["plan"]["content"], "# Plan\n\nUse ring.");
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A plan a person cleared is not delivered as a binding, empty plan.
@@ -683,7 +674,7 @@ async fn run_input_has_no_plan_when_it_was_cleared() {
     let input = input_of(&engine, developer, &artifacts).await;
     assert!(input["plan"].is_null());
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A task with no plan has no `plan` section, and other document types are not mistaken for one.
@@ -706,7 +697,7 @@ async fn run_input_has_no_plan_when_the_task_has_none() {
     let input = input_of(&engine, developer, &artifacts).await;
     assert!(input["plan"].is_null());
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// The sandbox switch travels in every spec (Done-when 5): on by default,
@@ -714,7 +705,7 @@ async fn run_input_has_no_plan_when_the_task_has_none() {
 /// row records it at spec time.
 #[tokio::test]
 async fn the_spec_carries_the_sandbox_switch_and_the_run_row_records_it() {
-    let directory = std::env::temp_dir().join(format!("hulahoop-claim-sandbox-{}", Uuid::now_v7()));
+    let directory = env::temp_dir().join(format!("hulahoop-claim-sandbox-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let (agent, issue, run_id) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
@@ -724,7 +715,7 @@ async fn the_spec_carries_the_sandbox_switch_and_the_run_row_records_it() {
     sqlx::query("insert into issues (id, workspace_id, project_id, repo_id, issue_key, number, title, status, created_at, updated_at) values (?,?,null,null, 'TSK-1',1,'Task','in_progress',?,?)")
             .bind(issue).bind(workspace).bind(now).bind(now).execute(&db.pool).await.unwrap();
     let artifacts = directory.join("scratch-artifacts");
-    std::fs::create_dir_all(&artifacts).unwrap();
+    fs::create_dir_all(&artifacts).unwrap();
     sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, created_at) values (?,?,null,?,1,'','prompt',?,'running','opencode-go/model-x',?)")
             .bind(run_id).bind(issue).bind(agent)
             .bind(artifacts.to_string_lossy().to_string()).bind(now)

@@ -9,11 +9,15 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::connectors;
+use crate::connectors::{KIND_API_KEY, OPENCODE_GO};
 use crate::decision::{self, Asked, Model, Reading, Source};
 use crate::engine::Engine;
 use crate::model::Run;
 use crate::services::decisions::NewDecision;
 use crate::services::{ConnectorService, DecisionService, SettingService};
+use std::time;
+use std::time::{Duration, Instant};
 
 /// One question a decision model was asked about a run, and what came of it.
 #[derive(Debug, Clone, serde::Serialize, async_graphql::SimpleObject, sqlx::FromRow)]
@@ -134,10 +138,10 @@ impl Engine {
     async fn decision_key(&self, source: Source) -> Result<Option<String>> {
         let provider = match source {
             Source::OpenRouter => decision::PROVIDER,
-            Source::OpenCodeGo => crate::connectors::OPENCODE_GO,
+            Source::OpenCodeGo => OPENCODE_GO,
         };
         let payload = ConnectorService::new(&self.db)
-            .find(provider, crate::connectors::KIND_API_KEY)
+            .find(provider, KIND_API_KEY)
             .await?
             .map(|row| row.secret_ciphertext);
         let Some(payload) = payload else {
@@ -150,7 +154,7 @@ impl Engine {
     async fn decision_choice(&self, source: Source) -> Result<Option<String>> {
         let chosen: Option<String> = match source {
             Source::OpenRouter => ConnectorService::new(&self.db)
-                .find(decision::PROVIDER, crate::connectors::KIND_API_KEY)
+                .find(decision::PROVIDER, KIND_API_KEY)
                 .await?
                 .and_then(|row| row.plan),
             Source::OpenCodeGo => {
@@ -165,7 +169,7 @@ impl Engine {
     /// OpenCode Go's decision models, from its public listing. Read at most
     /// every ten minutes; a read that fails leaves the last answer standing.
     pub async fn go_decision_models(&self) -> Vec<decision::Listed> {
-        const FRESH_FOR: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+        const FRESH_FOR: time::Duration = Duration::from_secs(10 * 60);
         if self.opencode_models_url.is_empty() {
             return Vec::new();
         }
@@ -175,7 +179,7 @@ impl Engine {
             .is_none_or(|(at, models)| models.is_empty() || at.elapsed() >= FRESH_FOR);
         if stale {
             match decision::listed_models(&self.opencode_models_url).await {
-                Ok(models) => *listed = Some((std::time::Instant::now(), models)),
+                Ok(models) => *listed = Some((Instant::now(), models)),
                 Err(error) => {
                     tracing::warn!(%error, "could not read OpenCode Go's decision models");
                 }
@@ -233,7 +237,7 @@ impl Engine {
         let mut sources = Vec::new();
         for offered in Source::ALL {
             let models = match offered {
-                Source::OpenRouter => crate::connectors::plans(decision::ENTRY)
+                Source::OpenRouter => connectors::plans(decision::ENTRY)
                     .iter()
                     .map(|plan| DecisionChoice {
                         id: plan.id.to_string(),
@@ -498,9 +502,16 @@ mod tests {
     use super::*;
     use crate::db::Db;
     use crate::engine::RunCompletion;
+    use axum::routing;
     use chrono::Duration;
     use serde_json::{json, Value};
+    use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
+    use std::time::Duration as StdDuration;
+    use std::time::Instant;
+    use std::{env, fs};
+    use tokio::net::TcpListener;
+    use tokio::time;
 
     const DOC: &str = "# Workflows\n\nTurns: 6\n\n## Backlog\n\nUsers: human\n\nNext: To do\n\n## To do\n\nUsers: human\n\nNext: In progress\n\n## In progress\n\nUsers: @Developer, @Reviewer\n\nNext: In progress - @Reviewer asks @Developer to work on it again\n\nNext: In review\n\n## Blocked\n\nUsers: human\n\nNext: In progress\n\n## In review\n\nUsers: human\n\nNext: Done\n\n## Done\n\nUsers: human\n\nNext: none\n";
     const KEY: &str = "sk-or-good-key";
@@ -541,7 +552,7 @@ mod tests {
                 (fake.answers.clone(), fake.fails_with, fake.delay_ms)
             };
             if delay_ms > 0 {
-                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                time::sleep(StdDuration::from_millis(delay_ms)).await;
             }
             if let Some(status) = fails_with {
                 return (
@@ -571,9 +582,9 @@ mod tests {
             )
         }
         let app = axum::Router::new()
-            .route("/api/alpha/decisions", axum::routing::post(decide))
+            .route("/api/alpha/decisions", routing::post(decide))
             .with_state(fake);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
@@ -591,7 +602,7 @@ mod tests {
     }
 
     struct Stage {
-        directory: std::path::PathBuf,
+        directory: PathBuf,
         engine: Engine,
         fake: Arc<Mutex<Fake>>,
         issue: Uuid,
@@ -601,15 +612,14 @@ mod tests {
 
     impl Drop for Stage {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.directory);
+            let _ = fs::remove_dir_all(&self.directory);
         }
     }
 
     /// A task in progress with a Developer run running, and a fake Decisions
     /// API the engine points at. No decision model is connected yet.
     async fn stage(tag: &str) -> Stage {
-        let directory =
-            std::env::temp_dir().join(format!("hulahoop-decision-{tag}-{}", Uuid::now_v7()));
+        let directory = env::temp_dir().join(format!("hulahoop-decision-{tag}-{}", Uuid::now_v7()));
         let db = Db::open(&directory).await.unwrap();
         let workspace = db.seed_local().await.unwrap();
         let (project, repo, developer, reviewer, issue, run) = (
@@ -856,7 +866,7 @@ mod tests {
         let app = axum::Router::new()
             .route(
                 "/v1/models",
-                axum::routing::get(|| async {
+                routing::get(|| async {
                     axum::Json(json!({ "object": "list", "data": [
                         { "id": "deepseek-v4.1-flash", "type": "chat", "name": "DeepSeek" },
                         { "id": "jev-1.14", "type": "decision", "name": "Jev 1.14",
@@ -865,9 +875,9 @@ mod tests {
                     ] }))
                 }),
             )
-            .route("/systemone/v1/systemone", axum::routing::post(decide))
+            .route("/systemone/v1/systemone", routing::post(decide))
             .with_state(asked.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
@@ -1060,14 +1070,14 @@ mod tests {
     async fn a_model_that_is_too_slow_changes_nothing() {
         let mut stage = stage("slow").await;
         stage.connect().await;
-        stage.engine.decision_timeout = std::time::Duration::from_millis(150);
+        stage.engine.decision_timeout = StdDuration::from_millis(150);
         stage.fake.lock().unwrap().delay_ms = 1500;
         stage.answers(json!({ "ending": choice("asking_a_person", 0.99) }));
 
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         stage.finish(asked_in_prose()).await;
 
-        assert!(started.elapsed() < std::time::Duration::from_millis(1200));
+        assert!(started.elapsed() < StdDuration::from_millis(1200));
         assert_eq!(stage.status().await, "blocked");
         let decisions = stage.decisions().await;
         assert_eq!(decisions.len(), 1);

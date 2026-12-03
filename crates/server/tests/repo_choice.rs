@@ -20,9 +20,14 @@ use hulahoop_server::api::ApiState;
 use hulahoop_server::auth::CurrentUser;
 use hulahoop_server::db::Db;
 use hulahoop_server::engine::Engine;
+use hulahoop_server::skills::NO_REPOSITORY;
 use hulahoop_server::tasks::NewIssue;
+use hulahoop_server::{auth, gql};
 use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::{env, fs};
+use tokio::net::TcpListener;
 use uuid::Uuid;
 
 const SERVER_TOKEN: &str = "server-token-for-tests";
@@ -35,7 +40,7 @@ struct Fixture {
     base: String,
     engine: Arc<Engine>,
     http: reqwest::Client,
-    dir: std::path::PathBuf,
+    dir: PathBuf,
     workspace: Uuid,
     architect: Uuid,
     developer: Uuid,
@@ -52,12 +57,12 @@ struct Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
 async fn fixture() -> Fixture {
-    let dir = std::env::temp_dir().join(format!("hulahoop-repo-choice-{}", Uuid::now_v7()));
+    let dir = env::temp_dir().join(format!("hulahoop-repo-choice-{}", Uuid::now_v7()));
     let db = Db::open(&dir).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let then = Utc::now() - Duration::minutes(10);
@@ -113,7 +118,7 @@ async fn fixture() -> Fixture {
         token: SERVER_TOKEN.into(),
         runner_id_default: "runner-test".into(),
     });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let app = hulahoop_server::router(state);
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -363,7 +368,7 @@ impl Fixture {
     async fn gql(&self, query: String) -> Result<Value, String> {
         let owner = self.engine.db.local_user_id().await.unwrap();
         let request = async_graphql::Request::new(query).data(CurrentUser { id: owner });
-        let response = hulahoop_server::gql::build_schema(self.engine.clone())
+        let response = gql::build_schema(self.engine.clone())
             .execute(request)
             .await;
         if let Some(e) = response.errors.first() {
@@ -374,7 +379,7 @@ impl Fixture {
 
     async fn person_token(&self) -> String {
         let owner = self.engine.db.local_user_id().await.unwrap();
-        hulahoop_server::auth::create_api_token(&self.engine.db, owner, "mcp")
+        auth::create_api_token(&self.engine.db, owner, "mcp")
             .await
             .unwrap()
             .1
@@ -645,7 +650,7 @@ async fn a_task_that_names_its_repository_lands_there() {
         "the prompt tells the turn to follow a named repository: {prompt}"
     );
     lists_the_repositories(&prompt);
-    let no_repository = hulahoop_server::skills::NO_REPOSITORY
+    let no_repository = NO_REPOSITORY
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
@@ -741,8 +746,7 @@ async fn a_handover_without_a_choice_blocks_the_task_with_the_repositories_liste
         .await
         .contains(&"choose_repository".to_string()));
     let input: Value = serde_json::from_str(
-        &std::fs::read_to_string(std::path::Path::new(&run.artifact_dir).join("input.json"))
-            .unwrap(),
+        &fs::read_to_string(Path::new(&run.artifact_dir).join("input.json")).unwrap(),
     )
     .unwrap();
     assert!(

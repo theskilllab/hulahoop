@@ -50,8 +50,10 @@ Run these before handing work over, and quote their result:
   modules, the standard library and other crates. Write
   `use crate::services::comments::Said;` at the top of the file and `Said` in
   the code, never `crate::services::comments::Said` inline. A path in code
-  has at most two parts, such as `fs::read` or `sqlx::query`. When two names
-  clash, rename one in its import (`use a::Error as AError`).
+  has at most two parts, such as `fs::read` or `sqlx::query`; `just lint`
+  fails on a longer one, in tests too. Call a function through its module
+  (`fs::read`) and name a type bare (`Duration`). When two names clash,
+  rename one in its import (`use a::Error as AError`).
 - **Model lists are never written into the code.** They come from the harness
   or its provider when they are needed.
 

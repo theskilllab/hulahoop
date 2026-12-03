@@ -13,6 +13,7 @@ use crate::services::{
     RunService,
 };
 use crate::tasks::NewIssue;
+use crate::{db, engine};
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -317,7 +318,7 @@ async fn set_priority(
     touched: &mut Touched,
 ) -> Result<Value> {
     let issue = task(engine, user, args, touched).await?;
-    let priority = crate::engine::priority(Some(args.given("priority")))?;
+    let priority = engine::priority(Some(args.given("priority")))?;
     IssueService::new(&engine.db)
         .set_text(issue.id, TextField::Priority, priority)
         .await?;
@@ -372,7 +373,7 @@ async fn updates(engine: &Engine, workspace: Uuid, args: &Args) -> Result<Value>
     if chrono::DateTime::parse_from_rfc3339(since).is_err() {
         bail!("since is an RFC 3339 time, such as 2026-01-31T09:00:00Z");
     }
-    let now = crate::db::now_rfc3339();
+    let now = db::now_rfc3339();
     let issues = IssueService::new(&engine.db);
     let moved = issues.moved_since(workspace, since, UPDATES_LIMIT).await?;
     let finished = RunService::new(&engine.db)

@@ -13,10 +13,17 @@
 
 use chrono::{Duration, Utc};
 use hulahoop_server::api::ApiState;
+use hulahoop_server::auth;
 use hulahoop_server::db::Db;
 use hulahoop_server::engine::Engine;
+use hulahoop_server::skills::TOOLS_SKILL;
 use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration as StdDuration;
+use std::{env, fs};
+use tokio::net::TcpListener;
+use tokio::time;
 use uuid::Uuid;
 
 const SERVER_TOKEN: &str = "server-token-for-tests";
@@ -70,17 +77,17 @@ struct Fixture {
     run: Uuid,
     engine: Arc<Engine>,
     http: reqwest::Client,
-    dir: std::path::PathBuf,
+    dir: PathBuf,
 }
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
 async fn fixture() -> Fixture {
-    let dir = std::env::temp_dir().join(format!("hulahoop-mcp-{}", Uuid::now_v7()));
+    let dir = env::temp_dir().join(format!("hulahoop-mcp-{}", Uuid::now_v7()));
     let db = Db::open(&dir).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let owner: Uuid = sqlx::query_scalar("select user_id from workspace_members limit 1")
@@ -122,7 +129,7 @@ async fn fixture() -> Fixture {
         token: SERVER_TOKEN.into(),
         runner_id_default: "runner-test".into(),
     });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let app = hulahoop_server::router(state);
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -159,7 +166,7 @@ impl Fixture {
 
     /// A personal API token for the workspace's owner.
     async fn person_token(&self) -> String {
-        hulahoop_server::auth::create_api_token(&self.engine.db, self.owner, "mcp")
+        auth::create_api_token(&self.engine.db, self.owner, "mcp")
             .await
             .unwrap()
             .1
@@ -443,8 +450,7 @@ async fn the_spec_hands_the_run_its_token_and_input_json_never_does() {
         "a re-read gives the same token"
     );
     let run = f.engine.run(f.run).await.unwrap();
-    let input = std::fs::read_to_string(std::path::Path::new(&run.artifact_dir).join("input.json"))
-        .unwrap();
+    let input = fs::read_to_string(Path::new(&run.artifact_dir).join("input.json")).unwrap();
     assert!(!input.contains(&token));
 }
 
@@ -970,7 +976,7 @@ async fn a_person_lists_creates_and_asks_what_changed() {
     let f = fixture().await;
     let token = f.person_token().await;
     let since = Utc::now().to_rfc3339();
-    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    time::sleep(StdDuration::from_millis(20)).await;
 
     let projects = f.ok(&token, "list_projects", json!({})).await;
     assert!(projects["projects"].is_array());
@@ -1331,7 +1337,7 @@ async fn every_call_is_recorded() {
 /// skill naming a tool that does not exist, fails this test.
 #[test]
 fn the_tools_skill_names_only_tools_this_server_serves() {
-    let skill = hulahoop_server::skills::TOOLS_SKILL;
+    let skill = TOOLS_SKILL;
     let (_, rest) = skill
         .split_once("## Inside a Hulahoop run")
         .expect("the skill has a section for runs");
@@ -1401,12 +1407,11 @@ async fn the_spec_hands_the_run_the_tools_skill_and_input_json_never_does() {
     let spec: Value = res.json().await.unwrap();
     assert_eq!(
         spec["tools_skill"].as_str(),
-        Some(hulahoop_server::skills::TOOLS_SKILL),
+        Some(TOOLS_SKILL),
         "the spec carries the skill"
     );
     let run = f.engine.run(f.run).await.unwrap();
-    let input = std::fs::read_to_string(std::path::Path::new(&run.artifact_dir).join("input.json"))
-        .unwrap();
+    let input = fs::read_to_string(Path::new(&run.artifact_dir).join("input.json")).unwrap();
     let input: Value = serde_json::from_str(&input).unwrap();
     assert!(
         input.get("tools_skill").is_none(),
@@ -1451,9 +1456,9 @@ async fn a_run_that_could_not_reach_the_tools_is_a_host_failure() {
 
 #[tokio::test]
 async fn the_docs_name_every_tool() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/MCP.md");
-    let doc = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("{} is missing: {e}", path.display()));
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/MCP.md");
+    let doc =
+        fs::read_to_string(&path).unwrap_or_else(|e| panic!("{} is missing: {e}", path.display()));
     for needle in [
         "/mcp",
         "HULAHOOP_MCP_URL",
@@ -1502,16 +1507,16 @@ async fn no_doc_or_tool_description_names_a_marker() {
         "HULAHOOP_COMMIT",
         "HULAHOOP_MEMORY",
     ];
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut docs = vec![root.join("README.md")];
-    for entry in std::fs::read_dir(root.join("docs")).unwrap() {
+    for entry in fs::read_dir(root.join("docs")).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_some_and(|ext| ext == "md") {
             docs.push(path);
         }
     }
     for path in docs {
-        let text = std::fs::read_to_string(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
         for marker in MARKERS {
             assert!(
                 !text.contains(marker),
@@ -1520,7 +1525,7 @@ async fn no_doc_or_tool_description_names_a_marker() {
             );
         }
     }
-    let mcp = std::fs::read_to_string(root.join("docs/MCP.md")).unwrap();
+    let mcp = fs::read_to_string(root.join("docs/MCP.md")).unwrap();
     assert!(
         !mcp.to_lowercase().contains("marker"),
         "docs/MCP.md still speaks of markers"

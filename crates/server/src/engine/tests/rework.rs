@@ -1,6 +1,8 @@
 use super::Engine;
 use crate::db::Db;
 use chrono::{Duration, Utc};
+use std::path::PathBuf;
+use std::{env, fs};
 use uuid::Uuid;
 
 const DOC: &str = "# Workflows\n\nTurns: 6\n\n## Backlog\n\nUsers: human\n\nNext: To do\n\n## To do\n\nUsers: human\n\nNext: In progress\n\n## In progress\n\nUsers: @Developer, @Reviewer\n\nNext: In progress - @Reviewer asks @Developer to work on it again\n\nNext: In review\n\n## Blocked\n\nUsers: human\n\nNext: In progress\n\n## In review\n\nUsers: human\n\nNext: Done\n\n## Done\n\nUsers: human\n\nNext: none\n";
@@ -11,7 +13,7 @@ const DOC: &str = "# Workflows\n\nTurns: 6\n\n## Backlog\n\nUsers: human\n\nNext
 /// run to read as a question.
 #[tokio::test]
 async fn a_task_stopped_at_the_turn_limit_resumes_with_a_fresh_count() {
-    let directory = std::env::temp_dir().join(format!("hulahoop-limit-{}", Uuid::now_v7()));
+    let directory = env::temp_dir().join(format!("hulahoop-limit-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let (project, repo, issue) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
@@ -107,7 +109,7 @@ async fn a_task_stopped_at_the_turn_limit_resumes_with_a_fresh_count() {
 /// reviewer, second in the status) it is moved to the front of the queue.
 #[tokio::test]
 async fn an_answer_goes_to_the_agent_that_asked() {
-    let directory = std::env::temp_dir().join(format!("hulahoop-asker-{}", Uuid::now_v7()));
+    let directory = env::temp_dir().join(format!("hulahoop-asker-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let (project, repo, developer, reviewer, issue) = (
@@ -193,7 +195,7 @@ async fn an_answer_goes_to_the_agent_that_asked() {
     reason = "longer than the limit when it was set; split it"
 )]
 async fn rounds_between_two_agents_are_noticed_once() {
-    let directory = std::env::temp_dir().join(format!("hulahoop-rounds-{}", Uuid::now_v7()));
+    let directory = env::temp_dir().join(format!("hulahoop-rounds-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let (project, repo, developer, reviewer, issue) = (
@@ -329,14 +331,14 @@ async fn rounds_between_two_agents_are_noticed_once() {
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].contains("for 1 round "), "{}", said[0]);
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A review that asks for changes is the reviewer handing the task back:
 /// the round starts again from the first agent the status names.
 #[tokio::test]
 async fn changes_requested_hands_the_task_back_to_the_first_agent() {
-    let directory = std::env::temp_dir().join(format!("hulahoop-rework-{}", Uuid::now_v7()));
+    let directory = env::temp_dir().join(format!("hulahoop-rework-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let (project, repo, developer, reviewer, issue) = (
@@ -385,7 +387,7 @@ async fn changes_requested_hands_the_task_back_to_the_first_agent() {
     // The rework was dispatched: the turn is counted against `Turns:`.
     assert_eq!(task.turns_used, 3);
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A rework that changes nothing hands the reviewer the head it already
@@ -393,7 +395,7 @@ async fn changes_requested_hands_the_task_back_to_the_first_agent() {
 /// reason instead of idling in a status agents own.
 #[tokio::test]
 async fn a_rework_without_changes_blocks_the_task() {
-    let directory = std::env::temp_dir().join(format!("hulahoop-stall-{}", Uuid::now_v7()));
+    let directory = env::temp_dir().join(format!("hulahoop-stall-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let (project, repo, developer, reviewer, issue) = (
@@ -424,7 +426,7 @@ async fn a_rework_without_changes_blocks_the_task() {
             .bind(issue).bind(workspace).bind(project).bind(repo)
             .bind(now).bind(now).execute(&db.pool).await.unwrap();
     // `complete_run` writes the diff into the artifact dir.
-    let artifacts = std::env::temp_dir().join(format!("hulahoop-rework-{}", Uuid::now_v7()));
+    let artifacts = env::temp_dir().join(format!("hulahoop-rework-{}", Uuid::now_v7()));
     for (id, agent, status, bookmark) in [
         (head, developer, "succeeded", Some("issue/x/head/1")),
         (review_run, reviewer, "succeeded", None),
@@ -473,13 +475,13 @@ async fn a_rework_without_changes_blocks_the_task() {
         "the blocked task shows why it stopped"
     );
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A task in progress with a Developer and a Reviewer, the Developer's work
 /// published and reviewed once, and one more run of `turn` running.
-async fn reviewed_once(tag: &str, turn: &str) -> (std::path::PathBuf, Engine, Uuid, Uuid) {
-    let directory = std::env::temp_dir().join(format!("hulahoop-{tag}-{}", Uuid::now_v7()));
+async fn reviewed_once(tag: &str, turn: &str) -> (PathBuf, Engine, Uuid, Uuid) {
+    let directory = env::temp_dir().join(format!("hulahoop-{tag}-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let (project, repo, developer, reviewer, issue) = (
@@ -596,7 +598,7 @@ async fn a_review_without_a_verdict_is_posted_and_left_to_a_person() {
     assert!(!note.contains("said nothing"));
     assert_eq!(waiting(&engine, issue).await, 0, "nothing else was started");
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// An agent that has never judged work waits the same way.
@@ -622,7 +624,7 @@ async fn work_that_ends_without_a_verdict_is_posted_and_left_to_a_person() {
     );
     assert_eq!(waiting(&engine, issue).await, 0);
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A turn with no closing message at all still said nothing, and failed.
@@ -638,7 +640,7 @@ async fn a_turn_with_no_closing_message_still_fails() {
     assert!(run.error.unwrap().contains("said nothing"));
     assert_ne!(engine.issue(issue).await.unwrap().status, "blocked");
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A harness that never reached its model wrote something too, but it is a
@@ -659,7 +661,7 @@ async fn a_harness_failure_is_not_mistaken_for_a_missing_verdict() {
     assert!(run.error.unwrap().contains("404 model not found"));
     assert_ne!(engine.issue(issue).await.unwrap().status, "blocked");
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A person asking for changes after the reviewer approved sends the task
@@ -667,7 +669,7 @@ async fn a_harness_failure_is_not_mistaken_for_a_missing_verdict() {
 /// only the reviewer who gave it is held back.
 #[tokio::test]
 async fn requesting_changes_after_an_approval_starts_the_developer() {
-    let directory = std::env::temp_dir().join(format!("hulahoop-human-rework-{}", Uuid::now_v7()));
+    let directory = env::temp_dir().join(format!("hulahoop-human-rework-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let (developer, reviewer, issue, head, review_run) = (
@@ -763,5 +765,5 @@ async fn requesting_changes_after_an_approval_starts_the_developer() {
     assert_eq!(agent, developer);
     assert_eq!(parent, Some(review));
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }

@@ -8,14 +8,17 @@
 //! linked one). Nothing in them names a repository, and a task's place in the
 //! merge order is derived from the chain of `after` links, never stored.
 
+use crate::db;
 use crate::engine::Engine;
 use crate::model::{Issue, Repo, Run};
 use crate::services::issue_links::Member;
 pub use crate::services::issue_links::Sibling;
 use crate::services::{IssueLinkService, RepoService};
+use crate::tasks::NewIssue;
 use anyhow::{bail, Result};
 use hulahoop_core::AuthorType;
 use serde::{Deserialize, Serialize};
+use std::iter;
 use uuid::Uuid;
 
 /// How many other repositories one call may list.
@@ -304,10 +307,10 @@ impl Engine {
         }
         let order: Vec<(Uuid, String)> = before
             .into_iter()
-            .chain(std::iter::once((issue.id, issue.issue_key.clone())))
+            .chain(iter::once((issue.id, issue.issue_key.clone())))
             .chain(after)
             .collect();
-        let now = crate::db::now_rfc3339();
+        let now = db::now_rfc3339();
         for pair in order.windows(2) {
             self.link(pair[1].0, pair[0].0, "after", &now).await?;
         }
@@ -339,7 +342,7 @@ impl Engine {
             return Ok(Some((id, key, repo, false)));
         }
         let task = self
-            .create_issue(crate::tasks::NewIssue {
+            .create_issue(NewIssue {
                 workspace_id: Some(issue.workspace_id),
                 project_id: issue.project_id,
                 repo_id: Some(entry.repo_id),
@@ -350,7 +353,7 @@ impl Engine {
                 ..Default::default()
             })
             .await?;
-        self.link(task.id, issue.id, "split_from", &crate::db::now_rfc3339())
+        self.link(task.id, issue.id, "split_from", &db::now_rfc3339())
             .await?;
         Ok(Some((task.id, task.issue_key, repo, true)))
     }

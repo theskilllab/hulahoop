@@ -1,7 +1,15 @@
 //! Internal HTTP API. This is the only door between the runner and the
 //! database, which is what keeps the server the single SQLite writer.
 
+use crate::auth;
+use crate::auth::Authenticator;
+use crate::capacity::{Capacity, Need};
+use crate::connectors::Credential;
 use crate::engine::Engine;
+use crate::engine::{RunCompletion, TurnResult};
+use crate::github::TokenScope;
+use crate::mcp;
+use crate::model::Issue;
 use crate::model::*;
 use crate::services::comments::Said;
 use crate::services::memories::MemoryIndex;
@@ -10,18 +18,32 @@ use crate::services::{
     AgentService, ArtifactService, CommentService, IssueService, MemoryService, ProjectService,
     RepoService, ReviewService, RunService, RunnerJobService,
 };
+use crate::skills::TOOLS_SKILL;
+use axum::extract::DefaultBodyLimit;
 use axum::extract::{Path, Query, State};
+use axum::http::header::AUTHORIZATION;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
+use axum::routing;
 use axum::routing::post;
 use axum::{Json, Router};
+use hulahoop_core::contract;
 use hulahoop_core::memory::MEMORY_INDEX_BUDGET_TOKENS;
+use hulahoop_core::runspec::{
+    BlockedAnswer, PullRequestInput, RepoInput, MAX_RUN_COMMENTS, OWN_QUESTION_NOTE,
+};
 use hulahoop_core::runspec::{
     CheckoutInput, CommentInput, FileInput, IssueInput, Limits, ParentInput, PlanInput,
     PreviousReview, ProjectRepoInput, RunSpec,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::fmt::Display;
+use std::fs;
+use std::path;
+use std::path::Path as FsPath;
+use std::path::PathBuf;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -49,8 +71,8 @@ pub(crate) fn clone_url(repo: &Repo) -> Option<String> {
 /// checkout the user works in is never touched. The mirror also keeps a private
 /// clone possible: the server mints a token scoped to that one repository and
 /// hands it to the runner.
-fn host_path(repo: &Repo, data_dir: &std::path::Path) -> std::path::PathBuf {
-    hulahoop_core::contract::mirror_dir(data_dir, &repo.id)
+fn host_path(repo: &Repo, data_dir: &path::Path) -> PathBuf {
+    contract::mirror_dir(data_dir, &repo.id)
 }
 
 /// A task title as a commit subject: its first line, at most 72 characters.
@@ -94,37 +116,28 @@ async fn project_repos_envelope(engine: &Engine, repos: &[Repo], own: Option<Uui
 }
 
 async fn clone_token(engine: &Engine, repo: &Repo) -> Option<String> {
-    engine
-        .repo_token(repo, &crate::github::TokenScope::clone())
-        .await
+    engine.repo_token(repo, &TokenScope::clone()).await
 }
 
 pub fn router(state: Arc<ApiState>) -> Router {
     Router::new()
         .route("/internal/runs/claim", post(claim_run))
         .route("/internal/runner/capacity", post(report_capacity))
-        .route("/internal/runs/{id}/spec", axum::routing::get(get_spec))
+        .route("/internal/runs/{id}/spec", routing::get(get_spec))
         .route("/internal/runs/{id}/heartbeat", post(heartbeat))
-        .route(
-            "/internal/runs/{id}/turn-result",
-            axum::routing::get(turn_result),
-        )
+        .route("/internal/runs/{id}/turn-result", routing::get(turn_result))
         .route("/internal/runs/{id}/events", post(append_event))
         // A live diff is capped by the runner at a byte limit; the body limit is
         // said here so the two cannot drift apart into a silent 413.
         .route(
             "/internal/runs/{id}/diff",
-            post(live_diff).layer(axum::extract::DefaultBodyLimit::max(
-                hulahoop_core::LIVE_DIFF_BODY_LIMIT,
-            )),
+            post(live_diff).layer(DefaultBodyLimit::max(hulahoop_core::LIVE_DIFF_BODY_LIMIT)),
         )
         // A completion is trimmed by the runner to limits in core; the body
         // limit is said from the same place so the two cannot drift apart.
         .route(
             "/internal/runs/{id}/complete",
-            post(complete_run).layer(axum::extract::DefaultBodyLimit::max(
-                hulahoop_core::COMPLETION_BODY_LIMIT,
-            )),
+            post(complete_run).layer(DefaultBodyLimit::max(hulahoop_core::COMPLETION_BODY_LIMIT)),
         )
         .route(
             "/internal/runs/{id}/credential",
@@ -140,13 +153,13 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/internal/repos/{id}/unlock", post(unlock_repo))
         // The desktop fetches artifact bytes with its bearer token, so a download is
         // an authenticated read rather than a public URL.
-        .route("/artifacts/{id}", axum::routing::get(artifact_bytes))
+        .route("/artifacts/{id}", routing::get(artifact_bytes))
         .with_state(state)
 }
 
 fn authorize(state: &ApiState, headers: &HeaderMap) -> Result<(), StatusCode> {
     let provided = headers
-        .get(axum::http::header::AUTHORIZATION)
+        .get(AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
         .unwrap_or_default();
@@ -176,7 +189,7 @@ pub(crate) fn same_token(expected: &str, provided: &str) -> bool {
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<Value>)>;
 
-fn fail(status: StatusCode, message: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
+fn fail(status: StatusCode, message: impl Display) -> (StatusCode, Json<Value>) {
     (status, Json(json!({ "error": message.to_string() })))
 }
 
@@ -187,7 +200,7 @@ struct ClaimRequest {
     /// The room the runner has for another run. A runner that sends none
     /// takes the oldest queued run, as before runs shared the host.
     #[serde(default)]
-    capacity: Option<crate::capacity::Capacity>,
+    capacity: Option<Capacity>,
 }
 
 #[derive(Serialize)]
@@ -196,12 +209,12 @@ struct RunEnvelope {
     spec: Value,
     /// What the run is expected to take, so the runner keeps that much room
     /// for it while it runs.
-    need: crate::capacity::Need,
+    need: Need,
 }
 
 #[derive(Deserialize)]
 struct CapacityReport {
-    capacity: crate::capacity::Capacity,
+    capacity: Capacity,
 }
 
 /// The room a runner has while it takes nothing: every slot is taken, so it
@@ -313,7 +326,7 @@ async fn turn_result(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
-) -> ApiResult<crate::engine::TurnResult> {
+) -> ApiResult<TurnResult> {
     authorize(&state, &headers).map_err(|s| fail(s, "bad token"))?;
     let result = state
         .engine
@@ -370,7 +383,7 @@ async fn complete_run(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
-    Json(body): Json<crate::engine::RunCompletion>,
+    Json(body): Json<RunCompletion>,
 ) -> ApiResult<Value> {
     authorize(&state, &headers).map_err(|s| fail(s, "bad token"))?;
     let run = match state.engine.complete_run(id, body).await {
@@ -469,7 +482,7 @@ async fn store_refreshed(
 
 /// What a hand-back must match: the connector and row of the login a run or a
 /// Lumi job was given, or null when it was given nothing to refresh.
-fn issued_refresh(credential: &crate::connectors::Credential) -> Option<String> {
+fn issued_refresh(credential: &Credential) -> Option<String> {
     credential
         .refresh
         .as_ref()
@@ -656,17 +669,11 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
             // One checkout per task, shared by its turns. The runner derives the
             // same path from the project and the task itself; this one is for
             // the record.
-            let path = hulahoop_core::contract::checkout_dir(
-                &engine.db.data_dir,
-                &project.id.to_string(),
-                &issue.id,
-            );
+            let path =
+                contract::checkout_dir(&engine.db.data_dir, &project.id.to_string(), &issue.id);
             (Some(project.id), path)
         }
-        None => (
-            None,
-            hulahoop_core::contract::scratch_dir(&engine.db.data_dir, &run.id),
-        ),
+        None => (None, contract::scratch_dir(&engine.db.data_dir, &run.id)),
     };
 
     // The parent run carries the review body the next attempt has to answer.
@@ -733,11 +740,11 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
             .latest_from_a_person(issue.id)
             .await?;
         match (question, answer) {
-            (Some((question, _)), Some(answer)) => Some(hulahoop_core::runspec::BlockedAnswer {
+            (Some((question, _)), Some(answer)) => Some(BlockedAnswer {
                 question,
                 answer,
                 note: if own_question {
-                    hulahoop_core::runspec::OWN_QUESTION_NOTE.to_string()
+                    OWN_QUESTION_NOTE.to_string()
                 } else {
                     String::new()
                 },
@@ -800,7 +807,7 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
             body: issue.body.clone(),
             priority: issue.priority.clone(),
         },
-        repo: repo.as_ref().map(|repo| hulahoop_core::runspec::RepoInput {
+        repo: repo.as_ref().map(|repo| RepoInput {
             name: repo.name.clone(),
             base_bookmark: repo.base_bookmark.clone(),
         }),
@@ -815,8 +822,7 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
         skills,
         memories: memory.notes.clone(),
         files: run_files(engine, issue.id).await?,
-        project_files: run_project_files(engine, &issue, std::path::Path::new(&run.artifact_dir))
-            .await?,
+        project_files: run_project_files(engine, &issue, FsPath::new(&run.artifact_dir)).await?,
         comments: run_comments(engine, issue.id, run.id).await?,
         plan: run_plan(engine, issue.id).await?,
         pull_request: run_pull_request(engine, &issue, run).await,
@@ -825,7 +831,7 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
             .map(|sibling| ProjectRepoInput {
                 name: sibling.name.clone(),
                 description: sibling.description.clone().unwrap_or_default(),
-                path: hulahoop_core::contract::reference_dir(&engine.db.data_dir, &sibling.id),
+                path: contract::reference_dir(&engine.db.data_dir, &sibling.id),
                 base_bookmark: sibling.base_bookmark.clone(),
                 own: Some(sibling.id) == run.repo_id,
             })
@@ -835,7 +841,7 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
     // The run's own directory is already the run's to read; the artifact
     // store is not, so its files are named one by one.
     let store = engine.db.data_dir.join("artifacts");
-    let reference_files: Vec<&std::path::PathBuf> = spec
+    let reference_files: Vec<&PathBuf> = spec
         .files
         .iter()
         .chain(&spec.project_files)
@@ -844,14 +850,14 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
         .collect();
     let reference_files = serde_json::to_value(&reference_files)?;
 
-    let input_path = std::path::Path::new(&run.artifact_dir).join("input.json");
+    let input_path = FsPath::new(&run.artifact_dir).join("input.json");
     spec.write(&input_path)?;
-    let prompt_path = std::path::Path::new(&run.artifact_dir).join("prompt.md");
+    let prompt_path = FsPath::new(&run.artifact_dir).join("prompt.md");
     let choose_from = engine.open_repository_choice(&issue).await?;
     let prompt = engine
         .compose_prompt(&agent, repo.is_some(), &choose_from, &memory.index)
         .await?;
-    std::fs::write(&prompt_path, &prompt)?;
+    fs::write(&prompt_path, &prompt)?;
 
     // What the runner reads to find the repository. A repo-less run sends nulls
     // and `checkout: "none"`, which tells the runner to skip the clone, the
@@ -929,21 +935,17 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
         // The run's only credential for the MCP endpoint. Not part of `RunSpec`,
         // so it never reaches `input.json`; the runner hands it to the agent
         // as `HULAHOOP_MCP_TOKEN`.
-        "mcp_token": crate::mcp::run_token(engine, run.id).await?,
+        "mcp_token": mcp::run_token(engine, run.id).await?,
         // The `hulahoop` skill the runner hands Pi and Claude Code beside the
         // token. Like the token, it stays out of `input.json`.
-        "tools_skill": crate::skills::TOOLS_SKILL,
+        "tools_skill": TOOLS_SKILL,
     });
     Ok((envelope, memory))
 }
 
 /// What GitHub says is wrong with the task's pull request. Best effort: a
 /// GitHub outage costs the run this section, never the claim.
-async fn run_pull_request(
-    engine: &Engine,
-    issue: &Issue,
-    run: &Run,
-) -> Option<hulahoop_core::runspec::PullRequestInput> {
+async fn run_pull_request(engine: &Engine, issue: &Issue, run: &Run) -> Option<PullRequestInput> {
     let (repo_id, number) = (run.repo_id?, issue.pr_number?);
     match engine.pull_request_feedback(repo_id, number).await {
         Ok(feedback) => feedback,
@@ -970,7 +972,7 @@ async fn record_sandbox(engine: &Engine, run: &Run) -> anyhow::Result<()> {
 async fn record_credential(
     engine: &Engine,
     run: &Run,
-    credential: &crate::connectors::Credential,
+    credential: &Credential,
 ) -> anyhow::Result<()> {
     let billing = credential.billing();
     if run
@@ -1018,8 +1020,8 @@ async fn run_files(engine: &Engine, issue_id: Uuid) -> anyhow::Result<Vec<FileIn
 /// not repeated here. A task without a project has none.
 async fn run_project_files(
     engine: &Engine,
-    issue: &crate::model::Issue,
-    run_dir: &std::path::Path,
+    issue: &Issue,
+    run_dir: &path::Path,
 ) -> anyhow::Result<Vec<FileInput>> {
     let Some(project) = issue.project_id else {
         return Ok(Vec::new());
@@ -1032,8 +1034,7 @@ async fn run_project_files(
             let path = directory.join(format!("{}.md", artifact.id));
             // Best effort: a document that cannot be written is left out, and
             // the run goes on with the rest.
-            if std::fs::create_dir_all(&directory).is_ok()
-                && std::fs::write(&path, &artifact.content).is_ok()
+            if fs::create_dir_all(&directory).is_ok() && fs::write(&path, &artifact.content).is_ok()
             {
                 out.push(FileInput {
                     id: artifact.id,
@@ -1095,11 +1096,7 @@ pub(crate) async fn run_comments(
         .last_start_before(issue_id, run_id)
         .await?;
     let rows = CommentService::new(&engine.db)
-        .from_people_since(
-            issue_id,
-            since.as_deref(),
-            hulahoop_core::runspec::MAX_RUN_COMMENTS as i64,
-        )
+        .from_people_since(issue_id, since.as_deref(), MAX_RUN_COMMENTS as i64)
         .await?;
     let mut comments = Vec::with_capacity(rows.len());
     for Said {
@@ -1162,7 +1159,7 @@ async fn build_job_spec(engine: &Engine, job: &RunnerJob) -> anyhow::Result<Valu
         match run_id {
             Some(run_id) => {
                 let run = RunService::new(&engine.db).find(run_id).await?;
-                let issue: Option<crate::model::Issue> = match run.as_ref() {
+                let issue: Option<Issue> = match run.as_ref() {
                     Some(run) => IssueService::new(&engine.db).find(run.issue_id).await?,
                     None => None,
                 };
@@ -1255,10 +1252,7 @@ async fn build_job_spec(engine: &Engine, job: &RunnerJob) -> anyhow::Result<Valu
 
 /// Name, type and path of what `id` serves: one of an artifact's files, or an
 /// older artifact row that holds a single file itself.
-async fn artifact_download(
-    engine: &crate::engine::Engine,
-    id: Uuid,
-) -> anyhow::Result<(String, String, std::path::PathBuf)> {
+async fn artifact_download(engine: &Engine, id: Uuid) -> anyhow::Result<(String, String, PathBuf)> {
     if let Ok(file) = ArtifactService::new(&engine.db).file(id).await {
         let path = ArtifactService::new(&engine.db).file_path(&file);
         return Ok((file.filename, file.mime, path));
@@ -1273,13 +1267,13 @@ async fn artifact_download(
 async fn artifact_bytes(
     State(state): State<Arc<ApiState>>,
     Path(id): Path<Uuid>,
-    Query(params): Query<std::collections::HashMap<String, String>>,
+    Query(params): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Response {
     // Any signed-in user may read an artifact with a header. The `?token=` form
     // ends up in logs and history, so it only accepts the machine credential.
-    let authenticator = crate::auth::Authenticator::new(state.engine.clone(), state.token.clone());
-    let allowed = match crate::auth::bearer(&headers) {
+    let authenticator = Authenticator::new(state.engine.clone(), state.token.clone());
+    let allowed = match auth::bearer(&headers) {
         "" => authenticator.is_server_token(params.get("token").map_or("", String::as_str)),
         header => matches!(authenticator.resolve(header).await, Ok(Some(_))),
     };
@@ -1289,7 +1283,7 @@ async fn artifact_bytes(
     let Ok((filename, mime, path)) = artifact_download(&state.engine, id).await else {
         return (StatusCode::NOT_FOUND, "no such artifact").into_response();
     };
-    let Ok(bytes) = std::fs::read(&path) else {
+    let Ok(bytes) = fs::read(&path) else {
         return (
             StatusCode::GONE,
             format!("{filename} is registered but its file is gone"),

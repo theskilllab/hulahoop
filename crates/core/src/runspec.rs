@@ -6,6 +6,9 @@
 
 use crate::DIFF_LINE_LIMIT;
 use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io;
+use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -275,18 +278,17 @@ impl RunSpec {
         self
     }
 
-    pub fn write(&self, path: &Path) -> std::io::Result<()> {
+    pub fn write(&self, path: &Path) -> io::Result<()> {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+            fs::create_dir_all(parent)?;
         }
         let json = serde_json::to_vec_pretty(self)?;
-        std::fs::write(path, json)
+        fs::write(path, json)
     }
 
-    pub fn read(path: &Path) -> std::io::Result<Self> {
-        let bytes = std::fs::read(path)?;
-        serde_json::from_slice(&bytes)
-            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+    pub fn read(path: &Path) -> io::Result<Self> {
+        let bytes = fs::read(path)?;
+        serde_json::from_slice(&bytes).map_err(|error| Error::new(ErrorKind::InvalidData, error))
     }
 }
 
@@ -336,6 +338,7 @@ fn truncate_to(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{env, fs};
 
     fn spec(body: &str) -> RunSpec {
         RunSpec {
@@ -391,28 +394,28 @@ mod tests {
 
     #[test]
     fn round_trips_through_a_file() {
-        let dir = std::env::temp_dir().join(format!("hulahoop-spec-{}", Uuid::now_v7()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = env::temp_dir().join(format!("hulahoop-spec-{}", Uuid::now_v7()));
+        fs::create_dir_all(&dir).unwrap();
         let path = dir.join("input.json");
         let original = spec("body");
         original.write(&path).unwrap();
         assert_eq!(RunSpec::read(&path).unwrap(), original);
-        std::fs::remove_dir_all(&dir).ok();
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn a_repo_less_spec_round_trips_with_no_repository() {
-        let dir = std::env::temp_dir().join(format!("hulahoop-spec-{}", Uuid::now_v7()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = env::temp_dir().join(format!("hulahoop-spec-{}", Uuid::now_v7()));
+        fs::create_dir_all(&dir).unwrap();
         let path = dir.join("input.json");
         let mut original = spec("body");
         original.repo = None;
         original.write(&path).unwrap();
         let raw: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert!(raw["repo"].is_null());
         assert_eq!(RunSpec::read(&path).unwrap(), original);
-        std::fs::remove_dir_all(&dir).ok();
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -459,8 +462,8 @@ mod tests {
 
     #[test]
     fn a_plan_round_trips_through_a_file() {
-        let dir = std::env::temp_dir().join(format!("hulahoop-spec-{}", Uuid::now_v7()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = env::temp_dir().join(format!("hulahoop-spec-{}", Uuid::now_v7()));
+        fs::create_dir_all(&dir).unwrap();
         let path = dir.join("input.json");
         let mut original = spec("body");
         original.plan = Some(plan("# Plan\n\nUse Argon2id.".into()));
@@ -468,21 +471,21 @@ mod tests {
         let read = RunSpec::read(&path).unwrap();
         assert_eq!(read, original);
         assert_eq!(read.plan.unwrap().author, "Architect");
-        std::fs::remove_dir_all(&dir).ok();
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn an_input_without_a_plan_still_reads() {
-        let dir = std::env::temp_dir().join(format!("hulahoop-spec-{}", Uuid::now_v7()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = env::temp_dir().join(format!("hulahoop-spec-{}", Uuid::now_v7()));
+        fs::create_dir_all(&dir).unwrap();
         let path = dir.join("input.json");
         spec("body").write(&path).unwrap();
         let mut raw: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         raw.as_object_mut().unwrap().remove("plan");
-        std::fs::write(&path, raw.to_string()).unwrap();
+        fs::write(&path, raw.to_string()).unwrap();
         assert_eq!(RunSpec::read(&path).unwrap().plan, None);
-        std::fs::remove_dir_all(&dir).ok();
+        fs::remove_dir_all(&dir).ok();
     }
 
     /// The plan is the contract for later turns: it is never cut, however long.
@@ -533,8 +536,8 @@ mod tests {
 
     #[test]
     fn pull_request_feedback_round_trips_and_is_cut_to_the_comment_limit() {
-        let dir = std::env::temp_dir().join(format!("hulahoop-spec-{}", Uuid::now_v7()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = env::temp_dir().join(format!("hulahoop-spec-{}", Uuid::now_v7()));
+        fs::create_dir_all(&dir).unwrap();
         let path = dir.join("input.json");
         let mut original = spec("body");
         original.pull_request = Some(feedback());
@@ -548,7 +551,7 @@ mod tests {
         assert!(check.annotations[0].message.len() <= MAX_COMMENT_BYTES + 64);
         assert!(trimmed.comments[0].body.len() <= MAX_COMMENT_BYTES + 64);
         assert!(trimmed.comments[0].body.contains("truncated at"));
-        std::fs::remove_dir_all(&dir).ok();
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -606,14 +609,14 @@ mod tests {
 
     #[test]
     fn project_repos_round_trip_through_a_file() {
-        let dir = std::env::temp_dir().join(format!("hulahoop-spec-{}", Uuid::now_v7()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = env::temp_dir().join(format!("hulahoop-spec-{}", Uuid::now_v7()));
+        fs::create_dir_all(&dir).unwrap();
         let path = dir.join("input.json");
         let mut original = spec("body");
         original.project_repos = project_repos();
         original.write(&path).unwrap();
         let raw: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         let listed = raw["project_repos"].as_array().unwrap();
         assert_eq!(listed.len(), 2);
         for key in ["name", "description", "path", "base_bookmark", "own"] {
@@ -626,7 +629,7 @@ mod tests {
         assert_eq!(listed[0]["own"], true);
         assert_eq!(listed[1]["own"], false);
         assert_eq!(RunSpec::read(&path).unwrap(), original);
-        std::fs::remove_dir_all(&dir).ok();
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

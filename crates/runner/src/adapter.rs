@@ -3,10 +3,14 @@
 
 use crate::sandbox::Confinement;
 use crate::tools::{RunTools, SERVER_NAME};
+use crate::{resources, sandbox};
 use anyhow::{Context, Result};
 use hulahoop_core::Adapter;
 use std::path::Path;
+use std::path::PathBuf;
+use std::process::Child;
 use std::process::{Command, Stdio};
+use std::{env, fs};
 
 /// Which pass of a turn a harness process is: the turn itself, or the one
 /// reminder a turn gets when it ended without the tool call it owed.
@@ -192,8 +196,8 @@ pub fn invocation(
         // The fake adapter is a script: the fixture and the end-to-end test own
         // the behavior, so the product code stays free of test scenarios.
         Adapter::Fake => {
-            let script = std::env::var("HULAHOOP_FAKE_SCRIPT")
-                .unwrap_or_else(|_| "fake-agent.sh".to_string());
+            let script =
+                env::var("HULAHOOP_FAKE_SCRIPT").unwrap_or_else(|_| "fake-agent.sh".to_string());
             (
                 script,
                 vec![
@@ -275,11 +279,11 @@ pub fn repo_instructions(adapter: Adapter, checkout: &Path) -> String {
     for name in ["AGENTS.md", "CLAUDE.md"] {
         let path = checkout.join(name);
         // A link could point outside the checkout; only a plain file counts.
-        let plain = std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file());
+        let plain = fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file());
         if !plain {
             continue;
         }
-        if let Ok(text) = std::fs::read_to_string(&path) {
+        if let Ok(text) = fs::read_to_string(&path) {
             if !text.trim().is_empty() {
                 return format!(
                     "\n\n# The repository's instructions ({name})\n\n{}\n",
@@ -293,11 +297,11 @@ pub fn repo_instructions(adapter: Adapter, checkout: &Path) -> String {
 
 /// Write the instructions where the agent's command line can point at them:
 /// the run's artifact directory, outside the checkout, so nothing commits it.
-pub fn write_system_prompt(dir: &Path, text: &str) -> Result<std::path::PathBuf> {
-    std::fs::create_dir_all(dir)?;
+pub fn write_system_prompt(dir: &Path, text: &str) -> Result<PathBuf> {
+    fs::create_dir_all(dir)?;
     let path = dir.join("system-prompt.md");
-    std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
-    Ok(std::fs::canonicalize(&path).unwrap_or(path))
+    fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
+    Ok(fs::canonicalize(&path).unwrap_or(path))
 }
 
 /// Spawn the agent in its own process group so a cancel or a timeout can kill
@@ -309,7 +313,7 @@ pub fn spawn(
     cwd: &Path,
     env: &[(String, String)],
     sandbox: Option<&Confinement>,
-) -> Result<std::process::Child> {
+) -> Result<Child> {
     let mut argv = vec![invocation.program.clone()];
     argv.extend(invocation.args.iter().cloned());
     if let Some(sandbox) = sandbox {
@@ -328,7 +332,7 @@ pub fn spawn(
     }
     #[cfg(unix)]
     match sandbox {
-        Some(_) => crate::sandbox::own_session(&mut command),
+        Some(_) => sandbox::own_session(&mut command),
         None => {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
@@ -338,22 +342,24 @@ pub fn spawn(
         .spawn()
         .with_context(|| format!("starting {}", invocation.program))?;
     // An agent and what it builds give way before the runner and the server.
-    crate::resources::prefer_as_oom_victim(child.id());
+    resources::prefer_as_oom_victim(child.id());
     Ok(child)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::symlink;
+    use std::{env, fs};
 
     /// The instructions reach the agent as a file: no argument carries their
     /// text, so a `pkill -f` pattern taken from them cannot match the agent.
     #[test]
     fn instructions_stay_out_of_argv() {
-        let dir = std::env::temp_dir().join(format!("hulahoop-argv-{}", uuid::Uuid::now_v7()));
+        let dir = env::temp_dir().join(format!("hulahoop-argv-{}", uuid::Uuid::now_v7()));
         let instructions = "Run `just test` before you hand over.";
         let file = write_system_prompt(&dir, instructions).unwrap();
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), instructions);
+        assert_eq!(fs::read_to_string(&file).unwrap(), instructions);
         for (adapter, flag) in [
             (Adapter::Pi, "--system-prompt"),
             (Adapter::ClaudeCode, "--append-system-prompt-file"),
@@ -364,7 +370,7 @@ mod tests {
             let at = invocation.args.iter().position(|arg| arg == flag).unwrap();
             assert_eq!(invocation.args[at + 1], file.to_string_lossy());
         }
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(dir);
     }
 
     /// A harness loads nothing of the user's own setup: Pi starts without
@@ -396,25 +402,25 @@ mod tests {
     /// `AGENTS.md` is handed to it; a linked one is not followed.
     #[test]
     fn the_checkouts_instructions_reach_pi() {
-        let dir = std::env::temp_dir().join(format!("hulahoop-agents-{}", uuid::Uuid::now_v7()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = env::temp_dir().join(format!("hulahoop-agents-{}", uuid::Uuid::now_v7()));
+        fs::create_dir_all(&dir).unwrap();
         assert_eq!(repo_instructions(Adapter::Pi, &dir), "");
-        std::fs::write(dir.join("CLAUDE.md"), "Claude notes").unwrap();
+        fs::write(dir.join("CLAUDE.md"), "Claude notes").unwrap();
         assert!(repo_instructions(Adapter::Pi, &dir).contains("Claude notes"));
-        std::fs::write(dir.join("AGENTS.md"), "Use just test.").unwrap();
+        fs::write(dir.join("AGENTS.md"), "Use just test.").unwrap();
         let added = repo_instructions(Adapter::Pi, &dir);
         assert!(added.contains("(AGENTS.md)") && added.contains("Use just test."));
         assert_eq!(repo_instructions(Adapter::ClaudeCode, &dir), "");
         #[cfg(unix)]
         {
             let outside = dir.join("outside.md");
-            std::fs::write(&outside, "secret").unwrap();
-            std::fs::remove_file(dir.join("AGENTS.md")).unwrap();
-            std::fs::remove_file(dir.join("CLAUDE.md")).unwrap();
-            std::os::unix::fs::symlink(&outside, dir.join("AGENTS.md")).unwrap();
+            fs::write(&outside, "secret").unwrap();
+            fs::remove_file(dir.join("AGENTS.md")).unwrap();
+            fs::remove_file(dir.join("CLAUDE.md")).unwrap();
+            symlink(&outside, dir.join("AGENTS.md")).unwrap();
             assert_eq!(repo_instructions(Adapter::Pi, &dir), "");
         }
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(dir);
     }
 
     /// A Claude Code turn ends when its work ends: no background task or

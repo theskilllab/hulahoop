@@ -1,9 +1,18 @@
 use super::*;
+use crate::connectors::KIND_GITHUB_APP;
 use crate::db::Db;
+use crate::github::PROVIDER;
 use crate::services::{ConnectorService, RunnerJobService};
+use axum::http::StatusCode;
+use axum::routing;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::{env, fs};
+use tokio::net::TcpListener;
 
-async fn engine() -> (Engine, std::path::PathBuf) {
-    let directory = std::env::temp_dir().join(format!("hulahoop-agenttoken-{}", Uuid::now_v7()));
+async fn engine() -> (Engine, PathBuf) {
+    let directory = env::temp_dir().join(format!("hulahoop-agenttoken-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     db.seed_local().await.unwrap();
     (Engine::new(db), directory)
@@ -30,7 +39,7 @@ fn repo(remote: Option<&str>) -> Repo {
 async fn a_repo_less_run_gets_no_agent_token() {
     let (engine, directory) = engine().await;
     assert_eq!(engine.agent_github_token(None).await, None);
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 #[tokio::test]
@@ -39,7 +48,7 @@ async fn a_repo_without_a_github_remote_gets_no_agent_token() {
     for remote in [None, Some("https://gitlab.com/o/r.git"), Some("not a url")] {
         assert_eq!(engine.agent_github_token(Some(&repo(remote))).await, None);
     }
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 const KEY: &str = include_str!("../../../tests/fixtures/github_app_key.pem");
@@ -47,15 +56,15 @@ const KEY: &str = include_str!("../../../tests/fixtures/github_app_key.pem");
 /// A fake GitHub that finds an installation and answers every access-token
 /// request with `status`.
 async fn fake_github(status: u16) -> String {
-    let code = axum::http::StatusCode::from_u16(status).unwrap();
+    let code = StatusCode::from_u16(status).unwrap();
     let app = axum::Router::new()
         .route(
             "/repos/{owner}/{repo}/installation",
-            axum::routing::get(|| async { axum::Json(serde_json::json!({ "id": 77 })) }),
+            routing::get(|| async { axum::Json(serde_json::json!({ "id": 77 })) }),
         )
         .route(
             "/app/installations/{id}/access_tokens",
-            axum::routing::post(move || async move {
+            routing::post(move || async move {
                 (
                     code,
                     axum::Json(
@@ -64,7 +73,7 @@ async fn fake_github(status: u16) -> String {
                 )
             }),
         );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
@@ -72,7 +81,7 @@ async fn fake_github(status: u16) -> String {
     format!("http://{address}")
 }
 
-async fn engine_with_app(status: u16) -> (Engine, std::path::PathBuf) {
+async fn engine_with_app(status: u16) -> (Engine, PathBuf) {
     let (mut engine, directory) = engine().await;
     let vault = engine.vault().unwrap();
     let payload = Engine::sealed_payload(&[
@@ -80,12 +89,7 @@ async fn engine_with_app(status: u16) -> (Engine, std::path::PathBuf) {
         ("private_key", vault.seal_string(KEY).unwrap()),
     ]);
     ConnectorService::new(&engine.db)
-        .store(
-            crate::github::PROVIDER,
-            crate::connectors::KIND_GITHUB_APP,
-            &payload,
-            None,
-        )
+        .store(PROVIDER, KIND_GITHUB_APP, &payload, None)
         .await
         .unwrap();
     engine.github_api = fake_github(status).await;
@@ -101,7 +105,7 @@ async fn a_github_repo_gets_the_installation_token_not_the_app_jwt() {
     let jwt = engine.github_token().await.unwrap().unwrap();
     assert_ne!(token.unwrap(), jwt);
     assert_eq!(jwt.matches('.').count(), 2);
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 #[tokio::test]
@@ -109,7 +113,7 @@ async fn a_refused_mint_gives_no_agent_token() {
     let (engine, directory) = engine_with_app(422).await;
     let repo = repo(Some("https://github.com/acme/widgets"));
     assert_eq!(engine.agent_github_token(Some(&repo)).await, None);
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A fake GitHub that mints an installation token and describes the
@@ -118,27 +122,27 @@ async fn fake_github_describing(description: &'static str) -> String {
     let app = axum::Router::new()
         .route(
             "/repos/{owner}/{repo}/installation",
-            axum::routing::get(|| async { axum::Json(serde_json::json!({ "id": 77 })) }),
+            routing::get(|| async { axum::Json(serde_json::json!({ "id": 77 })) }),
         )
         .route(
             "/app/installations/{id}/access_tokens",
-            axum::routing::post(|| async {
+            routing::post(|| async {
                 (
-                    axum::http::StatusCode::CREATED,
+                    StatusCode::CREATED,
                     axum::Json(serde_json::json!({ "token": "ghs_installation" })),
                 )
             }),
         )
         .route(
             "/repos/{owner}/{repo}",
-            axum::routing::get(move || async move {
+            routing::get(move || async move {
                 axum::Json(serde_json::json!({
                     "full_name": "acme/widgets",
                     "description": description,
                 }))
             }),
         );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
@@ -195,17 +199,17 @@ async fn a_fetch_seeds_the_description_from_github() {
             .await
             .unwrap();
     assert_eq!(description.as_deref(), Some("Widgets, made to order."));
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A fake GitHub that lists one installation, and counts the listings.
-async fn fake_installations(calls: std::sync::Arc<std::sync::atomic::AtomicUsize>) -> String {
+async fn fake_installations(calls: Arc<AtomicUsize>) -> String {
     let app = axum::Router::new().route(
             "/app/installations",
-            axum::routing::get(move || {
+            routing::get(move || {
                 let calls = calls.clone();
                 async move {
-                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    calls.fetch_add(1, Ordering::SeqCst);
                     axum::Json(serde_json::json!([{
                         "id": 77,
                         "account": {"login": "acme", "type": "Organization"},
@@ -216,7 +220,7 @@ async fn fake_installations(calls: std::sync::Arc<std::sync::atomic::AtomicUsize
                 }
             }),
         );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
@@ -226,7 +230,7 @@ async fn fake_installations(calls: std::sync::Arc<std::sync::atomic::AtomicUsize
 
 #[tokio::test]
 async fn the_stored_apps_installations_are_read_from_the_engines_github() {
-    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls = Arc::new(AtomicUsize::new(0));
 
     let (mut with_app, directory) = engine_with_app(201).await;
     with_app.github_api = fake_installations(calls.clone()).await;
@@ -246,16 +250,16 @@ async fn the_stored_apps_installations_are_read_from_the_engines_github() {
         .find(|p| p.key == "contents")
         .unwrap();
     assert!(contents.ok);
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-    let _ = std::fs::remove_dir_all(directory);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let _ = fs::remove_dir_all(directory);
 
     let (mut bare, directory) = engine().await;
     bare.github_api = fake_installations(calls.clone()).await;
     assert!(bare.github_installations().await.unwrap().is_empty());
     assert_eq!(
-        calls.load(std::sync::atomic::Ordering::SeqCst),
+        calls.load(Ordering::SeqCst),
         1,
         "an engine without an app asked GitHub"
     );
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }

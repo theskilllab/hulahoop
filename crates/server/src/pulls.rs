@@ -28,14 +28,30 @@ use hulahoop_core::IssueStatus;
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::connectors::KIND_GITHUB_APP;
+use crate::db;
 use crate::engine::Engine;
 use crate::github::{split_remote, Github};
+use crate::github::{GithubError, TokenScope};
 use crate::model::{Issue, Run};
 use crate::services::personal_tokens::{NewPersonalToken, PersonalToken};
 use crate::services::pull_requests::{CachedPull, PendingComment, PullRecord};
 use crate::services::{
     IssueService, PersonalTokenService, PullRequestService, RepoService, RunService, SettingService,
 };
+use crate::{github, gql};
+use futures::{future, stream};
+use std::future::Future;
+use std::mem;
+use std::sync::{Arc, MutexGuard};
+use std::time::Instant as StdInstant;
+use tokio::fs;
+use tokio::sync;
+use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::broadcast::Receiver;
+use tokio::sync::Notify;
+use tokio::time;
+use tokio::time::Instant;
 
 /// How often the background sync runs.
 pub const SYNC_INTERVAL: Duration = Duration::from_secs(120);
@@ -294,7 +310,7 @@ impl PullRequest {
     /// The task this pull request was opened for, if any.
     async fn issue(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<Issue>> {
         match self.issue_id {
-            Some(id) => Ok(Some(crate::gql::engine(ctx).issue(id).await?)),
+            Some(id) => Ok(Some(gql::engine(ctx).issue(id).await?)),
             None => Ok(None),
         }
     }
@@ -305,7 +321,7 @@ impl PullRequest {
         let Some(issue_id) = self.issue_id else {
             return Ok(None);
         };
-        Ok(RunService::new(&crate::gql::engine(ctx).db)
+        Ok(RunService::new(&gql::engine(ctx).db)
             .live_on(issue_id)
             .await?)
     }
@@ -394,11 +410,11 @@ pub struct RunDiff {
 /// repositories it should look at when it does.
 #[derive(Default)]
 pub struct SyncSignal {
-    wake: tokio::sync::Notify,
+    wake: Notify,
     pending: Mutex<Pending>,
     /// One sync at a time: the button and the timer would otherwise write the
     /// same rows twice.
-    running: tokio::sync::Mutex<()>,
+    running: sync::Mutex<()>,
 }
 
 #[derive(Default)]
@@ -414,7 +430,7 @@ impl SyncSignal {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        let taken = std::mem::take(&mut *pending);
+        let taken = mem::take(&mut *pending);
         if taken.all || taken.repos.is_empty() {
             None
         } else {
@@ -428,14 +444,14 @@ impl SyncSignal {
 /// when a rate limit lifts, so the sync stops asking until then.
 #[derive(Default)]
 pub struct GithubCache {
-    app_tokens: Mutex<HashMap<(String, String), (String, std::time::Instant)>>,
+    app_tokens: Mutex<HashMap<(String, String), (String, StdInstant)>>,
     rate_limited_until: Mutex<Option<DateTime<Utc>>>,
 }
 
 /// An installation token is good for an hour; ten minutes are left as margin.
 const APP_TOKEN_TTL: Duration = Duration::from_secs(50 * 60);
 
-fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     match mutex.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
@@ -454,7 +470,7 @@ impl GithubCache {
     fn keep_app_token(&self, owner: &str, name: &str, token: &str) {
         locked(&self.app_tokens).insert(
             (owner.to_string(), name.to_string()),
-            (token.to_string(), std::time::Instant::now()),
+            (token.to_string(), StdInstant::now()),
         );
     }
 
@@ -792,7 +808,7 @@ async fn annotations_of(
             (id, notes)
         });
     let mut out = HashMap::new();
-    for (id, notes) in futures::future::join_all(reads).await {
+    for (id, notes) in future::join_all(reads).await {
         match notes {
             Ok(notes) => {
                 out.insert(id, notes);
@@ -1020,7 +1036,7 @@ impl Engine {
         // A few repositories at a time: one slow repository should not hold the
         // Save button for the length of every other one's probes.
         use futures::StreamExt;
-        let probes = futures::stream::iter(self.linked_repos().await?)
+        let probes = stream::iter(self.linked_repos().await?)
             .map(|repo| {
                 let github = github.clone();
                 async move {
@@ -1124,13 +1140,13 @@ impl Engine {
         let Some(jwt) = self.github_token().await? else {
             return Ok(None);
         };
-        let token = crate::github::installation_token_at(
-            &crate::github::http_client(),
+        let token = github::installation_token_at(
+            &github::http_client(),
             &self.github_api,
             &jwt,
             owner,
             name,
-            &crate::github::TokenScope::repository(),
+            &TokenScope::repository(),
         )
         .await?;
         self.github_cache.keep_app_token(owner, name, &token);
@@ -1139,7 +1155,7 @@ impl Engine {
 
     /// The login the App's own pull requests are authored by, when it is known.
     async fn app_bot_login(&self) -> Option<String> {
-        self.stored_app(crate::github::PROVIDER, crate::connectors::KIND_GITHUB_APP)
+        self.stored_app(github::PROVIDER, KIND_GITHUB_APP)
             .await
             .ok()
             .flatten()
@@ -1152,13 +1168,13 @@ impl Engine {
     async fn read_github<T, F, Fut>(&self, repo: &LinkedRepo, read: F) -> Result<T>
     where
         F: Fn(Github) -> Fut,
-        Fut: std::future::Future<Output = Result<T>>,
+        Fut: Future<Output = Result<T>>,
     {
         let full = repo.full_name();
         if let Some((github, _)) = self.personal_github().await? {
             match read(github).await {
                 Ok(value) => return Ok(value),
-                Err(error) if crate::github::GithubError::is_denied(&error) => {
+                Err(error) if GithubError::is_denied(&error) => {
                     tracing::debug!(repo = %full, "the token cannot read this repository: {error:#}");
                     match self.app_github(&repo.owner, &repo.name).await {
                         Ok(Some(app)) => return read(app).await,
@@ -1326,20 +1342,20 @@ impl Engine {
     /// The background sync: once at start, then every [`SYNC_INTERVAL`] or
     /// sooner when something asks. A failed sync is logged and tried again on
     /// the next round; per-repository problems are recorded, not raised.
-    pub async fn pull_sync_loop(self: std::sync::Arc<Self>) {
+    pub async fn pull_sync_loop(self: Arc<Self>) {
         let mut only: Option<Vec<Uuid>> = None;
         // A fixed deadline: an early, narrowed sync must not push the next full
         // one back, or a busy server would never sync every repository.
-        let mut due = tokio::time::Instant::now();
+        let mut due = Instant::now();
         loop {
             if only.is_none() {
-                due = tokio::time::Instant::now() + SYNC_INTERVAL;
+                due = Instant::now() + SYNC_INTERVAL;
             }
             if let Err(error) = self.sync_pull_requests(only.as_deref()).await {
                 tracing::warn!("pull request sync failed: {error:#}");
             }
             only = tokio::select! {
-                _ = tokio::time::sleep_until(due) => None,
+                _ = time::sleep_until(due) => None,
                 _ = self.pull_sync.wake.notified() => self.pull_sync.take(),
             };
         }
@@ -1361,7 +1377,7 @@ impl Engine {
                 Ok(()) => None,
                 Err(error) => {
                     tracing::warn!(repo = %repo.full_name(), "pull request sync: {error:#}");
-                    if let Some(until) = crate::github::GithubError::rate_limit(&error) {
+                    if let Some(until) = GithubError::rate_limit(&error) {
                         // Every further call would be refused too: stop here,
                         // say until when, and leave the other repositories as
                         // they were.
@@ -1443,7 +1459,7 @@ impl Engine {
                 .refresh_pull(&github, repo, listed, before, last_merge)
                 .await
             {
-                if crate::github::GithubError::rate_limit(&error).is_some() {
+                if GithubError::rate_limit(&error).is_some() {
                     return Err(error);
                 }
                 tracing::warn!(repo = %full, number, "pull request sync: {error:#}");
@@ -1467,13 +1483,13 @@ impl Engine {
                 }
                 // Only GitHub saying it is gone removes it; an outage, a
                 // timeout or a rate limit keeps the row for the next round.
-                Err(error) if crate::github::GithubError::is_gone(&error) => {
+                Err(error) if GithubError::is_gone(&error) => {
                     PullRequestService::new(&self.db)
                         .delete(repo.id, *number)
                         .await?;
                 }
                 Err(error) => {
-                    if crate::github::GithubError::rate_limit(&error).is_some() {
+                    if GithubError::rate_limit(&error).is_some() {
                         return Err(error);
                     }
                     tracing::warn!(repo = %full, number, "pull request sync: {error:#}");
@@ -1600,7 +1616,7 @@ impl Engine {
                     .collect()
             })
             .unwrap_or_default();
-        let now = crate::db::now_rfc3339();
+        let now = db::now_rfc3339();
         let ci_state = ci
             .or_else(|| before.map(|row| CiState::parse(&row.ci_state)))
             .unwrap_or(CiState::None);
@@ -2297,8 +2313,8 @@ impl Engine {
             return Ok(());
         }
         let dir = Path::new(&run.artifact_dir);
-        tokio::fs::create_dir_all(dir).await?;
-        tokio::fs::write(dir.join("live.diff.patch"), patch).await?;
+        fs::create_dir_all(dir).await?;
+        fs::write(dir.join("live.diff.patch"), patch).await?;
         self.publish_diff(run_id);
         Ok(())
     }
@@ -2323,18 +2339,18 @@ impl Engine {
         } else {
             "diff.patch"
         });
-        if !live && !tokio::fs::try_exists(&file).await.unwrap_or(false) {
+        if !live && !fs::try_exists(&file).await.unwrap_or(false) {
             file = dir.join("live.diff.patch");
         }
-        let patch = tokio::fs::read_to_string(&file).await.unwrap_or_default();
-        let updated_at = tokio::fs::metadata(&file)
+        let patch = fs::read_to_string(&file).await.unwrap_or_default();
+        let updated_at = fs::metadata(&file)
             .await
             .and_then(|meta| meta.modified())
             .map(DateTime::<Utc>::from)
             .unwrap_or_else(|_| Utc::now());
         Ok(RunDiff {
             run_id,
-            sha: crate::db::sha256_hex(patch.as_bytes()),
+            sha: db::sha256_hex(patch.as_bytes()),
             patch,
             live,
             updated_at,
@@ -2345,7 +2361,7 @@ impl Engine {
     /// change, ending after the final one. The run's status is also read on a
     /// slow clock, so a watcher ends even if a run-ending path never said so.
     pub async fn watch_diff(
-        self: &std::sync::Arc<Self>,
+        self: &Arc<Self>,
         run_id: Uuid,
     ) -> Result<impl futures::Stream<Item = RunDiff> + Send + 'static> {
         // Subscribe before reading, so a change between the two is not lost.
@@ -2358,41 +2374,38 @@ impl Engine {
             last_sha: current.sha,
             done: false,
         };
-        Ok(futures::stream::unfold(
-            state,
-            move |mut state| async move {
-                if state.done {
+        Ok(stream::unfold(state, move |mut state| async move {
+            if state.done {
+                return None;
+            }
+            if let Some(first) = state.first.take() {
+                state.done = !first.live;
+                return Some((first, state));
+            }
+            loop {
+                let look = tokio::select! {
+                    signal = state.receiver.recv() => match signal {
+                        Ok(id) => id == run_id,
+                        // Fell behind: what was missed is on disk.
+                        Err(RecvError::Lagged(_)) => true,
+                        Err(RecvError::Closed) => return None,
+                    },
+                    _ = time::sleep(WATCH_BACKSTOP) => true,
+                };
+                if !look {
+                    continue;
+                }
+                let Ok(diff) = state.engine.current_diff(run_id).await else {
                     return None;
+                };
+                if diff.live && diff.sha == state.last_sha {
+                    continue;
                 }
-                if let Some(first) = state.first.take() {
-                    state.done = !first.live;
-                    return Some((first, state));
-                }
-                loop {
-                    let look = tokio::select! {
-                        signal = state.receiver.recv() => match signal {
-                            Ok(id) => id == run_id,
-                            // Fell behind: what was missed is on disk.
-                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
-                            Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
-                        },
-                        _ = tokio::time::sleep(WATCH_BACKSTOP) => true,
-                    };
-                    if !look {
-                        continue;
-                    }
-                    let Ok(diff) = state.engine.current_diff(run_id).await else {
-                        return None;
-                    };
-                    if diff.live && diff.sha == state.last_sha {
-                        continue;
-                    }
-                    state.last_sha = diff.sha.clone();
-                    state.done = !diff.live;
-                    return Some((diff, state));
-                }
-            },
-        ))
+                state.last_sha = diff.sha.clone();
+                state.done = !diff.live;
+                return Some((diff, state));
+            }
+        }))
     }
 }
 
@@ -2412,9 +2425,9 @@ struct Fresh {
 }
 
 struct WatchState {
-    engine: std::sync::Arc<Engine>,
+    engine: Arc<Engine>,
     first: Option<RunDiff>,
-    receiver: tokio::sync::broadcast::Receiver<Uuid>,
+    receiver: Receiver<Uuid>,
     last_sha: String,
     done: bool,
 }

@@ -1,9 +1,11 @@
 use super::*;
+use crate::db;
 use crate::services::RunnerJobService;
+use std::{env, fs};
 
 #[tokio::test]
 async fn lumi_lane_claims_questions_while_normal_job_is_queued() {
-    let directory = std::env::temp_dir().join(format!("hulahoop-claims-{}", Uuid::now_v7()));
+    let directory = env::temp_dir().join(format!("hulahoop-claims-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let project = Uuid::now_v7();
@@ -13,12 +15,12 @@ async fn lumi_lane_claims_questions_while_normal_job_is_queued() {
     )
     .bind(project)
     .bind(workspace)
-    .bind(crate::db::now_rfc3339())
+    .bind(db::now_rfc3339())
     .execute(&db.pool)
     .await
     .unwrap();
     sqlx::query("insert into repos (id, project_id, name, remote_url, contract_version, created_at) values (?,?, 'repo','/tmp/repo','1',?)")
-            .bind(repo).bind(project).bind(crate::db::now_rfc3339())
+            .bind(repo).bind(project).bind(db::now_rfc3339())
             .execute(&db.pool).await.unwrap();
     let engine = Engine::new(db);
     let normal = RunnerJobService::new(&engine.db)
@@ -80,5 +82,5 @@ async fn lumi_lane_claims_questions_while_normal_job_is_queued() {
         .await
         .unwrap();
     assert_eq!(status, "failed");
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }

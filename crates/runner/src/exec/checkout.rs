@@ -2,14 +2,19 @@
 //! written into them for the agent.
 
 use super::*;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::{fs, result};
+use tokio::sync;
+use tokio::sync::RwLock;
 
 /// The lock that makes changes to one mirror take turns inside this runner:
 /// clones, fetches, workspaces, carries, bookmarks, pushes, abandons. jj
 /// records every one as an operation, and two at once in one repository leave
 /// divergent operations behind. One map serves every executor and lane, so
 /// concurrent runs, jobs and Lumi all wait on the same lock per mirror.
-pub(super) fn mirror_lock(path: &Path) -> Arc<tokio::sync::Mutex<()>> {
-    static LOCKS: PathLocks<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+pub(super) fn mirror_lock(path: &Path) -> Arc<sync::Mutex<()>> {
+    static LOCKS: PathLocks<sync::Mutex<()>> = OnceLock::new();
     path_lock(&LOCKS, path)
 }
 
@@ -17,20 +22,19 @@ pub(super) fn mirror_lock(path: &Path) -> Arc<tokio::sync::Mutex<()>> {
 /// cleanup from deleting it under a run. The server allows one live run per
 /// task, but a run it cancelled or declared dead can still be finishing here
 /// when the next one, or the cleanup, comes. Taken before a mirror's lock.
-pub(super) fn checkout_lock(path: &Path) -> Arc<tokio::sync::Mutex<()>> {
-    static LOCKS: PathLocks<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+pub(super) fn checkout_lock(path: &Path) -> Arc<sync::Mutex<()>> {
+    static LOCKS: PathLocks<sync::Mutex<()>> = OnceLock::new();
     path_lock(&LOCKS, path)
 }
 
 /// Held shared by every run with a checkout of the mirror, for the whole
 /// run, and alone by forgetting the mirror: its checkouts are workspaces of it.
-pub(super) fn mirror_use(path: &Path) -> Arc<tokio::sync::RwLock<()>> {
-    static LOCKS: PathLocks<tokio::sync::RwLock<()>> = std::sync::OnceLock::new();
+pub(super) fn mirror_use(path: &Path) -> Arc<RwLock<()>> {
+    static LOCKS: PathLocks<RwLock<()>> = OnceLock::new();
     path_lock(&LOCKS, path)
 }
 
-type PathLocks<L> =
-    std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, Arc<L>>>>;
+type PathLocks<L> = OnceLock<Mutex<HashMap<PathBuf, Arc<L>>>>;
 
 /// The one lock `locks` keeps for `path`, shared by every executor and lane.
 pub(super) fn path_lock<L: Default>(locks: &'static PathLocks<L>, path: &Path) -> Arc<L> {
@@ -103,10 +107,10 @@ pub(super) fn prepare_scratch(data_dir: &Path, run_id: &str) -> Result<PathBuf> 
         uuid::Uuid::parse_str(run_id).with_context(|| format!("run id {run_id} is not a uuid"))?;
     let dir = contract::scratch_dir(data_dir, &id);
     if dir.exists() {
-        std::fs::remove_dir_all(&dir)
+        fs::remove_dir_all(&dir)
             .with_context(|| format!("clearing a stale scratch directory at {}", dir.display()))?;
     }
-    std::fs::create_dir_all(&dir)
+    fs::create_dir_all(&dir)
         .with_context(|| format!("creating the scratch directory {}", dir.display()))?;
     Ok(dir)
 }
@@ -115,7 +119,7 @@ pub(super) fn prepare_scratch(data_dir: &Path, run_id: &str) -> Result<PathBuf> 
 /// cleared by `prepare_scratch` the next time the id is used.
 pub(super) fn remove_scratch(data_dir: &Path, run_id: &str) {
     if let Ok(id) = uuid::Uuid::parse_str(run_id) {
-        let _ = std::fs::remove_dir_all(contract::scratch_dir(data_dir, &id));
+        let _ = fs::remove_dir_all(contract::scratch_dir(data_dir, &id));
     }
 }
 
@@ -123,9 +127,9 @@ pub(super) fn write_skills(spec: &Value, checkout: &Path) -> Result<()> {
     // The checkout is reused across turns, and the agent of an earlier turn may
     // have had other skills: only this turn's agent's skills are left in it.
     let root = checkout.join(".hulahoop").join("skills");
-    match std::fs::symlink_metadata(&root) {
-        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&root)?,
-        Ok(_) => std::fs::remove_file(&root)?,
+    match fs::symlink_metadata(&root) {
+        Ok(meta) if meta.is_dir() => fs::remove_dir_all(&root)?,
+        Ok(_) => fs::remove_file(&root)?,
         Err(_) => {}
     }
     let Some(skills) = spec["skills"].as_array() else {
@@ -141,8 +145,8 @@ pub(super) fn write_skills(spec: &Value, checkout: &Path) -> Result<()> {
             .join(".hulahoop")
             .join("skills")
             .join(slugify(name));
-        std::fs::create_dir_all(&dir)?;
-        std::fs::write(dir.join("SKILL.md"), body)?;
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join("SKILL.md"), body)?;
     }
     Ok(())
 }
@@ -152,22 +156,22 @@ pub(super) fn write_skills(spec: &Value, checkout: &Path) -> Result<()> {
 /// gone from a reused checkout.
 pub(super) fn write_memories(spec: &Value, checkout: &Path) -> Result<()> {
     let root = checkout.join(".hulahoop").join("memory");
-    match std::fs::symlink_metadata(&root) {
-        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&root)?,
-        Ok(_) => std::fs::remove_file(&root)?,
+    match fs::symlink_metadata(&root) {
+        Ok(meta) if meta.is_dir() => fs::remove_dir_all(&root)?,
+        Ok(_) => fs::remove_file(&root)?,
         Err(_) => {}
     }
     let Some(notes) = spec["memories"].as_array() else {
         return Ok(());
     };
-    std::fs::create_dir_all(&root)?;
+    fs::create_dir_all(&root)?;
     for note in notes {
         // The name comes from the server, but never let it leave the directory.
         let file = note["file"].as_str().unwrap_or_default();
         let Some(name) = Path::new(file).file_name() else {
             continue;
         };
-        std::fs::write(root.join(name), note["body"].as_str().unwrap_or_default())?;
+        fs::write(root.join(name), note["body"].as_str().unwrap_or_default())?;
     }
     Ok(())
 }
@@ -183,7 +187,7 @@ impl Executor {
         spec: &Value,
         adapter: Adapter,
         home: &Path,
-    ) -> Result<std::result::Result<Option<RunTools>, String>> {
+    ) -> Result<result::Result<Option<RunTools>, String>> {
         let given = |key: &str| spec[key].as_str().filter(|value| !value.is_empty());
         let (url, token, skill) = (given("mcp_url"), given("mcp_token"), given("tools_skill"));
         if adapter == Adapter::Fake && token.is_none() {

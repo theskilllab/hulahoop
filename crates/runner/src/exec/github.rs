@@ -2,12 +2,17 @@
 //! watching their checks and reviewing them.
 
 use super::*;
+use base64::engine::general_purpose::STANDARD;
+use std::collections::BTreeMap;
+use std::fs;
+use std::time::{Duration, Instant};
+use tokio::time;
 
 /// Environment that makes git and jj send the token, without it ever appearing in
 /// `ps` or in a stored remote URL.
 pub(super) fn git_auth(token: &str) -> Vec<(&'static str, String)> {
     use base64::Engine as _;
-    let auth = base64::engine::general_purpose::STANDARD.encode(format!("x-access-token:{token}"));
+    let auth = STANDARD.encode(format!("x-access-token:{token}"));
     vec![
         ("GIT_TERMINAL_PROMPT", "0".to_string()),
         ("GIT_CONFIG_COUNT", "1".to_string()),
@@ -70,7 +75,7 @@ pub(super) async fn host_repository(spec: &Value) -> Result<PathBuf> {
     let parent = path
         .parent()
         .context("the mirror path has no parent directory")?;
-    std::fs::create_dir_all(parent)?;
+    fs::create_dir_all(parent)?;
     let staging = parent.join(format!(".tmp-{}", uuid::Uuid::now_v7()));
     let mut command = Command::new("jj");
     command
@@ -84,12 +89,12 @@ pub(super) async fn host_repository(spec: &Value) -> Result<PathBuf> {
     let output = match output {
         Ok(output) => output,
         Err(error) => {
-            let _ = std::fs::remove_dir_all(&staging);
+            let _ = fs::remove_dir_all(&staging);
             return Err(error);
         }
     };
     if !output.status.success() {
-        let _ = std::fs::remove_dir_all(&staging);
+        let _ = fs::remove_dir_all(&staging);
         bail!(
             "cloning {url} into the mirror at {} failed: {}",
             path.display(),
@@ -98,10 +103,10 @@ pub(super) async fn host_repository(spec: &Value) -> Result<PathBuf> {
     }
     // Another runner on this data directory may have finished the same clone
     // first; theirs is as good as this one.
-    if std::fs::rename(&staging, &path).is_err() && path.join(".jj").exists() {
-        let _ = std::fs::remove_dir_all(&staging);
+    if fs::rename(&staging, &path).is_err() && path.join(".jj").exists() {
+        let _ = fs::remove_dir_all(&staging);
     } else if staging.exists() {
-        let _ = std::fs::remove_dir_all(&staging);
+        let _ = fs::remove_dir_all(&staging);
         bail!(
             "could not move the new clone into the mirror at {}",
             path.display()
@@ -296,11 +301,11 @@ pub(super) async fn job_watch_checks(spec: &Value) -> Result<Value> {
         .context("this repository has no origin remote, so there are no checks to read")?;
     let (owner, name) = github_remote(remote)?;
     let http = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
+        .timeout(Duration::from_secs(30))
         .build()?;
     let installation = installation_token(&http, token, &owner, &name).await?;
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(CHECK_WATCH_SECS);
+    let deadline = Instant::now() + Duration::from_secs(CHECK_WATCH_SECS);
     loop {
         let checks = http
             .get(format!(
@@ -368,7 +373,7 @@ pub(super) async fn job_watch_checks(spec: &Value) -> Result<Value> {
                 "change_requests": requests,
             }));
         }
-        if std::time::Instant::now() > deadline {
+        if Instant::now() > deadline {
             return Ok(json!({
                 "sha": sha,
                 "number": number,
@@ -378,7 +383,7 @@ pub(super) async fn job_watch_checks(spec: &Value) -> Result<Value> {
                 "pending": pending,
             }));
         }
-        tokio::time::sleep(std::time::Duration::from_secs(CHECK_POLL_SECS)).await;
+        time::sleep(Duration::from_secs(CHECK_POLL_SECS)).await;
     }
 }
 
@@ -405,7 +410,7 @@ pub(super) async fn open_change_requests(
         .context("reading the reviews")?;
     let answer: Value = response.json().await.unwrap_or(Value::Null);
     let reviews = answer.as_array().cloned().unwrap_or_default();
-    let mut latest: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    let mut latest: BTreeMap<String, String> = BTreeMap::new();
     for review in &reviews {
         let author = review["user"]["login"].as_str().unwrap_or("someone");
         let state = review["state"].as_str().unwrap_or("");
@@ -486,7 +491,7 @@ pub(super) async fn job_review_pr(spec: &Value) -> Result<Value> {
     };
     let body = pull["body"].as_str().unwrap_or("");
     let http = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
+        .timeout(Duration::from_secs(30))
         .build()?;
     let installation = installation_token(&http, token, &owner, &name).await?;
     let response = http
@@ -624,7 +629,7 @@ impl Executor {
         let base = spec["base_bookmark"].as_str().unwrap_or("main");
 
         let http = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(30))
+            .timeout(Duration::from_secs(30))
             .build()?;
         let installation = installation_token(&http, jwt, &owner, &name).await?;
         // A rework rewrites the head, so the branch is force-updated rather than

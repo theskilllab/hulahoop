@@ -7,6 +7,7 @@ use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use crate::engine;
 use crate::engine::Engine;
 use crate::model::{Agent, Issue, LumiMessage, Workspace};
 use crate::services::comments::NewComment;
@@ -343,7 +344,7 @@ impl Engine {
                     Some(project) => RepoService::new(&self.db).sole_of(project).await?,
                     None => None,
                 };
-                let priority = crate::engine::priority(args["priority"].as_str())?;
+                let priority = engine::priority(args["priority"].as_str())?;
                 let (number, issue_key) = self.next_issue_key(workspace_id, project_id).await?;
                 IssueService::new(&self.db)
                     .create(IssueRecord {
@@ -363,7 +364,7 @@ impl Engine {
             "update_issue" => {
                 let issue = self.lumi_issue(workspace_id, args).await?;
                 let priority = match args["priority"].as_str() {
-                    Some(value) => Some(crate::engine::priority(Some(value))?),
+                    Some(value) => Some(engine::priority(Some(value))?),
                     None => None,
                 };
                 for (field, value) in [
@@ -419,11 +420,11 @@ impl Engine {
 mod lumi_settings_tests {
     use crate::db::Db;
     use crate::engine::Engine;
+    use std::{env, fs};
 
     #[tokio::test]
     async fn claude_code_refuses_a_pi_model_id() {
-        let directory =
-            std::env::temp_dir().join(format!("hulahoop-lumi-set-{}", uuid::Uuid::now_v7()));
+        let directory = env::temp_dir().join(format!("hulahoop-lumi-set-{}", uuid::Uuid::now_v7()));
         let db = Db::open(&directory).await.unwrap();
         let workspace = db.seed_local().await.unwrap();
         let engine = Engine::new(db);
@@ -446,6 +447,6 @@ mod lumi_settings_tests {
             .unwrap();
         assert_eq!(pi.lumi_model.as_deref(), Some("anthropic/claude-fable-5-2"));
 
-        let _ = std::fs::remove_dir_all(directory);
+        let _ = fs::remove_dir_all(directory);
     }
 }

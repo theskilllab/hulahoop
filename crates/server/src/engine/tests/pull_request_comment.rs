@@ -2,13 +2,14 @@ use super::Engine;
 use crate::db::Db;
 use crate::services::RunnerJobService;
 use chrono::{Duration, Utc};
+use std::{env, fs};
 use uuid::Uuid;
 
 /// When the runner reports the pull request it opened, the task gets an
 /// agent comment naming it, carrying the run's summary, linked to the run.
 #[tokio::test]
 async fn an_opened_pull_request_is_announced_on_the_run() {
-    let directory = std::env::temp_dir().join(format!("hulahoop-pr-{}", Uuid::now_v7()));
+    let directory = env::temp_dir().join(format!("hulahoop-pr-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let (project, repo, agent, issue, run) = (
@@ -77,14 +78,14 @@ async fn an_opened_pull_request_is_announced_on_the_run() {
     assert_eq!(linked, Some(run));
     assert_eq!(engine.issue(issue).await.unwrap().pr_number, Some(7));
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// The summary an agent closes its turn with is posted as its comment and
 /// carries the run it came from, so the thread links back to the run.
 #[tokio::test]
 async fn a_summary_comment_carries_its_run() {
-    let directory = std::env::temp_dir().join(format!("hulahoop-summary-{}", Uuid::now_v7()));
+    let directory = env::temp_dir().join(format!("hulahoop-summary-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let (project, repo, agent, issue, run) = (
@@ -135,5 +136,5 @@ async fn a_summary_comment_carries_its_run() {
     assert!(body.contains("Added the button."), "{body}");
     assert_eq!(linked, Some(run));
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }

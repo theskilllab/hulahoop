@@ -5,9 +5,20 @@
 //! server with it, and each run is killed by process group.
 
 use anyhow::{bail, Context, Result};
+use hulahoop_core::contract;
+use hulahoop_runner::tools;
+use hulahoop_server::{db, user_cmd};
 use serde_json::{json, Value};
 use std::path::PathBuf;
+use std::process::Child;
 use std::process::Command;
+use std::sync::Once;
+use std::thread;
+use std::time::{Duration, Instant};
+use std::{env, fs, future, path};
+use tokio::signal::unix;
+use tokio::signal::unix::SignalKind;
+use tokio::{signal, time};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -18,11 +29,11 @@ async fn main() -> Result<()> {
         )
         .init();
 
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("serve") => hulahoop_server::serve(args[1..].to_vec()).await,
         Some("runner") => hulahoop_runner::run(args[1..].to_vec()).await,
-        Some("user") => hulahoop_server::user_cmd::run(args[1..].to_vec()).await,
+        Some("user") => user_cmd::run(args[1..].to_vec()).await,
         Some("up") => up(&args[1..]).await,
         Some("doctor") => doctor().await,
         Some("seed") => seed(&args[1..]).await,
@@ -108,7 +119,7 @@ async fn up(args: &[String]) -> Result<()> {
         Some(dir) => dir,
         None => platform_data_dir()?,
     };
-    std::fs::create_dir_all(&data_dir)?;
+    fs::create_dir_all(&data_dir)?;
 
     let mut server_args: Vec<String> = vec!["--data-dir".into(), data_dir.display().to_string()];
     if let Some(listen) = &listen {
@@ -155,13 +166,13 @@ async fn up(args: &[String]) -> Result<()> {
     }
 
     // Anything left here is stale, and a stale file reads like a live server.
-    let _ = std::fs::remove_file(&connection_path);
+    let _ = fs::remove_file(&connection_path);
 
     let mut server = spawn(&["serve"], &server_args, &[])?;
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(30);
     let connection = loop {
-        if let Ok(bytes) = std::fs::read(&connection_path) {
+        if let Ok(bytes) = fs::read(&connection_path) {
             if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
                 break value;
             }
@@ -169,14 +180,14 @@ async fn up(args: &[String]) -> Result<()> {
         if let Some(status) = server.try_wait()? {
             bail!("the server exited with {status} before it was ready");
         }
-        if std::time::Instant::now() > deadline {
+        if Instant::now() > deadline {
             let _ = server.kill();
             bail!(
                 "the server did not write {} within 30s",
                 connection_path.display()
             );
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        thread::sleep(Duration::from_millis(100));
     };
 
     let url = connection["url"]
@@ -203,7 +214,7 @@ async fn up(args: &[String]) -> Result<()> {
         if let Some(status) = runner.try_wait()? {
             let _ = server.kill();
             let _ = server.wait();
-            let _ = std::fs::remove_file(&connection_path);
+            let _ = fs::remove_file(&connection_path);
             if !status.success() {
                 bail!("the runner exited with {status}");
             }
@@ -212,7 +223,7 @@ async fn up(args: &[String]) -> Result<()> {
         if let Some(status) = server.try_wait()? {
             let _ = runner.kill();
             let _ = runner.wait();
-            let _ = std::fs::remove_file(&connection_path);
+            let _ = fs::remove_file(&connection_path);
             bail!("the server exited with {status}");
         }
         if interrupted() {
@@ -222,11 +233,11 @@ async fn up(args: &[String]) -> Result<()> {
             let _ = server.wait();
             // The server removes this itself on its own Ctrl-C; a SIGKILL leaves it
             // behind, and a stale file tells the next reader the wrong token.
-            let _ = std::fs::remove_file(&connection_path);
+            let _ = fs::remove_file(&connection_path);
             tracing::info!("stopped");
             return Ok(());
         }
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        time::sleep(Duration::from_millis(500)).await;
     }
 }
 
@@ -235,22 +246,21 @@ async fn up(args: &[String]) -> Result<()> {
 fn interrupted() -> bool {
     use std::sync::atomic::{AtomicBool, Ordering};
     static FLAG: AtomicBool = AtomicBool::new(false);
-    static ONCE: std::sync::Once = std::sync::Once::new();
+    static ONCE: Once = Once::new();
 
     ONCE.call_once(|| {
         tokio::spawn(async {
             #[cfg(unix)]
             {
-                let mut term =
-                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+                let mut term = unix::signal(SignalKind::terminate()).ok();
                 tokio::select! {
-                    _ = tokio::signal::ctrl_c() => {}
+                    _ = signal::ctrl_c() => {}
                     _ = async {
                         match term.as_mut() {
                             Some(stream) => {
                                 stream.recv().await;
                             }
-                            None => std::future::pending::<()>().await,
+                            None => future::pending::<()>().await,
                         }
                     } => {}
                 }
@@ -268,7 +278,7 @@ fn interrupted() -> bool {
 
 /// The arguments `up` gives its runner. The token is not one of them: it goes
 /// in `HULAHOOP_TOKEN`, because arguments show in `ps`.
-fn runner_args(data_dir: &std::path::Path, url: &str) -> Vec<String> {
+fn runner_args(data_dir: &path::Path, url: &str) -> Vec<String> {
     vec![
         "--data-dir".to_string(),
         data_dir.display().to_string(),
@@ -279,8 +289,8 @@ fn runner_args(data_dir: &std::path::Path, url: &str) -> Vec<String> {
 
 /// Starts another instance of this executable, so `up` needs no second binary.
 /// `envs` is for secrets: unlike arguments, `ps` does not show them.
-fn spawn(command: &[&str], args: &[String], envs: &[(&str, &str)]) -> Result<std::process::Child> {
-    let exe = std::env::current_exe().context("locating this executable")?;
+fn spawn(command: &[&str], args: &[String], envs: &[(&str, &str)]) -> Result<Child> {
+    let exe = env::current_exe().context("locating this executable")?;
     Command::new(&exe)
         .args(command)
         .args(args)
@@ -291,12 +301,12 @@ fn spawn(command: &[&str], args: &[String], envs: &[(&str, &str)]) -> Result<std
 
 /// The url and pid of a server that is still alive on this data directory, if the
 /// connection file names one and the requested port matches.
-fn already_running(path: &std::path::Path) -> Option<(String, i64, i64)> {
-    let bytes = std::fs::read(path).ok()?;
+fn already_running(path: &path::Path) -> Option<(String, i64, i64)> {
+    let bytes = fs::read(path).ok()?;
     let value: Value = serde_json::from_slice(&bytes).ok()?;
     let pid = value.get("pid")?.as_i64()?;
     let port = value.get("port")?.as_i64()?;
-    let alive = std::process::Command::new("kill")
+    let alive = Command::new("kill")
         .args(["-0", &pid.to_string()])
         .status()
         .map(|status| status.success())
@@ -309,15 +319,15 @@ fn already_running(path: &std::path::Path) -> Option<(String, i64, i64)> {
 }
 
 fn platform_data_dir() -> Result<PathBuf> {
-    if let Some(dir) = std::env::var_os("HULAHOOP_DATA") {
+    if let Some(dir) = env::var_os("HULAHOOP_DATA") {
         return Ok(PathBuf::from(dir));
     }
-    if let Some(home) = std::env::var_os("HOME") {
+    if let Some(home) = env::var_os("HOME") {
         let home = PathBuf::from(home);
         if cfg!(target_os = "macos") {
             return Ok(home.join("Library/Application Support/hulahoop"));
         }
-        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
+        if let Some(xdg) = env::var_os("XDG_DATA_HOME") {
             return Ok(PathBuf::from(xdg).join("hulahoop"));
         }
         return Ok(home.join(".local/share/hulahoop"));
@@ -378,10 +388,10 @@ async fn doctor() -> Result<()> {
 /// Prints whether a run of each installed harness reaches Hulahoop's tools,
 /// by making the harness itself connect to the running server's endpoint.
 /// No server running is a skip, not a failure. False when a harness failed.
-fn report_tools(data_dir: &std::path::Path, installed: &[&str]) -> bool {
-    let connection = hulahoop_core::contract::connection_file(data_dir);
+fn report_tools(data_dir: &path::Path, installed: &[&str]) -> bool {
+    let connection = contract::connection_file(data_dir);
     let live = already_running(&connection).and_then(|(url, _, _)| {
-        let value: Value = serde_json::from_slice(&std::fs::read(&connection).ok()?).ok()?;
+        let value: Value = serde_json::from_slice(&fs::read(&connection).ok()?).ok()?;
         Some((url, value.get("token")?.as_str()?.to_string()))
     });
     let Some((url, token)) = live else {
@@ -400,7 +410,7 @@ fn report_tools(data_dir: &std::path::Path, installed: &[&str]) -> bool {
         if !installed.contains(&name) {
             continue;
         }
-        match hulahoop_runner::tools::probe(adapter, &endpoint, &token) {
+        match tools::probe(adapter, &endpoint, &token) {
             Ok(text) => println!("ok    tools    {name}: {text}"),
             Err(reason) => {
                 ok = false;
@@ -415,7 +425,7 @@ fn report_tools(data_dir: &std::path::Path, installed: &[&str]) -> bool {
 /// rather than raised so the prerequisite verdict still prints first.
 async fn report_schema() -> Result<Result<()>> {
     let data_dir = platform_data_dir()?;
-    let Some(schema) = hulahoop_server::db::schema_version(&data_dir).await? else {
+    let Some(schema) = db::schema_version(&data_dir).await? else {
         println!("ok    schema   no database yet");
         return Ok(Ok(()));
     };
@@ -446,10 +456,10 @@ async fn report_schema() -> Result<Result<()>> {
 async fn seed(args: &[String]) -> Result<()> {
     let mut repo = None;
     let mut name = None;
-    let mut data_dir = std::env::var_os("HULAHOOP_DATA")
+    let mut data_dir = env::var_os("HULAHOOP_DATA")
         .map(PathBuf::from)
         .or_else(|| {
-            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share/hulahoop"))
+            env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share/hulahoop"))
         })
         .context("cannot locate the data directory; set HULAHOOP_DATA")?;
 
@@ -490,9 +500,9 @@ async fn seed(args: &[String]) -> Result<()> {
             .unwrap_or_else(|| "project".into())
     });
 
-    let connection_path = hulahoop_core::contract::connection_file(&data_dir);
+    let connection_path = contract::connection_file(&data_dir);
     let connection: Value =
-        serde_json::from_slice(&std::fs::read(&connection_path).with_context(|| {
+        serde_json::from_slice(&fs::read(&connection_path).with_context(|| {
             format!(
                 "read {} — is the server running?",
                 connection_path.display()
@@ -600,12 +610,13 @@ fn clone_source(repo: &str) -> Result<String> {
 #[cfg(test)]
 mod secret_tests {
     use super::*;
+    use std::path::Path;
 
     /// `up` starts its runner with these arguments; the token goes in the
     /// environment, never here, where `ps` would show it.
     #[test]
     fn the_runner_started_by_up_gets_no_token_argument() {
-        let args = runner_args(std::path::Path::new("/data"), "http://127.0.0.1:1234");
+        let args = runner_args(Path::new("/data"), "http://127.0.0.1:1234");
         assert!(!args.iter().any(|arg| arg.contains("token")), "{args:?}");
         let at = args.iter().position(|arg| arg == "--server").unwrap();
         assert_eq!(args[at + 1], "http://127.0.0.1:1234");

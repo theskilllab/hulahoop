@@ -5,6 +5,7 @@ use crate::db::{now_rfc3339, sha256_hex, Db};
 use crate::model::{Artifact, ArtifactFile, Issue};
 use crate::services::{IssueService, MilestoneService};
 use anyhow::{anyhow, Context, Result};
+use std::fs;
 use std::path::PathBuf;
 use uuid::Uuid;
 
@@ -183,9 +184,9 @@ impl<'a> ArtifactService<'a> {
         let filename = clean_filename(&filename);
         let id = Uuid::now_v7();
         let dir = self.dir(id);
-        std::fs::create_dir_all(&dir)
+        fs::create_dir_all(&dir)
             .with_context(|| format!("creating the artifact directory {}", dir.display()))?;
-        std::fs::write(dir.join(&filename), bytes)
+        fs::write(dir.join(&filename), bytes)
             .with_context(|| format!("writing the artifact into {}", dir.display()))?;
         let kind = kind.unwrap_or_else(|| match filename.rsplit('.').next() {
             Some("png" | "jpg" | "jpeg" | "gif" | "svg" | "webp") => "image".into(),
@@ -384,7 +385,7 @@ impl<'a> ArtifactService<'a> {
             .execute(&self.db.pool)
             .await?;
         let dir = self.dir(artifact.id);
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
         Ok(true)
     }
 }

@@ -1,12 +1,16 @@
 use super::Executor;
 use crate::client::{Client, Connection};
 use serde_json::{json, Value};
+use std::env;
+use std::fs;
+use std::fs::Permissions;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
 
 /// A server that answers every POST with `{}` and keeps what it was sent.
 async fn fake_server() -> (String, Arc<Mutex<Vec<(String, Value)>>>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(Vec::new()));
     let kept = seen.clone();
@@ -64,11 +68,11 @@ async fn fake_server() -> (String, Arc<Mutex<Vec<(String, Value)>>>) {
 #[tokio::test]
 async fn a_refreshed_lumi_login_is_handed_back_before_it_is_removed() {
     let mut test_env = super::TestEnv::new().await;
-    let root = std::env::temp_dir().join(format!("hulahoop-handback-{}", uuid::Uuid::now_v7()));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = env::temp_dir().join(format!("hulahoop-handback-{}", uuid::Uuid::now_v7()));
+    fs::create_dir_all(&root).unwrap();
     let root = root.canonicalize().unwrap();
     let script = root.join("fake-harness.sh");
-    std::fs::write(
+    fs::write(
             &script,
             r#"#!/bin/sh
 given=$(cat "$HOME/.pi/agent/auth.json")
@@ -81,7 +85,7 @@ exit 0
         .unwrap();
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&script, Permissions::from_mode(0o755)).unwrap();
     }
     test_env.set("HULAHOOP_FAKE_SCRIPT", &script);
     let (base, seen) = fake_server().await;
@@ -124,5 +128,5 @@ exit 0
             _ => assert!(result.is_err()),
         }
     }
-    let _ = std::fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(root);
 }

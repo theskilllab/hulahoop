@@ -1,13 +1,17 @@
 use super::*;
 use crate::db::Db;
+use crate::engine;
 use crate::engine::RunCompletion;
 use chrono::Utc;
 use hulahoop_core::memory::estimate_tokens;
+use hulahoop_core::memory::MemoryLine;
+use std::path::PathBuf;
+use std::{env, fs};
 
 const DOC: &str = "# Workflows\n\nTurns: 6\n\n## Backlog\n\nUsers: human\n\nNext: In progress\n\n## In progress\n\nUsers: @Developer\n\nNext: Done\n\n## Blocked\n\nUsers: human\n\nNext: In progress\n\n## Done\n\nUsers: human\n\nNext: none\n";
 
 struct World {
-    dir: std::path::PathBuf,
+    dir: PathBuf,
     engine: Engine,
     workspace: Uuid,
     developer: Uuid,
@@ -15,12 +19,12 @@ struct World {
 
 impl Drop for World {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
 async fn world(tag: &str) -> World {
-    let dir = std::env::temp_dir().join(format!("hulahoop-memories-{tag}-{}", Uuid::now_v7()));
+    let dir = env::temp_dir().join(format!("hulahoop-memories-{tag}-{}", Uuid::now_v7()));
     let db = Db::open(&dir).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let developer = Uuid::now_v7();
@@ -71,7 +75,7 @@ async fn finish(w: &World, issue: Uuid, notes: &[(&str, &str, &str, &str)]) {
         .unwrap();
     let task = w.engine.issue(issue).await.unwrap();
     for (scope, kind, title, body) in notes {
-        let line = hulahoop_core::memory::MemoryLine {
+        let line = MemoryLine {
             scope: scope.to_string(),
             kind: kind.to_string(),
             title: title.to_string(),
@@ -84,7 +88,7 @@ async fn finish(w: &World, issue: Uuid, notes: &[(&str, &str, &str, &str)]) {
             MemoryService::new(&w.engine.db).save(&note).await.unwrap();
         }
     }
-    crate::engine::record_turn_result(&w.engine, run.id, Some("done"), None).await;
+    engine::record_turn_result(&w.engine, run.id, Some("done"), None).await;
     let done: RunCompletion =
         serde_json::from_value(serde_json::json!({"status": "succeeded", "body": "Done."}))
             .unwrap();

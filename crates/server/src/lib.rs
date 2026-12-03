@@ -35,8 +35,28 @@ pub mod workflows;
 
 use crate::services::{SettingService, SkillService, WorkspaceService};
 use anyhow::Context;
+use axum::extract::{Request, State, WebSocketUpgrade};
+use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
+use axum::middleware;
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use axum::routing;
+use hulahoop_core::contract;
+use std::io;
+use std::io::ErrorKind;
 use std::net::SocketAddr;
+use std::net::{IpAddr, UdpSocket};
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
+use std::{env, fs};
+use std::{path, process};
+use tokio::fs::remove_file;
+use tokio::net::TcpListener;
+use tokio::{signal, time};
+use tower_http::cors::CorsLayer;
+use tower_http::trace::TraceLayer;
 
 /// `on` (the default) or `off`; anything else is an error.
 fn parse_agent_sandbox(value: Option<&str>) -> anyhow::Result<bool> {
@@ -54,22 +74,21 @@ fn parse_agent_sandbox(value: Option<&str>) -> anyhow::Result<bool> {
     reason = "longer than the limit when it was set; split it"
 )]
 pub async fn serve(args: Vec<String>) -> anyhow::Result<()> {
-    let mut data_dir = std::env::var_os("HULAHOOP_DATA")
-        .map(std::path::PathBuf::from)
+    let mut data_dir = env::var_os("HULAHOOP_DATA")
+        .map(PathBuf::from)
         .unwrap_or_else(default_data_dir);
     let mut port: u16 = 0;
-    let mut listen: std::net::IpAddr = std::net::IpAddr::from([127, 0, 0, 1]);
+    let mut listen: IpAddr = IpAddr::from([127, 0, 0, 1]);
     let mut print_connection = false;
-    let mut registration = std::env::var("HULAHOOP_REGISTRATION").ok();
-    let mut agent_sandbox = std::env::var("HULAHOOP_AGENT_SANDBOX").ok();
+    let mut registration = env::var("HULAHOOP_REGISTRATION").ok();
+    let mut agent_sandbox = env::var("HULAHOOP_AGENT_SANDBOX").ok();
 
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
             "--data-dir" => {
                 index += 1;
-                data_dir =
-                    std::path::PathBuf::from(args.get(index).context("--data-dir needs a path")?);
+                data_dir = PathBuf::from(args.get(index).context("--data-dir needs a path")?);
             }
             "--port" => {
                 index += 1;
@@ -115,9 +134,9 @@ pub async fn serve(args: Vec<String>) -> anyhow::Result<()> {
     // same relative string points at nothing. Six hours went into a run that could not
     // find its own credentials for exactly this reason, so the data dir is absolute
     // from here on.
-    std::fs::create_dir_all(&data_dir).context("creating the data directory")?;
-    data_dir = std::fs::canonicalize(&data_dir)
-        .with_context(|| format!("resolving {}", data_dir.display()))?;
+    fs::create_dir_all(&data_dir).context("creating the data directory")?;
+    data_dir =
+        fs::canonicalize(&data_dir).with_context(|| format!("resolving {}", data_dir.display()))?;
 
     // Refuse a typo before anything starts: a sandbox that silently stayed off
     // is worse than a server that did not start.
@@ -164,40 +183,38 @@ pub async fn serve(args: Vec<String>) -> anyhow::Result<()> {
     let api_state = Arc::new(api::ApiState {
         engine: engine.clone(),
         token: token.clone(),
-        runner_id_default: format!("runner-{}", std::process::id()),
+        runner_id_default: format!("runner-{}", process::id()),
     });
 
     let app = router(api_state);
 
     let socket = SocketAddr::from((listen, port));
-    let listener = tokio::net::TcpListener::bind(socket)
-        .await
-        .map_err(|cause| {
-            if cause.kind() == std::io::ErrorKind::AddrInUse {
-                anyhow::anyhow!(
-                    "{socket} is already taken, so this server cannot start. \
+    let listener = TcpListener::bind(socket).await.map_err(|cause| {
+        if cause.kind() == ErrorKind::AddrInUse {
+            anyhow::anyhow!(
+                "{socket} is already taken, so this server cannot start. \
                  Something else is listening there — a Hulahoop server from an earlier run \
                  answers `pgrep -ax hulahoop` and can be stopped with `kill <pid>`. \
                  Pass a different --port, or use the server that is already up: its token \
                  is in {}/connection.json.",
-                    data_dir.display()
-                )
-            } else {
-                anyhow::Error::new(cause).context(format!("binding {socket}"))
-            }
-        })?;
+                data_dir.display()
+            )
+        } else {
+            anyhow::Error::new(cause).context(format!("binding {socket}"))
+        }
+    })?;
     let address = listener.local_addr()?;
 
-    let connection_path = hulahoop_core::contract::connection_file(&data_dir);
+    let connection_path = contract::connection_file(&data_dir);
     let connection = serde_json::json!({
         "listen": listen.to_string(),
         "port": address.port(),
         "url": format!("http://{}:{}", advertise_host(listen), address.port()),
         "token": token,
-        "pid": std::process::id(),
+        "pid": process::id(),
         "data_dir": data_dir.display().to_string(),
     });
-    std::fs::write(&connection_path, serde_json::to_vec_pretty(&connection)?)?;
+    fs::write(&connection_path, serde_json::to_vec_pretty(&connection)?)?;
     restrict_permissions(&connection_path)?;
     if print_connection {
         println!("{}", serde_json::to_string(&connection)?);
@@ -224,7 +241,7 @@ pub async fn serve(args: Vec<String>) -> anyhow::Result<()> {
     // that can tell a dead run from a slow one.
     let reaper = engine.clone();
     tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(5));
+        let mut ticker = time::interval(Duration::from_secs(5));
         loop {
             ticker.tick().await;
             if let Err(error) = reaper.reap_dead_runs().await {
@@ -248,8 +265,8 @@ pub async fn serve(args: Vec<String>) -> anyhow::Result<()> {
 
     let connection_path_clone = connection_path.clone();
     let shutdown = async move {
-        let _ = tokio::signal::ctrl_c().await;
-        let _ = tokio::fs::remove_file(&connection_path_clone).await;
+        let _ = signal::ctrl_c().await;
+        let _ = remove_file(&connection_path_clone).await;
         tracing::info!("server stopped");
     };
 
@@ -297,23 +314,18 @@ pub fn router(api_state: Arc<api::ApiState>) -> axum::Router {
     ));
     let ws_auth = authenticator.clone();
     let graphql = axum::Router::new()
-        .route("/graphql", axum::routing::post(graphql_handler))
-        .layer(axum::middleware::from_fn_with_state(
-            authenticator,
-            graphql_auth,
-        ))
+        .route("/graphql", routing::post(graphql_handler))
+        .layer(middleware::from_fn_with_state(authenticator, graphql_auth))
         .with_state(schema);
     axum::Router::new()
         .merge(graphql)
         .route(
             "/graphql/ws",
-            axum::routing::get(
-                move |headers: axum::http::HeaderMap, upgrade: axum::extract::WebSocketUpgrade| {
-                    gql::serve_websocket(ws_schema.clone(), ws_auth.clone(), headers, upgrade)
-                },
-            ),
+            routing::get(move |headers: HeaderMap, upgrade: WebSocketUpgrade| {
+                gql::serve_websocket(ws_schema.clone(), ws_auth.clone(), headers, upgrade)
+            }),
         )
-        .route("/health", axum::routing::get(|| async { "ok" }))
+        .route("/health", routing::get(|| async { "ok" }))
         .merge(auth::router(api_state.clone()))
         .merge(mcp::router(api_state.clone()))
         .merge(api::router(api_state))
@@ -322,15 +334,12 @@ pub fn router(api_state: Arc<api::ApiState>) -> axum::Router {
         // An arbitrary website must not read workspace reports or mutate budgets
         // through the local GraphQL endpoint.
         .layer(
-            tower_http::cors::CorsLayer::new()
-                .allow_origin(DESKTOP_ORIGINS.map(axum::http::HeaderValue::from_static))
-                .allow_methods([axum::http::Method::GET, axum::http::Method::POST])
-                .allow_headers([
-                    axum::http::header::CONTENT_TYPE,
-                    axum::http::header::AUTHORIZATION,
-                ]),
+            CorsLayer::new()
+                .allow_origin(DESKTOP_ORIGINS.map(HeaderValue::from_static))
+                .allow_methods([Method::GET, Method::POST])
+                .allow_headers([CONTENT_TYPE, AUTHORIZATION]),
         )
-        .layer(tower_http::trace::TraceLayer::new_for_http())
+        .layer(TraceLayer::new_for_http())
 }
 
 /// GraphQL over HTTP carries a bearer token like the WebSocket's `connection_init`:
@@ -339,10 +348,10 @@ pub fn router(api_state: Arc<api::ApiState>) -> axum::Router {
 /// act on the workspace — CORS only stops it reading the answer. The user it
 /// resolves to travels to the resolvers as request data.
 async fn graphql_auth(
-    axum::extract::State(authenticator): axum::extract::State<Arc<auth::Authenticator>>,
-    mut request: axum::extract::Request,
-    next: axum::middleware::Next,
-) -> axum::response::Response {
+    State(authenticator): State<Arc<auth::Authenticator>>,
+    mut request: Request,
+    next: Next,
+) -> Response {
     let user = authenticator
         .resolve(auth::bearer(request.headers()))
         .await
@@ -353,12 +362,12 @@ async fn graphql_auth(
             request.extensions_mut().insert(user);
             next.run(request).await
         }
-        None => axum::response::IntoResponse::into_response(axum::http::StatusCode::UNAUTHORIZED),
+        None => IntoResponse::into_response(StatusCode::UNAUTHORIZED),
     }
 }
 
 async fn graphql_handler(
-    axum::extract::State(schema): axum::extract::State<gql::HulahoopSchema>,
+    State(schema): State<gql::HulahoopSchema>,
     axum::Extension(user): axum::Extension<auth::CurrentUser>,
     request: async_graphql_axum::GraphQLRequest,
 ) -> async_graphql_axum::GraphQLResponse {
@@ -371,9 +380,9 @@ async fn graphql_handler(
 /// The address to put in `connection.json`, and so the one a remote desktop pastes
 /// into its connect screen. Binding `0.0.0.0` accepts every interface; advertising
 /// `0.0.0.0` or `127.0.0.1` would send a Mac on the LAN to itself.
-fn advertise_host(listen: std::net::IpAddr) -> std::net::IpAddr {
+fn advertise_host(listen: IpAddr) -> IpAddr {
     if listen.is_unspecified() {
-        primary_ip().unwrap_or_else(|| std::net::IpAddr::from([127, 0, 0, 1]))
+        primary_ip().unwrap_or_else(|| IpAddr::from([127, 0, 0, 1]))
     } else {
         listen
     }
@@ -381,33 +390,29 @@ fn advertise_host(listen: std::net::IpAddr) -> std::net::IpAddr {
 
 /// The address this machine reaches the default route with. A UDP socket sends no
 /// packets here; `connect` only resolves which local address the kernel would use.
-fn primary_ip() -> Option<std::net::IpAddr> {
-    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+fn primary_ip() -> Option<IpAddr> {
+    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
     socket.connect("8.8.8.8:80").ok()?;
     socket.local_addr().ok().map(|addr| addr.ip())
 }
 
-pub(crate) fn default_data_dir() -> std::path::PathBuf {
+pub(crate) fn default_data_dir() -> PathBuf {
     if let Some(dir) = dirs_data_dir() {
         return dir.join("hulahoop");
     }
-    std::path::PathBuf::from(".hulahoop-data")
+    PathBuf::from(".hulahoop-data")
 }
 
-fn dirs_data_dir() -> Option<std::path::PathBuf> {
+fn dirs_data_dir() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {
-        std::env::var_os("HOME")
-            .map(|home| std::path::PathBuf::from(home).join("Library/Application Support"))
+        env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Application Support"))
     }
     #[cfg(not(target_os = "macos"))]
     {
-        std::env::var_os("XDG_DATA_HOME")
-            .map(std::path::PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .map(|home| std::path::PathBuf::from(home).join(".local/share"))
-            })
+        env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
     }
 }
 
@@ -429,13 +434,13 @@ fn random_token() -> String {
     hex::encode(bytes)
 }
 
-fn restrict_permissions(path: &std::path::Path) -> std::io::Result<()> {
+fn restrict_permissions(path: &path::Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mut permissions = std::fs::metadata(path)?.permissions();
+        let mut permissions = fs::metadata(path)?.permissions();
         permissions.set_mode(0o600);
-        std::fs::set_permissions(path, permissions)?;
+        fs::set_permissions(path, permissions)?;
     }
     Ok(())
 }
@@ -464,15 +469,19 @@ mod auth_tests {
 
     use super::*;
     use async_graphql::http::{WebSocketProtocols, WsMessage};
+    use futures::stream;
     use futures::StreamExt;
     use serde_json::json;
+    use std::path::PathBuf;
     use std::time::Duration;
+    use std::{env, fs};
+    use tokio::net::TcpListener;
+    use tokio::time;
 
     const TOKEN: &str = "the-server-token";
 
-    async fn engine() -> (Arc<engine::Engine>, std::path::PathBuf) {
-        let directory =
-            std::env::temp_dir().join(format!("hulahoop-auth-{}", uuid::Uuid::now_v7()));
+    async fn engine() -> (Arc<engine::Engine>, PathBuf) {
+        let directory = env::temp_dir().join(format!("hulahoop-auth-{}", uuid::Uuid::now_v7()));
         let database = db::Db::open(&directory).await.unwrap();
         database.seed_local().await.unwrap();
         (Arc::new(engine::Engine::new(database)), directory)
@@ -486,7 +495,7 @@ mod auth_tests {
             token: TOKEN.to_string(),
             runner_id_default: "runner-test".to_string(),
         }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
@@ -534,7 +543,7 @@ mod auth_tests {
             .await
             .unwrap();
         assert_eq!(health.status(), reqwest::StatusCode::OK);
-        let _ = std::fs::remove_dir_all(&directory);
+        let _ = fs::remove_dir_all(&directory);
     }
 
     /// The frames a socket answers to `input`, until it closes or goes quiet.
@@ -543,9 +552,7 @@ mod auth_tests {
         let schema = gql::build_schema(engine.clone());
         let frames: Vec<String> = input.iter().map(|frame| frame.to_string()).collect();
         // The client keeps the socket open after its frames, as a real one would.
-        let input = futures::stream::iter(frames)
-            .chain(futures::stream::pending())
-            .boxed();
+        let input = stream::iter(frames).chain(stream::pending()).boxed();
         let output = gql::socket_messages(
             schema,
             Arc::new(auth::Authenticator::new(engine, TOKEN.to_string())),
@@ -555,12 +562,10 @@ mod auth_tests {
         );
         futures::pin_mut!(output);
         let mut seen = Vec::new();
-        while let Ok(Some(message)) =
-            tokio::time::timeout(Duration::from_secs(1), output.next()).await
-        {
+        while let Ok(Some(message)) = time::timeout(Duration::from_secs(1), output.next()).await {
             seen.push(message);
         }
-        let _ = std::fs::remove_dir_all(&directory);
+        let _ = fs::remove_dir_all(&directory);
         seen
     }
 

@@ -20,6 +20,8 @@ use serde_json::Value;
 use crate::engine::Engine;
 use crate::model::Run;
 use crate::services::RunService;
+use std::path::Path;
+use tokio::fs;
 
 /// One normalized transcript entry, tagged with the line it came from.
 #[derive(Debug, Clone, PartialEq, async_graphql::SimpleObject)]
@@ -53,8 +55,8 @@ impl Engine {
         let live = matches!(run.status.as_str(), "queued" | "running");
         let events = RunService::new(&self.db).transcript_events(run.id).await?;
         let lines = if events.is_empty() && !live {
-            let path = std::path::Path::new(&run.artifact_dir).join("agent.jsonl");
-            let text = tokio::fs::read_to_string(&path).await.unwrap_or_default();
+            let path = Path::new(&run.artifact_dir).join("agent.jsonl");
+            let text = fs::read_to_string(&path).await.unwrap_or_default();
             text.lines()
                 .enumerate()
                 .map(|(index, line)| (index as i64 + 1, Line::Stdout(line.to_string())))

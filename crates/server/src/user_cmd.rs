@@ -4,6 +4,7 @@
 use crate::{auth, db};
 use anyhow::{bail, Context};
 use std::path::PathBuf;
+use std::{env, fs, io, mem, path};
 
 const USAGE: &str = "usage: HULAHOOP_PASSWORD=… hulahoop user create --owner --name NAME \
      --email EMAIL [--data-dir DIR]\n       \
@@ -47,7 +48,7 @@ pub async fn run(args: Vec<String>) -> anyhow::Result<()> {
     };
     let options = parse(rest)?;
     let data_dir = options.data_dir.clone().unwrap_or_else(|| {
-        std::env::var_os("HULAHOOP_DATA")
+        env::var_os("HULAHOOP_DATA")
             .map(PathBuf::from)
             .unwrap_or_else(crate::default_data_dir)
     });
@@ -67,11 +68,9 @@ async fn create(database: &db::Db, options: Options) -> anyhow::Result<()> {
     let (Some(name), Some(email)) = (options.name, options.email) else {
         bail!("--name and --email are required\n{USAGE}");
     };
-    let password = resolve_password(
-        options.password,
-        std::env::var("HULAHOOP_PASSWORD").ok(),
-        || prompt_password().context("a password is needed: set HULAHOOP_PASSWORD"),
-    )?;
+    let password = resolve_password(options.password, env::var("HULAHOOP_PASSWORD").ok(), || {
+        prompt_password().context("a password is needed: set HULAHOOP_PASSWORD")
+    })?;
     match auth::create_owner(database, &name, &email, &password).await {
         Ok(()) => {
             println!("{email} is now the owner; sign in from the Hulahoop app");
@@ -100,7 +99,7 @@ impl EchoOff {
     fn new() -> anyhow::Result<Self> {
         // SAFETY: tcgetattr fills a termios we own; fd 0 is only read.
         let saved = unsafe {
-            let mut term = std::mem::zeroed::<libc::termios>();
+            let mut term = mem::zeroed::<libc::termios>();
             if libc::tcgetattr(0, &mut term) != 0 {
                 bail!("stdin is not a terminal");
             }
@@ -127,7 +126,7 @@ fn read_hidden(label: &str) -> anyhow::Result<String> {
     let _echo = EchoOff::new()?;
     eprint!("{label}: ");
     let mut line = String::new();
-    std::io::stdin().read_line(&mut line)?;
+    io::stdin().read_line(&mut line)?;
     eprintln!();
     Ok(line.trim_end_matches(['\r', '\n']).to_string())
 }
@@ -141,12 +140,12 @@ fn prompt_password() -> anyhow::Result<String> {
 }
 
 /// A fresh single-use link, for a server whose first link expired.
-async fn setup_link(database: &db::Db, data_dir: &std::path::Path) -> anyhow::Result<()> {
+async fn setup_link(database: &db::Db, data_dir: &path::Path) -> anyhow::Result<()> {
     if !auth::needs_setup(database).await? {
         bail!("this server already has an owner; there is nothing to set up");
     }
     let token = auth::issue_setup_token(database).await?;
-    let base = std::fs::read(data_dir.join("connection.json"))
+    let base = fs::read(data_dir.join("connection.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
         .and_then(|connection| connection["url"].as_str().map(str::to_string))

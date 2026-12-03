@@ -27,6 +27,7 @@ use rand::RngCore;
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::{Arc, LazyLock};
+use tokio::task;
 use uuid::Uuid;
 
 const SETUP_TTL_SECONDS: i64 = 30 * 60;
@@ -160,11 +161,11 @@ fn hash_password(password: &str) -> String {
 /// Hashing is CPU- and memory-bound for a good fraction of a second, so it runs
 /// off the async workers that serve claims, heartbeats and the log socket.
 async fn hash_password_off_thread(password: String) -> anyhow::Result<String> {
-    Ok(tokio::task::spawn_blocking(move || hash_password(&password)).await?)
+    Ok(task::spawn_blocking(move || hash_password(&password)).await?)
 }
 
 async fn verify_password_off_thread(password: String, stored: String) -> anyhow::Result<bool> {
-    Ok(tokio::task::spawn_blocking(move || verify_password(&password, &stored)).await?)
+    Ok(task::spawn_blocking(move || verify_password(&password, &stored)).await?)
 }
 
 fn verify_password(password: &str, stored: &str) -> bool {

@@ -17,6 +17,14 @@ edition = "2021"
 license = "MIT"
 repository = "https://github.com/theskilllab/hulahoop"
 
+# Lints clippy leaves off unless asked. Every crate takes these with
+# `[lints] workspace = true`, so `cargo clippy` alone enforces them, in an
+# editor as much as in `just lint`. The numbers they measure by are in
+# clippy.toml.
+[workspace.lints.clippy]
+too_many_lines = "deny"
+absolute_paths = "deny"
+
 [workspace.dependencies]
 anyhow = "1"
 base64 = "0.22"

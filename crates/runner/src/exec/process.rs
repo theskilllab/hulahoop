@@ -1,10 +1,18 @@
 //! Running a command and stopping it: process groups, output lines and kills.
 
 use super::*;
+use crate::resources;
+use nix::unistd;
+use std::fs::OpenOptions;
+use std::process::Command;
+use std::sync::Mutex;
+use std::thread;
+use std::{fs, io};
+use tokio::task::JoinHandle;
 
 /// Aborts the task when dropped, so a run that panics does not leave its
 /// keepalive heartbeating for it forever.
-pub(super) struct AbortOnDrop(pub(super) tokio::task::JoinHandle<()>);
+pub(super) struct AbortOnDrop(pub(super) JoinHandle<()>);
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
@@ -13,11 +21,11 @@ impl Drop for AbortOnDrop {
 }
 
 /// Serializes run-log line writes across the stdout and stderr readers.
-pub(super) static LOG_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(super) static LOG_WRITE: Mutex<()> = Mutex::new(());
 
 /// Reads `stream` line by line, appending each to `log` as `[label] line`, and
 /// returns the lines.
-pub(super) fn collect_lines(stream: impl std::io::Read, label: &str, log: Option<&Path>) -> String {
+pub(super) fn collect_lines(stream: impl io::Read, label: &str, log: Option<&Path>) -> String {
     use std::io::Write;
     let mut collected = String::new();
     for line in BufReader::new(stream).lines().map_while(Result::ok) {
@@ -27,11 +35,7 @@ pub(super) fn collect_lines(stream: impl std::io::Read, label: &str, log: Option
         // One formatted buffer under a lock, so the two streams never
         // interleave inside a line.
         let _held = LOG_WRITE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-        {
+        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
             let _ = file.write_all(format!("[{label}] {line}\n").as_bytes());
         }
     }
@@ -52,7 +56,7 @@ pub(super) fn run_command(
     let mut command = match confine {
         Some(confine) => confine.command(cwd, argv[0], &argv[1..])?,
         None => {
-            let mut command = std::process::Command::new(argv[0]);
+            let mut command = Command::new(argv[0]);
             command.args(&argv[1..]).current_dir(cwd);
             #[cfg(unix)]
             {
@@ -69,7 +73,7 @@ pub(super) fn run_command(
     let mut child = command
         .spawn()
         .with_context(|| format!("running {argv:?}"))?;
-    crate::resources::prefer_as_oom_victim(child.id());
+    resources::prefer_as_oom_victim(child.id());
     let pid = child.id() as i64;
     if let Some(watch) = watch {
         watch.enter(pid);
@@ -79,11 +83,11 @@ pub(super) fn run_command(
     // Both pipes are drained at once: a child that fills one while the other
     // is unread would block forever.
     if let Some(path) = log {
-        let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
+        let _ = fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
     }
-    let drain = |stream: Option<Box<dyn std::io::Read + Send>>, label: &'static str| {
+    let drain = |stream: Option<Box<dyn io::Read + Send>>, label: &'static str| {
         let log_path = log.map(Path::to_path_buf);
-        std::thread::spawn(move || {
+        thread::spawn(move || {
             stream
                 .map(|stream| collect_lines(stream, label, log_path.as_deref()))
                 .unwrap_or_default()
@@ -111,7 +115,7 @@ pub(super) fn run_command(
                     watch.meter.sample(pid);
                     next_sample = Instant::now() + sample_every;
                 }
-                std::thread::sleep(Duration::from_millis(200));
+                thread::sleep(Duration::from_millis(200));
             }
             Err(error) => {
                 if let Some(watch) = watch {
@@ -158,7 +162,7 @@ pub(super) fn kill_run(pgid: i64, meter: &Meter) {
 /// the runner's own group or a system one.
 pub(super) fn run_groups(pgid: i64, seen: &[i64]) -> Vec<i64> {
     #[cfg(unix)]
-    let own = nix::unistd::getpgrp().as_raw() as i64;
+    let own = unistd::getpgrp().as_raw() as i64;
     #[cfg(not(unix))]
     let own = 0;
     let mut groups = vec![pgid];
@@ -179,7 +183,7 @@ pub(super) fn kill_groups(groups: &[i64]) {
         for pgid in groups {
             let _ = killpg(Pid::from_raw(*pgid as i32), Signal::SIGTERM);
         }
-        std::thread::sleep(Duration::from_secs(2));
+        thread::sleep(Duration::from_secs(2));
         for pgid in groups {
             let _ = killpg(Pid::from_raw(*pgid as i32), Signal::SIGKILL);
         }

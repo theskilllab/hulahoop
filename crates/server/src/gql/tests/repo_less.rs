@@ -1,14 +1,16 @@
 use super::build_schema;
+use crate::auth::CurrentUser;
 use crate::db::Db;
 use crate::engine::Engine;
 use crate::services::MilestoneService;
 use chrono::Utc;
 use std::sync::Arc;
+use std::{env, fs};
 use uuid::Uuid;
 
 /// A request made by the local owner, as the transport would make it.
 pub(super) fn as_owner(owner: Uuid, query: String) -> async_graphql::Request {
-    async_graphql::Request::new(query).data(crate::auth::CurrentUser { id: owner })
+    async_graphql::Request::new(query).data(CurrentUser { id: owner })
 }
 
 async fn run(schema: &super::HulahoopSchema, query: String) -> serde_json::Value {
@@ -22,7 +24,7 @@ async fn run(schema: &super::HulahoopSchema, query: String) -> serde_json::Value
 /// takes or drops the repository with it.
 #[tokio::test]
 async fn the_repository_follows_the_project() {
-    let directory = std::env::temp_dir().join(format!("hulahoop-gql-{}", Uuid::now_v7()));
+    let directory = env::temp_dir().join(format!("hulahoop-gql-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let (project, repo) = (Uuid::now_v7(), Uuid::now_v7());
@@ -81,14 +83,14 @@ async fn the_repository_follows_the_project() {
     .await;
     assert!(untouched["updateIssue"]["repoId"].is_null());
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// The New task sheet can file a task under a milestone, but only one of
 /// the task's own workspace.
 #[tokio::test]
 async fn a_new_task_can_start_in_a_milestone_of_its_workspace() {
-    let directory = std::env::temp_dir().join(format!("hulahoop-gql-{}", Uuid::now_v7()));
+    let directory = env::temp_dir().join(format!("hulahoop-gql-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let engine = Arc::new(Engine::new(db));
@@ -132,5 +134,5 @@ async fn a_new_task_can_start_in_a_milestone_of_its_workspace() {
     assert_eq!(refused.errors.len(), 1);
     assert!(refused.errors[0].message.contains("another workspace"));
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }

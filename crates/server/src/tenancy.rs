@@ -4,7 +4,13 @@
 //! an issue can point at; an artifact is a file, optionally filed under a milestone.
 //! They live in their own impl block because none of them touch the state machine.
 
+use crate::api;
+use crate::connectors::KIND_GITHUB_APP;
+use crate::db;
 use crate::engine::Engine;
+use crate::github;
+use crate::github::{GithubInstallation, GithubRepo, TokenScope, PROVIDER};
+use crate::model::Issue;
 use crate::model::*;
 use crate::services::{
     IssueService, MemberService, MilestoneService, ProjectService, RepoService, RunService,
@@ -23,9 +29,9 @@ impl Engine {
 
     /// The repositories this app's installation can reach. Read over the app JWT,
     /// because an installation token is already narrowed to one repository.
-    pub async fn github_repositories(&self) -> Result<Vec<crate::github::GithubRepo>> {
+    pub async fn github_repositories(&self) -> Result<Vec<GithubRepo>> {
         let app = self
-            .stored_app(crate::github::PROVIDER, crate::connectors::KIND_GITHUB_APP)
+            .stored_app(PROVIDER, KIND_GITHUB_APP)
             .await?
             .ok_or_else(|| {
                 // Two very different situations reach this line, and the user's fix
@@ -34,17 +40,17 @@ impl Engine {
                     "no usable GitHub app is stored. Paste the app id and its private key in Settings (replacing any stored value), install the app on the repositories you want, then try again."
                 )
             })?;
-        let jwt = crate::github::mint_token(&app.app_id, &app.private_key)?;
-        crate::github::list_repositories(&crate::github::http_client(), &jwt).await
+        let jwt = github::mint_token(&app.app_id, &app.private_key)?;
+        github::list_repositories(&github::http_client(), &jwt).await
     }
 
     /// Where the app is installed, and what each installation grants against
     /// what Hulahoop needs. Empty when no app is stored or its key cannot sign.
-    pub async fn github_installations(&self) -> Result<Vec<crate::github::GithubInstallation>> {
+    pub async fn github_installations(&self) -> Result<Vec<GithubInstallation>> {
         let Some(jwt) = self.github_token().await? else {
             return Ok(Vec::new());
         };
-        crate::github::installations_at(&crate::github::http_client(), &self.github_api, &jwt).await
+        github::installations_at(&github::http_client(), &self.github_api, &jwt).await
     }
 
     // ---- workspaces ----------------------------------------------------------
@@ -267,12 +273,9 @@ impl Engine {
     /// Closes a task that has no repository. There is no code to merge and no
     /// base to move, so the merge is only the transition; `merged_at` still
     /// dates the finish so cost reporting attributes the task's effort.
-    async fn close_without_repository(
-        &self,
-        issue: &crate::model::Issue,
-    ) -> anyhow::Result<crate::model::Issue> {
+    async fn close_without_repository(&self, issue: &Issue) -> anyhow::Result<Issue> {
         IssueService::new(&self.db)
-            .set_merged(issue.id, None, &crate::db::now_rfc3339())
+            .set_merged(issue.id, None, &db::now_rfc3339())
             .await?;
         self.comment(
             issue.id,
@@ -291,10 +294,7 @@ impl Engine {
     /// A repository with no GitHub remote still has a loop in it: the head the
     /// review looked at is what the work became, so it becomes the base and the
     /// merge is recorded against the run's own revision.
-    async fn merge_without_pull_request(
-        &self,
-        issue: &crate::model::Issue,
-    ) -> anyhow::Result<crate::model::Issue> {
+    async fn merge_without_pull_request(&self, issue: &Issue) -> anyhow::Result<Issue> {
         let head = RunService::new(&self.db)
             .newest_head_revision(issue.id)
             .await?;
@@ -303,7 +303,7 @@ impl Engine {
         })?;
 
         IssueService::new(&self.db)
-            .set_merged(issue.id, Some(&revision), &crate::db::now_rfc3339())
+            .set_merged(issue.id, Some(&revision), &db::now_rfc3339())
             .await?;
         // The base only becomes the merged head once the remote has it: a
         // runner moves the base bookmark forward in the mirror and pushes it,
@@ -339,7 +339,7 @@ impl Engine {
     /// The revision a merge produced only exists on GitHub's side, so it is read
     /// from the pull request instead of typed by a person: a hand-pasted hash is
     /// the kind of fact that is right once and stale afterwards.
-    pub async fn merge_issue(&self, issue_id: uuid::Uuid) -> anyhow::Result<crate::model::Issue> {
+    pub async fn merge_issue(&self, issue_id: uuid::Uuid) -> anyhow::Result<Issue> {
         let issue = self.issue(issue_id).await?;
         let Some(repo_id) = issue.repo_id else {
             return self.close_without_repository(&issue).await;
@@ -351,32 +351,27 @@ impl Engine {
             return self.merge_without_pull_request(&issue).await;
         };
         let repo = RepoService::new(&self.db).get(repo_id).await?;
-        let remote = crate::api::clone_url(&repo).ok_or_else(|| {
+        let remote = api::clone_url(&repo).ok_or_else(|| {
             anyhow::anyhow!(
                 "repository {} has no remote to talk to github through",
                 repo.name
             )
         })?;
-        let (owner, name) = crate::github::split_remote(&remote)
+        let (owner, name) = github::split_remote(&remote)
             .ok_or_else(|| anyhow::anyhow!("{remote} is not a github repository"))?;
 
         let app = self
-            .stored_app(crate::github::PROVIDER, crate::connectors::KIND_GITHUB_APP)
+            .stored_app(PROVIDER, KIND_GITHUB_APP)
             .await?
             .ok_or_else(|| {
                 anyhow::anyhow!("no usable GitHub app is stored, so the merge cannot be read back")
             })?;
-        let jwt = crate::github::mint_token(&app.app_id, &app.private_key)?;
-        let http = crate::github::http_client();
-        let token = crate::github::installation_token(
-            &http,
-            &jwt,
-            &owner,
-            &name,
-            &crate::github::TokenScope::repository(),
-        )
-        .await?;
-        let state = crate::github::pull_request(&http, &token, &owner, &name, number).await?;
+        let jwt = github::mint_token(&app.app_id, &app.private_key)?;
+        let http = github::http_client();
+        let token =
+            github::installation_token(&http, &jwt, &owner, &name, &TokenScope::repository())
+                .await?;
+        let state = github::pull_request(&http, &token, &owner, &name, number).await?;
 
         if !state.merged {
             anyhow::bail!(
@@ -401,12 +396,12 @@ impl Engine {
         repo_id: uuid::Uuid,
         merge_revision: &str,
         merged_at: Option<String>,
-    ) -> anyhow::Result<crate::model::Issue> {
+    ) -> anyhow::Result<Issue> {
         IssueService::new(&self.db)
             .set_merged(
                 issue_id,
                 Some(merge_revision),
-                &merged_at.unwrap_or_else(crate::db::now_rfc3339),
+                &merged_at.unwrap_or_else(db::now_rfc3339),
             )
             .await?;
         RepoService::new(&self.db)

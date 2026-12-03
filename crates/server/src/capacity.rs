@@ -12,6 +12,7 @@ use anyhow::Result;
 use async_graphql::SimpleObject;
 use chrono::{DateTime, NaiveDate, Utc};
 use hulahoop_core::IssueStatus;
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -316,7 +317,7 @@ pub fn percentile<T: PartialOrd + Copy>(values: &[T], p: f64) -> Option<T> {
         return None;
     }
     let mut sorted = values.to_vec();
-    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
     let rank = ((p / 100.0) * sorted.len() as f64).ceil() as usize;
     Some(sorted[rank.clamp(1, sorted.len()) - 1])
 }

@@ -5,6 +5,7 @@ use super::{
     build_job_spec, build_run_spec, refreshed_job_credential, refreshed_run_credential, ApiState,
     RefreshedCredential,
 };
+use crate::connectors;
 use crate::db::Db;
 use crate::engine::Engine;
 use crate::model::{Run, RunnerJob};
@@ -12,8 +13,11 @@ use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::Json;
 use chrono::{Duration, Utc};
+use hulahoop_core::runspec::OWN_QUESTION_NOTE;
 use serde_json::{json, Value};
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::{env, fs};
 use uuid::Uuid;
 
 const HOUR_MS: i64 = 60 * 60 * 1000;
@@ -25,13 +29,13 @@ fn login(access: &str, hours: i64) -> Value {
 
 struct Fixture {
     state: Arc<ApiState>,
-    directory: std::path::PathBuf,
+    directory: PathBuf,
     workspace: Uuid,
     repo: Uuid,
 }
 
 async fn fixture() -> Fixture {
-    let directory = std::env::temp_dir().join(format!("hulahoop-handback-{}", Uuid::now_v7()));
+    let directory = env::temp_dir().join(format!("hulahoop-handback-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let (project, repo) = (Uuid::now_v7(), Uuid::now_v7());
@@ -83,7 +87,7 @@ async fn running_run(fixture: &Fixture, model: &str, chosen: Option<&str>) -> Uu
             .bind(agent).bind(fixture.workspace).bind(format!("agent-{number}")).bind(model).bind(chosen).bind(now).bind(now)
             .execute(pool).await.unwrap();
     let artifacts = fixture.directory.join(run.to_string());
-    std::fs::create_dir_all(&artifacts).unwrap();
+    fs::create_dir_all(&artifacts).unwrap();
     sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, connector_id, chosen_connector, created_at) values (?,?,null,?,1,'','prompt',?,'running',?,?,?,?)")
             .bind(run).bind(issue).bind(agent)
             .bind(artifacts.to_string_lossy().to_string()).bind(model).bind(chosen).bind(chosen).bind(now)
@@ -121,7 +125,7 @@ async fn hand_back_run(fixture: &Fixture, run: Uuid, body: Value) -> bool {
 }
 
 async fn stored_access(fixture: &Fixture) -> Value {
-    let entry = crate::connectors::entry("codex-sub").unwrap();
+    let entry = connectors::entry("codex-sub").unwrap();
     let secrets = fixture.state.engine.secrets(entry).await.unwrap().unwrap();
     serde_json::from_str::<Value>(&secrets.oauth.unwrap()).unwrap()["access"].clone()
 }
@@ -165,14 +169,14 @@ async fn the_agent_that_asked_is_told_the_answer_is_its_own() {
             .unwrap();
         let (spec, _) = claim(&fixture, reader).await;
         let input: Value = serde_json::from_str(
-            &std::fs::read_to_string(spec["input_path"].as_str().unwrap()).unwrap(),
+            &fs::read_to_string(spec["input_path"].as_str().unwrap()).unwrap(),
         )
         .unwrap();
         let pair = &input["blocked_answer"];
         assert_eq!(pair["question"], "Is a larger diff acceptable?", "{input}");
         assert_eq!(pair["answer"], "ok for now");
         if expects_note {
-            assert_eq!(pair["note"], hulahoop_core::runspec::OWN_QUESTION_NOTE);
+            assert_eq!(pair["note"], OWN_QUESTION_NOTE);
         } else {
             assert!(pair.get("note").is_none(), "{pair}");
         }
@@ -259,7 +263,7 @@ async fn a_run_hands_back_only_the_login_it_was_issued() {
     )
     .await
     .is_err());
-    let _ = std::fs::remove_dir_all(&fixture.directory);
+    let _ = fs::remove_dir_all(&fixture.directory);
 }
 
 /// A Claude Code run that fell back to the host login counts against no
@@ -306,7 +310,7 @@ async fn a_host_login_run_records_no_connector_and_keeps_the_choice() {
     let run = running_run(&fixture, "opencode-go/glm-5", Some("opencode-go")).await;
     let (_, recorded) = claim(&fixture, run).await;
     assert_eq!(recorded.connector_id.as_deref(), Some("opencode-go"));
-    let _ = std::fs::remove_dir_all(&fixture.directory);
+    let _ = fs::remove_dir_all(&fixture.directory);
 }
 
 async fn job(fixture: &Fixture, kind: &str, payload: Value) -> RunnerJob {
@@ -422,5 +426,5 @@ async fn a_lumi_job_gets_its_models_login_and_hands_back_only_that() {
     )
     .await
     .is_err());
-    let _ = std::fs::remove_dir_all(&fixture.directory);
+    let _ = fs::remove_dir_all(&fixture.directory);
 }

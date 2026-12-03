@@ -16,10 +16,14 @@
 //!   their user. Anything else is 401, on every route, loopback or not.
 
 use hulahoop_server::api::ApiState;
+use hulahoop_server::auth;
 use hulahoop_server::db::Db;
 use hulahoop_server::engine::Engine;
 use serde_json::{json, Value};
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::{env, fs};
+use tokio::net::TcpListener;
 use uuid::Uuid;
 
 const SERVER_TOKEN: &str = "server-token-for-tests";
@@ -29,17 +33,17 @@ struct Fixture {
     workspace: Uuid,
     engine: Arc<Engine>,
     http: reqwest::Client,
-    dir: std::path::PathBuf,
+    dir: PathBuf,
 }
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
 async fn fixture() -> Fixture {
-    let dir = std::env::temp_dir().join(format!("hulahoop-users-{}", Uuid::now_v7()));
+    let dir = env::temp_dir().join(format!("hulahoop-users-{}", Uuid::now_v7()));
     let db = Db::open(&dir).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let engine = Arc::new(Engine::new(db));
@@ -48,7 +52,7 @@ async fn fixture() -> Fixture {
         token: SERVER_TOKEN.into(),
         runner_id_default: "runner-test".into(),
     });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let app = hulahoop_server::router(state);
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -97,9 +101,7 @@ impl Fixture {
 
     /// Runs the one-time setup and returns the owner's session token.
     async fn setup_owner(&self, email: &str) -> String {
-        let setup = hulahoop_server::auth::issue_setup_token(&self.engine.db)
-            .await
-            .unwrap();
+        let setup = auth::issue_setup_token(&self.engine.db).await.unwrap();
         let (status, body) = self
             .post(
                 "/auth/setup",
@@ -151,9 +153,7 @@ impl Fixture {
 #[tokio::test]
 async fn setup_link_creates_an_owner_who_can_sign_in_and_only_once() {
     let f = fixture().await;
-    let setup = hulahoop_server::auth::issue_setup_token(&f.engine.db)
-        .await
-        .unwrap();
+    let setup = auth::issue_setup_token(&f.engine.db).await.unwrap();
     let page = f
         .http
         .get(format!("{}/setup?token={setup}", f.base))
@@ -577,9 +577,7 @@ async fn the_last_owner_cannot_be_demoted_or_removed() {
 #[tokio::test]
 async fn an_expired_setup_link_and_invite_are_refused() {
     let f = fixture().await;
-    let setup = hulahoop_server::auth::issue_setup_token(&f.engine.db)
-        .await
-        .unwrap();
+    let setup = auth::issue_setup_token(&f.engine.db).await.unwrap();
     sqlx::query("update meta set value = '1' where key = 'setup_expires_at'")
         .execute(&f.engine.db.pool)
         .await
@@ -703,9 +701,7 @@ async fn the_machine_account_cannot_be_removed_or_demoted_even_with_another_owne
 async fn the_command_line_creates_the_first_owner_once() {
     let f = fixture().await;
     let db = &f.engine.db;
-    let created =
-        hulahoop_server::auth::create_owner(db, "Ada", "ada@example.com", "correct horse battery")
-            .await;
+    let created = auth::create_owner(db, "Ada", "ada@example.com", "correct horse battery").await;
     assert!(created.is_ok(), "{created:?}");
     let (status, body) = f
         .post(
@@ -722,24 +718,18 @@ async fn the_command_line_creates_the_first_owner_once() {
     );
 
     // With an owner in place there is nothing left to take over.
-    let again =
-        hulahoop_server::auth::create_owner(db, "Eve", "eve@example.com", "another long password")
-            .await;
+    let again = auth::create_owner(db, "Eve", "eve@example.com", "another long password").await;
     assert!(again.is_err());
     // A weak password is refused before the setup link is spent.
-    assert!(
-        hulahoop_server::auth::create_owner(db, "Eve", "eve@example.com", "short")
-            .await
-            .is_err()
-    );
+    assert!(auth::create_owner(db, "Eve", "eve@example.com", "short")
+        .await
+        .is_err());
 }
 
 #[tokio::test]
 async fn the_setup_page_is_not_cached_or_leaked_through_the_referrer() {
     let f = fixture().await;
-    let token = hulahoop_server::auth::issue_setup_token(&f.engine.db)
-        .await
-        .unwrap();
+    let token = auth::issue_setup_token(&f.engine.db).await.unwrap();
     let response = f
         .http
         .get(format!("{}/setup?token={token}", f.base))

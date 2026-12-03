@@ -1,10 +1,14 @@
+use crate::changes::Changes;
 use anyhow::Context;
 use hulahoop_core::contract;
 use sha2::{Digest, Sha256};
+use sqlx::sqlite::SqliteJournalMode;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::SqlitePool;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::time::Duration;
+use std::{fs, thread};
 
 /// Copies kept beside the data, so a migration that rebuilds a parent table
 /// cannot cost a workspace.
@@ -15,14 +19,14 @@ const DB_BACKUPS_KEPT: usize = 5;
 /// it. Nothing here can undo that, but a copy taken before the migration runs
 /// can.
 fn backup_before_migrations(file: &Path, data_dir: &Path) {
-    let Ok(meta) = std::fs::metadata(file) else {
+    let Ok(meta) = fs::metadata(file) else {
         return; // first start: nothing to lose
     };
     if meta.len() == 0 {
         return;
     }
     let dir = data_dir.join("backups");
-    if std::fs::create_dir_all(&dir).is_err() {
+    if fs::create_dir_all(&dir).is_err() {
         eprintln!(
             "warning: could not create {}; skipping the backup",
             dir.display()
@@ -34,21 +38,21 @@ fn backup_before_migrations(file: &Path, data_dir: &Path) {
     if target.exists() {
         return; // one copy per second is enough
     }
-    if let Err(error) = std::fs::copy(file, &target) {
+    if let Err(error) = fs::copy(file, &target) {
         eprintln!("warning: could not back up the database: {error}");
         return;
     }
     for suffix in ["-wal", "-shm"] {
         let side = PathBuf::from(format!("{}{suffix}", file.display()));
         if side.exists() {
-            let _ = std::fs::copy(&side, dir.join(format!("hulahoop-{stamp}.sqlite{suffix}")));
+            let _ = fs::copy(&side, dir.join(format!("hulahoop-{stamp}.sqlite{suffix}")));
         }
     }
     prune_backups(&dir, DB_BACKUPS_KEPT);
 }
 
 fn prune_backups(dir: &Path, keep: usize) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     let mut copies: Vec<PathBuf> = entries
@@ -61,9 +65,9 @@ fn prune_backups(dir: &Path, keep: usize) {
         return;
     }
     for old in &copies[..copies.len() - keep] {
-        let _ = std::fs::remove_file(old);
+        let _ = fs::remove_file(old);
         for suffix in ["-wal", "-shm"] {
-            let _ = std::fs::remove_file(PathBuf::from(format!("{}{suffix}", old.display())));
+            let _ = fs::remove_file(PathBuf::from(format!("{}{suffix}", old.display())));
         }
     }
 }
@@ -156,32 +160,32 @@ pub struct Db {
     pub data_dir: PathBuf,
     /// What the pool's connections report having written, for whoever watches
     /// a workspace.
-    pub changes: crate::changes::Changes,
+    pub changes: Changes,
 }
 
 impl Db {
     pub async fn open(data_dir: &Path) -> anyhow::Result<Self> {
-        std::fs::create_dir_all(data_dir)?;
-        std::fs::create_dir_all(data_dir.join("runs"))?;
-        std::fs::create_dir_all(data_dir.join("checkouts"))?;
-        std::fs::create_dir_all(data_dir.join("home"))?;
+        fs::create_dir_all(data_dir)?;
+        fs::create_dir_all(data_dir.join("runs"))?;
+        fs::create_dir_all(data_dir.join("checkouts"))?;
+        fs::create_dir_all(data_dir.join("home"))?;
 
         let file = contract::database_file(data_dir);
         backup_before_migrations(&file, data_dir);
 
         let options = SqliteConnectOptions::from_str(&format!("sqlite://{}", file.display()))?
             .create_if_missing(true)
-            .busy_timeout(std::time::Duration::from_millis(
+            .busy_timeout(Duration::from_millis(
                 hulahoop_core::SQLITE_BUSY_TIMEOUT_MS as u64,
             ))
-            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal);
+            .journal_mode(SqliteJournalMode::Wal);
 
         migrate(&options).await?;
 
         // Every connection the pool opens reports what it writes. The
         // migration connection above is not one of them: a schema change is
         // not something a screen reloads for.
-        let (changes, inbox) = crate::changes::Changes::new();
+        let (changes, inbox) = Changes::new();
         let hooks = changes.clone();
         let pool = SqlitePoolOptions::new()
             .max_connections(4)
@@ -275,7 +279,7 @@ pub fn kill_process_group(pgid: i32) {
     unsafe {
         libc::kill(-pgid, libc::SIGTERM);
     }
-    std::thread::sleep(std::time::Duration::from_millis(200));
+    thread::sleep(Duration::from_millis(200));
     unsafe {
         libc::kill(-pgid, libc::SIGKILL);
     }
@@ -300,10 +304,15 @@ pub fn now_rfc3339() -> String {
 #[cfg(test)]
 mod backup_tests {
     use super::*;
+    use crate::changes::Changes;
+    use sqlx::migrate::Migrator;
+    use sqlx::sqlite::SqliteJournalMode;
+    use std::borrow::Cow;
+    use std::{env, fs};
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("hulahoop-{name}-{}", uuid::Uuid::now_v7()));
-        std::fs::create_dir_all(&dir).expect("temp dir");
+        let dir = env::temp_dir().join(format!("hulahoop-{name}-{}", uuid::Uuid::now_v7()));
+        fs::create_dir_all(&dir).expect("temp dir");
         dir
     }
 
@@ -311,9 +320,9 @@ mod backup_tests {
     fn a_copy_is_taken_before_the_database_is_opened() {
         let dir = scratch("backup");
         let file = dir.join("hulahoop.sqlite");
-        std::fs::write(&file, b"rows").expect("write");
+        fs::write(&file, b"rows").expect("write");
         backup_before_migrations(&file, &dir);
-        let copies: Vec<_> = std::fs::read_dir(dir.join("backups"))
+        let copies: Vec<_> = fs::read_dir(dir.join("backups"))
             .expect("backups")
             .filter_map(|entry| entry.ok())
             .collect();
@@ -322,8 +331,8 @@ mod backup_tests {
             copies[0].path().extension().and_then(|ext| ext.to_str()),
             Some("sqlite")
         );
-        assert_eq!(std::fs::read(copies[0].path()).expect("read"), b"rows");
-        std::fs::remove_dir_all(&dir).expect("cleanup");
+        assert_eq!(fs::read(copies[0].path()).expect("read"), b"rows");
+        fs::remove_dir_all(&dir).expect("cleanup");
     }
 
     #[test]
@@ -331,26 +340,26 @@ mod backup_tests {
         let dir = scratch("first");
         backup_before_migrations(&dir.join("hulahoop.sqlite"), &dir);
         assert!(!dir.join("backups").exists());
-        std::fs::remove_dir_all(&dir).expect("cleanup");
+        fs::remove_dir_all(&dir).expect("cleanup");
     }
 
     #[test]
     fn only_the_newest_copies_are_kept() {
         let dir = scratch("prune");
         let backups = dir.join("backups");
-        std::fs::create_dir_all(&backups).expect("backups");
+        fs::create_dir_all(&backups).expect("backups");
         for day in 0..8 {
-            std::fs::write(
+            fs::write(
                 backups.join(format!("hulahoop-2026010{day}-000000.sqlite")),
                 b"x",
             )
             .expect("write");
         }
         prune_backups(&backups, 5);
-        assert_eq!(std::fs::read_dir(&backups).expect("list").count(), 5);
+        assert_eq!(fs::read_dir(&backups).expect("list").count(), 5);
         assert!(backups.join("hulahoop-20260107-000000.sqlite").exists());
         assert!(!backups.join("hulahoop-20260100-000000.sqlite").exists());
-        std::fs::remove_dir_all(&dir).expect("cleanup");
+        fs::remove_dir_all(&dir).expect("cleanup");
     }
 
     /// 0023 rebuilds `issues` and `runs`, which have children. Applied to a
@@ -364,7 +373,7 @@ mod backup_tests {
         let options = SqliteConnectOptions::from_str(&format!("sqlite://{}", file.display()))
             .expect("options")
             .create_if_missing(true)
-            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+            .journal_mode(SqliteJournalMode::Wal)
             .foreign_keys(true);
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
@@ -372,8 +381,8 @@ mod backup_tests {
             .await
             .expect("pool");
         let full = sqlx::migrate!("./migrations");
-        let before = sqlx::migrate::Migrator {
-            migrations: std::borrow::Cow::Owned(
+        let before = Migrator {
+            migrations: Cow::Owned(
                 full.iter()
                     .filter(|migration| migration.version < 23)
                     .cloned()
@@ -385,7 +394,7 @@ mod backup_tests {
         let db = Db {
             pool,
             data_dir: dir.clone(),
-            changes: crate::changes::Changes::detached(),
+            changes: Changes::detached(),
         };
         let workspace = db.seed_local().await.expect("seed");
         let (project, repo, agent, issue, run, comment) = (
@@ -443,7 +452,7 @@ mod backup_tests {
             .expect("pragma");
         assert_eq!(enforced.0, 1, "the pool still enforces foreign keys");
         db.pool.close().await;
-        std::fs::remove_dir_all(&dir).expect("cleanup");
+        fs::remove_dir_all(&dir).expect("cleanup");
     }
 
     /// 0030 turns single-file artifacts into documents that own files. Applied
@@ -456,7 +465,7 @@ mod backup_tests {
         let options = SqliteConnectOptions::from_str(&format!("sqlite://{}", file.display()))
             .expect("options")
             .create_if_missing(true)
-            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+            .journal_mode(SqliteJournalMode::Wal)
             .foreign_keys(true);
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
@@ -464,8 +473,8 @@ mod backup_tests {
             .await
             .expect("pool");
         let full = sqlx::migrate!("./migrations");
-        let before = sqlx::migrate::Migrator {
-            migrations: std::borrow::Cow::Owned(
+        let before = Migrator {
+            migrations: Cow::Owned(
                 full.iter()
                     .filter(|migration| migration.version < 30)
                     .cloned()
@@ -477,7 +486,7 @@ mod backup_tests {
         let db = Db {
             pool,
             data_dir: dir.clone(),
-            changes: crate::changes::Changes::detached(),
+            changes: Changes::detached(),
         };
         let workspace = db.seed_local().await.expect("seed");
         let id = uuid::Uuid::now_v7();
@@ -485,8 +494,8 @@ mod backup_tests {
         sqlx::query("insert into artifacts (id, workspace_id, title, filename, mime, size, sha256, created_at) values (?,?, 'Old spec','spec.md','text/markdown',6,'abc',?)")
             .bind(id).bind(workspace).bind(&now).execute(&db.pool).await.expect("artifact");
         let on_disk = dir.join("artifacts").join(id.to_string());
-        std::fs::create_dir_all(&on_disk).expect("artifact dir");
-        std::fs::write(on_disk.join("spec.md"), b"# Spec").expect("artifact bytes");
+        fs::create_dir_all(&on_disk).expect("artifact dir");
+        fs::write(on_disk.join("spec.md"), b"# Spec").expect("artifact bytes");
         db.pool.close().await;
 
         let db = Db::open(&dir)
@@ -508,7 +517,7 @@ mod backup_tests {
         assert_eq!(attached, vec![(id, "spec.md".to_string(), 6)]);
         assert!(on_disk.join("spec.md").exists());
         db.pool.close().await;
-        std::fs::remove_dir_all(&dir).expect("cleanup");
+        fs::remove_dir_all(&dir).expect("cleanup");
     }
 
     /// 0041 retires the text markers. Saved notes that tell agents how to
@@ -521,7 +530,7 @@ mod backup_tests {
         let options = SqliteConnectOptions::from_str(&format!("sqlite://{}", file.display()))
             .expect("options")
             .create_if_missing(true)
-            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+            .journal_mode(SqliteJournalMode::Wal)
             .foreign_keys(true);
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
@@ -529,8 +538,8 @@ mod backup_tests {
             .await
             .expect("pool");
         let full = sqlx::migrate!("./migrations");
-        let before = sqlx::migrate::Migrator {
-            migrations: std::borrow::Cow::Owned(
+        let before = Migrator {
+            migrations: Cow::Owned(
                 full.iter()
                     .filter(|migration| migration.version < 41)
                     .cloned()
@@ -542,7 +551,7 @@ mod backup_tests {
         let db = Db {
             pool,
             data_dir: dir.clone(),
-            changes: crate::changes::Changes::detached(),
+            changes: Changes::detached(),
         };
         let workspace = db.seed_local().await.expect("seed");
         let now = chrono::Utc::now().to_rfc3339();
@@ -590,6 +599,6 @@ mod backup_tests {
             "Follow `run-contract` for validation, handover, and how the turn ends."
         );
         db.pool.close().await;
-        std::fs::remove_dir_all(&dir).expect("cleanup");
+        fs::remove_dir_all(&dir).expect("cleanup");
     }
 }

@@ -18,14 +18,18 @@ mod tools_tests;
 mod vcs;
 
 use anyhow::Context;
+use std::path::PathBuf;
 use std::time::Duration;
+use std::{env, fs};
+use std::{process, thread};
+use tokio::time;
 
 /// The most runs that share the host, unless `HULAHOOP_MAX_RUNS` says: one
 /// for each core. This is a ceiling, not what decides: a run is let in when
 /// the memory, disk and cores it is expected to need are free, which on most
 /// hosts is far fewer runs than this.
 fn default_max_runs() -> usize {
-    std::thread::available_parallelism()
+    thread::available_parallelism()
         .map(|cores| cores.get())
         .unwrap_or(4)
 }
@@ -36,10 +40,10 @@ fn default_max_runs() -> usize {
 /// without them it reads the `connection.json` a local server wrote.
 fn resolve_connection(
     args: &[String],
-    mut data_dir: std::path::PathBuf,
-) -> anyhow::Result<(client::Connection, std::path::PathBuf)> {
-    let mut server = std::env::var("HULAHOOP_SERVER").ok();
-    let mut token = std::env::var("HULAHOOP_TOKEN").ok();
+    mut data_dir: PathBuf,
+) -> anyhow::Result<(client::Connection, PathBuf)> {
+    let mut server = env::var("HULAHOOP_SERVER").ok();
+    let mut token = env::var("HULAHOOP_TOKEN").ok();
 
     let mut index = 0;
     while index < args.len() {
@@ -62,8 +66,7 @@ fn resolve_connection(
             }
             "--data-dir" => {
                 index += 1;
-                data_dir =
-                    std::path::PathBuf::from(args.get(index).context("--data-dir needs a path")?);
+                data_dir = PathBuf::from(args.get(index).context("--data-dir needs a path")?);
             }
             other => anyhow::bail!("unknown argument {other}"),
         }
@@ -88,26 +91,25 @@ fn resolve_connection(
 /// A path is only useful to a child process when it does not depend on where that
 /// child stands: the runner is started from a checkout, and the agent works in
 /// another one.
-fn absolute(path: std::path::PathBuf) -> std::path::PathBuf {
+fn absolute(path: PathBuf) -> PathBuf {
     if path.is_absolute() {
         return path;
     }
-    std::env::current_dir()
+    env::current_dir()
         .map(|cwd| cwd.join(&path))
         .unwrap_or(path)
 }
 
 pub async fn run(args: Vec<String>) -> anyhow::Result<()> {
-    let data_dir = std::env::var_os("HULAHOOP_DATA")
-        .map(std::path::PathBuf::from)
+    let data_dir = env::var_os("HULAHOOP_DATA")
+        .map(PathBuf::from)
         .or_else(|| {
-            std::env::var_os("XDG_DATA_HOME")
-                .map(std::path::PathBuf::from)
+            env::var_os("XDG_DATA_HOME")
+                .map(PathBuf::from)
                 .map(|dir| dir.join("hulahoop"))
         })
         .or_else(|| {
-            std::env::var_os("HOME")
-                .map(|home| std::path::PathBuf::from(home).join(".local/share/hulahoop"))
+            env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share/hulahoop"))
         })
         .context("cannot locate the data directory; set HULAHOOP_DATA")?;
 
@@ -118,8 +120,8 @@ pub async fn run(args: Vec<String>) -> anyhow::Result<()> {
     // the checkout and every run reports `.envrc is blocked`.
     let data_dir = absolute(data_dir);
     let direnv_data = data_dir.join("direnv");
-    std::fs::create_dir_all(&direnv_data)?;
-    std::env::set_var("XDG_DATA_HOME", &direnv_data);
+    fs::create_dir_all(&direnv_data)?;
+    env::set_var("XDG_DATA_HOME", &direnv_data);
 
     let (connection, data_dir) = resolve_connection(&args, data_dir)?;
     let data_dir = absolute(data_dir);
@@ -151,11 +153,11 @@ pub async fn run(args: Vec<String>) -> anyhow::Result<()> {
                     idle = Duration::from_secs(2);
                 }
             }
-            tokio::time::sleep(idle).await;
+            time::sleep(idle).await;
         }
     });
-    let runner_id = std::env::var("HULAHOOP_RUNNER_ID")
-        .unwrap_or_else(|_| format!("runner-{}", std::process::id()));
+    let runner_id =
+        env::var("HULAHOOP_RUNNER_ID").unwrap_or_else(|_| format!("runner-{}", process::id()));
 
     let pruned = exec::prune_workspace(&data_dir);
     if pruned > 0 {
@@ -168,7 +170,7 @@ pub async fn run(args: Vec<String>) -> anyhow::Result<()> {
 
     // Runs share the host while it has room for them, and never more than
     // this many at once whatever the room.
-    let max_runs = std::env::var("HULAHOOP_MAX_RUNS")
+    let max_runs = env::var("HULAHOOP_MAX_RUNS")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .filter(|&runs| runs > 0)
@@ -197,6 +199,6 @@ pub async fn run(args: Vec<String>) -> anyhow::Result<()> {
                 idle = Duration::from_secs(2);
             }
         }
-        tokio::time::sleep(idle).await;
+        time::sleep(idle).await;
     }
 }

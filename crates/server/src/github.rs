@@ -9,12 +9,19 @@
 //! at a fake GitHub on localhost.
 
 use anyhow::{anyhow, bail, Context, Result};
+use reqwest::header::HeaderMap;
 use rsa::pkcs1::DecodeRsaPrivateKey;
+use rsa::pkcs1v15::Signature;
 use rsa::pkcs1v15::SigningKey;
 use rsa::pkcs8::DecodePrivateKey;
 use rsa::signature::{SignatureEncoding, Signer};
 use rsa::RsaPrivateKey;
 use sha2::Sha256;
+use std::collections::BTreeSet;
+use std::error;
+use std::fmt;
+use std::fmt::{Display, Formatter};
+use std::time::Duration;
 
 pub const PROVIDER: &str = "github";
 
@@ -28,8 +35,8 @@ pub fn api_base() -> String {
 /// sync, a merge or a person's button press for as long as the socket stays open.
 pub fn http_client() -> reqwest::Client {
     reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(10))
-        .timeout(std::time::Duration::from_secs(30))
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
         .build()
         .unwrap_or_default()
 }
@@ -67,7 +74,7 @@ pub fn can_sign(private_key: &str) -> bool {
     }
 }
 
-fn sign(signing_key: SigningKey<Sha256>, message: &[u8]) -> Result<rsa::pkcs1v15::Signature> {
+fn sign(signing_key: SigningKey<Sha256>, message: &[u8]) -> Result<Signature> {
     signing_key
         .try_sign(message)
         .map_err(|error| anyhow!("the key could not sign: {error}"))
@@ -155,7 +162,7 @@ pub async fn list_repositories(http: &reqwest::Client, jwt: &str) -> Result<Vec<
         );
     }
     let mut out: Vec<GithubRepo> = Vec::new();
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     for installation in installations {
         let token = installation_token_by_id(http, jwt, installation).await?;
         for page in 1..=20 {
@@ -688,11 +695,14 @@ mod tests {
 
     mod scoped {
         use super::super::*;
+        use axum::extract;
         use axum::extract::State;
+        use axum::http::StatusCode;
         use axum::routing::{get, post};
         use axum::Json;
         use serde_json::{json, Value};
         use std::sync::{Arc, Mutex};
+        use tokio::net::TcpListener;
 
         type Seen = Arc<Mutex<Vec<(String, Value)>>>;
 
@@ -704,12 +714,12 @@ mod tests {
             }
             async fn mint(
                 State((status, seen)): State<(u16, Seen)>,
-                axum::extract::Path(id): axum::extract::Path<i64>,
+                extract::Path(id): extract::Path<i64>,
                 body: String,
-            ) -> (axum::http::StatusCode, Json<Value>) {
+            ) -> (StatusCode, Json<Value>) {
                 let parsed = serde_json::from_str(&body).unwrap_or(Value::Null);
                 seen.lock().unwrap().push((format!("{id}"), parsed));
-                let code = axum::http::StatusCode::from_u16(status).unwrap();
+                let code = StatusCode::from_u16(status).unwrap();
                 if code.is_success() {
                     (code, Json(json!({ "token": "ghs_installation" })))
                 } else {
@@ -720,7 +730,7 @@ mod tests {
                 .route("/repos/{owner}/{repo}/installation", get(installation))
                 .route("/app/installations/{id}/access_tokens", post(mint))
                 .with_state((status, seen));
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
             tokio::spawn(async move {
                 let _ = axum::serve(listener, app).await;
@@ -936,13 +946,13 @@ pub struct GithubError {
     pub rate_limited_until: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-impl std::fmt::Display for GithubError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for GithubError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.write_str(&self.message)
     }
 }
 
-impl std::error::Error for GithubError {}
+impl error::Error for GithubError {}
 
 impl GithubError {
     /// The typed error behind an `anyhow` chain, if GitHub produced it.
@@ -976,7 +986,7 @@ impl GithubError {
 /// `x-ratelimit-remaining: 0` plus the reset time in epoch seconds.
 fn rate_limited_until(
     status: reqwest::StatusCode,
-    headers: &reqwest::header::HeaderMap,
+    headers: &HeaderMap,
 ) -> Option<chrono::DateTime<chrono::Utc>> {
     if status != reqwest::StatusCode::FORBIDDEN && status != reqwest::StatusCode::TOO_MANY_REQUESTS
     {
@@ -1442,6 +1452,7 @@ mod scoped_token_tests {
         Json, Router,
     };
     use std::sync::{Arc, Mutex};
+    use tokio::net::TcpListener;
 
     /// Records every `access_tokens` body and refuses writes a token's scope
     /// does not allow, the way GitHub does.
@@ -1503,7 +1514,7 @@ mod scoped_token_tests {
             .route("/app/installations/{id}/access_tokens", post(mint))
             .route("/repos/{owner}/{repo}/contents/{path}", put(write_contents))
             .with_state(mint_state.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         (base, mint_state)
@@ -1609,8 +1620,10 @@ mod scoped_token_tests {
 #[cfg(test)]
 mod installation_tests {
     use super::*;
+    use axum::http::StatusCode;
     use axum::{extract::State, http::HeaderMap, routing::get, Json, Router};
     use std::sync::{Arc, Mutex};
+    use tokio::net::TcpListener;
 
     /// What the fake answers on `/app/installations`, and the authorization
     /// headers it was asked with.
@@ -1623,7 +1636,7 @@ mod installation_tests {
     async fn installations(
         State(listing): State<Arc<Listing>>,
         headers: HeaderMap,
-    ) -> (axum::http::StatusCode, Json<serde_json::Value>) {
+    ) -> (StatusCode, Json<serde_json::Value>) {
         let auth = headers
             .get("authorization")
             .and_then(|v| v.to_str().ok())
@@ -1631,7 +1644,7 @@ mod installation_tests {
             .to_string();
         listing.auth.lock().unwrap().push(auth);
         (
-            axum::http::StatusCode::from_u16(listing.status).unwrap(),
+            StatusCode::from_u16(listing.status).unwrap(),
             Json(listing.body.clone()),
         )
     }
@@ -1645,7 +1658,7 @@ mod installation_tests {
         let app = Router::new()
             .route("/app/installations", get(installations))
             .with_state(listing.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         (base, listing)

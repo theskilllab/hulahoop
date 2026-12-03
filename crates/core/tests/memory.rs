@@ -1,4 +1,5 @@
 //! Contract for `hulahoop_core::memory` (plan tracks B2/C). Pure functions only.
+use hulahoop_core::memory;
 use hulahoop_core::memory::*;
 
 #[test]
@@ -123,8 +124,5 @@ fn dedupe_threshold_is_named() {
 
 #[test]
 fn one_line_collapses_whitespace_and_drops_control_characters() {
-    assert_eq!(
-        hulahoop_core::memory::one_line("  a\n\nb\t c\u{1b}[0m \r\n"),
-        "a b c[0m"
-    );
+    assert_eq!(memory::one_line("  a\n\nb\t c\u{1b}[0m \r\n"), "a b c[0m");
 }

@@ -2,6 +2,7 @@ use super::Engine;
 use crate::db::Db;
 use chrono::{Duration, Utc};
 use std::path::PathBuf;
+use std::{env, fs};
 use uuid::Uuid;
 
 const DOC: &str = "# Workflows\n\nTurns: 6\n\n## Backlog\n\nUsers: human\n\nNext: To do\n\n## To do\n\nUsers: @Developer, @Reviewer\n\nNext: In progress\n\n## In progress\n\nUsers: @Developer\n\nNext: Done\n\n## Blocked\n\nUsers: human\n\nNext: In progress\n\n## Done\n\nUsers: human\n\nNext: none\n";
@@ -9,8 +10,7 @@ const DOC: &str = "# Workflows\n\nTurns: 6\n\n## Backlog\n\nUsers: human\n\nNext
 /// A workspace with a Developer and a Reviewer and the workflow above. Tasks
 /// have no repository, so a start needs no preflight.
 async fn fixture(tag: &str) -> (PathBuf, Engine, Uuid, Uuid, Uuid) {
-    let directory =
-        std::env::temp_dir().join(format!("hulahoop-next-agent-{tag}-{}", Uuid::now_v7()));
+    let directory = env::temp_dir().join(format!("hulahoop-next-agent-{tag}-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let (developer, reviewer) = (Uuid::now_v7(), Uuid::now_v7());
@@ -62,7 +62,7 @@ async fn the_next_agent_is_the_one_a_start_runs() {
     let run = engine.start_run(issue, None, None).await.unwrap();
     assert_eq!(run.agent_id, next.id);
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// A status whose `Users:` line names only people has no next agent.
@@ -77,7 +77,7 @@ async fn nobody_is_next_where_the_workflow_names_nobody() {
         .unwrap();
     assert!(next.is_none(), "{:?}", next.map(|agent| agent.name));
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// Once every agent in the queue has had its turn, nobody is next until a
@@ -101,7 +101,7 @@ async fn nobody_is_next_when_every_queued_agent_has_served() {
         .unwrap();
     assert!(next.is_none(), "{:?}", next.map(|agent| agent.name));
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 /// `any` stands for the agent that has waited longest; a name stands for the
@@ -137,5 +137,5 @@ async fn any_resolves_to_the_least_recently_run_agent() {
     );
     assert_eq!(engine.turn_agent_id(workspace, None).await.unwrap(), None);
 
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }

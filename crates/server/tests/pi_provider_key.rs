@@ -18,7 +18,10 @@ use hulahoop_server::engine::Engine;
 use hulahoop_server::model::Run;
 use hulahoop_server::services::RunnerJobService;
 use serde_json::{json, Value};
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::{env, fs};
+use tokio::net::TcpListener;
 use uuid::Uuid;
 
 const SERVER_TOKEN: &str = "server-token-for-tests";
@@ -30,19 +33,19 @@ struct Fixture {
     base: String,
     engine: Arc<Engine>,
     http: reqwest::Client,
-    dir: std::path::PathBuf,
+    dir: PathBuf,
     workspace: Uuid,
     repo: Uuid,
 }
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
 async fn fixture() -> Fixture {
-    let dir = std::env::temp_dir().join(format!("hulahoop-pi-key-{}", Uuid::now_v7()));
+    let dir = env::temp_dir().join(format!("hulahoop-pi-key-{}", Uuid::now_v7()));
     let db = Db::open(&dir).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let (project, repo) = (Uuid::now_v7(), Uuid::now_v7());
@@ -62,7 +65,7 @@ async fn fixture() -> Fixture {
         token: SERVER_TOKEN.into(),
         runner_id_default: "runner-test".into(),
     });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let app = hulahoop_server::router(state);
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -89,7 +92,7 @@ impl Fixture {
             .bind(agent).bind(self.workspace).bind(MODEL).bind(now).bind(now)
             .execute(pool).await.unwrap();
         let artifacts = self.dir.join(run.to_string());
-        std::fs::create_dir_all(&artifacts).unwrap();
+        fs::create_dir_all(&artifacts).unwrap();
         sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, created_at) values (?,?,null,?,1,'','prompt',?,'queued',?,?)")
             .bind(run).bind(issue).bind(agent)
             .bind(artifacts.to_string_lossy().to_string()).bind(MODEL).bind(now)

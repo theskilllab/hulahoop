@@ -3,14 +3,15 @@
 
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 use std::str::FromStr;
+use std::{env, fs, path};
 use uuid::Uuid;
 
 /// The first migration that knows nothing of the Pi login.
 const REMOVED_IN: i64 = 44;
 
 /// A database migrated up to, not including, [`REMOVED_IN`].
-async fn before_removal(directory: &std::path::Path) -> SqlitePool {
-    std::fs::create_dir_all(directory).unwrap();
+async fn before_removal(directory: &path::Path) -> SqlitePool {
+    fs::create_dir_all(directory).unwrap();
     let options = SqliteConnectOptions::from_str(&format!(
         "sqlite://{}",
         directory.join("db.sqlite").display()
@@ -65,7 +66,7 @@ async fn connector_of(pool: &SqlitePool, agent: Uuid) -> Option<String> {
 
 #[tokio::test]
 async fn the_saved_pi_login_and_everything_naming_it_is_removed() {
-    let directory = std::env::temp_dir().join(format!("hulahoop-0044-{}", Uuid::now_v7()));
+    let directory = env::temp_dir().join(format!("hulahoop-0044-{}", Uuid::now_v7()));
     let pool = before_removal(&directory).await;
     store(&pool, "pi", "subscription").await;
     store(&pool, "claude_code", "subscription").await;
@@ -102,12 +103,12 @@ async fn the_saved_pi_login_and_everything_naming_it_is_removed() {
         .unwrap();
     assert_eq!(plans, vec!["opencode-go".to_string()]);
     pool.close().await;
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 #[tokio::test]
 async fn a_database_without_a_pi_login_migrates_cleanly() {
-    let directory = std::env::temp_dir().join(format!("hulahoop-0044-none-{}", Uuid::now_v7()));
+    let directory = env::temp_dir().join(format!("hulahoop-0044-none-{}", Uuid::now_v7()));
     let pool = before_removal(&directory).await;
     store(&pool, "claude_code", "api_key").await;
     let chosen = agent(&pool, Some("claude-api")).await;
@@ -131,5 +132,5 @@ async fn a_database_without_a_pi_login_migrates_cleanly() {
         Some("claude-api")
     );
     pool.close().await;
-    let _ = std::fs::remove_dir_all(directory);
+    let _ = fs::remove_dir_all(directory);
 }

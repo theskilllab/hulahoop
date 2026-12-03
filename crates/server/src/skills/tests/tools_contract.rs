@@ -3,6 +3,7 @@
 //! more.
 
 use super::{CONTRACT, NO_REPOSITORY, TOOLS_SKILL};
+use crate::db;
 
 const MARKERS: [&str; 4] = [
     "HULAHOOP_VERDICT",
@@ -61,7 +62,7 @@ fn the_no_repository_text_ends_through_the_tools() {
 #[test]
 fn the_tools_skill_is_the_upstream_copy() {
     assert_eq!(
-        crate::db::sha256_hex(TOOLS_SKILL.as_bytes()),
+        db::sha256_hex(TOOLS_SKILL.as_bytes()),
         "8f3c82cccad8ac36805f703c79a10c3f5bdb4decc88535ac94d714dd318553e7"
     );
     assert_eq!(TOOLS_SKILL.len(), 2404);

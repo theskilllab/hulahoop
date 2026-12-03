@@ -4,9 +4,11 @@
 
 #[cfg(not(target_os = "macos"))]
 use crate::sandbox::check_tool;
+use crate::sandbox::Confinement;
 use crate::sandbox::{check_available, wrap, Profile, TurnPaths};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::{env, fs, process};
 
 struct World {
     root: PathBuf,
@@ -21,7 +23,7 @@ struct World {
 }
 
 fn skip() -> bool {
-    std::env::var("HULAHOOP_SKIP_SANDBOX_TESTS").as_deref() == Ok("1")
+    env::var("HULAHOOP_SKIP_SANDBOX_TESTS").as_deref() == Ok("1")
 }
 
 fn world(name: &str) -> Option<World> {
@@ -29,10 +31,10 @@ fn world(name: &str) -> Option<World> {
         return None;
     }
     check_available().expect("the sandbox tool must be available to run these tests");
-    let root = std::fs::canonicalize(std::env::temp_dir())
+    let root = fs::canonicalize(env::temp_dir())
         .unwrap()
-        .join(format!("hh-sandbox-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+        .join(format!("hh-sandbox-{name}-{}", process::id()));
+    let _ = fs::remove_dir_all(&root);
     let data = root.join("data");
     let dirs = [
         "secrets",
@@ -48,9 +50,9 @@ fn world(name: &str) -> Option<World> {
         "cache/other",
     ];
     for d in dirs {
-        std::fs::create_dir_all(data.join(d)).unwrap();
+        fs::create_dir_all(data.join(d)).unwrap();
     }
-    std::fs::create_dir_all(root.join("person/.ssh")).unwrap();
+    fs::create_dir_all(root.join("person/.ssh")).unwrap();
     for f in [
         "secrets/vault.key",
         "hulahoop.sqlite",
@@ -60,10 +62,10 @@ fn world(name: &str) -> Option<World> {
         "mirrors/repo/.git/config",
         "mirrors/repo/README",
     ] {
-        std::fs::write(data.join(f), "secret").unwrap();
+        fs::write(data.join(f), "secret").unwrap();
     }
-    std::fs::write(root.join("person/.ssh/id_ed25519"), "secret").unwrap();
-    std::fs::create_dir_all(data.join("home/runs/run-a/tmp")).unwrap();
+    fs::write(root.join("person/.ssh/id_ed25519"), "secret").unwrap();
+    fs::create_dir_all(data.join("home/runs/run-a/tmp")).unwrap();
     let mirror = data.join("mirrors/repo");
     let paths = TurnPaths {
         workdir: &data.join("checkouts/task-a"),
@@ -111,7 +113,7 @@ fn cannot_write(name: &str, pick: impl Fn(&World) -> PathBuf) {
     let p = pick(&w);
     assert!(!run(&w, &format!(": > '{}'", p.display())), "wrote {p:?}");
     assert!(
-        !p.exists() || std::fs::read_to_string(&p).unwrap_or_default() == "secret",
+        !p.exists() || fs::read_to_string(&p).unwrap_or_default() == "secret",
         "{p:?} changed on the host"
     );
 }
@@ -123,7 +125,7 @@ fn can_write(name: &str, pick: impl Fn(&World) -> PathBuf) {
         run(&w, &format!("echo ok > '{}'", p.display())),
         "could not write {p:?}"
     );
-    assert_eq!(std::fs::read_to_string(&p).unwrap().trim(), "ok");
+    assert_eq!(fs::read_to_string(&p).unwrap().trim(), "ok");
 }
 
 #[test]
@@ -142,8 +144,8 @@ fn reading_a_handed_file_works_and_the_rest_of_the_store_stays_hidden() {
         ("mine", "other.md"),
         ("theirs", "spec.md"),
     ] {
-        std::fs::create_dir_all(store.join(dir)).unwrap();
-        std::fs::write(store.join(dir).join(name), "secret").unwrap();
+        fs::create_dir_all(store.join(dir)).unwrap();
+        fs::write(store.join(dir).join(name), "secret").unwrap();
     }
     let handed = store.join("mine/prototype.zip");
     w.profile.with_reference_files(&[
@@ -160,7 +162,7 @@ fn reading_a_handed_file_works_and_the_rest_of_the_store_stays_hidden() {
         !run(&w, &format!(": > '{}'", handed.display())),
         "wrote a handed file"
     );
-    assert_eq!(std::fs::read_to_string(&handed).unwrap(), "secret");
+    assert_eq!(fs::read_to_string(&handed).unwrap(), "secret");
     for hidden in [
         store.join("mine/other.md"),
         store.join("theirs/spec.md"),
@@ -196,7 +198,7 @@ fn reading_the_persons_ssh_key_fails() {
 #[test]
 fn reading_the_real_host_ssh_dir_fails() {
     let Some(w) = world("realssh") else { return };
-    let Some(home) = std::env::var_os("HOME") else {
+    let Some(home) = env::var_os("HOME") else {
         return;
     };
     let ssh = Path::new(&home).join(".ssh");
@@ -344,7 +346,7 @@ fn the_fingerprint_names_the_tool() {
 #[test]
 fn pnpm_keeps_its_store_in_the_repositorys_cache_not_the_checkout() {
     let Some(w) = world("pnpm") else { return };
-    let confine = crate::sandbox::Confinement::new(w.profile.clone(), &w.home, Some(&w.cache));
+    let confine = Confinement::new(w.profile.clone(), &w.home, Some(&w.cache));
     let env = confine.env();
     let store = w.cache.join("pnpm-store").to_string_lossy().to_string();
     for key in ["pnpm_config_store_dir", "npm_config_store_dir"] {
@@ -364,17 +366,17 @@ fn a_reference_copy_is_readable_and_nothing_else_is_taken_for_one() {
     };
     let id = uuid::Uuid::now_v7().to_string();
     let reference = w.data.join("reference").join(&id);
-    std::fs::create_dir_all(reference.join("sub")).unwrap();
-    std::fs::write(reference.join("api.txt"), "contract").unwrap();
+    fs::create_dir_all(reference.join("sub")).unwrap();
+    fs::write(reference.join("api.txt"), "contract").unwrap();
     let mirror_like = w.data.join("mirrors").join(&id);
-    std::fs::create_dir_all(&mirror_like).unwrap();
-    std::fs::write(mirror_like.join("file"), "secret").unwrap();
+    fs::create_dir_all(&mirror_like).unwrap();
+    fs::write(mirror_like.join("file"), "secret").unwrap();
     let not_uuid = w.data.join("reference").join("not-a-uuid");
-    std::fs::create_dir_all(&not_uuid).unwrap();
-    std::fs::write(not_uuid.join("file"), "secret").unwrap();
+    fs::create_dir_all(&not_uuid).unwrap();
+    fs::write(not_uuid.join("file"), "secret").unwrap();
     let outside = w.root.join("elsewhere").join("reference").join(&id);
-    std::fs::create_dir_all(&outside).unwrap();
-    std::fs::write(outside.join("file"), "secret").unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("file"), "secret").unwrap();
 
     let before = w.profile.read.clone();
     w.profile.with_reference_repos(&[
@@ -394,7 +396,7 @@ fn a_reference_copy_is_readable_and_nothing_else_is_taken_for_one() {
 
     w.profile
         .with_reference_repos(&[reference.clone(), reference.clone()]);
-    let canonical = std::fs::canonicalize(&reference).unwrap();
+    let canonical = fs::canonicalize(&reference).unwrap();
     assert_eq!(
         w.profile.read.iter().filter(|p| **p == canonical).count(),
         1,
@@ -424,7 +426,7 @@ fn a_reference_copy_is_readable_and_nothing_else_is_taken_for_one() {
         "changed a file of a reference copy"
     );
     assert_eq!(
-        std::fs::read_to_string(reference.join("api.txt")).unwrap(),
+        fs::read_to_string(reference.join("api.txt")).unwrap(),
         "contract"
     );
     for hidden in [
@@ -437,5 +439,5 @@ fn a_reference_copy_is_readable_and_nothing_else_is_taken_for_one() {
             "read {hidden:?}"
         );
     }
-    let _ = std::fs::remove_dir_all(&w.root);
+    let _ = fs::remove_dir_all(&w.root);
 }

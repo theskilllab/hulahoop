@@ -2,15 +2,24 @@
 //! what it says, and the reminder when a turn owes a tool call.
 
 use super::*;
+use crate::live;
+use crate::live::LiveDiffSource;
+use std::fs;
+use std::fs::OpenOptions;
+use std::io::BufWriter;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use tokio::task::JoinHandle;
+use tokio::{task, time};
 
 /// The turn's plan: `plan.md` in the artifact directory, when it is there, not
 /// blank and not oversized.
 pub(super) fn read_plan(artifact_dir: &Path) -> Option<String> {
     let path = artifact_dir.join("plan.md");
-    if std::fs::metadata(&path).ok()?.len() > hulahoop_core::COMPLETION_PLAN_LIMIT as u64 {
+    if fs::metadata(&path).ok()?.len() > hulahoop_core::COMPLETION_PLAN_LIMIT as u64 {
         return None;
     }
-    let text = std::fs::read_to_string(path).ok()?;
+    let text = fs::read_to_string(path).ok()?;
     (!text.trim().is_empty()).then_some(text)
 }
 
@@ -96,14 +105,10 @@ impl Executor {
 
     /// Heartbeats for the run while it lives, stops it once the server says
     /// it is over, and now and then walks its checkout for the room it took.
-    pub(super) fn keepalive(
-        &self,
-        run_id: &str,
-        watch: Arc<RunWatch>,
-    ) -> tokio::task::JoinHandle<()> {
+    pub(super) fn keepalive(&self, run_id: &str, watch: Arc<RunWatch>) -> JoinHandle<()> {
         let (client, run_id) = (self.client.clone(), run_id.to_string());
         tokio::spawn(async move {
-            let mut every = tokio::time::interval(Duration::from_secs(
+            let mut every = time::interval(Duration::from_secs(
                 hulahoop_core::HEARTBEAT_INTERVAL_SECS as u64,
             ));
             let mut beats = 0u64;
@@ -118,7 +123,7 @@ impl Executor {
                 beats += 1;
                 if beats.is_multiple_of(DISK_SAMPLE_EVERY) {
                     let meter = watch.meter.clone();
-                    let _ = tokio::task::spawn_blocking(move || meter.sample_disk()).await;
+                    let _ = task::spawn_blocking(move || meter.sample_disk()).await;
                 }
             }
         })
@@ -145,7 +150,7 @@ impl Executor {
         // The scratch directory starts empty, so all of it is the run's.
         meter.watch_disk(&scratch, 0);
         let artifact_dir = PathBuf::from(spec["artifact_dir"].as_str().unwrap_or_default());
-        std::fs::create_dir_all(&artifact_dir)?;
+        fs::create_dir_all(&artifact_dir)?;
         let model = spec["model"].as_str().unwrap_or_default().to_string();
         let system_prompt = spec["prompt"].as_str().unwrap_or_default().to_string();
         let input_path = PathBuf::from(spec["input_path"].as_str().unwrap_or_default());
@@ -344,7 +349,7 @@ impl Executor {
         let adapter = Adapter::parse(spec["adapter"].as_str().unwrap_or_default())
             .ok_or_else(|| anyhow!("unknown adapter in spec"))?;
         let artifact_dir = PathBuf::from(spec["artifact_dir"].as_str().unwrap_or_default());
-        std::fs::create_dir_all(&artifact_dir)?;
+        fs::create_dir_all(&artifact_dir)?;
         let base_bookmark = spec["base_bookmark"].as_str().unwrap_or("main").to_string();
         // The server resolved the bookmark when it accepted the run. Using the name
         // again here would branch from wherever the bookmark has since moved, and the
@@ -544,9 +549,7 @@ impl Executor {
             vcs.resolve(&base)
         };
         let live_diff = match resolved {
-            Ok(commit) => {
-                crate::live::LiveDiffSource::new(&checkout, &commit, confine.clone()).await
-            }
+            Ok(commit) => LiveDiffSource::new(&checkout, &commit, confine.clone()).await,
             Err(error) => {
                 tracing::debug!(run_id, %error, "could not resolve the live diff's base");
                 None
@@ -769,7 +772,7 @@ impl Executor {
             )));
         }
         if outcome.exit_code != Some(0) {
-            let tail = std::fs::read_to_string(&log).unwrap_or_default();
+            let tail = fs::read_to_string(&log).unwrap_or_default();
             let tail: String = tail.lines().rev().take(20).collect::<Vec<_>>().join("\n");
             return Ok(Some(format!(
                 "`just setup` failed (exit {:?}). Hulahoop runs it in a clean shell, so this is usually a missing toolchain or a certificate problem.\n{}",
@@ -786,7 +789,7 @@ impl Executor {
         watch: &RunWatch,
         confine: Option<&Confinement>,
     ) {
-        if std::fs::create_dir_all(artifact_dir).is_err() {
+        if fs::create_dir_all(artifact_dir).is_err() {
             return;
         }
         let summary = match run_command(
@@ -859,7 +862,7 @@ impl Executor {
         message: &str,
         env: &[(String, String)],
         wall_clock_minutes: i64,
-        live_diff: Option<crate::live::LiveDiffSource>,
+        live_diff: Option<LiveDiffSource>,
         redactor: &Redactor,
         watch: &RunWatch,
         confine: Option<&Confinement>,
@@ -905,13 +908,13 @@ impl Executor {
 
         // stdout carries JSONL events; stderr carries the agent's own noise.
         let tx_stdout = line_tx.clone();
-        std::thread::spawn(move || {
+        thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                 let _ = tx_stdout.send(("stdout".into(), line));
             }
         });
         let tx_stderr = line_tx.clone();
-        std::thread::spawn(move || {
+        thread::spawn(move || {
             for line in BufReader::new(stderr).lines().map_while(Result::ok) {
                 let _ = tx_stderr.send(("stderr".into(), line));
             }
@@ -931,12 +934,12 @@ impl Executor {
         // The transcript is an artifact the review screen reads, so it is written
         // where the server expects it while the run is still going.
         // A reminder pass adds to the first pass's transcript.
-        let agent_log = std::fs::OpenOptions::new()
+        let agent_log = OpenOptions::new()
             .create(true)
             .append(true)
             .open(artifact_dir.join("agent.jsonl"))
             .ok()
-            .map(|file| std::sync::Arc::new(std::sync::Mutex::new(std::io::BufWriter::new(file))));
+            .map(|file| Arc::new(Mutex::new(BufWriter::new(file))));
         let mut log_bytes = 0usize;
         let mut artifact_limit_hit = false;
 
@@ -944,7 +947,7 @@ impl Executor {
         // a person can watch the change grow. It runs beside this loop, so the
         // heartbeat and the output never wait on it; dropping it stops it.
         let _live_diff = live_diff.map(|source| {
-            crate::live::spawn(
+            live::spawn(
                 self.client.clone(),
                 run_id.to_string(),
                 source,
@@ -984,7 +987,7 @@ impl Executor {
                         None => break,
                     }
                 }
-                _ = tokio::time::sleep(wait) => {
+                _ = time::sleep(wait) => {
                     meter.sample(pid);
                     self.beat(run_id, pid, watch).await;
                     next_heartbeat = Instant::now() + heartbeat_every;
@@ -1029,7 +1032,7 @@ impl Executor {
         let status = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break Some(status),
-                Ok(None) => tokio::time::sleep(Duration::from_millis(100)).await,
+                Ok(None) => time::sleep(Duration::from_millis(100)).await,
                 Err(error) => {
                     watch.leave();
                     return Err(error.into());

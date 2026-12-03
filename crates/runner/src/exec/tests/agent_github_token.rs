@@ -1,20 +1,23 @@
 use super::{agent_env, seed_home_from};
 use serde_json::{json, Value};
+use std::path;
+use std::path::PathBuf;
+use std::{env, fs};
 
 const JWT: &str = "eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiIxMjMifQ.c2lnbmF0dXJlc2lnbmF0dXJl";
 
-fn temp(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("hulahoop-{name}-{}", uuid::Uuid::now_v7()));
-    std::fs::create_dir_all(&dir).unwrap();
+fn temp(name: &str) -> PathBuf {
+    let dir = env::temp_dir().join(format!("hulahoop-{name}-{}", uuid::Uuid::now_v7()));
+    fs::create_dir_all(&dir).unwrap();
     dir.canonicalize().unwrap()
 }
 
 fn env_for(spec: &Value) -> Vec<(String, String)> {
     let root = temp("ghenv");
     let home = root.join("home");
-    std::fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&home).unwrap();
     let env = agent_env(spec, &root, &root, &home, None).unwrap();
-    let _ = std::fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(root);
     env
 }
 
@@ -82,12 +85,12 @@ fn the_app_jwt_of_a_job_payload_reaches_no_env_entry_or_scratch_file() {
     assert!(env.iter().all(|(_, value)| !value.contains(JWT)));
     let home = temp("ghhome");
     seed_home_from(&home, None);
-    fn walk(dir: &std::path::Path, found: &mut bool) {
-        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+    fn walk(dir: &path::Path, found: &mut bool) {
+        for entry in fs::read_dir(dir).unwrap().flatten() {
             let path = entry.path();
             if path.is_dir() {
                 walk(&path, found);
-            } else if std::fs::read_to_string(&path).is_ok_and(|text| text.contains(JWT)) {
+            } else if fs::read_to_string(&path).is_ok_and(|text| text.contains(JWT)) {
                 *found = true;
             }
         }
@@ -95,5 +98,5 @@ fn the_app_jwt_of_a_job_payload_reaches_no_env_entry_or_scratch_file() {
     let mut found = false;
     walk(&home, &mut found);
     assert!(!found);
-    let _ = std::fs::remove_dir_all(home);
+    let _ = fs::remove_dir_all(home);
 }

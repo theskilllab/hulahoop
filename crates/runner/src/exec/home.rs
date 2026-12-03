@@ -2,6 +2,15 @@
 //! host, what the server supplies, and what is handed back.
 
 use super::*;
+use nix::libc::{O_NOFOLLOW, O_NONBLOCK};
+use std::env;
+use std::ffi::OsStr;
+use std::fs;
+use std::fs::OpenOptions;
+use std::io::ErrorKind;
+use std::path::Component;
+use std::process::Command;
+use std::sync::Mutex;
 
 /// The agent's environment is the v0 boundary: an allowlist, a scratch home, and
 /// a checkout. Nothing from the user's shell comes through.
@@ -13,22 +22,23 @@ pub(super) fn agent_env(
     confine: Option<&Confinement>,
 ) -> Result<Vec<(String, String)>> {
     seed_home(home);
-    let checkout = std::fs::canonicalize(checkout).unwrap_or_else(|_| checkout.to_path_buf());
+    let checkout = fs::canonicalize(checkout).unwrap_or_else(|_| checkout.to_path_buf());
     let checkout = checkout.as_path();
 
     // Inside the sandbox the confinement has already asked the dev shell, and
     // `apply` below puts the PATH it can see in place of this one.
     let path = match confine {
         Some(_) => String::new(),
-        None => dev_shell_path(checkout, None)
-            .unwrap_or_else(|| std::env::var("PATH").unwrap_or_default()),
+        None => {
+            dev_shell_path(checkout, None).unwrap_or_else(|| env::var("PATH").unwrap_or_default())
+        }
     };
     let mut env: Vec<(String, String)> = vec![
         ("PATH".into(), path),
         ("HOME".into(), home.to_string_lossy().to_string()),
         (
             "TMPDIR".into(),
-            std::env::temp_dir().to_string_lossy().to_string(),
+            env::temp_dir().to_string_lossy().to_string(),
         ),
         ("NO_COLOR".into(), "1".into()),
         (
@@ -64,7 +74,7 @@ pub(super) fn agent_env(
     ];
     // The fake adapter is a script the developer points at; passing its path
     // through the allowlist keeps `env_clear` honest for real adapters.
-    if let Ok(script) = std::env::var("HULAHOOP_FAKE_SCRIPT") {
+    if let Ok(script) = env::var("HULAHOOP_FAKE_SCRIPT") {
         env.push(("HULAHOOP_FAKE_SCRIPT".into(), script));
     }
     apply_credential(&mut env, spec, home)?;
@@ -122,18 +132,18 @@ pub(super) fn run_home(data_dir: &Path, run_id: &str) -> Result<PathBuf> {
     let home = data_dir.join("home/runs").join(id.to_string());
     // What a killed runner left under this id belongs to no run now.
     if home.exists() {
-        std::fs::remove_dir_all(&home)
+        fs::remove_dir_all(&home)
             .with_context(|| format!("clearing a stale run home at {}", home.display()))?;
     }
-    std::fs::create_dir_all(&home)?;
-    Ok(std::fs::canonicalize(&home)?)
+    fs::create_dir_all(&home)?;
+    Ok(fs::canonicalize(&home)?)
 }
 
 /// Deletes a run's home once the run is over, after the hand-back has read
 /// it. Best effort: what is left goes when the runner next starts.
 pub(super) fn remove_run_home(data_dir: &Path, run_id: &str) {
     if let Ok(id) = uuid::Uuid::parse_str(run_id) {
-        let _ = std::fs::remove_dir_all(data_dir.join("home/runs").join(id.to_string()));
+        let _ = fs::remove_dir_all(data_dir.join("home/runs").join(id.to_string()));
     }
 }
 
@@ -142,11 +152,11 @@ pub(super) fn remove_run_home(data_dir: &Path, run_id: &str) {
 pub fn prune_run_homes(data_dir: &Path) -> usize {
     let mut pruned = 0;
     for kind in ["runs", "preflight"] {
-        let Ok(homes) = std::fs::read_dir(data_dir.join("home").join(kind)) else {
+        let Ok(homes) = fs::read_dir(data_dir.join("home").join(kind)) else {
             continue;
         };
         for home in homes.flatten() {
-            if std::fs::remove_dir_all(home.path()).is_ok() {
+            if fs::remove_dir_all(home.path()).is_ok() {
                 pruned += 1;
             }
         }
@@ -156,7 +166,7 @@ pub fn prune_run_homes(data_dir: &Path) -> usize {
 
 /// The host's own home, where its logins live.
 pub(super) fn host_home() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
+    env::var_os("HOME").map(PathBuf::from)
 }
 
 /// Where host-login runs of this spec's adapter keep a login their harness
@@ -182,7 +192,7 @@ pub(super) fn credential_supplied(spec: &Value) -> bool {
 }
 
 /// Host-login runs that share the login cache take turns at it.
-pub(super) static LOGIN_CACHE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(super) static LOGIN_CACHE: Mutex<()> = Mutex::new(());
 
 /// The host's login as a host-login run started with it, and the cache the
 /// run's refresh goes back to.
@@ -213,20 +223,20 @@ impl HostLogin {
         let _turn = LOGIN_CACHE
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if std::fs::create_dir_all(cache).is_ok() {
+        if fs::create_dir_all(cache).is_ok() {
             // The shared home of an older runner may hold a connector's login;
             // that is no host login to start a run on.
             if cache.join(CONNECTOR_MARKER).exists() {
                 for relative in HOST_LOGIN_FILES {
                     let _ = remove_home_file(cache, relative);
                 }
-                let _ = std::fs::remove_file(cache.join(CONNECTOR_MARKER));
+                let _ = fs::remove_file(cache.join(CONNECTOR_MARKER));
             }
             for relative in HOST_LOGIN_FILES {
                 // Without a host login the run has none: a cached one would
                 // outlive the person signing out.
                 let Some(host_time) = host
-                    .and_then(|host| std::fs::metadata(host.join(relative)).ok())
+                    .and_then(|host| fs::metadata(host.join(relative)).ok())
                     .and_then(|meta| meta.modified().ok())
                 else {
                     continue;
@@ -234,7 +244,7 @@ impl HostLogin {
                 let cached_time = checked_home_path(cache, relative, false)
                     .ok()
                     .flatten()
-                    .and_then(|path| std::fs::symlink_metadata(path).ok())
+                    .and_then(|path| fs::symlink_metadata(path).ok())
                     .filter(|meta| meta.is_file())
                     .and_then(|meta| meta.modified().ok());
                 if cached_time.is_none_or(|cached| cached <= host_time) {
@@ -282,9 +292,9 @@ impl HostLogin {
 /// what is there, through no symlink.
 pub(super) fn replace_home_file(home: &Path, relative: &str, contents: &str) -> Result<()> {
     let path = safe_home_path(home, relative)?;
-    match std::fs::remove_file(&path) {
+    match fs::remove_file(&path) {
         Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
     write_private_file(&path, contents)
@@ -328,7 +338,7 @@ impl Drop for LoginFiles {
         // The marker outlives a failed removal, so the next host-login run
         // still knows to replace what is left.
         if removed && !self.files.is_empty() {
-            let _ = std::fs::remove_file(self.home.join(CONNECTOR_MARKER));
+            let _ = fs::remove_file(self.home.join(CONNECTOR_MARKER));
         }
     }
 }
@@ -372,7 +382,7 @@ pub(super) fn apply_credential(
     spec: &Value,
     home: &Path,
 ) -> Result<()> {
-    let host_home = std::env::var_os("HOME").map(PathBuf::from);
+    let host_home = env::var_os("HOME").map(PathBuf::from);
     apply_credential_from(env, spec, home, host_home.as_deref())
 }
 
@@ -405,16 +415,16 @@ pub(super) fn apply_credential_from(
             if !source.is_file() {
                 continue;
             }
-            let contents = std::fs::read_to_string(&source)
+            let contents = fs::read_to_string(&source)
                 .with_context(|| format!("reading the host's {relative}"))?;
             write_private_file(&safe_home_path(home, relative)?, &contents)
                 .with_context(|| format!("copying the host's {relative} into the run's home"))?;
         }
         if leftover {
-            let _ = std::fs::remove_file(home.join(CONNECTOR_MARKER));
+            let _ = fs::remove_file(home.join(CONNECTOR_MARKER));
         }
         for key in contract::CREDENTIAL_ENV {
-            if let Ok(value) = std::env::var(key) {
+            if let Ok(value) = env::var(key) {
                 env.push((key.into(), value));
             }
         }
@@ -454,7 +464,7 @@ pub(super) fn apply_credential_from(
 /// credentials under the canonical scratch root and reject symlinked parents.
 pub(super) fn safe_home_path(home: &Path, relative: &str) -> Result<PathBuf> {
     let path = checked_home_path(home, relative, true)?.context("credential path has no parent")?;
-    if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+    if fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
         bail!("symlink in credential path");
     }
     Ok(path)
@@ -475,22 +485,22 @@ pub(super) fn checked_home_path(
     if parts.is_empty()
         || parts
             .iter()
-            .any(|part| !matches!(part, std::path::Component::Normal(_)))
+            .any(|part| !matches!(part, Component::Normal(_)))
     {
         bail!("invalid home path");
     }
     let mut directory = home.to_path_buf();
     for part in &parts[..parts.len() - 1] {
         directory.push(part);
-        match std::fs::symlink_metadata(&directory) {
+        match fs::symlink_metadata(&directory) {
             Ok(meta) if meta.file_type().is_symlink() => bail!("symlink in credential path"),
             Ok(meta) if !meta.is_dir() => bail!("credential path is not a directory"),
             Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(error) if error.kind() == ErrorKind::NotFound => {
                 if !create {
                     return Ok(None);
                 }
-                std::fs::create_dir(&directory)?;
+                fs::create_dir(&directory)?;
             }
             Err(error) => return Err(error.into()),
         }
@@ -508,9 +518,9 @@ pub(super) fn remove_home_file(home: &Path, relative: &str) -> Result<()> {
     let Some(path) = checked_home_path(home, relative, false)? else {
         return Ok(());
     };
-    match std::fs::remove_file(&path) {
+    match fs::remove_file(&path) {
         Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.into()),
     }
 }
@@ -522,11 +532,11 @@ pub(super) fn read_home_file(home: &Path, relative: &str) -> Result<String> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
     let path = checked_home_path(home, relative, false)?.context("no such login file")?;
-    let file = std::fs::OpenOptions::new()
+    let file = OpenOptions::new()
         // Non-blocking too, so a FIFO planted in the file's place cannot
         // stall the runner; a regular file reads the same either way.
         .read(true)
-        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK)
         .open(&path)?;
     let meta = file.metadata()?;
     if !meta.is_file() || meta.len() > LOGIN_FILE_CAP {
@@ -546,10 +556,10 @@ pub(super) fn read_home_file(home: &Path, relative: &str) -> Result<String> {
 pub(crate) fn write_private_file(path: &Path, contents: &str) -> Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-    let mut file = std::fs::OpenOptions::new()
+    let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
-        .custom_flags(nix::libc::O_NOFOLLOW)
+        .custom_flags(O_NOFOLLOW)
         .mode(0o600)
         .open(path)?;
     file.write_all(contents.as_bytes())?;
@@ -571,7 +581,7 @@ pub(super) const CLAUDE_HOME_KEEPS: [&str; 1] = [".credentials.json"];
 /// Everything else a harness would read from its home is cleared, so a run
 /// sees only what Hulahoop hands it, never the user's extensions or skills.
 pub(super) fn seed_home(home: &Path) {
-    let real_home = std::env::var_os("HOME").map(PathBuf::from);
+    let real_home = env::var_os("HOME").map(PathBuf::from);
     seed_home_from(home, real_home.as_deref());
 }
 
@@ -584,7 +594,7 @@ pub(super) fn seed_home_from(home: &Path, real_home: Option<&Path>) {
     // Claude Code keeps MCP servers and project trust in `~/.claude.json`.
     for stray in [".claude.json", ".claude.json.backup"] {
         if let Ok(path) = safe_home_path(home, stray) {
-            let _ = std::fs::remove_file(path);
+            let _ = fs::remove_file(path);
         }
     }
     let Some(real_home) = real_home else {
@@ -592,7 +602,7 @@ pub(super) fn seed_home_from(home: &Path, real_home: Option<&Path>) {
     };
     // Only the catalogue: the host's own `auth.json` never reaches a run.
     let pi_src = real_home.join(".pi/agent/models-store.json");
-    if pi_src.exists() && std::fs::create_dir_all(&pi_dst).is_ok() {
+    if pi_src.exists() && fs::create_dir_all(&pi_dst).is_ok() {
         refresh_login(&pi_src, &pi_dst.join("models-store.json"), home);
     }
     // `nix-direnv` lives in the user's direnv config; without it the agent's fresh
@@ -601,7 +611,7 @@ pub(super) fn seed_home_from(home: &Path, real_home: Option<&Path>) {
     let direnv_src = real_home.join(".config/direnv");
     let direnv_dst = home.join(".config/direnv");
     if direnv_src.exists() && !direnv_dst.exists() {
-        let _ = std::process::Command::new("cp")
+        let _ = Command::new("cp")
             .arg("-r")
             .arg(&direnv_src)
             .arg(&direnv_dst)
@@ -609,12 +619,12 @@ pub(super) fn seed_home_from(home: &Path, real_home: Option<&Path>) {
     }
     let claude_src = real_home.join(".claude");
     if claude_src.exists() {
-        let _ = std::fs::create_dir_all(&claude_dst);
+        let _ = fs::create_dir_all(&claude_dst);
         for name in CLAUDE_HOME_KEEPS {
             refresh_login(&claude_src.join(name), &claude_dst.join(name), home);
         }
     } else {
-        let _ = std::fs::remove_file(claude_dst.join(".credentials.json"));
+        let _ = fs::remove_file(claude_dst.join(".credentials.json"));
     }
 }
 
@@ -632,27 +642,27 @@ pub(super) fn keep_only(home: &Path, dir: &Path, keep: &[&str]) {
     let mut walked = home.to_path_buf();
     for part in Path::new(relative).components() {
         walked.push(part);
-        match std::fs::symlink_metadata(&walked) {
+        match fs::symlink_metadata(&walked) {
             Ok(meta) if meta.file_type().is_symlink() => {
-                let _ = std::fs::remove_file(&walked);
+                let _ = fs::remove_file(&walked);
                 return;
             }
             Ok(meta) if meta.is_dir() => {}
             _ => return,
         }
     }
-    let Ok(entries) = std::fs::read_dir(&walked) else {
+    let Ok(entries) = fs::read_dir(&walked) else {
         return;
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        if keep.iter().any(|kept| name == std::ffi::OsStr::new(kept)) {
+        if keep.iter().any(|kept| name == OsStr::new(kept)) {
             continue;
         }
         let path = entry.path();
         let removed = match entry.file_type() {
-            Ok(kind) if kind.is_dir() => std::fs::remove_dir_all(&path),
-            _ => std::fs::remove_file(&path),
+            Ok(kind) if kind.is_dir() => fs::remove_dir_all(&path),
+            _ => fs::remove_file(&path),
         };
         if let Err(error) = removed {
             tracing::warn!(path = %path.display(), %error, "could not clear a harness home entry");
@@ -671,18 +681,18 @@ pub(super) fn refresh_login(source: &Path, destination: &Path, home: &Path) {
         return;
     };
     if !source.exists() {
-        let _ = std::fs::remove_file(path);
+        let _ = fs::remove_file(path);
         return;
     }
-    let host_newer = match (std::fs::metadata(source), std::fs::metadata(&path)) {
+    let host_newer = match (fs::metadata(source), fs::metadata(&path)) {
         (Ok(host), Ok(scratch)) => host.modified().ok() >= scratch.modified().ok(),
         _ => true,
     };
     if !host_newer {
         return;
     }
-    if let Ok(contents) = std::fs::read_to_string(source) {
-        if path.exists() && std::fs::remove_file(&path).is_err() {
+    if let Ok(contents) = fs::read_to_string(source) {
+        if path.exists() && fs::remove_file(&path).is_err() {
             return;
         }
         let _ = write_private_file(&path, &contents);

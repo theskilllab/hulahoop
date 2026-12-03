@@ -207,9 +207,28 @@ file depends on.
 - A name that says nothing alone gets a better name, not a longer path. The
   comment service's input was `comments::New`; it is `NewComment`.
 
-About 2,100 places in the code predate this rule. They change as their files
-are touched. Clippy can enforce it (`absolute_paths`), and will be switched on
-once that number is near zero.
+`just lint` enforces this: a path with three or more parts in code fails
+(`clippy::absolute_paths`). It covers tests as well as source files. The
+message names the place and says to bring the path into scope with `use`.
+
+Two things the lint cannot decide, so the convention does:
+
+- **A function is called through its module**: `fs::read(path)`,
+  `db::now_rfc3339()`. The call still says where the function comes from.
+- **A type is named bare**: `Duration`, `PathBuf`, `Said`. `Result` and `Error`
+  are the exception, because every crate has one: write `io::Result` and
+  `fmt::Error`.
+
+An import that only some builds use says which. One used only by test-only
+items in a source file carries `#[cfg(test)]`; one used only by code for one
+system carries that system's `#[cfg(target_os = "linux")]`. Without it the
+other build fails on an unused import, and that build may be the macOS job in
+CI, which a Linux machine cannot run.
+
+The lint is narrower than the rule in one place: it passes a type reached
+through its crate and then a function on it, such as `chrono::Utc::now()` or
+`uuid::Uuid::now_v7()`. The rule still asks for `Utc::now()`; a reviewer has
+to catch that one.
 
 ### Model lists
 
@@ -273,7 +292,9 @@ in several places, and they drift apart.
 - **The author**, by reading `AGENTS.md`.
 - **The reviewer:** a breach in code the change adds or edits is a blocking
   finding. A breach that was already there is not.
-- **CI**, for what a machine can check: function length, through `just lint`.
+- **CI**, for what a machine can check: function length and long paths in
+  code, through `just lint`. Both lints are switched on in the workspace
+  `Cargo.toml`, so a plain `cargo clippy` and an editor enforce them too.
   Planned: no SQL outside `services/`, once that directory exists. File size
   is left to the reviewer.
 

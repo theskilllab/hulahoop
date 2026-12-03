@@ -3,6 +3,8 @@ use crate::services::projects::NewProject;
 use crate::services::testing::TestDb;
 use crate::services::ProjectService;
 use crate::tenancy::PROJECT_COLORS;
+use std::time::Duration;
+use tokio::time;
 
 /// An empty database with one project to attach repositories to.
 async fn project() -> (TestDb, Uuid) {
@@ -212,7 +214,7 @@ async fn a_workspace_lists_its_repositories_oldest_first_for_lumi() {
     assert_eq!(repos.oldest_in_workspace(workspace).await.unwrap(), None);
 
     let first = attach(&db, project_id, "app").await;
-    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    time::sleep(Duration::from_millis(5)).await;
     let second = attach(&db, project_id, "docs").await;
 
     assert_eq!(

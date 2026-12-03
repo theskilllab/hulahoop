@@ -3,13 +3,14 @@
 //! structure the prototype in `Hulahoop 0.1.0.zip` (master list + detail pane,
 //! `.msplit` / `.mslist` / `.msrow` / `.msdetail` / `.msd`) prescribes.
 
+use std::fs;
 use std::path::Path;
 
 fn desktop(file: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../apps/desktop/src")
         .join(file);
-    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+    fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
 }
 
 fn page() -> String {

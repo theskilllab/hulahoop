@@ -16,7 +16,14 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
+use crate::signin;
 use async_graphql::SimpleObject;
+use std::process::Stdio;
+use std::{env, fs, io};
+use tokio::io::BufReader;
+use tokio::process::Command;
+use tokio::sync::Mutex;
+use tokio::time;
 
 /// One choice in a model dropdown, with the numbers a cost estimate needs.
 #[derive(Debug, Clone, SimpleObject)]
@@ -32,7 +39,7 @@ pub struct ModelOption {
 }
 
 fn pi_home() -> Option<PathBuf> {
-    let home = std::env::var("HOME").ok()?;
+    let home = env::var("HOME").ok()?;
     Some(PathBuf::from(home).join(".pi").join("agent"))
 }
 
@@ -82,7 +89,7 @@ pub async fn pi_catalogue(pi: &Path, connected: &[&str]) -> Vec<ModelOption> {
 /// The models in a Pi home's `models-store.json`, for the given providers. An
 /// empty provider list shows everything, which a price lookup wants.
 fn store_models(home: &Path, available: &[String]) -> Vec<ModelOption> {
-    let store = std::fs::read_to_string(home.join("models-store.json")).unwrap_or_default();
+    let store = fs::read_to_string(home.join("models-store.json")).unwrap_or_default();
     let Ok(store) = serde_json::from_str::<serde_json::Value>(&store) else {
         return Vec::new();
     };
@@ -134,7 +141,7 @@ type Catalogues = HashMap<CatalogueKey, (Instant, Vec<ModelOption>)>;
 
 /// Listings by Pi binary and providers. The lock is held while Pi runs, so
 /// screens asking at once share one start of Pi instead of one each.
-static CATALOGUE_CACHE: LazyLock<tokio::sync::Mutex<Catalogues>> = LazyLock::new(Default::default);
+static CATALOGUE_CACHE: LazyLock<Mutex<Catalogues>> = LazyLock::new(Default::default);
 
 /// [`catalogue_models`], reused for [`CATALOGUE_TTL`]: starting Node and Pi
 /// on every models query held each request open for seconds.
@@ -167,14 +174,14 @@ async fn catalogue_models(pi: &Path, providers: &[&str]) -> Vec<ModelOption> {
         return Vec::new();
     };
     let listed = list_models(pi, &home, providers).await;
-    let _ = std::fs::remove_dir_all(&home);
+    let _ = fs::remove_dir_all(&home);
     let output = listed.unwrap_or_default();
     parse_model_list(&output, providers)
 }
 
-fn tempdir() -> std::io::Result<PathBuf> {
-    let home = std::env::temp_dir().join(format!("hulahoop-pi-models-{}", uuid::Uuid::now_v7()));
-    std::fs::create_dir_all(home.join(".pi/agent"))?;
+fn tempdir() -> io::Result<PathBuf> {
+    let home = env::temp_dir().join(format!("hulahoop-pi-models-{}", uuid::Uuid::now_v7()));
+    fs::create_dir_all(home.join(".pi/agent"))?;
     Ok(home)
 }
 
@@ -190,21 +197,21 @@ async fn list_models(pi: &Path, home: &Path, providers: &[&str]) -> Option<Strin
         };
         auth.insert(provider.to_string(), placeholder);
     }
-    std::fs::write(
+    fs::write(
         home.join(".pi/agent/auth.json"),
         serde_json::Value::Object(auth).to_string(),
     )
     .ok()?;
-    let output = tokio::time::timeout(
-        std::time::Duration::from_secs(20),
-        tokio::process::Command::new(pi)
+    let output = time::timeout(
+        Duration::from_secs(20),
+        Command::new(pi)
             .args(["--offline", "--list-models"])
             .env_clear()
             .env("HOME", home)
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("PATH", env::var_os("PATH").unwrap_or_default())
             .env("NO_COLOR", "1")
-            .envs(crate::signin::pass_through_env())
-            .stdin(std::process::Stdio::null())
+            .envs(signin::pass_through_env())
+            .stdin(Stdio::null())
             .kill_on_drop(true)
             .output(),
     )
@@ -262,7 +269,7 @@ type ClaudeLists = HashMap<(PathBuf, bool), (Instant, Vec<ModelOption>)>;
 /// Listings by Claude Code binary and whether a login was handed over. The
 /// lock is held while Claude Code runs, so screens asking at once share one
 /// start of it.
-static CLAUDE_CACHE: LazyLock<tokio::sync::Mutex<ClaudeLists>> = LazyLock::new(Default::default);
+static CLAUDE_CACHE: LazyLock<Mutex<ClaudeLists>> = LazyLock::new(Default::default);
 
 /// The models Claude Code offers, asked of Claude Code itself. `env` is the
 /// login a run would get (a key or a setup token), so the list is the one that
@@ -294,11 +301,10 @@ const CLAUDE_REQUEST: &str = "hulahoop-models";
 /// file Claude Code might refresh behind the stored one.
 async fn ask_claude(claude: &Path, env: &[(String, String)]) -> Option<String> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-    let home =
-        std::env::temp_dir().join(format!("hulahoop-claude-models-{}", uuid::Uuid::now_v7()));
-    std::fs::create_dir_all(&home).ok()?;
+    let home = env::temp_dir().join(format!("hulahoop-claude-models-{}", uuid::Uuid::now_v7()));
+    fs::create_dir_all(&home).ok()?;
     let reply = async {
-        let mut child = tokio::process::Command::new(claude)
+        let mut child = Command::new(claude)
             .args([
                 "-p",
                 "--input-format",
@@ -310,13 +316,13 @@ async fn ask_claude(claude: &Path, env: &[(String, String)]) -> Option<String> {
             .current_dir(&home)
             .env_clear()
             .env("HOME", &home)
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("PATH", env::var_os("PATH").unwrap_or_default())
             .env("NO_COLOR", "1")
-            .envs(crate::signin::pass_through_env())
+            .envs(signin::pass_through_env())
             .envs(env.iter().map(|(name, value)| (name, value)))
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
             .kill_on_drop(true)
             .spawn()
             .ok()?;
@@ -332,7 +338,7 @@ async fn ask_claude(claude: &Path, env: &[(String, String)]) -> Option<String> {
             .await
             .ok()?;
         stdin.flush().await.ok()?;
-        let mut lines = tokio::io::BufReader::new(child.stdout.take()?).lines();
+        let mut lines = BufReader::new(child.stdout.take()?).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             if line.contains(CLAUDE_REQUEST) {
                 return Some(line);
@@ -340,11 +346,11 @@ async fn ask_claude(claude: &Path, env: &[(String, String)]) -> Option<String> {
         }
         None
     };
-    let reply = tokio::time::timeout(Duration::from_secs(20), reply)
+    let reply = time::timeout(Duration::from_secs(20), reply)
         .await
         .ok()
         .flatten();
-    let _ = std::fs::remove_dir_all(&home);
+    let _ = fs::remove_dir_all(&home);
     reply
 }
 
@@ -404,7 +410,7 @@ pub fn list_price(model: &str) -> Option<ListPrice> {
 
 fn list_price_in(home: &Path, model: &str) -> Option<ListPrice> {
     let (provider, id) = model.split_once('/')?;
-    let store = std::fs::read_to_string(home.join("models-store.json")).ok()?;
+    let store = fs::read_to_string(home.join("models-store.json")).ok()?;
     let store: serde_json::Value = serde_json::from_str(&store).ok()?;
     let cost = store
         .get(provider)?
@@ -438,6 +444,9 @@ pub fn price_per_token(model: &str) -> Option<(f64, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::env;
+    use std::fs;
+    use std::fs::Permissions;
 
     const CLAUDE_REPLY: &str = r#"{"type":"control_response","response":{"subtype":"success","request_id":"hulahoop-models","response":{"commands":[],"models":[
         {"value":"default","resolvedModel":"claude-new-9","displayName":"Default (recommended)","description":"New 9"},
@@ -462,13 +471,13 @@ mod tests {
     #[tokio::test]
     async fn the_claude_code_list_is_asked_of_claude_code() {
         use std::os::unix::fs::PermissionsExt;
-        let directory = std::env::temp_dir().join(format!("hh-claude-{}", uuid::Uuid::now_v7()));
-        std::fs::create_dir_all(&directory).unwrap();
+        let directory = env::temp_dir().join(format!("hh-claude-{}", uuid::Uuid::now_v7()));
+        fs::create_dir_all(&directory).unwrap();
         let seen = directory.join("seen");
         let reply = directory.join("reply.json");
-        std::fs::write(&reply, CLAUDE_REPLY.replace('\n', "")).unwrap();
+        fs::write(&reply, CLAUDE_REPLY.replace('\n', "")).unwrap();
         let claude = directory.join("claude");
-        std::fs::write(
+        fs::write(
             &claude,
             format!(
                 "#!/bin/sh\nread request\nprintf '%s %s %s\\n' \"$HOME\" \"$CLAUDE_CODE_OAUTH_TOKEN\" \"$request\" > {}\necho '{{\"type\":\"system\"}}'\ncat {}\necho\nsleep 30\n",
@@ -477,7 +486,7 @@ mod tests {
             ),
         )
         .unwrap();
-        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&claude, Permissions::from_mode(0o755)).unwrap();
         let env = vec![(
             "CLAUDE_CODE_OAUTH_TOKEN".to_string(),
             "the-token".to_string(),
@@ -486,7 +495,7 @@ mod tests {
         let models = claude_catalogue(&claude, &env).await;
         assert_eq!(models.len(), 2);
         assert_eq!(models[0].id, "new");
-        let seen_text = std::fs::read_to_string(&seen).unwrap();
+        let seen_text = fs::read_to_string(&seen).unwrap();
         assert!(seen_text.contains("hulahoop-claude-models-"), "{seen_text}");
         assert!(seen_text.contains(" the-token "), "{seen_text}");
         assert!(
@@ -495,19 +504,19 @@ mod tests {
         );
 
         // Reused: a binary that has since gone still answers from the cache.
-        std::fs::remove_file(&claude).unwrap();
+        fs::remove_file(&claude).unwrap();
         assert_eq!(claude_catalogue(&claude, &env).await.len(), 2);
         // A binary that cannot be started gives an empty list, and it is not kept.
         let missing = directory.join("no-claude");
         assert!(claude_catalogue(&missing, &[]).await.is_empty());
-        let _ = std::fs::remove_dir_all(&directory);
+        let _ = fs::remove_dir_all(&directory);
     }
 
     #[test]
     fn a_list_price_carries_the_cache_rates_the_store_publishes() {
-        let home = std::env::temp_dir().join(format!("hh-prices-{}", uuid::Uuid::now_v7()));
-        std::fs::create_dir_all(&home).unwrap();
-        std::fs::write(
+        let home = env::temp_dir().join(format!("hh-prices-{}", uuid::Uuid::now_v7()));
+        fs::create_dir_all(&home).unwrap();
+        fs::write(
             home.join("models-store.json"),
             r#"{
               "anthropic": { "models": [
@@ -535,7 +544,7 @@ mod tests {
         assert_eq!(list_price_in(&home, "opencode-go/no-price"), None);
         assert_eq!(list_price_in(&home, "opencode-go/unknown"), None);
         assert_eq!(list_price_in(&home, "sonnet"), None);
-        let _ = std::fs::remove_dir_all(&home);
+        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]
@@ -560,21 +569,21 @@ mod tests {
     #[tokio::test]
     async fn a_connected_provider_lists_models_from_pi() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("hulahoop-models-{}", uuid::Uuid::now_v7()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = env::temp_dir().join(format!("hulahoop-models-{}", uuid::Uuid::now_v7()));
+        fs::create_dir_all(&dir).unwrap();
         let pi = dir.join("pi");
-        std::fs::write(
+        fs::write(
             &pi,
             "#!/bin/sh\ngrep -q opencode-go \"$HOME/.pi/agent/auth.json\" || exit 1\n\
              echo 'provider     model   context  max-out  thinking  images'\n\
              echo 'opencode-go  glm-5   200K     64K      yes       no'\n",
         )
         .unwrap();
-        std::fs::set_permissions(&pi, std::fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&pi, Permissions::from_mode(0o755)).unwrap();
         let models = catalogue_models(&pi, &["opencode-go"]).await;
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].id, "opencode-go/glm-5");
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(dir);
     }
 
     /// Asking again within the cache's lifetime, in any provider order, does
@@ -582,11 +591,11 @@ mod tests {
     #[tokio::test]
     async fn a_listing_is_reused() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("hulahoop-models-{}", uuid::Uuid::now_v7()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = env::temp_dir().join(format!("hulahoop-models-{}", uuid::Uuid::now_v7()));
+        fs::create_dir_all(&dir).unwrap();
         let pi = dir.join("pi");
         let count = dir.join("count");
-        std::fs::write(
+        fs::write(
             &pi,
             format!(
                 "#!/bin/sh\necho x >> '{}'\n\
@@ -596,7 +605,7 @@ mod tests {
             ),
         )
         .unwrap();
-        std::fs::set_permissions(&pi, std::fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&pi, Permissions::from_mode(0o755)).unwrap();
         let first = cached_catalogue_models(&pi, &["opencode-go", "openai-codex"]).await;
         let (second, third) = tokio::join!(
             cached_catalogue_models(&pi, &["openai-codex", "opencode-go"]),
@@ -605,7 +614,7 @@ mod tests {
         assert_eq!(first.len(), 2);
         assert_eq!(second.len(), 2);
         assert_eq!(third.len(), 2);
-        assert_eq!(std::fs::read_to_string(&count).unwrap().lines().count(), 1);
-        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!(fs::read_to_string(&count).unwrap().lines().count(), 1);
+        let _ = fs::remove_dir_all(dir);
     }
 }

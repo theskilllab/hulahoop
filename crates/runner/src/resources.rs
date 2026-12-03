@@ -14,13 +14,21 @@
 //! Linux reads `/proc`; macOS asks `ps`, `vm_stat`, `sysctl` and `df`. The
 //! parsers are plain functions over text, so they are tested on fixtures.
 
+use crate::shares;
+use crate::shares::RunGroup;
+use nix::sys::signal;
+use nix::sys::signal::Signal;
+use nix::unistd::Pid;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::MutexGuard;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
+use std::{thread, time};
 
 const GIB: u64 = 1 << 30;
 
@@ -279,7 +287,7 @@ const RUN_OOM_SCORE: &str = "500";
 /// and a parent its child's; nothing here needs a privilege. Linux only: where
 /// there is no such file this does nothing.
 pub fn prefer_as_oom_victim(pid: u32) {
-    let _ = std::fs::write(format!("/proc/{pid}/oom_score_adj"), RUN_OOM_SCORE);
+    let _ = fs::write(format!("/proc/{pid}/oom_score_adj"), RUN_OOM_SCORE);
 }
 
 /// Every process of the run whose agent leads the group `pgid`: the group
@@ -317,7 +325,7 @@ pub fn tree_of(all: &[ProcessUse], pgid: i64, known: &HashSet<(i64, u64)>) -> Ve
 
 /// Every process on the host, now.
 pub fn all_processes() -> Vec<ProcessUse> {
-    if let Ok(entries) = std::fs::read_dir("/proc") {
+    if let Ok(entries) = fs::read_dir("/proc") {
         let (page, ticks) = (page_size(), ticks_per_sec());
         let found: Vec<ProcessUse> = entries
             .flatten()
@@ -327,7 +335,7 @@ pub fn all_processes() -> Vec<ProcessUse> {
                     .to_str()
                     .is_some_and(|name| name.bytes().all(|b| b.is_ascii_digit()))
             })
-            .filter_map(|entry| std::fs::read_to_string(entry.path().join("stat")).ok())
+            .filter_map(|entry| fs::read_to_string(entry.path().join("stat")).ok())
             .filter_map(|line| parse_proc_stat(&line, page, ticks))
             .collect();
         if !found.is_empty() || Path::new("/proc/self/stat").exists() {
@@ -441,7 +449,7 @@ struct Usage {
     /// The cores the run is confined to; empty before it was given a share.
     cores: Vec<usize>,
     /// The run's control group, on a host that gave the service its own.
-    group: Option<crate::shares::RunGroup>,
+    group: Option<RunGroup>,
     /// Since when the run's builds are paused for memory.
     paused: Option<Instant>,
 }
@@ -465,10 +473,10 @@ pub struct Meter {
 }
 
 /// Sends `signal` to each process group; one that is gone is passed over.
-fn signal_groups(groups: &[i64], signal: nix::sys::signal::Signal) {
+fn signal_groups(groups: &[i64], signal: Signal) {
     for group in groups {
         if *group > 1 {
-            let _ = nix::sys::signal::killpg(nix::unistd::Pid::from_raw(*group as i32), signal);
+            let _ = signal::killpg(Pid::from_raw(*group as i32), signal);
         }
     }
 }
@@ -494,7 +502,7 @@ impl Meter {
         })
     }
 
-    fn usage(&self) -> std::sync::MutexGuard<'_, Usage> {
+    fn usage(&self) -> MutexGuard<'_, Usage> {
         self.usage
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -547,10 +555,10 @@ impl Meter {
         let cores = self.usage().cores.clone();
         if !cores.is_empty() {
             let pids: Vec<i64> = processes.iter().map(|process| process.pid).collect();
-            crate::shares::confine(&pids, &cores);
+            shares::confine(&pids, &cores);
         }
         if self.paused.load(Ordering::Relaxed) {
-            signal_groups(&self.builds(), nix::sys::signal::Signal::SIGSTOP);
+            signal_groups(&self.builds(), Signal::SIGSTOP);
         }
     }
 
@@ -583,7 +591,7 @@ impl Meter {
     }
 
     /// Puts the run in a control group of its own.
-    pub fn join(&self, group: crate::shares::RunGroup) {
+    pub fn join(&self, group: RunGroup) {
         self.usage().group = Some(group);
     }
 
@@ -616,7 +624,7 @@ impl Meter {
         if !self.paused.swap(true, Ordering::Relaxed) {
             self.usage().paused = Some(Instant::now());
             self.refresh();
-            signal_groups(&self.builds(), nix::sys::signal::Signal::SIGSTOP);
+            signal_groups(&self.builds(), Signal::SIGSTOP);
         }
     }
 
@@ -625,12 +633,12 @@ impl Meter {
     pub fn resume(&self) {
         if self.paused.swap(false, Ordering::Relaxed) {
             self.usage().paused = None;
-            signal_groups(&self.groups(), nix::sys::signal::Signal::SIGCONT);
+            signal_groups(&self.groups(), Signal::SIGCONT);
         }
     }
 
     /// How long the run has been paused, when it is.
-    pub fn paused_for(&self) -> Option<std::time::Duration> {
+    pub fn paused_for(&self) -> Option<time::Duration> {
         self.usage().paused.map(|since| since.elapsed())
     }
 
@@ -775,7 +783,7 @@ pub struct Host {
 }
 
 fn memory() -> Option<(u64, u64)> {
-    if let Ok(text) = std::fs::read_to_string("/proc/meminfo") {
+    if let Ok(text) = fs::read_to_string("/proc/meminfo") {
         return parse_meminfo(&text);
     }
     let vm_stat = Command::new("vm_stat").output().ok()?;
@@ -797,7 +805,7 @@ fn disk(dir: &Path) -> Option<(u64, u64)> {
 pub fn probe_host(data_dir: &Path) -> Option<Host> {
     let (memory_total, memory_available) = memory()?;
     let (disk_total, disk_available) = disk(data_dir)?;
-    let cores = std::thread::available_parallelism()
+    let cores = thread::available_parallelism()
         .map(|n| n.get() as f64)
         .unwrap_or(1.0);
     Some(Host {
@@ -878,7 +886,7 @@ pub fn capacity(host: &Host, live: &[LiveUse], max_runs: usize) -> Value {
 /// The size of everything under `path`, symlinks counted as themselves and
 /// never followed; zero for a path that is not there.
 pub fn dir_size(path: &Path) -> u64 {
-    let Ok(entries) = std::fs::read_dir(path) else {
+    let Ok(entries) = fs::read_dir(path) else {
         return 0;
     };
     let mut total = 0;
@@ -900,6 +908,12 @@ pub fn dir_size(path: &Path) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    use crate::shares::Groups;
+    #[cfg(target_os = "linux")]
+    use std::thread;
+    use std::time::Duration;
+    use std::{env, fs};
 
     fn member(pid: i64, ppid: i64, pgrp: i64, rss: u64) -> ProcessUse {
         ProcessUse {
@@ -999,7 +1013,7 @@ mod tests {
     fn a_pause_stops_the_builds_and_not_the_agent() {
         use std::os::unix::process::CommandExt;
         let state = |pid: i64| -> Option<String> {
-            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+            let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
             Some(stat[stat.rfind(')')? + 2..].split(' ').next()?.to_string())
         };
         let mut agent = Command::new("sh")
@@ -1017,7 +1031,7 @@ mod tests {
             if build.is_some() {
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            thread::sleep(Duration::from_millis(20));
         }
         let build = build.expect("the build's group was never seen");
         let wait_for = |pid: i64, want: &str| {
@@ -1025,7 +1039,7 @@ mod tests {
                 if state(pid).as_deref() == Some(want) {
                     return true;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(10));
+                thread::sleep(Duration::from_millis(10));
             }
             false
         };
@@ -1059,15 +1073,15 @@ mod tests {
     #[ignore = "needs a delegated control group"]
     fn a_run_in_a_real_group_is_limited_and_killed_alone() {
         use std::os::unix::process::CommandExt;
-        let own = std::fs::read_to_string("/proc/self/cgroup").unwrap();
+        let own = fs::read_to_string("/proc/self/cgroup").unwrap();
         let path = own
             .lines()
             .find_map(|line| line.strip_prefix("0::"))
             .unwrap();
         let base = Path::new("/sys/fs/cgroup").join(path.trim_start_matches('/'));
-        let groups = crate::shares::Groups::adopt(&base).unwrap();
+        let groups = Groups::adopt(&base).unwrap();
         // This test moved to the leaf with everything else in the scope.
-        let now = std::fs::read_to_string("/proc/self/cgroup").unwrap();
+        let now = fs::read_to_string("/proc/self/cgroup").unwrap();
         assert!(now.trim_end().ends_with("/main"), "{now}");
 
         let meter = Meter::new(Need::DEFAULT);
@@ -1087,8 +1101,8 @@ mod tests {
         let run_dir = base.join("run-test-run");
         // With swap the kernel squeezes a run at its limit instead of killing
         // in it; no swap for this group, so the limit is the end.
-        let _ = std::fs::write(run_dir.join("memory.swap.max"), "0");
-        let read = |name: &str| std::fs::read_to_string(run_dir.join(name)).unwrap();
+        let _ = fs::write(run_dir.join("memory.swap.max"), "0");
+        let read = |name: &str| fs::read_to_string(run_dir.join(name)).unwrap();
         assert_eq!(read("memory.max").trim(), (64u64 << 20).to_string());
         assert!(read("cgroup.procs")
             .lines()
@@ -1099,7 +1113,7 @@ mod tests {
             if killed > 0 {
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            thread::sleep(Duration::from_millis(50));
         }
         // The kernel took the run's process; the agent and this test go on.
         assert!(killed > 0, "nothing was killed at the limit");
@@ -1140,7 +1154,7 @@ mod tests {
             if groups.len() >= 2 {
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            thread::sleep(Duration::from_millis(20));
         }
         for group in &groups {
             let _ = Command::new("kill")
@@ -1272,10 +1286,7 @@ mod tests {
         assert_eq!(meter.report(), json!({}), "nothing measured, nothing said");
         let start = Instant::now();
         meter.observe(&[process(1, 0, 0.0, 0.0), process(2, 1, 0.0, 0.0)], start);
-        meter.observe(
-            &[process(1, 0, 3.0, 0.0)],
-            start + std::time::Duration::from_secs(2),
-        );
+        meter.observe(&[process(1, 0, 3.0, 0.0)], start + Duration::from_secs(2));
         assert_eq!(meter.rss(), 100);
         meter.watch_disk(Path::new("/nonexistent"), 1_000);
         meter.disk_after(400);
@@ -1288,17 +1299,17 @@ mod tests {
 
     #[test]
     fn a_meter_walks_the_growth_of_its_checkout() {
-        let dir = std::env::temp_dir().join(format!("hulahoop-grown-{}", uuid::Uuid::now_v7()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("before"), [0u8; 40]).unwrap();
+        let dir = env::temp_dir().join(format!("hulahoop-grown-{}", uuid::Uuid::now_v7()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("before"), [0u8; 40]).unwrap();
         let meter = Meter::new(Need::DEFAULT);
         meter.sample_disk();
         assert_eq!(meter.live_use().grown, 0, "nothing watched, nothing grown");
         meter.watch_disk(&dir, dir_size(&dir));
-        std::fs::write(dir.join("built"), [0u8; 100]).unwrap();
+        fs::write(dir.join("built"), [0u8; 100]).unwrap();
         meter.sample_disk();
         assert_eq!(meter.live_use().grown, 100);
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

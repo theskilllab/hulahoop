@@ -3,6 +3,7 @@
 //! names, required arguments and result fields are never renamed or removed.
 
 use anyhow::{anyhow, Result};
+use hulahoop_core::memory::KINDS;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -131,7 +132,7 @@ static TOOLS: &[Tool] = &[
         about: "Save a note to the workspace's memory. At most 3 per run.",
         params: &[
             required("scope", Type::Text, "workspace, project, agent, agent:<name> or person:<name>."),
-            required("kind", Type::OneOf(&hulahoop_core::memory::KINDS), "decision, convention, preference, fact or gotcha."),
+            required("kind", Type::OneOf(&KINDS), "decision, convention, preference, fact or gotcha."),
             required("title", Type::Text, "At most 120 characters."),
             required("body", Type::Text, "At most 600 characters."),
         ],

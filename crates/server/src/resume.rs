@@ -9,13 +9,16 @@
 
 use anyhow::Result;
 use chrono::{Duration, Utc};
+use std::time::Duration as StdDuration;
 use uuid::Uuid;
 
 use crate::engine::Engine;
 use crate::services::{IssueService, RunService};
+use std::sync::Arc;
+use tokio::time;
 
 /// How often the sweep looks again.
-pub const RESUME_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+pub const RESUME_EVERY: StdDuration = StdDuration::from_secs(60);
 
 /// A task touched more recently than this is left to the path that touched it:
 /// a run that just finished is still being handed over, and a sweep that got
@@ -117,8 +120,8 @@ impl Engine {
 
     /// The sweep's loop: once right away, so a restart picks up where the last
     /// process left off, then every [`RESUME_EVERY`].
-    pub async fn resume_loop(self: std::sync::Arc<Self>) {
-        let mut ticker = tokio::time::interval(RESUME_EVERY);
+    pub async fn resume_loop(self: Arc<Self>) {
+        let mut ticker = time::interval(RESUME_EVERY);
         loop {
             ticker.tick().await;
             if let Err(error) = self.resume_owed_turns().await {
@@ -133,13 +136,15 @@ mod tests {
     use crate::db::Db;
     use crate::engine::Engine;
     use chrono::{DateTime, Duration, Utc};
+    use std::path::PathBuf;
+    use std::{env, fs};
     use uuid::Uuid;
 
     const DOC: &str = "# Workflows\n\nTurns: 6\n\n## Backlog\n\nUsers: human\n\nNext: To do\n\n## To do\n\nUsers: human\n\nNext: In progress\n\n## In progress\n\nUsers: @Developer, @Reviewer\n\nNext: In review\n\n## Blocked\n\nUsers: human\n\nNext: In progress\n\n## In review\n\nUsers: human\n\nNext: Done\n\n## Done\n\nUsers: human\n\nNext: none\n";
 
     struct Fixture {
         engine: Engine,
-        directory: std::path::PathBuf,
+        directory: PathBuf,
         repo: Uuid,
         developer: Uuid,
         reviewer: Uuid,
@@ -148,7 +153,7 @@ mod tests {
 
     /// A task in progress, owed the Developer's turn, last touched `idle` ago.
     async fn fixture(idle: Duration) -> Fixture {
-        let directory = std::env::temp_dir().join(format!("hulahoop-resume-{}", Uuid::now_v7()));
+        let directory = env::temp_dir().join(format!("hulahoop-resume-{}", Uuid::now_v7()));
         let db = Db::open(&directory).await.unwrap();
         let workspace = db.seed_local().await.unwrap();
         let (project, repo, developer, reviewer, issue) = (
@@ -251,7 +256,7 @@ mod tests {
 
     impl Drop for Fixture {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.directory);
+            let _ = fs::remove_dir_all(&self.directory);
         }
     }
 
