@@ -6,7 +6,6 @@
 //! would have done without a model.
 
 use anyhow::Result;
-use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::connectors;
@@ -14,32 +13,11 @@ use crate::connectors::{KIND_API_KEY, OPENCODE_GO};
 use crate::decision::{self, Asked, Model, Reading, Source};
 use crate::engine::Engine;
 use crate::model::Run;
+pub use crate::services::decisions::Decision;
 use crate::services::decisions::NewDecision;
 use crate::services::{ConnectorService, DecisionService, SettingService};
 use std::time;
 use std::time::{Duration, Instant};
-
-/// One question a decision model was asked about a run, and what came of it.
-#[derive(Debug, Clone, serde::Serialize, async_graphql::SimpleObject, sqlx::FromRow)]
-#[graphql(complex)]
-pub struct Decision {
-    pub id: Uuid,
-    pub run_id: Uuid,
-    /// `turn_ending`, `needs_person` or `failure`.
-    pub kind: String,
-    /// The model's answer; null when it gave none.
-    pub answer: Option<String>,
-    pub probability: Option<f64>,
-    /// What Hulahoop's own reading said, when it had one.
-    pub marker: Option<String>,
-    /// True when Hulahoop acted on the model's answer.
-    pub used: bool,
-    pub model: String,
-    pub latency_ms: i64,
-    pub cost_usd: Option<f64>,
-    pub error: Option<String>,
-    pub created_at: DateTime<Utc>,
-}
 
 #[async_graphql::ComplexObject]
 impl Decision {
@@ -504,6 +482,7 @@ mod tests {
     use crate::engine::RunCompletion;
     use axum::routing;
     use chrono::Duration;
+    use chrono::Utc;
     use serde_json::{json, Value};
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};

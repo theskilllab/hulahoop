@@ -1,11 +1,37 @@
 //! The questions a decision model was asked about a run, and what came of
 //! each. Asking, and whether to act on an answer, is decided in
-//! `decisions.rs`.
+//! `decisions.rs`, which also holds the one field GraphQL works out for a
+//! `Decision`.
 
 use crate::db::{now_rfc3339, Db};
-use crate::decisions::Decision;
 use anyhow::Result;
+use async_graphql::SimpleObject;
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+use sqlx::FromRow;
 use uuid::Uuid;
+
+/// One question a decision model was asked about a run, and what came of it.
+#[derive(Debug, Clone, Serialize, SimpleObject, FromRow)]
+#[graphql(complex)]
+pub struct Decision {
+    pub id: Uuid,
+    pub run_id: Uuid,
+    /// `turn_ending`, `needs_person` or `failure`.
+    pub kind: String,
+    /// The model's answer; null when it gave none.
+    pub answer: Option<String>,
+    pub probability: Option<f64>,
+    /// What Hulahoop's own reading said, when it had one.
+    pub marker: Option<String>,
+    /// True when Hulahoop acted on the model's answer.
+    pub used: bool,
+    pub model: String,
+    pub latency_ms: i64,
+    pub cost_usd: Option<f64>,
+    pub error: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
 
 /// A question that was asked, to record. `used` starts false.
 pub struct NewDecision<'a> {
