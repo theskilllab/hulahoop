@@ -208,7 +208,6 @@ export default function Skills({ workspaceId }: { workspaceId: string }) {
       const pending = unsaved.current;
       if (pending) void persist(pending);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   async function remove(skill: Skill) {

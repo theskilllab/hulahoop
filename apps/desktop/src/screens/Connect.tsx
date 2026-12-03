@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { probe, saveRemote, signIn, signUp, useLocalServer } from "../api";
+import { probe, saveRemote, signIn, signUp, forgetRemoteServer } from "../api";
 
 type Mode = "signin" | "signup" | "token";
 
@@ -137,7 +137,7 @@ export default function Connect({
           <button
             type="button"
             onClick={() => {
-              useLocalServer();
+              forgetRemoteServer();
               onConnected();
             }}
           >

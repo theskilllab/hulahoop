@@ -7,7 +7,7 @@ const api = vi.hoisted(() => ({
   saveRemote: vi.fn(),
   signIn: vi.fn(),
   signUp: vi.fn(),
-  useLocalServer: vi.fn(),
+  forgetRemoteServer: vi.fn(),
 }));
 
 vi.mock("../api", () => api);

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- longer than the limit when it was set; split it */
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   cancelSignIn,
