@@ -223,13 +223,7 @@ impl Engine {
         project_id: Option<Uuid>,
     ) -> Result<(i64, String)> {
         let prefix = match project_id {
-            Some(id) => {
-                let project = ProjectService::new(&self.db).get(id).await?;
-                match project.prefix {
-                    Some(prefix) => prefix,
-                    None => Self::derive_prefix(&project.name),
-                }
-            }
+            Some(id) => ProjectService::new(&self.db).get(id).await?.key_prefix(),
             None => {
                 let workspace = WorkspaceService::new(&self.db).get(workspace_id).await?;
                 workspace.default_prefix

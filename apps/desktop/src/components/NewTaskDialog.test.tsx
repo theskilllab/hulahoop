@@ -280,3 +280,35 @@ describe("NewTaskDialog sends no repository", () => {
     expect(sent).not.toHaveProperty("repoId");
   });
 });
+
+// The prototype's sheet shows the editor and the selects, no derived title line.
+describe("NewTaskDialog shows no title preview", () => {
+  it("typing a title adds no 'Title:' line to the sheet", async () => {
+    setup();
+    await userEvent.type(editor(), "Fix the inbox gutter");
+    expect(screen.getByRole("dialog").textContent).not.toContain("Title:");
+    expect(document.querySelector(".new-task-preview")).toBeNull();
+  });
+});
+
+// The web view raises no `cancel` for an Escape the editor takes, so the sheet handles the key itself.
+describe("NewTaskDialog closes on an Escape key press", () => {
+  it("an Escape keydown on the editor closes the sheet once and keeps the draft", async () => {
+    const { onClose, onDraft } = setup();
+    await vi.waitFor(() => expect(document.activeElement).toBe(editor()));
+    await userEvent.type(editor(), "Keep me");
+    fireEvent.keyDown(editor(), { key: "Escape", code: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onDraft).toHaveBeenCalledTimes(1);
+    expect(onDraft).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining("Keep me") }));
+  });
+
+  it("an Escape keydown that something already handled does not close the sheet", async () => {
+    const { onClose } = setup();
+    await vi.waitFor(() => expect(document.activeElement).toBe(editor()));
+    const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    escape.preventDefault();
+    fireEvent(editor(), escape);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+});

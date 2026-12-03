@@ -2,6 +2,7 @@
 //! object, so a column and its field can never drift apart silently.
 
 use crate::db;
+use crate::engine::Engine;
 use async_graphql::SimpleObject;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -44,11 +45,22 @@ pub struct Project {
     pub id: Uuid,
     pub workspace_id: Uuid,
     pub name: String,
-    /// `BAL` in `BAL-15`. Unique per workspace, uppercase.
+    /// `BAL` in `BAL-15`. Unique per workspace, uppercase. Null for a project
+    /// made before prefixes were required; read `key_prefix` instead.
+    #[graphql(skip)]
     pub prefix: Option<String>,
     /// One of the eight palette colours, as `#rrggbb`.
     pub color: String,
     pub created_at: DateTime<Utc>,
+}
+
+impl Project {
+    /// The prefix this project's task keys carry: the stored one, else the one its name suggests.
+    pub fn key_prefix(&self) -> String {
+        self.prefix
+            .clone()
+            .unwrap_or_else(|| Engine::derive_prefix(&self.name))
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]

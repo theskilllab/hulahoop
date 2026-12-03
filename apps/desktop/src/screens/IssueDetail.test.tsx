@@ -46,7 +46,12 @@ const projects = [
 ] as unknown as Project[];
 const milestones = [{ id: "m1", projectId: "p1", title: "0.1.0", status: "open" }] as unknown as Milestone[];
 
-function setup(value: Issue = issue(), agents: Agent[] = [], onOpenLiveView?: (agentId: string) => void) {
+function setup(
+  value: Issue = issue(),
+  agents: Agent[] = [],
+  onOpenLiveView?: (agentId: string) => void,
+  milestoneList: Milestone[] = milestones,
+) {
   const onChanged = vi.fn();
   const onClose = vi.fn();
   const onSaved = vi.fn();
@@ -58,7 +63,7 @@ function setup(value: Issue = issue(), agents: Agent[] = [], onOpenLiveView?: (a
       workspaceId="w1"
       agents={agents}
       projects={projects}
-      milestones={milestones}
+      milestones={milestoneList}
       columns={[]}
       artifacts={[]}
       onNewArtifact={() => {}}
@@ -150,6 +155,57 @@ describe("IssueDetail properties use the shared dropdown", () => {
       expect(screen.queryByPlaceholderText("Search…"), name).toBeNull();
       await userEvent.keyboard("{Escape}");
     }
+  });
+});
+
+// The milestone dropdown offers open milestones only, always shows the task's own, and never renders empty.
+describe("IssueDetail milestone choices", () => {
+  const mixed = [
+    { id: "m-open", projectId: "p1", title: "0.2.0", status: "open" },
+    { id: "m-closed", projectId: "p1", title: "0.1.0", status: "closed" },
+    { id: "m-loose", projectId: null, title: "Backlog", status: "open" },
+    { id: "m-other", projectId: "p2", title: "Other 1.0", status: "open" },
+  ] as unknown as Milestone[];
+  const trigger = () => screen.getByRole("button", { name: "Milestone" });
+  const offered = () => screen.getAllByRole("option").map((option) => option.textContent ?? "");
+
+  it("a task with no milestone reads None", () => {
+    setup(issue({ milestoneId: null }), [], undefined, mixed);
+    expect(trigger().textContent).toContain("None");
+  });
+
+  it("does not offer a closed milestone", async () => {
+    setup(issue({ milestoneId: null }), [], undefined, mixed);
+    await userEvent.click(trigger());
+    const names = offered();
+    expect(names.some((name) => name.includes("0.2.0"))).toBe(true);
+    expect(names.some((name) => name.includes("0.1.0"))).toBe(false);
+  });
+
+  it("offers a milestone that belongs to no project, and not another project's", async () => {
+    setup(issue({ milestoneId: null }), [], undefined, mixed);
+    await userEvent.click(trigger());
+    const names = offered();
+    expect(names.some((name) => name.includes("Backlog"))).toBe(true);
+    expect(names.some((name) => name.includes("Other 1.0"))).toBe(false);
+  });
+
+  it("shows the task's own closed milestone, marked Completed", async () => {
+    setup(issue({ milestoneId: "m-closed" }), [], undefined, mixed);
+    expect(trigger().textContent).toContain("0.1.0");
+    await userEvent.click(trigger());
+    const own = screen.getAllByRole("option").find((option) => option.textContent?.includes("0.1.0"));
+    expect(own?.textContent).toContain("Completed");
+  });
+
+  it("shows the title of a task's milestone that belongs to no project", () => {
+    setup(issue({ milestoneId: "m-loose" }), [], undefined, mixed);
+    expect(trigger().textContent).toContain("Backlog");
+  });
+
+  it("reads None when the task's milestone is in no loaded milestone", () => {
+    setup(issue({ milestoneId: "m-gone" }), [], undefined, mixed);
+    expect(trigger().textContent).toContain("None");
   });
 });
 

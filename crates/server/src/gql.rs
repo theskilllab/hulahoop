@@ -2036,6 +2036,12 @@ impl Artifact {
 
 #[ComplexObject]
 impl Project {
+    /// `BAL` in `BAL-15`: the prefix this project's task keys carry, derived
+    /// from its name when none is stored.
+    async fn prefix(&self) -> String {
+        self.key_prefix()
+    }
+
     /// The repositories of this project. A project holds one in v0, but the
     /// screen asks for the list and the spec models a list.
     async fn repos(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Repo>> {
@@ -2198,7 +2204,7 @@ impl Issue {
         Ok(ProjectService::new(&engine(ctx).db)
             .find(id)
             .await?
-            .and_then(|project| project.prefix))
+            .map(|project| project.key_prefix()))
     }
 
     /// Who is on the task, for people to read. The workflow decides who

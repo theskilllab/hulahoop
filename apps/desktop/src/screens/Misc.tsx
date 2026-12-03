@@ -215,34 +215,51 @@ export function Activity({
   if (loading) setLoading(false);
 
   return (
-    <section className="screen activity">
+    <section className="screen fill activity">
       <PageHeader
         title="Activity"
         subtitle={`${runners.length} runs`}
       />
 
-      <ul className="activity-list">
-        {runners.map((run) => {
-          const issue = issues.find((candidate) => candidate.id === run.issueId);
-          const agent = agents.find((candidate) => candidate.id === run.agentId);
-          return (
-            <li key={run.id}>
-              <button className="activity-row" onClick={() => issue && onOpen(issue.id)}>
-                <span className={`dot ${run.status}`} aria-hidden="true" />
-                <span className="mono key">{issue?.key ?? "—"}</span>
-                <span className="who">{agent?.name ?? run.adapter}</span>
-                <span className="dim mono">
-                  {number(run.tokensIn)}/{number(run.tokensOut)}
-                </span>
-                <span className="dim">{when(run.startedAt)}</span>
-                <span className={`chip ${run.status}`}>{run.status}</span>
-              </button>
-            </li>
-          );
-        })}
-      </ul>
-      {runners.length === 0 ? <p className="dim">No runs yet.</p> : null}
+      <div className="activity-table">
+        {runners.length > 0 ? <ActivityHead /> : null}
+        <ul className="activity-list">
+          {runners.map((run) => {
+            const issue = issues.find((candidate) => candidate.id === run.issueId);
+            const agent = agents.find((candidate) => candidate.id === run.agentId);
+            return (
+              <li key={run.id}>
+                <button className="activity-row" onClick={() => issue && onOpen(issue.id)}>
+                  <span className={`dot ${run.status}`} aria-hidden="true" />
+                  <span className="mono key">{issue?.key ?? "—"}</span>
+                  <span className="who">{agent?.name ?? run.adapter}</span>
+                  <span className="dim mono">
+                    {number(run.tokensIn)}/{number(run.tokensOut)}
+                  </span>
+                  <span className="dim">{when(run.startedAt)}</span>
+                  <span className={`chip ${run.status}`}>{run.status}</span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+        {runners.length === 0 ? <p className="dim">No runs yet.</p> : null}
+      </div>
     </section>
+  );
+}
+
+/** The column names of the Activity list, laid on the rows' own grid. */
+function ActivityHead() {
+  return (
+    <div className="activity-row head" aria-hidden="true">
+      <span />
+      <span>Task</span>
+      <span>Agent</span>
+      <span>Tokens in / out</span>
+      <span>Started</span>
+      <span>Status</span>
+    </div>
   );
 }
 

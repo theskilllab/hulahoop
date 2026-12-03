@@ -1,0 +1,112 @@
+import { describe, expect, it } from "vitest";
+
+import inboxCss from "./components/InboxList.css?raw";
+import splitPaneCss from "./components/SplitPane.css?raw";
+import css from "./styles.css?raw";
+
+// Stylesheet text checks for the layout rules no jsdom render can measure:
+// gutters, borders and which element scrolls.
+
+interface Rule {
+  selectors: string[];
+  body: string;
+}
+
+function rules(sheet: string): Rule[] {
+  const plain = sheet.replace(/\/\*[\s\S]*?\*\//g, "");
+  return [...plain.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((match) => ({
+    selectors: match[1].split(",").map((selector) => selector.trim().replace(/\s+/g, " ")),
+    body: match[2],
+  }));
+}
+
+/** Bodies of the rules that list `selector` among their selectors. */
+function bodiesFor(sheet: string, selector: string): string[] {
+  return rules(sheet)
+    .filter((rule) => rule.selectors.includes(selector))
+    .map((rule) => rule.body);
+}
+
+const declares = (body: string, property: string, value: string) =>
+  new RegExp(`(^|[;\\s])${property}:\\s*${value.replace(/[()]/g, "\\$&")}\\s*(;|$)`).test(body.trim());
+
+describe("full-width split panes", () => {
+  it("the rule that drops the page gutter for Skills lists the split panes of filling screens", () => {
+    const shared = rules(css).filter((rule) => rule.selectors.includes(".screen.fill > .skills-body"));
+    expect(shared).toHaveLength(1);
+    expect(shared[0].selectors).toContain(".screen.fill > .split-pane");
+    expect(shared[0].selectors).toContain(".screen.fill > .split");
+    expect(declares(shared[0].body, "padding-left", "0")).toBe(true);
+    expect(declares(shared[0].body, "padding-right", "0")).toBe(true);
+  });
+
+  it("SplitPane.css has no `.screen >` rule, which lost the cascade to the page gutter", () => {
+    expect(splitPaneCss).toContain(".split-pane-list");
+    for (const rule of rules(splitPaneCss)) {
+      for (const selector of rule.selectors) expect(selector).not.toMatch(/^\.screen\s*>/);
+    }
+  });
+
+  it("the Agents screen has no grid rule of its own and its split takes the remaining height", () => {
+    expect(bodiesFor(css, ".agents-screen")).toEqual([]);
+    expect(bodiesFor(css, ".split").some((body) => declares(body, "flex", "1 1 0"))).toBe(true);
+  });
+
+  it("a split directly under the page header has no top border, so the line under the header is one pixel", () => {
+    for (const selector of [".page-head + .prsplit", ".page-head + .split-pane", ".page-head + .split"]) {
+      const bodies = bodiesFor(css, selector);
+      expect(bodies.length, selector).toBeGreaterThan(0);
+      expect(bodies.some((body) => declares(body, "border-top", "0")), selector).toBe(true);
+    }
+  });
+
+  it("an Inbox row has the prototype's padding", () => {
+    expect(bodiesFor(inboxCss, ".inbox-item").some((body) => declares(body, "padding", "var(--s3) var(--s5)"))).toBe(true);
+  });
+});
+
+describe("pull request pane buttons follow the pane", () => {
+  it("no selector is scoped to the Pull requests screen alone", () => {
+    for (const rule of rules(css)) {
+      for (const selector of rule.selectors) {
+        expect(selector).not.toMatch(/^\.prs \.btn/);
+        expect(selector).not.toMatch(/^\.prs a\.btn/);
+      }
+    }
+  });
+
+  it("the merge button's green fill reaches `.pr-pane`, so the Inbox shows it too", () => {
+    const filled = rules(css).filter(
+      (rule) => rule.selectors.some((selector) => /\.pr-pane\b/.test(selector) && /\.btn\.ok$/.test(selector)) && declares(rule.body, "background", "var(--ok)"),
+    );
+    expect(filled.length).toBeGreaterThan(0);
+  });
+});
+
+describe("small fixes", () => {
+  it("a field label is a block, so a required mark stays on the label's line", () => {
+    expect(bodiesFor(css, ".field-label").some((body) => declares(body, "display", "block"))).toBe(true);
+  });
+
+  it("no rule gives a danger button a top margin", () => {
+    for (const selector of [".danger", "button.danger"]) {
+      for (const body of bodiesFor(css, selector)) expect(body, selector).not.toMatch(/margin-top\s*:/);
+    }
+  });
+
+  it("the Cost body is the flex child that scrolls", () => {
+    const bodies = bodiesFor(css, ".cost-control .cost-body");
+    expect(bodies.some((body) => declares(body, "flex", "1 1 0"))).toBe(true);
+    expect(bodies.some((body) => /overflow(-y)?:\s*auto/.test(body))).toBe(true);
+  });
+
+  it("the New task sheet's title preview has no rule left", () => {
+    expect(bodiesFor(css, ".new-task-preview")).toEqual([]);
+  });
+
+  it("the Activity table scrolls under a sticky header row", () => {
+    const table = bodiesFor(css, ".activity-table");
+    expect(table.some((body) => declares(body, "flex", "1 1 0") && /overflow-y:\s*auto/.test(body))).toBe(true);
+    expect(bodiesFor(css, ".activity-row.head").some((body) => declares(body, "position", "sticky"))).toBe(true);
+  });
+});

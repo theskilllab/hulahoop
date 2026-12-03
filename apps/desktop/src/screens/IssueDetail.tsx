@@ -30,6 +30,7 @@ import {
   priorityChoices,
   waitingFor,
 } from "../components/TaskBits";
+import { milestoneChoices } from "../milestoneChoices";
 import { useRunnerOnline } from "../runnerCapacity";
 import { concerns, touches, useReloadOnChange } from "../changes";
 
@@ -422,7 +423,7 @@ function Properties({
 }) {
   const title = (status: string) => columns.find((column) => column.status === status)?.title ?? status.replace(/_/g, " ");
   const moves = (issue.moves ?? []).filter((status) => status !== issue.status);
-  const inProject = milestones.filter((milestone) => milestone.projectId === issue.projectId);
+  const milestoneSelect = milestoneChoices(milestones, issue.projectId, issue.milestoneId);
   // The server only moves a task between projects while no run is live: a run
   // is working in the old checkout.
   const live = Boolean(issue.currentRun && isLiveRun(issue.currentRun.status));
@@ -493,8 +494,8 @@ function Properties({
       <dd>
         <Select
           label="Milestone"
-          value={issue.milestoneId ?? ""}
-          options={[{ value: "", label: "None" }, ...inProject.map((milestone) => ({ value: milestone.id, label: milestone.title }))]}
+          value={milestoneSelect.value}
+          options={milestoneSelect.options}
           onChange={(id) => {
             const milestoneId = id || null;
             void run(

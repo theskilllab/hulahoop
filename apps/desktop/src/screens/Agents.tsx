@@ -178,7 +178,7 @@ export default function Agents({
   }
 
   return (
-    <section className="screen agents-screen">
+    <section className="screen fill agents-screen">
       <PageHeader
         title="Agents"
         subtitle={`${runningCount} running · Local runner`}
