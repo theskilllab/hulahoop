@@ -59,9 +59,15 @@ const CHOOSE_REPOSITORY_HOW: &str =
     "Do your turn's work as usual (a plan goes in `plan.md`), then call \
 `choose_repository` with the repository's name and a one-line reason before you \
 end the turn. If the task's description, a comment or an answer names the \
-repository, choose that one. An unknown name is refused with the valid names. If \
-the work belongs in none of them, or you cannot tell, do not guess: call \
-`ask_question` and name the repositories. The choice takes effect when your turn \
+repository, choose that one. An unknown name is refused with the valid names. \
+Otherwise work it out: read the task, the descriptions above and the code in the \
+reference copies, and find where the files this task would change live. A project \
+has few repositories, so this nearly always settles it. Choose the best fit and \
+say why in the reason, even when you are not certain: a person reads the reason \
+and can move the task. Call `ask_question`, naming the repositories, only when \
+the work plainly belongs in none of them, or when you have read the code and two \
+fit equally and the choice changes what gets built. Do not ask before you have \
+looked. The choice takes effect when your turn \
 ends with a verdict; every later turn gets a checkout there. A turn that ends \
 with a verdict and no choice leaves the task blocked for a person. If the work \
 needs changes in more than one repository, choose the one this task works in and \

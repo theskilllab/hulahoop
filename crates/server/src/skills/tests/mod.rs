@@ -2,6 +2,7 @@
 
 use super::*;
 
+mod choosing;
 mod project_repos_contract;
 mod pull_request_contract;
 mod run_contract;
