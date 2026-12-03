@@ -5,6 +5,7 @@ pub mod api;
 pub mod auth;
 pub mod capacity;
 pub mod changes;
+pub mod checklists;
 pub mod connectors;
 pub mod cost;
 pub mod db;

@@ -300,6 +300,13 @@ impl Engine {
             }
             None => None,
         };
+        // Ticks are a turn result: they count when the turn ends with a
+        // verdict, after its plan is stored, and never fail the completion.
+        if final_status == RunStatus::Succeeded && payload.verdict.is_some() {
+            if let Err(error) = self.apply_checks(&issue, &run).await {
+                tracing::warn!(%run_id, "ticking the checklist items the turn recorded: {error:#}");
+            }
+        }
         if !judged && final_status == RunStatus::Succeeded {
             let comment = match (summary.as_deref(), plan_line) {
                 (Some(text), Some(line)) => Some(format!("{text}\n\n{line}")),

@@ -36,12 +36,14 @@ const WORKFLOW: &str = "# Workflows\n\nTurns: 6\n\n## Backlog\n\nUsers: human\n\
 /// A change to either list breaks the contract `docs/MCP.md` publishes and the
 /// settings in `hulahoop-extensions` depend on: tools may be added, never
 /// renamed or removed.
-const RUN_TOOLS: [&str; 11] = [
+const RUN_TOOLS: [&str; 13] = [
     "ask_question",
+    "check_item",
     "list_artifacts",
     "name_commit",
     "propose_task",
     "read_artifact",
+    "read_checklist",
     "read_comments",
     "read_pull_request",
     "read_task",
@@ -49,7 +51,7 @@ const RUN_TOOLS: [&str; 11] = [
     "save_note",
     "search_notes",
 ];
-const PERSON_TOOLS: [&str; 18] = [
+const PERSON_TOOLS: [&str; 19] = [
     "accept_proposal",
     "answer_question",
     "archive_note",
@@ -63,6 +65,7 @@ const PERSON_TOOLS: [&str; 18] = [
     "list_runs",
     "list_tasks",
     "move_task",
+    "read_checklist",
     "read_comments",
     "read_task",
     "retry_run",
@@ -1927,4 +1930,137 @@ async fn a_proposal_is_not_repeated_and_a_run_proposes_at_most_three() {
         .tool_names(&run)
         .await
         .contains(&"accept_proposal".to_string()));
+}
+
+const DONE_WHEN: &str = "## Done when\n\n- [ ] The form is centred\n- [ ] There are no tabs\n";
+
+async fn describe(f: &Fixture, task: Uuid, body: &str) {
+    sqlx::query("update issues set body = ? where id = ?")
+        .bind(body)
+        .bind(task)
+        .execute(&f.engine.db.pool)
+        .await
+        .unwrap();
+}
+
+async fn description(f: &Fixture, task: Uuid) -> String {
+    sqlx::query_scalar("select body from issues where id = ?")
+        .bind(task)
+        .fetch_one(&f.engine.db.pool)
+        .await
+        .unwrap()
+}
+
+/// A tick is a turn result: recorded at the call, written into the task's
+/// description when the turn ends with a verdict.
+#[tokio::test]
+async fn a_ticked_item_shows_when_the_turn_ends_with_a_verdict() {
+    let f = fixture().await;
+    describe(&f, f.task, DONE_WHEN).await;
+    let run = f.run_token(f.run).await;
+    let person = f.person_token().await;
+
+    let listed = f.ok(&run, "read_checklist", json!({"list": "task"})).await;
+    assert_eq!(
+        (listed["done"].clone(), listed["total"].clone()),
+        (json!(0), json!(2))
+    );
+    assert_eq!(
+        listed["items"][1],
+        json!({"number": 2, "text": "There are no tabs", "done": false})
+    );
+
+    let ticked = f
+        .ok(&run, "check_item", json!({"list": "task", "item": 2}))
+        .await;
+    assert_eq!(ticked["text"], "There are no tabs");
+    assert_eq!(
+        description(&f, f.task).await,
+        DONE_WHEN,
+        "nothing is written until the turn ends"
+    );
+
+    f.ok(&run, "record_verdict", json!({"verdict": "approved"}))
+        .await;
+    f.complete(f.run, finished("Looks right.", None)).await;
+
+    assert_eq!(
+        description(&f, f.task).await,
+        "## Done when\n\n- [ ] The form is centred\n- [x] There are no tabs\n"
+    );
+    let after = f
+        .ok(
+            &person,
+            "read_checklist",
+            json!({"task": "TSK-1", "list": "task"}),
+        )
+        .await;
+    assert_eq!(
+        (after["done"].clone(), after["total"].clone()),
+        (json!(1), json!(2))
+    );
+}
+
+/// A turn that ends without a verdict ticks nothing, and an item is found by
+/// its text when the description changed under the agent.
+#[tokio::test]
+async fn a_turn_without_a_verdict_ticks_nothing_and_an_edit_does_not_move_a_tick() {
+    let f = fixture().await;
+    describe(&f, f.task, DONE_WHEN).await;
+    let run = f.run_token(f.run).await;
+    f.ok(&run, "check_item", json!({"list": "task", "item": 1}))
+        .await;
+    f.ok(&run, "check_item", json!({"list": "task", "item": 2}))
+        .await;
+    f.ok(
+        &run,
+        "check_item",
+        json!({"list": "task", "item": 2, "done": false}),
+    )
+    .await;
+
+    let refused = f
+        .refused(&run, "check_item", json!({"list": "task", "item": 3}))
+        .await;
+    assert!(refused.contains("items 1 to 2"), "{refused}");
+    let no_plan = f
+        .refused(&run, "check_item", json!({"list": "plan", "item": 1}))
+        .await;
+    assert!(no_plan.contains("no checklist items"), "{no_plan}");
+
+    // A person puts a new item first while the agent works.
+    describe(&f, f.task, "## Done when\n\n- [ ] A new first item\n- [ ] The form is centred\n- [ ] There are no tabs\n").await;
+    f.complete(f.run, finished("I stopped here.", None)).await;
+    assert!(
+        !description(&f, f.task).await.contains("[x]"),
+        "no verdict, no tick"
+    );
+
+    // The next turn records the same ticks and ends with a verdict.
+    let answered = f.person_token().await;
+    f.ok(
+        &answered,
+        "answer_question",
+        json!({"task": "TSK-1", "answer": "carry on"}),
+    )
+    .await;
+    let next: Uuid = sqlx::query_scalar(
+        "select id from runs where issue_id = ? and status in ('queued', 'running') limit 1",
+    )
+    .bind(f.task)
+    .fetch_one(&f.engine.db.pool)
+    .await
+    .unwrap();
+    let token = f.run_token(next).await;
+    f.ok(&token, "check_item", json!({"list": "task", "item": 2}))
+        .await;
+    describe(&f, f.task, "## Done when\n\n- [ ] Yet another\n- [ ] A new first item\n- [ ] The form is centred\n- [ ] There are no tabs\n").await;
+    f.ok(&token, "record_verdict", json!({"verdict": "done"}))
+        .await;
+    f.complete(next, finished("Done.", None)).await;
+    assert_eq!(
+        description(&f, f.task).await,
+        "## Done when\n\n- [ ] Yet another\n- [ ] A new first item\n- [x] The form is centred\n- [ ] There are no tabs\n",
+        "the tick stays with the item it was given to"
+    );
 }

@@ -2,7 +2,7 @@
 //! call record. Contract version 1: tools and optional arguments may be added;
 //! names, required arguments and result fields are never renamed or removed.
 
-use super::proposal_tools;
+use super::{checklist_tools, proposal_tools};
 use anyhow::{anyhow, Result};
 use hulahoop_core::memory::KINDS;
 use serde_json::{json, Map, Value};
@@ -340,6 +340,7 @@ fn offered(kind: Kind, choosing: bool) -> impl Iterator<Item = &'static Tool> {
     TOOLS
         .iter()
         .chain(proposal_tools::TOOLS)
+        .chain(checklist_tools::TOOLS)
         .filter(move |tool| tool.kind == kind && (tool.when == When::Always || choosing))
 }
 

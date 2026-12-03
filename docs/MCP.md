@@ -269,6 +269,39 @@ the merge order. Applying it twice files nothing twice.
 `read_task`'s `repository` is null while the task has none; `chosen_by` and
 `reason` are null when the project supplied it.
 
+### `read_checklist`
+
+A task carries two checklists an agent can tick: the items of its **plan**, and
+the items in its **description**, such as a "Done when" list. An item is a
+Markdown task-list line, `- [ ] text`; a line like that inside a code block is
+an example and is not counted.
+
+| Argument | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `list` | `plan` \| `task` | yes | which checklist |
+| `task` | string | no | the run's own task |
+
+Result: `{"list", "done": <how many are ticked>, "total", "items": [{"number", "text", "done"}]}`.
+`number` counts from 1 in the order the items appear. A task with no plan, or a
+document with no items, has `total: 0`.
+
+### `check_item`
+
+| Argument | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `list` | `plan` \| `task` | yes | which checklist |
+| `item` | integer | yes | the item's number, from `read_checklist` |
+| `done` | boolean | no | `false` unticks an item; `true` when left out |
+
+Result: `{"recorded": "check", "item", "text", "done", "takes_effect": "when the turn ends with a verdict"}`.
+
+A tick is a turn result, like a verdict. It is recorded at the call and written
+into the document, as `- [x]`, when the turn ends with a verdict; a run that
+fails, is cancelled or ends with a question ticks nothing. The item is found
+again by its text, so a person editing the document meanwhile does not move the
+tick to another line; an item whose text is gone by then is skipped. A number
+the list does not have is refused with the range it does have.
+
 ### `propose_task`
 
 For work a turn noticed and will not do itself: a follow-up, a bug outside the
@@ -315,6 +348,7 @@ with a request for the id.
 | `cancel_run` | **`task`**, `run` (id; the task's live run when left out) | `{"key", "cancelled": <run id>, "agent", "status"}`; refused when the task has no queued or running run, or `run` is not one of them. The task stays where it is |
 | `retry_run` | **`task`** | `{"key", "run", "agent", "status"}`; starts the task's newest run again with the same agent. Refused while a run is live, and unless the newest run `failed`, `timed_out` or was `cancelled` |
 | `set_priority` | **`task`**, **`priority`** (`urgent`, `high`, `medium` or `low`) | `{"key", "priority"}` |
+| `read_checklist` | **`task`**, **`list`** (`plan` or `task`) | as the run tool: `{"list", "done", "total", "items": [{"number", "text", "done"}]}` |
 | `list_proposals` | `state` (`open`, `accepted` or `dismissed`; default `open`), `workspace` | `{"proposals": [{"id", "title", "body", "reason", "state", "proposed_by", "from_task", "task", "created_at"}]}`, newest first. `proposed_by` is the agent's name, `from_task` the key of the task it was working on, `task` the key of the task an accepted proposal became |
 | `accept_proposal` | **`proposal`** (id), `priority` (`urgent`, `high`, `medium` or `low`; default `medium`) | `{"id", "state": "accepted", "task": {"id", "key", "status": "backlog"}}`; the task is filed in the project the proposal came from, and its description ends with who proposed it and why. Refused when the proposal is not open. A proposal in a workspace the caller is not a member of is "no such proposal" |
 | `dismiss_proposal` | **`proposal`** (id) | `{"id", "state": "dismissed"}`; kept, so the same title is not proposed again. Refused when the proposal is not open |

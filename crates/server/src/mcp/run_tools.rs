@@ -1,8 +1,8 @@
 //! The tools a run token has. Every one acts on the token's own run and task.
 //! Turn results are recorded here and applied by `Engine::complete_run`.
 
-use super::proposal_tools;
 use super::tools::{Args, VERDICTS};
+use super::{checklist_tools, proposal_tools};
 use crate::api;
 use crate::engine::Engine;
 use crate::model::{Issue, Run};
@@ -58,6 +58,8 @@ pub(super) async fn call(
         "read_pull_request" => read_pull_request(engine, run, issue).await,
         "choose_repository" => choose_repository(engine, run, issue, args).await,
         "propose_task" => proposal_tools::propose(engine, run, issue, args).await,
+        "read_checklist" => checklist_tools::read(engine, issue, args).await,
+        "check_item" => checklist_tools::check(engine, run, issue, args).await,
         other => bail!("no run tool {other}"),
     }
 }
