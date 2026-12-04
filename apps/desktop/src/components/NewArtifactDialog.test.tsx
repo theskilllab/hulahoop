@@ -16,6 +16,12 @@ beforeAll(() => {
   HTMLDialogElement.prototype.close = function close(this: HTMLDialogElement) {
     this.removeAttribute("open");
   };
+  // ProseMirror measures the caret when text is typed; jsdom has no layout.
+  const noRects = () => [] as unknown as DOMRectList;
+  Range.prototype.getClientRects = noRects;
+  Range.prototype.getBoundingClientRect = () => new DOMRect();
+  Element.prototype.getClientRects = noRects;
+  document.elementFromPoint = () => null;
 });
 
 const projects = [{ id: "p1", name: "Balance", prefix: "BAL", color: "#2f7ad8", repos: [] }] as Project[];
@@ -43,6 +49,8 @@ function setup(preset?: { issueId?: string; milestoneId?: string }) {
   return { onCreated, onClose, onToast };
 }
 
+const contentEditor = () => screen.getByRole("textbox", { name: "Content" });
+
 const file = (name: string, bytes = 5) => new File([new Uint8Array(bytes)], name, { type: "text/plain" });
 const drop = (files: File[]) =>
   fireEvent.drop(screen.getByRole("dialog", { name: "New artifact" }), {
@@ -61,8 +69,9 @@ describe("NewArtifactDialog", () => {
     expect(document.activeElement).toBe(screen.getByLabelText(/^Title/));
     expect(screen.getByRole("button", { name: /Type/ }).textContent).toContain("Plan");
     expect(screen.getByRole("button", { name: /Belongs to/ })).toBeTruthy();
-    const content = screen.getByLabelText(/^Content/) as HTMLTextAreaElement;
-    expect(content.rows).toBe(5);
+    expect(dialog.querySelector("textarea")).toBeNull();
+    expect(contentEditor().getAttribute("contenteditable")).toBe("true");
+    expect(screen.getByText("Content (optional)")).toBeTruthy();
     expect(dialog.querySelector("select")).toBeNull();
     expect(screen.queryByRole("button", { name: /attach/i })).toBeNull();
     expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
@@ -127,7 +136,7 @@ describe("NewArtifactDialog", () => {
 
   it("keeps Type when the plan already has content, and lets a file be removed", async () => {
     setup({ issueId: "i1" });
-    await userEvent.type(screen.getByLabelText(/^Content/), "hello");
+    await userEvent.type(contentEditor(), "hello");
     drop([file("a.txt")]);
     expect(screen.getByRole("button", { name: /Type/ }).textContent).toContain("Plan");
     await userEvent.click(screen.getByRole("button", { name: /remove a\.txt/i }));
@@ -169,5 +178,56 @@ describe("NewArtifactDialog", () => {
     expect(onClose).toHaveBeenCalledTimes(2);
     expect(api.createArtifact).not.toHaveBeenCalled();
     expect(onCreated).not.toHaveBeenCalled();
+  });
+});
+
+// The Content field is the WYSIWYG markdown editor New task uses; it still saves markdown.
+describe("NewArtifactDialog content editor", () => {
+  it("formats typed markdown in the editor and saves it as markdown", async () => {
+    setup({ issueId: "i1" });
+    await userEvent.type(screen.getByLabelText(/^Title/), "Release plan");
+    await userEvent.type(contentEditor(), "## Goal{Enter}Ship it");
+    await vi.waitFor(() => expect(contentEditor().querySelector("h2")?.textContent).toBe("Goal"));
+    await userEvent.click(screen.getByRole("button", { name: "Create artifact" }));
+    await waitFor(() => expect(api.createArtifact).toHaveBeenCalledTimes(1));
+    const input = api.createArtifact.mock.calls[0][0];
+    expect(input.type).toBe("plan");
+    expect(input.content.startsWith("## Goal")).toBe(true);
+    expect(input.content).toContain("Ship it");
+  });
+
+  it("a file dropped on the editor itself is added to Files to attach", () => {
+    setup({ issueId: "i1" });
+    fireEvent.drop(contentEditor(), { dataTransfer: { files: [file("dropped.txt")], types: ["Files"] } });
+    const list = screen.getByRole("list", { name: "Files to attach" });
+    expect(within(list).getByText("dropped.txt")).toBeTruthy();
+  });
+
+  // ProseMirror reads keyCode, and only with 27 does it preventDefault the Escape, as in the app.
+  it("an Escape keydown on the editor closes the dialog once without saving", async () => {
+    const { onClose, onCreated } = setup({ issueId: "i1" });
+    await userEvent.type(contentEditor(), "Draft");
+    fireEvent.keyDown(contentEditor(), { key: "Escape", code: "Escape", keyCode: 27 });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(api.createArtifact).not.toHaveBeenCalled();
+    expect(onCreated).not.toHaveBeenCalled();
+  });
+
+  it("Escape with a Select popover open closes only the popover", async () => {
+    const { onClose } = setup({ issueId: "i1" });
+    await userEvent.click(screen.getByRole("button", { name: /Belongs to/ }));
+    expect(document.querySelector(".sel-pop")).not.toBeNull();
+    await userEvent.keyboard("{Escape}");
+    expect(document.querySelector(".sel-pop")).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("⌘↵ in the editor creates the artifact once", async () => {
+    setup({ issueId: "i1" });
+    await userEvent.type(screen.getByLabelText(/^Title/), "Notes");
+    await userEvent.type(contentEditor(), "Body");
+    fireEvent.keyDown(contentEditor(), { key: "Enter", code: "Enter", keyCode: 13, metaKey: true });
+    await waitFor(() => expect(api.createArtifact).toHaveBeenCalledTimes(1));
+    expect(api.createArtifact.mock.calls[0][0]).toMatchObject({ title: "Notes", content: expect.stringContaining("Body") });
   });
 });
