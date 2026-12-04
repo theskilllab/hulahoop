@@ -115,13 +115,6 @@ pub(super) async fn host_repository(spec: &Value) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// Unused import guard: `Kind` is matched in `vcs`, but the runner also needs to
-/// know which template it is looking at when it explains a failure.
-#[allow(dead_code)]
-pub(super) fn is_git(kind: &Kind) -> bool {
-    matches!(kind, Kind::Git)
-}
-
 /// `git@github.com:owner/repo.git` and `https://github.com/owner/repo` name the
 /// same repository; the API needs the two halves and refuses anything else.
 pub(super) fn github_remote(remote: &str) -> Result<(String, String)> {

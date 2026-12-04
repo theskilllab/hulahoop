@@ -9,16 +9,6 @@ export type IssueStatus =
   | "done"
   | "cancelled";
 
-/** The six columns of the board, in the order the workflow document sets. */
-export const BOARD_STATUSES: IssueStatus[] = [
-  "backlog",
-  "todo",
-  "in_progress",
-  "blocked",
-  "in_review",
-  "done",
-];
-
 export interface Connection {
   /** The server's GraphQL endpoint root, like `http://127.0.0.1:51234`. */
   url: string;
@@ -330,13 +320,6 @@ export interface LumiMessage {
   createdAt: string;
 }
 
-export interface WorkspaceMember {
-  userId: string;
-  name: string;
-  email: string | null;
-  role: string;
-}
-
 export type WorkflowSection = {
   status: IssueStatus;
   title: string;
@@ -506,12 +489,6 @@ export async function connect(): Promise<Connection> {
   const base = url || `http://127.0.0.1:${port}`;
   connection = { url: base, token, dataDir: "", label: labelFor(base) };
   return connection;
-}
-
-export function rememberConnection(url: string, token: string) {
-  localStorage.setItem("hulahoop.url", url.replace(/\/+$/, ""));
-  localStorage.setItem("hulahoop.port", String(Number(new URL(url).port || 0)));
-  localStorage.setItem("hulahoop.token", token);
 }
 
 /** One cheap query, so a wrong host or token fails at the connect screen. */
@@ -1398,14 +1375,6 @@ export async function setBaseBookmark(id: string, bookmark: string): Promise<voi
 
 export async function fetchRepo(id: string): Promise<void> {
   await gql(`mutation ($id: UUID!) { fetchRepo(id: $id) { id } }`, { id });
-}
-
-export async function loadWorkspaceMembers(workspaceId: string): Promise<WorkspaceMember[]> {
-  const data = await gql<{ workspaceMembers: WorkspaceMember[] }>(
-    `query ($id: UUID!) { workspaceMembers(workspaceId: $id) { userId name email role } }`,
-    { id: workspaceId },
-  );
-  return data.workspaceMembers;
 }
 
 export async function loadWorkspaceIssues(workspaceId: string, includeDone = false): Promise<IssueSummary[]> {

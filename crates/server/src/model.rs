@@ -230,22 +230,6 @@ impl Issue {
     }
 }
 
-#[allow(dead_code)]
-#[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]
-pub struct Checkout {
-    pub id: Uuid,
-    pub project_id: Uuid,
-    pub repo_id: Uuid,
-    pub owner_kind: String,
-    pub owner_id: String,
-    pub provider: String,
-    pub name: String,
-    pub path: String,
-    pub state: String,
-    pub created_at: DateTime<Utc>,
-    pub cleaned_at: Option<DateTime<Utc>>,
-}
-
 #[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]
 #[graphql(complex)]
 pub struct Run {

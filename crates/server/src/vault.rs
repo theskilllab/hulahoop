@@ -13,7 +13,7 @@ use std::fs;
 use std::fs::Permissions;
 use std::io;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Binds a ciphertext to this format, so a blob from another version or another
 /// purpose cannot be decrypted just because the key happens to match.
@@ -102,10 +102,6 @@ impl Vault {
     pub fn open_string(&self, blob: &str) -> Result<String> {
         String::from_utf8(self.open_secret(blob)?).context("a stored secret is not UTF-8")
     }
-}
-
-pub fn secret_dir(data_dir: &Path) -> PathBuf {
-    data_dir.join("secrets")
 }
 
 fn restrict_dir(path: &Path) -> io::Result<()> {

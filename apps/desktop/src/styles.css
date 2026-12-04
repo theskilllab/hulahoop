@@ -758,8 +758,7 @@ button.link:hover {
 /* ---------- Chips and pills ---------- */
 
 .chip,
-.pill,
-.stage-chip {
+.pill {
   display: inline-flex;
   align-items: center;
   gap: var(--s1);
@@ -849,13 +848,6 @@ button.link:hover {
 .dialog h2,
 .sheet h2 {
   font-size: var(--fs-lg);
-}
-
-.sheet-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--s3);
 }
 
 /* ---------- Forms ---------- */
@@ -994,8 +986,7 @@ label > select {
 
 .panel,
 .settings-block,
-.repos,
-.roles {
+.repos {
   border: 1px solid var(--line);
   border-radius: var(--r-md);
   padding: var(--s3);
@@ -1025,11 +1016,6 @@ label > select {
 .agents .role {
   font-size: var(--fs-xs);
   color: var(--muted);
-}
-
-.agent-edit {
-  display: grid;
-  gap: var(--s2);
 }
 
 .probe {
@@ -1120,13 +1106,6 @@ label > select {
 }
 
 /* --- workflow ------------------------------------------------------------ */
-
-.workflow-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
-  gap: var(--s5);
-  align-items: start;
-}
 
 /* --- skills -------------------------------------------------------------- */
 
@@ -1238,13 +1217,6 @@ label > select {
   overflow: auto;
 }
 
-.agent-brain summary {
-  cursor: pointer;
-  font-size: var(--fs-sm);
-  color: var(--text-2);
-  margin-bottom: var(--s2);
-}
-
 .check {
   display: grid;
   grid-template-columns: auto auto 1fr;
@@ -1254,57 +1226,6 @@ label > select {
 }
 
 /* --- agents -------------------------------------------------------------- */
-
-.agent-list {
-  display: grid;
-  gap: var(--s2);
-}
-
-.agent-card {
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  background: var(--bg);
-  padding: var(--s3);
-  display: grid;
-  gap: var(--s2);
-}
-
-.agent-card > header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--s3);
-}
-
-.agent-name {
-  display: flex;
-  align-items: baseline;
-  gap: var(--s2);
-}
-
-.agent-line {
-  font-size: var(--fs-sm);
-}
-
-.new-agent {
-  margin-bottom: var(--s3);
-}
-
-.skill-picks {
-  display: grid;
-  gap: var(--s1);
-}
-
-.danger-zone {
-  border-top: 1px solid var(--line);
-  padding-top: var(--s2);
-}
-
-.danger-zone summary {
-  cursor: pointer;
-  font-size: var(--fs-sm);
-  color: var(--bad);
-}
 
 .danger {
   height: var(--h-control);
@@ -1323,56 +1244,6 @@ label > select {
   gap: var(--s2);
   overflow-x: auto;
   padding: var(--s2) 0 var(--s3);
-}
-
-.flow-node {
-  flex: 1 1 0;
-  min-width: 168px;
-  align-content: start;
-}
-
-.flow-node.agent {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent-soft) inset;
-}
-
-.flow-node > .name {
-  font-size: var(--fs-md);
-  font-weight: 600;
-}
-
-.flow-node select,
-.flow-node input {
-  height: var(--h-compact);
-  font-size: var(--fs-sm);
-}
-
-.flow-node .owner {
-  display: flex;
-  gap: var(--s0);
-  background: var(--bg-3);
-  padding: var(--s0);
-  border-radius: var(--r-sm);
-}
-
-.flow-node .owner button {
-  flex: 1;
-  height: var(--h-chip);
-  border-radius: var(--r-xs);
-  font-size: var(--fs-xs);
-  color: var(--muted);
-}
-
-.flow-node .owner button.on {
-  background: var(--bg);
-  color: var(--text);
-  box-shadow: 0 1px 2px rgba(16, 16, 24, 0.1);
-}
-
-.flow-arrow {
-  align-self: center;
-  color: var(--muted);
-  flex: none;
 }
 
 /* The nav icon is decorative: it takes the row's colour and never its own. */
@@ -1667,53 +1538,7 @@ label > select {
 
 /* --- connectors ----------------------------------------------------------- */
 
-.connector-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: var(--s1);
-}
-
-.connector-list li {
-  display: grid;
-  grid-template-columns: 16px 1fr 120px 160px;
-  align-items: center;
-  gap: var(--s2);
-  padding: var(--s2) var(--s3);
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  background: var(--bg);
-  font-size: var(--fs-sm);
-}
-
 /* --- cost and activity ---------------------------------------------------- */
-
-.stat-row {
-  display: flex;
-  gap: var(--s3);
-}
-
-.stat {
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  background: var(--bg);
-  padding: var(--s2) var(--s3);
-  min-width: 120px;
-}
-
-.stat .label {
-  font-size: var(--fs-xs);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--muted);
-}
-
-.stat strong {
-  display: block;
-  font-size: var(--fs-lg);
-  font-variant-numeric: tabular-nums;
-}
 
 .meter {
   display: block;
@@ -2025,34 +1850,6 @@ label > select {
 
 /* --- ⌘K palette ----------------------------------------------------------- */
 
-.nav-search {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  margin: var(--s1) var(--s2) 0;
-  height: var(--h-control);
-  padding: 0 var(--s2);
-  border-radius: var(--r-sm);
-  color: var(--muted);
-  font-size: var(--fs-md);
-}
-
-.nav-search:hover {
-  background: var(--side-bg-2);
-  color: var(--text);
-}
-
-.nav-search .label {
-  flex: 1;
-  text-align: left;
-}
-
-.nav-search kbd {
-  font-size: var(--fs-2xs);
-  font-family: var(--font-mono);
-  color: var(--muted);
-}
-
 .palette {
   width: min(560px, 92vw);
   max-height: 60vh;
@@ -2261,11 +2058,6 @@ label > select {
 
 /* --- the workflow document: three views of one thing ---------------------- */
 
-.workflow-tabs {
-  margin: var(--s3) var(--s5) var(--s2) var(--s5);
-  align-self: flex-start;
-}
-
 .tab {
   height: var(--h-control);
   padding: 0 var(--s3);
@@ -2278,70 +2070,6 @@ label > select {
   background: var(--bg-3);
   color: var(--text);
   font-weight: 600;
-}
-
-.workflow-body {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--s3);
-  padding: 0 var(--s5) var(--s3);
-  min-height: 0;
-  overflow: auto;
-}
-
-.workflow-body.both {
-  grid-template-columns: minmax(0, 420px) minmax(0, 1fr);
-  align-items: start;
-}
-
-.workflow-editor {
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  min-width: 0;
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  background: var(--bg);
-  overflow: hidden;
-}
-
-.workflow-editor .head {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  padding: var(--s1) var(--s3);
-  border-bottom: 1px solid var(--line);
-}
-
-.workflow-editor textarea {
-  width: 100%;
-  min-height: 420px;
-  padding: var(--s4);
-  border: 0;
-  background: var(--bg);
-  color: var(--text);
-  font-family: var(--font-mono);
-  font-size: var(--fs-sm);
-  line-height: 1.6;
-  resize: vertical;
-  white-space: pre;
-  tab-size: 2;
-}
-
-.workflow-editor textarea:focus {
-  outline: none;
-  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent);
-}
-
-.diagram-block {
-  display: grid;
-  gap: var(--s2);
-  min-width: 0;
-}
-
-.diagram-label {
-  font-size: var(--fs-sm);
-  font-weight: 600;
-  color: var(--text);
 }
 
 .diagram {
@@ -2358,104 +2086,6 @@ label > select {
   inset: 0;
   width: 1180px;
   height: 360px;
-}
-
-.diagram-edge {
-  fill: none;
-  stroke: var(--muted);
-  stroke-width: 1.2;
-}
-
-.diagram-edge-label {
-  fill: var(--muted);
-  font-family: var(--font-mono);
-  font-size: var(--fs-2xs);
-  text-anchor: middle;
-}
-
-.dnode {
-  position: absolute;
-  width: 150px;
-  height: 62px;
-  display: grid;
-  align-content: center;
-  gap: var(--s0);
-  padding: 0 var(--s2);
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  background: var(--bg);
-  text-align: center;
-}
-
-.dnode strong {
-  font-size: var(--fs-md);
-  font-weight: 600;
-}
-
-.dnode small {
-  font-size: var(--fs-xs);
-  color: var(--muted);
-}
-
-.dnode.agent {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
-  background: var(--accent-soft);
-}
-
-.dnode.final {
-  background: var(--bg-2);
-}
-
-.diagram-hint {
-  margin: 0;
-  font-size: var(--fs-sm);
-  color: var(--muted);
-}
-
-.legend {
-  display: flex;
-  gap: var(--s3);
-  font-size: var(--fs-sm);
-  color: var(--text-2);
-}
-
-.legend span {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--s1h);
-}
-
-.legend .sw {
-  width: 12px;
-  height: 12px;
-  border-radius: 3px;
-  border: 1px solid var(--line);
-  display: inline-block;
-}
-
-.legend .sw.agent {
-  background: var(--accent-soft);
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
-}
-
-.legend .sw.human {
-  background: var(--bg);
-}
-
-.legend .sw.final {
-  background: var(--bg-2);
-}
-
-.check-ok {
-  display: flex;
-  align-items: center;
-  gap: var(--s1h);
-  margin: 0;
-  padding: var(--s2) var(--s3);
-  border-radius: var(--r-sm);
-  background: var(--ok-soft);
-  color: var(--ok);
-  font-size: var(--fs-sm);
 }
 
 table.transitions {
@@ -2475,34 +2105,6 @@ table.transitions th {
 table.transitions td {
   padding: var(--s2) var(--s2) var(--s2) 0;
   border-bottom: 1px solid var(--line);
-}
-
-.workflow-fields {
-  margin: 0 var(--s5) var(--s4);
-}
-
-.workflow-fields summary {
-  cursor: pointer;
-  font-size: var(--fs-sm);
-  color: var(--muted);
-  padding: var(--s2) 0;
-}
-
-.status-cards {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: var(--s2);
-  padding-top: var(--s2);
-}
-
-/* The old flow styles stay because the status cards reuse a few of them. */
-.flow-node {
-  display: grid;
-  gap: var(--s1);
-  padding: var(--s2);
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  background: var(--bg);
 }
 
 .page-back {
@@ -2700,38 +2302,6 @@ table.transitions td {
   border-bottom: 0;
 }
 
-.vals {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: var(--fs-sm);
-}
-
-.vals th {
-  text-align: left;
-  font-size: var(--fs-xs);
-  color: var(--muted);
-  border-bottom: 1px solid var(--line);
-}
-
-.vals td {
-  /* stylelint-disable-next-line scale-unlimited/declaration-strict-value -- a table row's height, one pixel more than its header's */
-  border-bottom: 1px solid var(--line);
-  color: var(--text-2);
-}
-
-.vals tr:last-child td {
-  border-bottom: 0;
-}
-
-.vals th {
-  font-weight: 600;
-  padding: var(--s1h) var(--s2);
-}
-
-.vals td {
-  padding: var(--s1h) var(--s2);
-  vertical-align: top;
-}
 /* --- connectors: one column of decisions, never a wide table -------------- */
 /* Sizes from the handoff (index.html:252-259): a 32px tile, a 32px/minmax/auto/auto
  * row, --s3/--s4 padding, hairlines between rows and none after the last. */
@@ -3298,67 +2868,6 @@ table.transitions td {
 .wf-zoom button:hover {
   background: var(--bg-2);
   color: var(--text);
-}
-
-/* The formatted document: one block per status, with its metadata as the only
-   lines that stay literal — they are the parser's contract. */
-.wf-doc {
-  padding: var(--s4) var(--s4) var(--s6);
-  overflow: auto;
-  min-height: 0;
-}
-
-.wf-doc-sec + .wf-doc-sec {
-  margin-top: var(--s5);
-  padding-top: var(--s4);
-  border-top: 1px solid var(--line);
-}
-
-.wf-doc-h {
-  display: block;
-  width: 100%;
-  text-align: left;
-  font-size: var(--fs-lg);
-  font-weight: 600;
-  color: var(--text);
-  margin-bottom: var(--s2);
-}
-
-.wf-doc-h:hover {
-  color: var(--accent);
-}
-
-.wf-doc-meta {
-  display: grid;
-  gap: var(--s0);
-  margin-bottom: var(--s3);
-  font-size: var(--fs-xs);
-  color: var(--text-2);
-}
-
-.wf-doc .richtext {
-  border: 1px solid transparent;
-  background: transparent;
-  padding: 0;
-}
-
-.wf-doc .richtext:hover {
-  border-color: var(--line);
-}
-
-.wf-doc .richtext:focus-within {
-  border-color: var(--accent);
-  outline: none;
-}
-
-/* In the formatted document the prose is the page, so it carries no inner box. */
-.wf-doc .richtext .tiptap {
-  padding: 0;
-  min-height: 0;
-}
-
-.wf-doc .richtext-prose > * + * {
-  margin-top: var(--s1h);
 }
 
 /* A metadata line inside the formatted document. It is text you can type in —

@@ -6,7 +6,7 @@ use crate::redact::Redactor;
 use crate::resources::{dir_size, LiveUse, Meter, Need};
 use crate::sandbox::{self, Confinement, Mode, TurnPaths};
 use crate::tools::{self, RunTools};
-use crate::vcs::{output_within, Kind, Vcs, NETWORK_TIMEOUT};
+use crate::vcs::{output_within, Vcs, NETWORK_TIMEOUT};
 use anyhow::{anyhow, bail, Context, Result};
 use hulahoop_core::credential::{Refresh, CLAUDE_CREDENTIALS_FILE, PI_AUTH_FILE};
 use hulahoop_core::{contract, github_api, slugify, Adapter};
