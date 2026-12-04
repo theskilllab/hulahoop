@@ -5,6 +5,7 @@ import PageHeader from "../PageHeader";
 import { FALLBACK_COLUMNS, isDoneStatus, type Column } from "../components/TaskBoard";
 import LinkTasksDialog from "../components/LinkTasksDialog";
 import NewMilestoneDialog from "../components/NewMilestoneDialog";
+import { MarkdownView } from "../components/prose";
 import { daysUntilDue, parseDate } from "../milestoneDue";
 import { StatusIcon, plural } from "../components/TaskBits";
 
@@ -327,7 +328,7 @@ function Detail({
         {milestone.targetDate ? `Due ${formatDate(milestone.targetDate)} · ` : ""}
         {state.left} · {where}
       </p>
-      {milestone.body && <p className="ms-body">{milestone.body}</p>}
+      {milestone.body && <MarkdownView className="ms-body" value={milestone.body} mentions={[]} />}
 
       <div className="od-stack tight ms-progress">
         <span className="od-row">

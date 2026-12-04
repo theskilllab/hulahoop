@@ -24,6 +24,7 @@ import {
   type WorkflowDoc,
 } from "./api";
 import { invoke, WORKSPACE_KEY } from "./api";
+import { publishTaskLinks } from "./taskLinks";
 import Artifacts from "./screens/Artifacts";
 import Logo from "./components/Logo";
 import NewArtifactDialog from "./components/NewArtifactDialog";
@@ -412,7 +413,7 @@ export default function App() {
     () => projects.find((entry) => entry.id === filterProjectId) ?? projects[0] ?? null,
     [projects, filterProjectId],
   );
-  // Lumi links only keys of tasks this workspace has loaded.
+  // A task key written in markdown links only to a task this workspace has loaded.
   const taskKeys = useMemo(() => issues.map((issue) => issue.key), [issues]);
   const openTaskByKey = useCallback(
     (key: string) => {
@@ -421,6 +422,10 @@ export default function App() {
     },
     [issues],
   );
+  useEffect(() => {
+    publishTaskLinks({ keys: taskKeys, open: openTaskByKey });
+    return () => publishTaskLinks(null);
+  }, [taskKeys, openTaskByKey]);
 
   if (view.name === "connect" || !connected) {
     return (
@@ -793,8 +798,6 @@ export default function App() {
         onToggle={setLumi}
         onApplied={() => void refresh()}
         onOpenSettings={() => openSettings("workspace")}
-        taskKeys={taskKeys}
-        onOpenTask={openTaskByKey}
       />
     </div>
   );

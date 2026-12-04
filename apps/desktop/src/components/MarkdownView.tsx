@@ -1,19 +1,18 @@
 import { useLayoutEffect, useMemo, useRef, type MouseEvent, type ReactNode } from "react";
+import { useTaskLinks } from "../taskLinks";
 import { paintMentions, paintTaskKeys, renderMarkdown } from "./markdown";
 
 /**
  * Markdown, rendered read-only through the same TipTap schema the editors use,
  * so a comment or a description looks the same shown as it did written. `@Name`
  * mentions are painted as chips; pass `mentions` to paint only known names.
- * Pass `taskKeys` to turn those keys into links that call `onTaskKey`.
+ * The keys of loaded tasks, such as `HUL-3`, are links that open the task.
  */
 export default function MarkdownView({
   value,
   mentions,
   className,
   empty,
-  taskKeys,
-  onTaskKey,
 }: {
   /** Markdown in. */
   value: string;
@@ -22,15 +21,12 @@ export default function MarkdownView({
   className?: string;
   /** Shown instead when the markdown is blank. */
   empty?: ReactNode;
-  /** Task keys to link. Omit to link none. */
-  taskKeys?: string[];
-  /** Opens the task a key link names. */
-  onTaskKey?: (key: string) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const html = useMemo(() => renderMarkdown(value), [value]);
   const mentionKey = mentions?.join("\u0000");
-  const taskKeysKey = taskKeys?.join("\u0000");
+  const links = useTaskLinks();
+  const taskKeysKey = links.keys.join("\u0000");
 
   useLayoutEffect(() => {
     const root = ref.current;
@@ -46,7 +42,7 @@ export default function MarkdownView({
       link.rel = "noopener noreferrer";
     });
     // After the loop above: a key link opens the task here, not in a browser.
-    if (taskKeys) paintTaskKeys(root, taskKeys);
+    paintTaskKeys(root, links.keys);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [html, mentionKey, taskKeysKey]);
 
@@ -54,15 +50,11 @@ export default function MarkdownView({
     const link = (event.target as HTMLElement).closest<HTMLElement>("[data-task-key]");
     if (!link?.dataset.taskKey) return;
     event.preventDefault();
-    onTaskKey?.(link.dataset.taskKey);
+    links.open(link.dataset.taskKey);
   }
 
   if (!value.trim() && empty) return <>{empty}</>;
   return (
-    <div
-      ref={ref}
-      className={`md richtext-prose ${className ?? ""}`.trim()}
-      onClick={taskKeys ? openTaskKey : undefined}
-    />
+    <div ref={ref} className={`md richtext-prose ${className ?? ""}`.trim()} onClick={openTaskKey} />
   );
 }

@@ -4398,7 +4398,7 @@ button.link.new-milestone-choose { justify-self: start; font-size: var(--fs-xs);
 .diff-cmt.pending { border-style: dashed; background: var(--bg-2); }
 .diff-cmt-head { gap: var(--s1h); flex-wrap: wrap; }
 .diff-cmt-delete { margin-left: auto; font-size: var(--fs-xs); }
-.diff-cmt-body { white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff-cmt-body { min-width: 0; overflow-wrap: anywhere; }
 .diff-cmt-actions { justify-content: flex-end; gap: var(--s2); }
 .diff-compose textarea { width: 100%; }
 .diff-show { display: block; margin: var(--s3); }
