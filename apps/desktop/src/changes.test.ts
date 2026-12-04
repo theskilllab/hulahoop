@@ -2,7 +2,10 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("./api", () => ({
-  connect: vi.fn(async () => ({ url: "http://127.0.0.1:7777", token: "secret" })),
+  connect: vi.fn(async () => ({
+    url: "http://127.0.0.1:7777",
+    token: "secret",
+  })),
 }));
 
 import {
@@ -19,6 +22,7 @@ import {
   SUSPECT_AFTER_MS,
 } from "./changes";
 import { retryNow, useConnection } from "./connection";
+import { clearOutdated, reportOutdated, useOutdated } from "./serverAge";
 
 /** Just enough of a WebSocket to answer the client and to drop on it. */
 class FakeSocket {
@@ -55,8 +59,20 @@ class FakeSocket {
 
   push(change: Partial<WorkspaceChange>) {
     const id = this.sent.find((message) => message.type === "subscribe")?.id;
-    const workspaceChanges = { tables: [], issueIds: [], runIds: [], reloadAll: false, ...change };
-    this.onmessage?.({ data: JSON.stringify({ type: "next", id, payload: { data: { workspaceChanges } } }) });
+    const workspaceChanges = {
+      tables: [],
+      issueIds: [],
+      runIds: [],
+      reloadAll: false,
+      ...change,
+    };
+    this.onmessage?.({
+      data: JSON.stringify({
+        type: "next",
+        id,
+        payload: { data: { workspaceChanges } },
+      }),
+    });
   }
 
   drop(code = 1006) {
@@ -74,7 +90,8 @@ const change = (over: Partial<WorkspaceChange> = {}): WorkspaceChange => ({
 });
 
 /** Lets the promise behind `subscribe` settle, so the socket exists. */
-const settle = () => act(async () => void (await vi.advanceTimersByTimeAsync(0)));
+const settle = () =>
+  act(async () => void (await vi.advanceTimersByTimeAsync(0)));
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -89,8 +106,12 @@ afterEach(() => {
 
 describe("which changes a screen cares about", () => {
   it("matches a change by its tables", () => {
-    expect(touches(change({ tables: ["comments", "issues"] }), ["issues"])).toBe(true);
-    expect(touches(change({ tables: ["run_events"] }), ["issues", "comments"])).toBe(false);
+    expect(
+      touches(change({ tables: ["comments", "issues"] }), ["issues"]),
+    ).toBe(true);
+    expect(
+      touches(change({ tables: ["run_events"] }), ["issues", "comments"]),
+    ).toBe(false);
   });
 
   it("takes a change that names no ids as possibly its own", () => {
@@ -103,7 +124,9 @@ describe("which changes a screen cares about", () => {
 describe("useReloadOnChange", () => {
   it("reloads for a change it shows and not for an unrelated table", async () => {
     const reload = vi.fn(async () => {});
-    renderHook(() => useReloadOnChange(reload, (seen) => touches(seen, ["issues"])));
+    renderHook(() =>
+      useReloadOnChange(reload, (seen) => touches(seen, ["issues"])),
+    );
     expect(reload).not.toHaveBeenCalled();
 
     await act(async () => announce(change({ tables: ["run_events"] })));
@@ -115,7 +138,9 @@ describe("useReloadOnChange", () => {
 
   it("runs exactly one more reload for changes that arrive during one", async () => {
     let finish: (() => void) | null = null;
-    const reload = vi.fn(() => new Promise<void>((resolve) => (finish = resolve)));
+    const reload = vi.fn(
+      () => new Promise<void>((resolve) => (finish = resolve)),
+    );
     renderHook(() => useReloadOnChange(reload, () => true));
 
     await act(async () => announce(change({ tables: ["issues"] })));
@@ -143,8 +168,13 @@ describe("useReloadOnChange", () => {
 
   it("falls back to a slow poll, and stops with the screen", async () => {
     const reload = vi.fn(async () => {});
-    const { unmount } = renderHook(() => useReloadOnChange(reload, () => false));
-    await act(async () => void (await vi.advanceTimersByTimeAsync(FALLBACK_POLL_MS - 1)));
+    const { unmount } = renderHook(() =>
+      useReloadOnChange(reload, () => false),
+    );
+    await act(
+      async () =>
+        void (await vi.advanceTimersByTimeAsync(FALLBACK_POLL_MS - 1)),
+    );
     expect(reload).not.toHaveBeenCalled();
     await act(async () => void (await vi.advanceTimersByTimeAsync(1)));
     expect(reload).toHaveBeenCalledTimes(1);
@@ -176,7 +206,9 @@ describe("watchWorkspace", () => {
     await settle();
     const socket = FakeSocket.all[0];
     socket.accept();
-    const subscribe = socket.sent.find((message) => message.type === "subscribe") as {
+    const subscribe = socket.sent.find(
+      (message) => message.type === "subscribe",
+    ) as {
       payload: { query: string; variables: unknown };
     };
     expect(subscribe.payload.query).toContain("workspaceChanges");
@@ -224,7 +256,8 @@ describe("watchWorkspace", () => {
 });
 
 describe("a connection that dies without closing", () => {
-  const advance = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+  const advance = (ms: number) =>
+    act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
 
   async function watching() {
     const seen: WorkspaceChange[] = [];
@@ -295,7 +328,8 @@ describe("a connection that dies without closing", () => {
 });
 
 describe("what the banner is told", () => {
-  const advance = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+  const advance = (ms: number) =>
+    act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
   const newest = () => FakeSocket.all[FakeSocket.all.length - 1];
 
   async function watching() {
@@ -358,5 +392,53 @@ describe("what the banner is told", () => {
     expect(state()).toBe("down");
     act(() => stop());
     expect(state()).toBe("ok");
+  });
+});
+
+describe("the outdated flag across a reconnect", () => {
+  afterEach(() => {
+    act(() => clearOutdated());
+  });
+
+  it("stays up when the first connection is accepted", async () => {
+    const flag = renderHook(() => useOutdated());
+    act(() => reportOutdated());
+    const stop = watchWorkspace("w1");
+    await settle();
+    act(() => FakeSocket.all[0].accept());
+    expect(flag.result.current).toBe(true);
+    stop();
+  });
+
+  async function reconnect() {
+    const stop = watchWorkspace("w1");
+    await settle();
+    act(() => FakeSocket.all[0].accept());
+    act(() => FakeSocket.all[0].drop());
+    await act(async () => void (await vi.advanceTimersByTimeAsync(1_000)));
+    expect(FakeSocket.all).toHaveLength(2);
+    act(() => FakeSocket.all[1].accept());
+    return stop;
+  }
+
+  it("comes down when the connection comes back", async () => {
+    const flag = renderHook(() => useOutdated());
+    act(() => reportOutdated());
+    const stop = await reconnect();
+    expect(flag.result.current).toBe(false);
+    stop();
+  });
+
+  it("comes down before the screens reload, so a still-old server raises it again", async () => {
+    const flag = renderHook(() => useOutdated());
+    act(() => reportOutdated());
+    // A screen reloading against a server that is still old is rejected again.
+    const stopListening = onWorkspaceChange((event) => {
+      if (event.reloadAll) reportOutdated();
+    });
+    const stop = await reconnect();
+    expect(flag.result.current).toBe(true);
+    stop();
+    stopListening();
   });
 });

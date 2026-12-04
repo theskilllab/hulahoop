@@ -1,10 +1,18 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { offerRetry, publishConnection } from "../connection";
+import { clearOutdated, reportOutdated } from "../serverAge";
 import { ConnectionBanner } from "./ConnectionBanner";
 
 afterEach(() => {
   act(() => publishConnection("ok"));
+  act(() => clearOutdated());
   offerRetry(null);
   cleanup();
 });
@@ -20,7 +28,9 @@ describe("ConnectionBanner", () => {
     offerRetry(retry);
     render(<ConnectionBanner onSignIn={() => {}} />);
     act(() => publishConnection("down"));
-    expect(screen.getByRole("status").textContent).toContain("Connection to the server lost. Reconnecting…");
+    expect(screen.getByRole("status").textContent).toContain(
+      "Connection to the server lost. Reconnecting…",
+    );
     fireEvent.click(screen.getByRole("button", { name: "Retry now" }));
     expect(retry).toHaveBeenCalledOnce();
   });
@@ -29,7 +39,9 @@ describe("ConnectionBanner", () => {
     const signIn = vi.fn();
     render(<ConnectionBanner onSignIn={signIn} />);
     act(() => publishConnection("refused"));
-    expect(screen.getByRole("status").textContent).toContain("Signed out of the server.");
+    expect(screen.getByRole("status").textContent).toContain(
+      "Signed out of the server.",
+    );
     expect(screen.queryByRole("button", { name: "Retry now" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     expect(signIn).toHaveBeenCalledOnce();
@@ -41,5 +53,45 @@ describe("ConnectionBanner", () => {
     expect(container.firstChild).not.toBeNull();
     act(() => publishConnection("ok"));
     expect(container.firstChild).toBeNull();
+  });
+
+  describe("when the server is older than the app", () => {
+    const outdatedLine =
+      "This server is older than the app needs. Update the server.";
+
+    it("says so once, with no button, however many requests were rejected", () => {
+      render(<ConnectionBanner onSignIn={() => {}} />);
+      act(() => {
+        reportOutdated();
+        reportOutdated();
+        reportOutdated();
+      });
+      const banners = screen.getAllByRole("status");
+      expect(banners).toHaveLength(1);
+      expect(banners[0].textContent).toBe(outdatedLine);
+      expect(screen.queryByRole("button")).toBeNull();
+    });
+
+    it("gives way to a lost connection, and comes back with it", () => {
+      render(<ConnectionBanner onSignIn={() => {}} />);
+      act(() => reportOutdated());
+      act(() => publishConnection("down"));
+      expect(screen.getByRole("status").textContent).toContain(
+        "Connection to the server lost. Reconnecting…",
+      );
+      expect(screen.getByRole("status").textContent).not.toContain(
+        outdatedLine,
+      );
+      act(() => publishConnection("ok"));
+      expect(screen.getByRole("status").textContent).toBe(outdatedLine);
+    });
+
+    it("goes away when the flag is lowered", () => {
+      const { container } = render(<ConnectionBanner onSignIn={() => {}} />);
+      act(() => reportOutdated());
+      expect(container.firstChild).not.toBeNull();
+      act(() => clearOutdated());
+      expect(container.firstChild).toBeNull();
+    });
   });
 });
