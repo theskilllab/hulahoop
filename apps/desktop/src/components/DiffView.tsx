@@ -1,5 +1,6 @@
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { anchorOf, type DiffFile, type DiffLine, type DiffSide } from "./diff";
+import { MarkdownView } from "./prose";
 import { fmtWhen } from "./TaskBits";
 import Icon from "../Icon";
 
@@ -387,7 +388,7 @@ function SavedComment({ comment, onDelete }: { comment: DiffComment; onDelete?: 
           </button>
         ) : null}
       </span>
-      <span className="diff-cmt-body">{comment.body}</span>
+      <MarkdownView className="diff-cmt-body" value={comment.body} mentions={[]} />
       {error ? <p className="error" role="alert">{error}</p> : null}
     </div>
   );

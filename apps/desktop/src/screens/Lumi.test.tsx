@@ -13,6 +13,7 @@ const api = vi.hoisted(() => ({
 vi.mock("../api", () => api);
 
 import Lumi from "./Lumi";
+import { publishTaskLinks } from "../taskLinks";
 
 /** The declarations of every rule whose selector list is exactly `selector`. */
 function rulesFor(selector: string): string[] {
@@ -65,6 +66,7 @@ function message(id: string, role: "user" | "lumi", body: string) {
 }
 
 function renderLumi(onOpenTask = vi.fn()) {
+  publishTaskLinks({ keys: ["HUL-3", "HUL-4"], open: onOpenTask });
   const { container } = render(
     <Lumi
       workspace={workspace}
@@ -73,8 +75,6 @@ function renderLumi(onOpenTask = vi.fn()) {
       onToggle={() => {}}
       onApplied={() => {}}
       onOpenSettings={() => {}}
-      taskKeys={["HUL-3", "HUL-4"]}
-      onOpenTask={onOpenTask}
     />,
   );
   return { container, onOpenTask };

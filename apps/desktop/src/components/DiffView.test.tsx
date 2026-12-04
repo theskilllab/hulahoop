@@ -87,6 +87,16 @@ describe("DiffView", () => {
     expect(screen.getByRole("textbox")).toBeTruthy();
   });
 
+  it("shows a comment's markdown formatted, not as written", () => {
+    const body = "Use a **constant** here, like `MAX`:\n\n- one\n- two";
+    const { container } = render(<DiffView files={files} comments={[comment({ body, pending: false })]} />);
+    const shown = container.querySelector(".diff-cmt-body") as HTMLElement;
+    expect(shown.querySelector("strong")?.textContent).toBe("constant");
+    expect(shown.querySelector("code")?.textContent).toBe("MAX");
+    expect(shown.querySelectorAll("li").length).toBe(2);
+    expect(shown.textContent).not.toContain("**");
+  });
+
   it("shows saved comments under their line, with Only in Hulahoop and delete for pending ones", async () => {
     const onDelete = vi.fn().mockResolvedValue(undefined);
     render(
