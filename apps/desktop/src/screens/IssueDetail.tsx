@@ -488,8 +488,6 @@ function Properties({
         {issue.projectId ? null : <span className="dim small">No project · runs without a checkout</span>}
       </dd>
 
-      <RepositoryRow issue={issue} />
-
       <dt>Milestone</dt>
       <dd>
         <Select
@@ -548,39 +546,6 @@ function Properties({
         </>
       ) : null}
     </dl>
-  );
-}
-
-/**
- * The repository the task works in, read-only: nobody picks one here. An
- * agent's choice says who made it and why; while the choice is open the row
- * says the first turn makes it. No row when there is neither.
- */
-function RepositoryRow({ issue }: { issue: Issue }) {
-  if (!issue.repoName && !issue.repoOpen) return null;
-  const choice = issue.repoChoice;
-  return (
-    <>
-      <dt>Repository</dt>
-      <dd className="props-text">
-        {issue.repoName ? (
-          <>
-            {issue.repoName}
-            {choice ? (
-              <>
-                {" "}
-                <span className="dim small" title={choice.reason}>
-                  chosen by {choice.agent}
-                </span>
-                <div className="dim small">{choice.reason}</div>
-              </>
-            ) : null}
-          </>
-        ) : (
-          <span className="dim small">Not chosen yet · the first turn chooses</span>
-        )}
-      </dd>
-    </>
   );
 }
 
