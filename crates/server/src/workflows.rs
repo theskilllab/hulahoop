@@ -129,19 +129,6 @@ impl Engine {
         self.workflow(workspace_id).await
     }
 
-    /// The status a section leads to, as the machine sees it.
-    pub async fn workflow_next(
-        &self,
-        workspace_id: Uuid,
-        status: IssueStatus,
-    ) -> anyhow::Result<Option<IssueStatus>> {
-        let doc = self.workflow(workspace_id).await?;
-        let parsed = workflow::parse(&doc.source);
-        Ok(parsed
-            .section(status)
-            .and_then(|section| section.transitions.first().map(|m| m.to)))
-    }
-
     /// Every place the document lets a person move a task from this status, in
     /// the order it lists them. A stopped task offers exactly these exits, so the
     /// board cannot invent a move the document never declared.

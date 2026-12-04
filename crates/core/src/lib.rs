@@ -6,7 +6,6 @@
 pub mod contract;
 pub mod credential;
 pub mod diff;
-pub mod junit;
 pub mod lumi_reply;
 pub mod memory;
 pub mod pricing;
@@ -38,8 +37,6 @@ pub const LUMI_WALL_CLOCK_MINUTES: i64 = 10;
 pub const RUNS_PER_ISSUE: i64 = 12;
 pub const ARTIFACT_LIMIT_BYTES: u64 = 500 * 1024 * 1024;
 pub const DIFF_LINE_LIMIT: i64 = 2000;
-pub const LOG_ROTATE_BYTES: u64 = 50 * 1024 * 1024;
-pub const GRAPHQL_TIMEOUT_SECS: i64 = 30;
 pub const SQLITE_BUSY_TIMEOUT_MS: i64 = 5000;
 /// How often a runner recomputes the working diff of a live run, so a person
 /// watching it sees the work move without the runner diffing on every line.
