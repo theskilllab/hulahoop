@@ -40,6 +40,11 @@ describe("full-width split panes", () => {
     expect(declares(shared[0].body, "padding-right", "0")).toBe(true);
   });
 
+  it("a screen stacks its header above its content", () => {
+    // Without the column, every screen's content sits to the right of its header.
+    expect(bodiesFor(css, ".screen").some((body) => declares(body, "flex-direction", "column"))).toBe(true);
+  });
+
   it("SplitPane.css has no `.screen >` rule, which lost the cascade to the page gutter", () => {
     expect(splitPaneCss).toContain(".split-pane-list");
     for (const rule of rules(splitPaneCss)) {
