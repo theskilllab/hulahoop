@@ -1,0 +1,11 @@
+{"reply":"**Two tasks are waiting on a person, and nothing else can move.** 6 tasks sit in `backlog` — EX-2 through EX-7 — and there is nothing in `To do` or `In progress`. EX-1 is done. The bottleneck is that `Backlog → To do` is a human move.
+
+Caveat: I see titles only, so this order comes from titles.
+
+**Suggested order**
+
+1. **EX-4 first** — \"Write down what the import must keep.\" It is small and tells us how big the rest is.
+2. **EX-3 may already be done.** The parser test it asks for is on main.
+3. **Keep `To do` at two tasks.** The budget is `Turns: 6`, so planning everything queues work nobody can clear.
+
+The proposal comments on EX-3 and plans EX-4. Nothing moves until you tick.","proposal":{"title":"Example: start the import work","items":[{"group":"Likely already done","text":"Comment on EX-3 that the parser test on main covers it — leaves the status alone.","action":"comment","args":{"issue":"EX-3","body":"The parser test it asks for is already on main (`tests/parse.rs`).\n\nIf that is all it wants, close it — otherwise say which part is missing."}},{"group":"Plan first","text":"Move EX-4 from backlog to todo so it gets planned.","action":"plan_issue","args":{"issue":"EX-4"}}]}}

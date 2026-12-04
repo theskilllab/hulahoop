@@ -251,6 +251,46 @@ export function paintMentions(root: HTMLElement, names?: string[]) {
   }
 }
 
+// Written like a task key: letters and digits starting with a letter, a dash,
+// a number. Whether it is a task is for the caller's list of keys to say.
+const TASK_KEY = /\b[A-Za-z][A-Za-z0-9]{1,9}-\d+\b/g;
+
+/**
+ * Turns the task keys in rendered markdown into `a.task-key` links carrying the
+ * key in `data-task-key`. Only keys in `keys` are linked, so `utf-8` or a key
+ * from another workspace stays text; code and existing links are left alone.
+ */
+export function paintTaskKeys(root: HTMLElement, keys: string[]) {
+  const known = new Set(keys.map((key) => key.toUpperCase()));
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const texts: Text[] = [];
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.parentElement?.closest("a, code, pre")) continue;
+    texts.push(node as Text);
+  }
+  for (const text of texts) {
+    const value = text.nodeValue ?? "";
+    const parts: (string | HTMLElement)[] = [];
+    let last = 0;
+    for (const match of value.matchAll(TASK_KEY)) {
+      const key = match[0].toUpperCase();
+      if (!known.has(key)) continue;
+      const at = match.index ?? 0;
+      parts.push(value.slice(last, at));
+      const link = document.createElement("a");
+      link.className = "task-key";
+      link.href = `#${key}`;
+      link.dataset.taskKey = key;
+      link.textContent = match[0];
+      parts.push(link);
+      last = at + match[0].length;
+    }
+    if (!parts.length) continue;
+    parts.push(value.slice(last));
+    text.replaceWith(...parts);
+  }
+}
+
 /** Read the markdown back out of an editor built on `markdownExtensions`. */
 export function editorMarkdown(editor: { storage: unknown }): string {
   const storage = editor.storage as { markdown: { getMarkdown: () => string } };

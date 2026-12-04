@@ -9,6 +9,7 @@ import {
   type Workspace,
 } from "../api";
 import Icon from "../Icon";
+import { MarkdownView } from "../components/prose";
 import { touches, useReloadOnChange } from "../changes";
 
 /**
@@ -27,6 +28,8 @@ export default function Lumi({
   onToggle,
   onApplied,
   onOpenSettings,
+  taskKeys,
+  onOpenTask,
 }: {
   workspace: Workspace;
   /** What the person is looking at: "Task HUL-3", "the board", a screen name. */
@@ -36,6 +39,10 @@ export default function Lumi({
   /** An applied proposal changed tasks, so the board behind the panel reloads. */
   onApplied: () => void;
   onOpenSettings: () => void;
+  /** The workspace's task keys; these become links in Lumi's replies. */
+  taskKeys: string[];
+  /** Opens a task by its key. */
+  onOpenTask: (key: string) => void;
 }) {
   const [messages, setMessages] = useState<LumiMessage[]>([]);
   const [wide, setWide] = useState(false);
@@ -221,7 +228,13 @@ export default function Lumi({
                 <Icon name="spark" size={14} />
               </span>
               <div className="as-c">
-                <div className="as-md">{message.body}</div>
+                <MarkdownView
+                  className="as-md"
+                  value={message.body}
+                  mentions={[]}
+                  taskKeys={taskKeys}
+                  onTaskKey={onOpenTask}
+                />
                 <Proposal
                   message={message}
                   skipped={unticked[message.id] ?? []}
@@ -295,7 +308,7 @@ function Bubble({ children }: { children: React.ReactNode }) {
         <Icon name="spark" size={14} />
       </span>
       <div className="as-c">
-        <div className="as-md">{children}</div>
+        <div className="as-greeting">{children}</div>
       </div>
     </div>
   );

@@ -53,7 +53,20 @@ impl<'a> RunnerJobService<'a> {
         kind: &str,
         payload: Value,
     ) -> Result<Uuid> {
-        let id = Uuid::now_v7();
+        self.queue_as(Uuid::now_v7(), repo_id, issue_id, kind, payload)
+            .await
+    }
+
+    /// Queue a job under an id chosen beforehand, for a caller that prepares
+    /// the job's folder before the job exists.
+    pub async fn queue_as(
+        &self,
+        id: Uuid,
+        repo_id: Uuid,
+        issue_id: Option<Uuid>,
+        kind: &str,
+        payload: Value,
+    ) -> Result<Uuid> {
         sqlx::query(
             "insert into runner_jobs (id, repo_id, issue_id, kind, payload, status, created_at)
              values (?, ?, ?, ?, ?, 'queued', ?)",

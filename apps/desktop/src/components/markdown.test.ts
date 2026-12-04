@@ -1,6 +1,6 @@
 import { Editor } from "@tiptap/core";
 import { afterAll, describe, expect, it } from "vitest";
-import { editorMarkdown, markdownExtensions } from "./markdown";
+import { editorMarkdown, markdownExtensions, paintTaskKeys } from "./markdown";
 
 const editor = new Editor({ extensions: markdownExtensions() });
 afterAll(() => editor.destroy());
@@ -20,7 +20,10 @@ describe("markdown round trip", () => {
     ["a nested task list", "- [ ] one\n  - [x] sub\n  - [ ] sub2\n- [ ] three"],
     ["bullets inside a task", "- [ ] one\n  - a\n  - b\n- [ ] three"],
     ["a loose task list", "- [ ] one\n\n- [ ] two"],
-    ["a task list between paragraphs", "intro\n\n- [ ] one\n- [x] two\n\noutro"],
+    [
+      "a task list between paragraphs",
+      "intro\n\n- [ ] one\n- [x] two\n\noutro",
+    ],
     ["a table alone", TABLE],
     ["a table last after a paragraph", `before\n\n${TABLE}`],
     ["a table followed by a paragraph", `${TABLE}\n\nafter`],
@@ -50,5 +53,35 @@ describe("markdown round trip", () => {
     ["a task list", "- [ ] one\n- [x] two"],
   ])("never ends the output in a newline after %s", (_name, markdown) => {
     expect(roundTrip(markdown)).not.toMatch(/\n$/);
+  });
+});
+
+describe("paintTaskKeys", () => {
+  function painted(html: string, keys: string[]): HTMLElement {
+    const root = document.createElement("div");
+    root.innerHTML = html;
+    paintTaskKeys(root, keys);
+    return root;
+  }
+
+  it("links a known key, keeping the text as written", () => {
+    const root = painted("<p>See hul-3 and HUL-4.</p>", ["HUL-3", "HUL-4"]);
+    const links = [...root.querySelectorAll<HTMLAnchorElement>("a.task-key")];
+    expect(
+      links.map((link) => [link.textContent, link.dataset.taskKey]),
+    ).toEqual([
+      ["hul-3", "HUL-3"],
+      ["HUL-4", "HUL-4"],
+    ]);
+    expect(links[0].getAttribute("href")).toBe("#HUL-3");
+    expect(root.textContent).toBe("See hul-3 and HUL-4.");
+  });
+
+  it("leaves unknown keys, code and existing links alone", () => {
+    const root = painted(
+      '<p>utf-8, ABC-9, <code>HUL-3</code>, <a href="x">HUL-3</a></p><pre>HUL-3</pre>',
+      ["HUL-3"],
+    );
+    expect(root.querySelectorAll("[data-task-key]")).toHaveLength(0);
   });
 });

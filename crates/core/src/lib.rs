@@ -7,12 +7,15 @@ pub mod contract;
 pub mod credential;
 pub mod diff;
 pub mod junit;
+pub mod lumi_reply;
 pub mod memory;
 pub mod pricing;
 pub mod runspec;
 pub mod transcript;
 pub mod usage;
 pub mod workflow;
+
+pub use lumi_reply::{read_lumi_answer, LumiAnswer, LumiFormat};
 
 use serde::{Deserialize, Serialize};
 use std::env;

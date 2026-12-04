@@ -1,12 +1,10 @@
 //! Lumi's jobs: asking the model and reading its reply.
 
 use super::*;
+use hulahoop_core::read_lumi_answer;
 use std::{env, fs, thread};
 use tokio::time;
 
-/// Lumi's output contract is one JSON object `{reply, proposal?}`. A model
-/// that wrapped it in a fence, or answered in prose, still gets through: the
-/// words become the reply and there is simply no proposal.
 /// Never send raw CLI diagnostics to chat: they may contain keys or prompt text.
 pub(super) fn lumi_failure_category(stderr: &str, stdout: &str) -> &'static str {
     let text = format!("{stderr}\n{stdout}").to_lowercase();
@@ -48,31 +46,19 @@ pub(super) fn lumi_failure_category(stderr: &str, stdout: &str) -> &'static str 
     }
 }
 
-pub(super) fn parse_lumi_reply(text: &str) -> Value {
-    let trimmed = text.trim();
-    let candidate = if trimmed.starts_with("```") {
-        trimmed
-            .trim_start_matches("```json")
-            .trim_start_matches("```")
-            .trim_end_matches("```")
-            .trim()
-    } else {
-        trimmed
-    };
-    // The object may sit inside prose; take the outermost braces.
-    let sliced = match (candidate.find('{'), candidate.rfind('}')) {
-        (Some(start), Some(end)) if start < end => &candidate[start..=end],
-        _ => candidate,
-    };
-    if let Ok(value) = serde_json::from_str::<Value>(sliced) {
-        if value["reply"].is_string() {
-            return json!({
-                "reply": value["reply"],
-                "proposal": value.get("proposal").cloned().unwrap_or(Value::Null),
-            });
-        }
+/// A Lumi job's result: the reply and proposal read out of the harness's
+/// final text, and whether they came from an answer object or only text.
+pub(super) fn lumi_result(transcript: &Transcript) -> Result<Value> {
+    let text = transcript.final_text();
+    if text.trim().is_empty() {
+        bail!("the harness answered with nothing");
     }
-    json!({ "reply": trimmed, "proposal": Value::Null })
+    let answer = read_lumi_answer(&text);
+    Ok(json!({
+        "reply": answer.reply,
+        "proposal": answer.proposal.unwrap_or(Value::Null),
+        "format": answer.format.as_str(),
+    }))
 }
 
 impl Executor {
@@ -268,10 +254,6 @@ impl Executor {
             bail!("the harness exited with {:?}: {category}", status.code());
         }
 
-        let text = transcript.final_text();
-        if text.trim().is_empty() {
-            bail!("the harness answered with nothing");
-        }
-        Ok(parse_lumi_reply(&text))
+        lumi_result(&transcript)
     }
 }

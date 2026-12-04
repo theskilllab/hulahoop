@@ -10,6 +10,7 @@ mod concurrent_runs;
 mod hand_back;
 mod handover;
 mod lumi_auth;
+mod lumi_reply;
 mod plan_file;
 mod reclaim;
 mod remote;

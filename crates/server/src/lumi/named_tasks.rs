@@ -6,6 +6,7 @@
 //! it was asked in the task's own comments. A task the panel is open on, and
 //! any task the question names by key, is now written out the same way.
 
+use super::task_files::JobFiles;
 use super::Engine;
 use crate::services::IssueService;
 use anyhow::Result;
@@ -42,6 +43,33 @@ pub(super) fn task_keys(text: &str) -> Vec<String> {
 }
 
 impl Engine {
+    /// The question as Lumi is sent it: what the person is looking at, and
+    /// the tasks it is about written out in full, with their files.
+    pub(super) async fn lumi_message(
+        &self,
+        workspace_id: Uuid,
+        text: &str,
+        context: Option<&str>,
+        issue_id: Option<Uuid>,
+        files: &mut JobFiles,
+    ) -> Result<String> {
+        let mut message = match context {
+            Some(context) => format!("Looking at: {context}\n\n{text}"),
+            None => text.to_string(),
+        };
+        let named = self
+            .lumi_named_tasks(workspace_id, context, text, issue_id, files)
+            .await?;
+        if !named.is_empty() {
+            message = format!("{named}\n{message}");
+        }
+        if let Some(issue_id) = issue_id {
+            let brief = self.lumi_task_brief(issue_id, files).await?;
+            message = format!("{brief}\n\n{message}");
+        }
+        Ok(message)
+    }
+
     /// The tasks a question is about, written out for Lumi: the one the panel
     /// is open on (`context`) first, then those the question names. Only tasks
     /// of this workspace are found. `already` is a task the caller sends
@@ -52,6 +80,7 @@ impl Engine {
         context: Option<&str>,
         text: &str,
         already: Option<Uuid>,
+        files: &mut JobFiles,
     ) -> Result<String> {
         let mut keys = task_keys(context.unwrap_or_default());
         for key in task_keys(text) {
@@ -70,7 +99,7 @@ impl Engine {
                 continue;
             }
             if briefs.len() < TASKS_IN_FULL {
-                briefs.push(self.lumi_task_brief(issue.id).await?);
+                briefs.push(self.lumi_task_brief(issue.id, files).await?);
             } else {
                 left_out.push(key);
             }
