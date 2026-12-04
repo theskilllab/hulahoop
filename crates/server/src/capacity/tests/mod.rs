@@ -436,7 +436,8 @@ async fn a_run_with_no_history_is_given_the_defaults() {
 async fn a_prediction_reads_the_closest_history_with_enough_runs() {
     let world = world("tiers").await;
     // Two runs by the developer are too few; with the tester's three the
-    // repository has five, and its 90th percentile is the prediction.
+    // repository has five: the median of their memory, and the 90th
+    // percentile of their disk and CPU, are the prediction.
     for (n, memory) in [(10, 100), (11, 200)] {
         let issue = task(&world, n, true).await;
         measured(
@@ -463,7 +464,7 @@ async fn a_prediction_reads_the_closest_history_with_enough_runs() {
     let run = queued(&world, issue, world.developer).await;
     let need = world.engine.predict_need(&run).await.unwrap();
     assert_eq!(need.basis, "repository");
-    assert_eq!(need.memory_bytes, 500);
+    assert_eq!(need.memory_bytes, 300);
     assert_eq!(need.cpu_cores, 2.0);
     assert_eq!(need.disk_bytes, 20);
 
@@ -479,8 +480,38 @@ async fn a_prediction_reads_the_closest_history_with_enough_runs() {
     .await;
     let need = world.engine.predict_need(&run).await.unwrap();
     assert_eq!(need.basis, "repository and agent");
-    assert_eq!(need.memory_bytes, 200);
+    assert_eq!(need.memory_bytes, 150);
     assert_eq!(need.cpu_cores, 0.5);
+}
+
+#[tokio::test]
+async fn memory_is_predicted_from_the_typical_run_not_the_heaviest() {
+    let world = world("typical").await;
+    // Most runs of an agent only read; a few build and take far more. The
+    // room set aside is what the typical one took, so another run fits
+    // beside it. Disk stays cautious: the heavy run's growth is the figure.
+    for (n, memory, disk) in [
+        (10, 100, 10),
+        (11, 110, 10),
+        (12, 120, 10),
+        (13, 130, 10),
+        (14, 900, 80),
+    ] {
+        let issue = task(&world, n, true).await;
+        measured(
+            &world,
+            issue,
+            Some(world.repo),
+            world.developer,
+            (memory, 0.5, disk),
+        )
+        .await;
+    }
+    let issue = task(&world, 1, true).await;
+    let run = queued(&world, issue, world.developer).await;
+    let need = world.engine.predict_need(&run).await.unwrap();
+    assert_eq!(need.memory_bytes, 120);
+    assert_eq!(need.disk_bytes, 80);
 }
 
 #[tokio::test]
