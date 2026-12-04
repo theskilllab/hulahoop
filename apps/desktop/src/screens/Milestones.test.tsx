@@ -109,3 +109,29 @@ describe("Milestones page", () => {
     expect(onCreateHandled).not.toHaveBeenCalled();
   });
 });
+
+describe("Milestone detail description", () => {
+  it("renders a markdown description as formatted text", async () => {
+    const body = [
+      "## Scope",
+      "",
+      "- Faster sync",
+      "- Calmer **inbox** badges",
+      "",
+      "See [the notes](https://example.com/notes).",
+    ].join("\n");
+    const { container } = setup([milestone({ body })]);
+    const view = await vi.waitFor(() => {
+      const found = container.querySelector(".ms-body");
+      expect(found?.querySelector("h2")).not.toBeNull();
+      return found as HTMLElement;
+    });
+    expect(view.querySelector("h2")?.textContent).toBe("Scope");
+    expect(view.querySelectorAll("ul > li")).toHaveLength(2);
+    expect(view.querySelector("strong")?.textContent).toBe("inbox");
+    const link = view.querySelector('a[target="_blank"]');
+    expect(link?.getAttribute("href")).toBe("https://example.com/notes");
+    expect(view.textContent).not.toContain("##");
+    expect(view.textContent).not.toContain("**");
+  });
+});

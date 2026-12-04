@@ -1,0 +1,4 @@
+/* Long content scrolls inside the field so the action buttons stay on screen. */
+.new-artifact-dialog .richtext {
+  max-height: 40vh;
+}
