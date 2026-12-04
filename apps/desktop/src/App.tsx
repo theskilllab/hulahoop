@@ -412,6 +412,15 @@ export default function App() {
     () => projects.find((entry) => entry.id === filterProjectId) ?? projects[0] ?? null,
     [projects, filterProjectId],
   );
+  // Lumi links only keys of tasks this workspace has loaded.
+  const taskKeys = useMemo(() => issues.map((issue) => issue.key), [issues]);
+  const openTaskByKey = useCallback(
+    (key: string) => {
+      const issue = issues.find((entry) => entry.key === key);
+      if (issue) setView({ name: "issue", id: issue.id });
+    },
+    [issues],
+  );
 
   if (view.name === "connect" || !connected) {
     return (
@@ -784,6 +793,8 @@ export default function App() {
         onToggle={setLumi}
         onApplied={() => void refresh()}
         onOpenSettings={() => openSettings("workspace")}
+        taskKeys={taskKeys}
+        onOpenTask={openTaskByKey}
       />
     </div>
   );

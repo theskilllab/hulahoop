@@ -75,6 +75,8 @@ impl Transcript {
         // pi: `message_end` carries the assistant message; `agent_end` carries the
         // whole conversation. claude: `assistant`/`result`.
         match kind {
+            // A Pi tool result is what the tool read, not what the agent said.
+            "message_end" if !is_assistant(&value["message"]) => {}
             "tool_execution_start" | "tool_execution_end" => {
                 if is_work_tool(value["toolName"].as_str().unwrap_or_default()) {
                     self.mark_tool_call();
@@ -127,6 +129,13 @@ impl Transcript {
         all.extend(self.plain.iter().cloned());
         all.join("\n")
     }
+}
+
+/// Whether a message is the agent's own; one with no role is taken as such.
+fn is_assistant(message: &Value) -> bool {
+    message["role"]
+        .as_str()
+        .is_none_or(|role| role == "assistant")
 }
 
 /// Whether the message calls a tool that does work: Claude Code's `tool_use`

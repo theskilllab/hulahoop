@@ -5,6 +5,7 @@
 
 use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
+use std::fs;
 use uuid::Uuid;
 
 use crate::engine;
@@ -18,7 +19,11 @@ use crate::services::{
     TaskProposalService, WorkspaceService,
 };
 
+mod answer;
 mod named_tasks;
+mod task_files;
+
+use task_files::JobFiles;
 
 #[cfg(test)]
 mod tests;
@@ -102,22 +107,22 @@ impl Engine {
             .iter()
             .map(|m| json!({ "role": m.role, "text": m.body }))
             .collect();
-        let mut message = match context {
-            Some(context) => format!("Looking at: {context}\n\n{text}"),
-            None => text.to_string(),
+        // The job's id comes first: its folder is where the task's files go.
+        let job_id = Uuid::now_v7();
+        let mut files = JobFiles::new(&self.db.data_dir, job_id);
+        let message = match self
+            .lumi_message(workspace_id, text, context, issue_id, &mut files)
+            .await
+        {
+            Ok(message) => message,
+            Err(error) => {
+                let _ = fs::remove_dir_all(files.dir());
+                return Err(error);
+            }
         };
-        let named = self
-            .lumi_named_tasks(workspace_id, context, text, issue_id)
-            .await?;
-        if !named.is_empty() {
-            message = format!("{named}\n{message}");
-        }
-        if let Some(issue_id) = issue_id {
-            message = format!("{}\n\n{message}", self.lumi_task_brief(issue_id).await?);
-        }
-
-        RunnerJobService::new(&self.db)
-            .queue(
+        let queued = RunnerJobService::new(&self.db)
+            .queue_as(
+                job_id,
                 repo_id,
                 issue_id,
                 "lumi",
@@ -131,13 +136,18 @@ impl Engine {
                     "issue_id": issue_id,
                 }),
             )
-            .await?;
+            .await;
+        if let Err(error) = queued {
+            let _ = fs::remove_dir_all(files.dir());
+            return Err(error);
+        }
         messages.get(id).await
     }
 
     /// The task a mention came from, written out for Lumi: what it is and what
-    /// was said on it lately, newest last, so the reply fits the thread.
-    async fn lumi_task_brief(&self, issue_id: Uuid) -> Result<String> {
+    /// was said on it lately, newest last, so the reply fits the thread, and
+    /// its files, copied into the job's folder.
+    async fn lumi_task_brief(&self, issue_id: Uuid, files: &mut JobFiles) -> Result<String> {
         let issue = IssueService::new(&self.db).get(issue_id).await?;
         let comments = CommentService::new(&self.db).latest(issue_id, 10).await?;
         let mut brief = format!(
@@ -157,6 +167,10 @@ impl Engine {
                 let body: String = comment.body.chars().take(1500).collect();
                 brief.push_str(&format!("\n**{who}:** {body}\n"));
             }
+        }
+        let section = files.section(&self.db, &issue).await?;
+        if !section.is_empty() {
+            brief.push_str(&format!("\n{section}"));
         }
         Ok(brief)
     }
@@ -244,17 +258,12 @@ impl Engine {
         else {
             return Ok(());
         };
+        // The copies were only for the question; best effort, so a folder
+        // already gone does not lose the answer.
+        let _ = fs::remove_dir_all(JobFiles::new(&self.db.data_dir, job_id).dir().join("files"));
         let (body, proposal) = match error {
             Some(error) => (format!("Lumi could not answer: {error}"), None),
-            None => {
-                let reply = result["reply"].as_str().unwrap_or_default().to_string();
-                let proposal = result.get("proposal").filter(|p| p.is_object()).cloned();
-                if reply.is_empty() && proposal.is_none() {
-                    ("Lumi answered with nothing.".to_string(), None)
-                } else {
-                    (reply, proposal)
-                }
-            }
+            None => answer::answer_body(result),
         };
         let proposal_text = proposal.as_ref().map(ToString::to_string);
         let stored =

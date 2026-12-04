@@ -8,7 +8,7 @@ use crate::services::{CommentService, IssueService, WorkspaceService};
 use uuid::Uuid;
 
 /// A workspace with Lumi set up, a repository for its jobs, and three tasks.
-async fn workspace() -> (TestDb, Engine, Uuid) {
+pub(super) async fn workspace() -> (TestDb, Engine, Uuid) {
     let (db, workspace) = TestDb::new("lumi-named").await;
     let now = "2026-12-01T09:00:00+00:00";
     let (project, repo) = (Uuid::now_v7(), Uuid::now_v7());
@@ -53,7 +53,7 @@ async fn workspace() -> (TestDb, Engine, Uuid) {
 }
 
 /// What the newest Lumi job was sent as its message.
-async fn sent(db: &TestDb) -> String {
+pub(super) async fn sent(db: &TestDb) -> String {
     sqlx::query_scalar("select json_extract(payload, '$.message') from runner_jobs where kind = 'lumi' order by created_at desc limit 1")
         .fetch_one(&db.pool)
         .await

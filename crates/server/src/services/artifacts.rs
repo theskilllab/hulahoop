@@ -52,6 +52,16 @@ impl<'a> ArtifactService<'a> {
         .await?)
     }
 
+    /// Everything a task keeps, documents and files alike, oldest first.
+    pub async fn of_issue(&self, issue_id: Uuid) -> Result<Vec<Artifact>> {
+        Ok(sqlx::query_as::<_, Artifact>(
+            "select * from artifacts where issue_id = ? order by created_at, id",
+        )
+        .bind(issue_id)
+        .fetch_all(&self.db.pool)
+        .await?)
+    }
+
     /// How many files are attached to a task.
     pub async fn count_files_of_issue(&self, issue_id: Uuid) -> Result<i64> {
         Ok(sqlx::query_scalar(
@@ -403,7 +413,7 @@ fn check_artifact_type(artifact_type: &str) -> Result<()> {
 }
 
 /// The last path segment, with no line breaks, or `artifact` when nothing is left.
-fn clean_filename(filename: &str) -> String {
+pub(crate) fn clean_filename(filename: &str) -> String {
     let name = filename
         .trim()
         .rsplit('/')
@@ -418,7 +428,7 @@ fn clean_filename(filename: &str) -> String {
 }
 
 /// `report.pdf` becomes `report (2).pdf` when `report.pdf` is taken.
-fn unique_filename(filename: &str, taken: &[String]) -> String {
+pub(crate) fn unique_filename(filename: &str, taken: &[String]) -> String {
     if !taken.iter().any(|name| name == filename) {
         return filename.to_string();
     }

@@ -3534,15 +3534,35 @@ table.transitions td {
 .as-c {
   min-width: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--s3);
   font-size: var(--fs-sm);
 }
 
 .as-md {
+  min-width: 0;
   font-size: var(--fs-sm);
   line-height: 1.55;
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* Lumi's greeting: plain text, set like a reply. */
+.as-greeting {
+  line-height: 1.55;
+}
+
+/* A 400px panel has no room for a page-sized heading. */
+.as-md h1,
+.as-md h2,
+.as-md h3 {
+  font-size: var(--fs-md);
+  margin: var(--s3) 0 var(--s1);
+}
+
+/* A task key Lumi wrote, as a link that opens the task. */
+a.task-key {
+  color: var(--accent-text);
+  cursor: pointer;
 }
 
 .as-prop {

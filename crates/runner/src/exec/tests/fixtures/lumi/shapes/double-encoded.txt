@@ -1,0 +1,1 @@
+{"reply": "{\"reply\": \"**Two tasks are ready.** HUL-3 waits on a review.\\n\\n- Plan HUL-4 first\\n- Then\\tHUL-5\\n\\nWrite `{x}` in code.\", \"proposal\": {\"title\": \"Plan the next two\", \"items\": [{\"group\": \"Plan\", \"text\": \"Move HUL-4 to todo\", \"action\": \"plan_issue\", \"args\": {\"issue\": \"HUL-4\"}}]}}"}
