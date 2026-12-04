@@ -310,7 +310,8 @@ struct Listed {
     entry: Value,
     /// A document's text, when the artifact is one.
     document: Option<String>,
-    path: PathBuf,
+    /// Where a file's bytes sit on disk; `None` for a document.
+    path: Option<PathBuf>,
 }
 
 /// A `list_artifacts` entry.
@@ -318,13 +319,27 @@ fn entry(id: Uuid, title: &str, filename: &str, mime: &str, size: i64, from: &st
     json!({ "id": id, "title": title, "filename": filename, "mime": mime, "size": size, "from": from })
 }
 
+/// A document's text as a `list_artifacts` entry named `filename`.
+fn document(id: Uuid, title: &str, filename: &str, text: String, from: &str) -> Listed {
+    Listed {
+        entry: entry(
+            id,
+            title,
+            filename,
+            "text/markdown",
+            text.len() as i64,
+            from,
+        ),
+        document: Some(text),
+        path: None,
+    }
+}
+
 /// The task's files, its plan, and its project's artifacts with their files.
 async fn artifacts(engine: &Engine, issue: &Issue) -> Result<Vec<Listed>> {
+    let store = ArtifactService::new(&engine.db);
     let mut out = Vec::new();
-    for file in ArtifactService::new(&engine.db)
-        .files_of_issue(issue.id)
-        .await?
-    {
+    for file in store.files_of_issue(issue.id).await? {
         out.push(Listed {
             entry: entry(
                 file.id,
@@ -335,50 +350,45 @@ async fn artifacts(engine: &Engine, issue: &Issue) -> Result<Vec<Listed>> {
                 "task",
             ),
             document: None,
-            path: ArtifactService::new(&engine.db).path(&file),
+            path: Some(store.task_file_path(&file)),
         });
     }
-    if let Some(plan) = ArtifactService::new(&engine.db)
-        .plan_of_issue(issue.id)
-        .await?
-    {
-        let size = plan.content.len() as i64;
-        out.push(Listed {
-            entry: entry(
-                plan.id,
-                &plan.title,
-                "plan.md",
-                "text/markdown",
-                size,
-                "plan",
-            ),
-            path: ArtifactService::new(&engine.db).path(&plan),
-            document: Some(plan.content),
-        });
+    if let Some(plan) = store.plan_of_issue(issue.id).await? {
+        out.push(document(
+            plan.id,
+            &plan.title,
+            "plan.md",
+            plan.content,
+            "plan",
+        ));
     }
     let Some(project) = issue.project_id else {
         return Ok(out);
     };
-    let project_artifacts = ArtifactService::new(&engine.db).of_project(project).await?;
-    for artifact in project_artifacts {
-        let a = &artifact;
-        out.push(Listed {
-            entry: entry(a.id, &a.title, &a.filename, &a.mime, a.size, "project"),
-            document: (!a.content.trim().is_empty()).then(|| a.content.clone()),
-            path: ArtifactService::new(&engine.db).path(a),
-        });
-        for file in ArtifactService::new(&engine.db).files(a.id).await? {
+    for artifact in store.of_project(project).await? {
+        // A project artifact with no text is only the files it holds.
+        if !artifact.content.trim().is_empty() {
+            let filename = format!("{}.md", artifact.title);
+            out.push(document(
+                artifact.id,
+                &artifact.title,
+                &filename,
+                artifact.content.clone(),
+                "project",
+            ));
+        }
+        for file in store.files(artifact.id).await? {
             out.push(Listed {
                 entry: entry(
                     file.id,
-                    &a.title,
+                    &artifact.title,
                     &file.filename,
                     &file.mime,
                     file.size,
                     "project",
                 ),
                 document: None,
-                path: ArtifactService::new(&engine.db).file_path(&file),
+                path: Some(store.file_path(&file)),
             });
         }
     }
@@ -402,7 +412,7 @@ async fn read_artifact(engine: &Engine, issue: &Issue, id: &str) -> Result<Value
     }
     let texty = mime.starts_with("text/") || mime.contains("json") || mime.contains("markdown");
     if texty && size <= ARTIFACT_TEXT_MAX {
-        if let Ok(text) = fs::read_to_string(&found.path) {
+        if let Some(Ok(text)) = found.path.as_ref().map(fs::read_to_string) {
             return Ok(json!({ "id": id, "filename": filename, "mime": mime, "text": text }));
         }
     }

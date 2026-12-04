@@ -28,7 +28,7 @@ its project.
 | issue key | `BAL-15`: prefix and number, stored, not computed on read | `issues.issue_key`, `issues.number` |
 | projectless issue | planning that has no project yet, named by the workspace prefix | `issues.project_id` null, `workspaces.default_prefix` (`LOC` for a workspace named `Local`) |
 | milestone | a name, a date and a body for a body of work | `milestones`, `issues.milestone_id` |
-| artifact | bytes plus an index row; optionally filed under a milestone | `artifacts` table, `$DATA/artifacts/<id>/<filename>` on disk |
+| artifact | an index row (title, type, text) that owns files; filed under a task or a milestone | `artifacts` and `artifact_files` tables, `$DATA/artifacts/<artifact id>/<filename>` on disk |
 
 Three deliberate rules:
 
@@ -53,11 +53,13 @@ Three deliberate rules:
    Repo-less runs take no repository slot, so several run at once (still one per
    task). `updateIssue(projectId:)` moves a task into a project (by the same rule)
    or out of every project, while no run is live; the key is kept.
-3. **An artifact is a file with an index row, and a download is authenticated.** The
-   mutation takes base64 (`createArtifact`), the server writes
-   `$DATA/artifacts/<id>/<filename>` and stores size, sha256, mime and kind; the
-   desktop downloads through `GET /artifacts/<id>` with its bearer token, so no
-   artifact is ever reachable without the token.
+3. **An artifact is an index row that owns files, and a download is authenticated.**
+   Each file is an `artifact_files` row with its own name, mime, size and sha256;
+   the artifact row carries none of them. The mutation takes base64
+   (`createArtifact`, `addArtifactFile`), the server writes
+   `$DATA/artifacts/<artifact id>/<filename>`; the desktop downloads a file
+   through `GET /artifacts/<file id>` with its bearer token, so no file is ever
+   reachable without the token. A plain upload's file shares its artifact's id.
 
 The screen side: a project picker in the rail (with `all projects`), keys on every
 board card and issue title, `Milestones` and `Artifacts` screens, a milestone selector

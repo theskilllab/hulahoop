@@ -56,33 +56,8 @@ impl ArtifactService<'_> {
         let file = self
             .insert_file_row(&artifact, Uuid::now_v7(), &filename, &mime, bytes)
             .await?;
-        if artifact.filename.is_empty() {
-            self.mirror_first_file(artifact_id).await?;
-        }
         self.touch(artifact_id).await?;
         Ok(file)
-    }
-
-    /// The row's own file columns mirror its first file, which is what a task's
-    /// run reads. With no file left they are cleared, so the artifact stops
-    /// passing for a file.
-    async fn mirror_first_file(&self, artifact_id: Uuid) -> Result<()> {
-        let first = self.files(artifact_id).await?.into_iter().next();
-        sqlx::query(
-            "update artifacts set filename = ?, mime = ?, size = ?, sha256 = ? where id = ?",
-        )
-        .bind(first.as_ref().map_or("", |file| file.filename.as_str()))
-        .bind(
-            first
-                .as_ref()
-                .map_or("application/octet-stream", |file| file.mime.as_str()),
-        )
-        .bind(first.as_ref().map_or(0, |file| file.size))
-        .bind(first.as_ref().map_or("", |file| file.sha256.as_str()))
-        .bind(artifact_id)
-        .execute(&self.db.pool)
-        .await?;
-        Ok(())
     }
 
     pub async fn remove_file(&self, file_id: Uuid) -> Result<bool> {
@@ -92,7 +67,6 @@ impl ArtifactService<'_> {
             .execute(&self.db.pool)
             .await?;
         let _ = fs::remove_file(self.file_path(&file));
-        self.mirror_first_file(file.artifact_id).await?;
         self.touch(file.artifact_id).await?;
         Ok(true)
     }

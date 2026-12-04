@@ -1000,15 +1000,16 @@ async fn record_credential(
 
 /// The task's files, as paths into the artifact store the runner can read.
 async fn run_files(engine: &Engine, issue_id: Uuid) -> anyhow::Result<Vec<FileInput>> {
-    Ok(ArtifactService::new(&engine.db)
+    let artifacts = ArtifactService::new(&engine.db);
+    Ok(artifacts
         .files_of_issue(issue_id)
         .await?
-        .iter()
-        .map(|artifact| FileInput {
-            id: artifact.id,
-            title: artifact.title.clone(),
-            filename: artifact.filename.clone(),
-            path: ArtifactService::new(&engine.db).path(artifact),
+        .into_iter()
+        .map(|file| FileInput {
+            id: file.id,
+            path: artifacts.task_file_path(&file),
+            title: file.title,
+            filename: file.filename,
         })
         .collect())
 }
@@ -1044,14 +1045,6 @@ async fn run_project_files(
             }
         }
         let files = ArtifactService::new(&engine.db).files(artifact.id).await?;
-        if files.is_empty() && !artifact.filename.is_empty() {
-            out.push(FileInput {
-                id: artifact.id,
-                title: artifact.title.clone(),
-                filename: artifact.filename.clone(),
-                path: ArtifactService::new(&engine.db).path(&artifact),
-            });
-        }
         for file in files {
             out.push(FileInput {
                 id: file.id,
@@ -1250,16 +1243,14 @@ async fn build_job_spec(engine: &Engine, job: &RunnerJob) -> anyhow::Result<Valu
     }))
 }
 
-/// Name, type and path of what `id` serves: one of an artifact's files, or an
-/// older artifact row that holds a single file itself.
+/// Name, type and path of what `id` serves: one of an artifact's files. A
+/// file migrated from before 0030, or stored as a plain upload, shares its
+/// artifact's id, so an artifact's old download link still works.
 async fn artifact_download(engine: &Engine, id: Uuid) -> anyhow::Result<(String, String, PathBuf)> {
-    if let Ok(file) = ArtifactService::new(&engine.db).file(id).await {
-        let path = ArtifactService::new(&engine.db).file_path(&file);
-        return Ok((file.filename, file.mime, path));
-    }
-    let artifact = ArtifactService::new(&engine.db).get(id).await?;
-    let path = ArtifactService::new(&engine.db).path(&artifact);
-    Ok((artifact.filename, artifact.mime, path))
+    let artifacts = ArtifactService::new(&engine.db);
+    let file = artifacts.file(id).await?;
+    let path = artifacts.file_path(&file);
+    Ok((file.filename, file.mime, path))
 }
 
 /// The bytes behind an artifact row. The token travels in the query string because

@@ -24,6 +24,7 @@ use crate::pulls::{
 };
 use crate::repo_choice::RepoChoice;
 use crate::services::agents::{AgentChanges, NewAgent};
+use crate::services::artifacts::TaskFile;
 use crate::services::issues::TextField;
 use crate::services::projects::{check_color, NewProject};
 use crate::services::repos::NewRepo;
@@ -1259,7 +1260,6 @@ impl Mutation {
         // Set to attach the file to a task; the task's runs then read it.
         issue_id: Option<Uuid>,
         title: Option<String>,
-        kind: Option<String>,
         filename: String,
         mime: Option<String>,
         content_base64: String,
@@ -1280,7 +1280,6 @@ impl Mutation {
                 milestone_id,
                 issue_id,
                 title.unwrap_or_default(),
-                kind,
                 filename,
                 mime,
                 &bytes,
@@ -2244,7 +2243,7 @@ impl Issue {
     }
 
     /// The files attached to the task; its runs read them.
-    async fn files(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Artifact>> {
+    async fn files(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<TaskFile>> {
         Ok(ArtifactService::new(&engine(ctx).db)
             .files_of_issue(self.id)
             .await?)

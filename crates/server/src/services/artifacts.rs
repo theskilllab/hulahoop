@@ -9,6 +9,8 @@ use std::fs;
 use std::path::PathBuf;
 use uuid::Uuid;
 
+pub use task_files::TaskFile;
+
 /// Every read and write of an artifact, in the database and on disk. It
 /// holds the database; what it returns is plain data.
 pub struct ArtifactService<'a> {
@@ -62,20 +64,6 @@ impl<'a> ArtifactService<'a> {
         .await?)
     }
 
-    /// How many files are attached to a task.
-    pub async fn count_files_of_issue(&self, issue_id: Uuid) -> Result<i64> {
-        Ok(sqlx::query_scalar(
-            "select count(*) from artifacts where issue_id = ? and filename <> ''",
-        )
-        .bind(issue_id)
-        .fetch_one(&self.db.pool)
-        .await?)
-    }
-
-    pub fn path(&self, artifact: &Artifact) -> PathBuf {
-        self.dir(artifact.id).join(&artifact.filename)
-    }
-
     pub async fn list(
         &self,
         workspace_id: Uuid,
@@ -101,16 +89,6 @@ impl<'a> ArtifactService<'a> {
             }
         };
         Ok(rows)
-    }
-
-    /// The files attached to one task, oldest first, the order they were added.
-    pub async fn files_of_issue(&self, issue_id: Uuid) -> Result<Vec<Artifact>> {
-        Ok(sqlx::query_as::<_, Artifact>(
-            "select * from artifacts where issue_id = ? and filename <> '' order by created_at, id",
-        )
-        .bind(issue_id)
-        .fetch_all(&self.db.pool)
-        .await?)
     }
 
     /// The task's one current plan, if it has one. Should a person have made a
@@ -172,7 +150,6 @@ impl<'a> ArtifactService<'a> {
         milestone_id: Option<Uuid>,
         issue_id: Option<Uuid>,
         title: String,
-        kind: Option<String>,
         filename: String,
         mime: Option<String>,
         bytes: &[u8],
@@ -198,15 +175,9 @@ impl<'a> ArtifactService<'a> {
             .with_context(|| format!("creating the artifact directory {}", dir.display()))?;
         fs::write(dir.join(&filename), bytes)
             .with_context(|| format!("writing the artifact into {}", dir.display()))?;
-        let kind = kind.unwrap_or_else(|| match filename.rsplit('.').next() {
-            Some("png" | "jpg" | "jpeg" | "gif" | "svg" | "webp") => "image".into(),
-            Some("zip" | "tar" | "gz" | "tgz") => "archive".into(),
-            Some("md" | "txt" | "pdf" | "json" | "yaml" | "yml") => "document".into(),
-            _ => "file".into(),
-        });
         sqlx::query(
-            "insert into artifacts (id, workspace_id, project_id, milestone_id, issue_id, title, kind, filename, mime, size, sha256, created_at, updated_at)
-             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "insert into artifacts (id, workspace_id, project_id, milestone_id, issue_id, title, artifact_type, created_at, updated_at)
+             values (?, ?, ?, ?, ?, ?, 'file', ?, ?)",
         )
         .bind(id)
         .bind(workspace_id)
@@ -214,17 +185,13 @@ impl<'a> ArtifactService<'a> {
         .bind(milestone_id)
         .bind(issue_id)
         .bind(&title)
-        .bind(&kind)
-        .bind(&filename)
-        .bind(mime.unwrap_or_else(|| "application/octet-stream".into()))
-        .bind(bytes.len() as i64)
-        .bind(sha256_hex(bytes))
         .bind(now_rfc3339())
         .bind(now_rfc3339())
         .execute(&self.db.pool)
         .await?;
         let artifact = self.get(id).await?;
-        self.insert_file_row(&artifact, id, &artifact.filename, &artifact.mime, bytes)
+        let mime = mime.unwrap_or_else(|| "application/octet-stream".into());
+        self.insert_file_row(&artifact, id, &filename, &mime, bytes)
             .await?;
         Ok(artifact)
     }
@@ -277,9 +244,9 @@ impl<'a> ArtifactService<'a> {
         let id = Uuid::now_v7();
         let now = now_rfc3339();
         sqlx::query(
-            "insert into artifacts (id, workspace_id, project_id, milestone_id, issue_id, title, kind, filename, mime, size, sha256,
+            "insert into artifacts (id, workspace_id, project_id, milestone_id, issue_id, title,
                                     artifact_type, content, author, author_is_agent, created_at, updated_at)
-             values (?, ?, ?, ?, ?, ?, ?, '', 'application/octet-stream', 0, '', ?, ?, ?, ?, ?, ?)",
+             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(id)
         .bind(workspace_id)
@@ -287,7 +254,6 @@ impl<'a> ArtifactService<'a> {
         .bind(milestone_id)
         .bind(issue_id)
         .bind(&title)
-        .bind(if artifact_type == "file" { "file" } else { "document" })
         .bind(&artifact_type)
         .bind(&content)
         .bind(&author)
@@ -443,5 +409,6 @@ pub(crate) fn unique_filename(filename: &str, taken: &[String]) -> String {
 }
 
 mod files;
+mod task_files;
 #[cfg(test)]
 mod tests;

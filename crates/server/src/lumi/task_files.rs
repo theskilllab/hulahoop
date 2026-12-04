@@ -194,17 +194,7 @@ async fn entries(db: &Db, issue_id: Uuid) -> Result<Vec<Entry>> {
                 source: Source::Text(artifact.content.clone()),
             });
         }
-        let files = artifacts.files(artifact.id).await?;
-        if files.is_empty() && !artifact.filename.is_empty() {
-            entries.push(Entry {
-                name: artifact.filename.clone(),
-                label: label.clone(),
-                mime: artifact.mime.clone(),
-                size: artifact.size.max(0) as u64,
-                source: Source::File(artifacts.path(&artifact)),
-            });
-        }
-        for file in &files {
+        for file in &artifacts.files(artifact.id).await? {
             entries.push(Entry {
                 name: file.filename.clone(),
                 label: label.clone(),
@@ -217,7 +207,7 @@ async fn entries(db: &Db, issue_id: Uuid) -> Result<Vec<Entry>> {
             entries.push(Entry {
                 name: artifact.title.clone(),
                 label,
-                mime: artifact.mime.clone(),
+                mime: "application/octet-stream".into(),
                 size: 0,
                 source: Source::Nothing,
             });

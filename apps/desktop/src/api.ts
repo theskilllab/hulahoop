@@ -209,8 +209,8 @@ export interface Issue {
   /** Runs the cap leaves out: cancelled by a person, or lost to the runner or server. */
   runsExcludedFromCap?: number;
   runLimit?: number;
-  /** The task's attached files; only the detail query carries them. */
-  files?: Artifact[];
+  /** Every file of every artifact on the task; only the detail query carries them. */
+  files?: TaskFile[];
   runs: Run[];
   reviews: Review[];
   comments: Comment[];
@@ -369,14 +369,9 @@ export interface Artifact {
   id: string;
   projectId: string | null;
   milestoneId: string | null;
-  /** The task the file is attached to, when it is. */
+  /** The task this artifact belongs to, when it belongs to one. */
   issueId: string | null;
   title: string;
-  kind: string;
-  filename: string;
-  mime: string;
-  size: number;
-  sha256: string;
   createdAt: string;
   /** Plan, spec, report, notes or a plain file. */
   type: "plan" | "spec" | "report" | "notes" | "file";
@@ -394,6 +389,20 @@ export interface ArtifactFile {
   filename: string;
   mime: string;
   size: number;
+}
+
+/** One file on a task, with the artifact that holds it. */
+export interface TaskFile {
+  id: string;
+  artifactId: string;
+  /** The holding artifact's title. */
+  title: string;
+  filename: string;
+  mime: string;
+  size: number;
+  createdAt: string;
+  /** The file is all its artifact holds, so removing it removes the artifact. */
+  whole: boolean;
 }
 
 let connection: Connection | null = null;
@@ -590,7 +599,7 @@ export const ISSUE_DETAIL_FIELDS = `
   siblings { id key title status repoName mergeOrder prNumber prUrl settled }
   assignee { type id name }
   stats { runs failedRuns turns toolCalls tokens apiEquivalentUsd activeMinutes }
-  files { id projectId milestoneId issueId title kind filename mime size sha256 createdAt }
+  files { id artifactId title filename mime size createdAt whole }
   runs { ${RUN_FIELDS} summary model actualModel modelTurns toolCalls apiEquivalentUsd cacheReadTokens failureCategory parentRunId createdAt decisions { kind answer probability used reader } }
   reviews { id reviewedRunId reviewerRunId verdict body createdAt }
   comments(newestFirst: true) { id author authorType body pinned createdAt runId mentions { type id name } }
@@ -1000,7 +1009,7 @@ export async function loadMilestones(workspaceId: string): Promise<Milestone[]> 
   return data.milestones;
 }
 
-export const ARTIFACT_FIELDS = `id projectId milestoneId issueId title kind type content author authorIsAgent filename mime size sha256 createdAt updatedAt files { id filename mime size }`;
+export const ARTIFACT_FIELDS = `id projectId milestoneId issueId title type content author authorIsAgent createdAt updatedAt files { id filename mime size }`;
 
 export async function loadArtifacts(workspaceId: string): Promise<Artifact[]> {
   const data = await gql<{ artifacts: Artifact[] }>(
@@ -1118,7 +1127,7 @@ export async function removeArtifactFile(id: string): Promise<void> {
 }
 
 /** The file's bytes, fetched with the bearer token; previews read these too. */
-export async function fetchArtifactBlob(artifact: Pick<Artifact, "id" | "filename">): Promise<Blob> {
+export async function fetchArtifactBlob(artifact: Pick<ArtifactFile, "id" | "filename">): Promise<Blob> {
   const current = await connect();
   const response = await fetch(`${current.url}/artifacts/${artifact.id}`, {
     headers: { authorization: `Bearer ${current.token}` },
@@ -1128,7 +1137,7 @@ export async function fetchArtifactBlob(artifact: Pick<Artifact, "id" | "filenam
 }
 
 /** Fetch the bytes with the bearer token, then hand them to the browser to save. */
-export async function downloadArtifact(artifact: Pick<Artifact, "id" | "filename">): Promise<void> {
+export async function downloadArtifact(artifact: Pick<ArtifactFile, "id" | "filename">): Promise<void> {
   const blob = await fetchArtifactBlob(artifact);
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");

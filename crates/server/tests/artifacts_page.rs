@@ -125,7 +125,6 @@ async fn an_older_single_file_row_lists_as_a_file_with_its_file_attached() {
             Some(f.milestone),
             None,
             "Spec".into(),
-            None,
             "spec.md".into(),
             None,
             b"# Spec",
@@ -166,14 +165,5 @@ async fn removing_a_file_and_deleting_the_artifact_clean_up() {
         .await
         .unwrap()
         .is_empty());
-    assert!(
-        ArtifactService::new(&f.engine.db)
-            .get(id)
-            .await
-            .unwrap()
-            .filename
-            .is_empty(),
-        "no file left, so the row no longer mirrors one"
-    );
     assert!(ArtifactService::new(&f.engine.db).delete(id).await.unwrap());
 }

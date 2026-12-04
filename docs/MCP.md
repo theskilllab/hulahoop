@@ -222,7 +222,9 @@ every comment on the task, oldest first, each body cut to 4096 bytes.
 ### `list_artifacts`
 
 No arguments. Result: `{"artifacts": [{"id", "title", "filename", "mime", "size", "from": "task" | "plan" | "project"}]}`:
-the task's files, its plan, and its project's artifacts with their files.
+the task's files, its plan, and its project's artifacts with their files. A
+project artifact is listed as itself only when it has text, as `<title>.md`
+(`text/markdown`); otherwise only its files are listed.
 
 ### `read_artifact`
 
