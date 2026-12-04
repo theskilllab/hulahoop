@@ -2487,5 +2487,6 @@ fn comment_out(row: PendingComment, login: Option<&str>) -> PullRequestComment {
     }
 }
 
+mod branch_choice;
 #[cfg(test)]
 mod tests;

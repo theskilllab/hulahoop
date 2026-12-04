@@ -127,6 +127,12 @@ you noticed and will not do in this task is proposed, not done in passing and
 not left in a closing message for someone to copy out. Keep it to what a person
 would want filed: at most three a run.
 
+**The branch.** The task's pull request is opened from a branch named after
+its key and title, and you do nothing for that. Only when a skill or the
+repository's instructions set a naming convention (a `feat/` or `fix/` prefix,
+say), call `name_branch` with the whole name that follows it, before your turn
+ends.
+
 **Later rounds.** When `previous_review` is present, first check each earlier
 blocking finding against the new work and report it as fixed or still open. Raise
 a new blocking finding only for something the rework itself introduced, or a

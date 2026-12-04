@@ -2,7 +2,7 @@
 //! Turn results are recorded here and applied by `Engine::complete_run`.
 
 use super::tools::{Args, VERDICTS};
-use super::{checklist_tools, proposal_tools};
+use super::{branch_tools, checklist_tools, proposal_tools};
 use crate::api;
 use crate::engine::Engine;
 use crate::model::{Issue, Run};
@@ -46,6 +46,7 @@ pub(super) async fn call(
         "record_verdict" => record_verdict(engine, run, args.given("verdict")).await,
         "ask_question" => ask_question(engine, run, args.given("question")).await,
         "name_commit" => name_commit(engine, run, args.given("title")).await,
+        "name_branch" => branch_tools::name(engine, issue, args).await,
         "save_note" => save_note(engine, run, issue, args).await,
         "search_notes" => search_notes(engine, run, issue, args).await,
         "read_task" => task_json(engine, &IssueService::new(&engine.db).get(issue.id).await?).await,
