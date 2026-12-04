@@ -199,12 +199,6 @@ export interface Issue {
   /** Set when the task is blocked, naming what it waits for. */
   blockedBy: string | null;
   projectName: string | null;
-  /** The repository the task works in; null while it has none. */
-  repoName?: string | null;
-  /** Who chose the repository and why, when an agent chose it. */
-  repoChoice?: RepoChoice | null;
-  /** The task's next turn chooses its repository: it has none and its project has several. */
-  repoOpen?: boolean;
   /** Keys of the unsettled tasks that must merge before this one. */
   mergeAfter: string[];
   /** Keys of the unsettled tasks that merge after this one. */
@@ -626,19 +620,11 @@ export const ISSUE_SUMMARY_FIELDS = `
   currentRun { id agentId status waitReason }
 `;
 
-/** The repository an agent chose for a task. */
-export interface RepoChoice {
-  agent: string;
-  reason: string;
-  createdAt: string;
-}
-
 /** Everything the task panel shows, fetched for the one task that is open. */
 export const ISSUE_DETAIL_FIELDS = `
   id key number projectId projectPrefix milestoneId
   title body status priority dueDate attempt runCount mergeRevision pinnedCommentId
   blockedBy projectName prUrl prNumber fileCount
-  repoName repoOpen repoChoice { agent reason createdAt }
   mergeOrder mergeAfter mergeBefore
   siblings { id key title status repoName mergeOrder prNumber prUrl settled }
   assignee { type id name }

@@ -209,59 +209,38 @@ describe("IssueDetail milestone choices", () => {
   });
 });
 
-// HUL: a task's first turn chooses its repository. The task shows which one,
-// and that an agent chose it; nobody picks one here.
-describe("IssueDetail shows the task's repository", () => {
+// The owner does not want the task's repository in the sidebar, whatever the
+// project; the split list below still names each linked task's repository.
+describe("IssueDetail has no Repository line", () => {
   const term = (name: string) => Array.from(document.querySelectorAll("dt")).find((dt) => dt.textContent?.trim() === name);
-  const detail = (name: string) => term(name)?.nextElementSibling as HTMLElement | null | undefined;
 
-  it("shows the repository an agent chose, who chose it and why, with no control", () => {
-    setup(
-      issue({
+  it.each([
+    [
+      "chosen by an agent",
+      {
         repoName: "web",
         repoOpen: false,
         repoChoice: { agent: "Architect", reason: "The login page lives in web.", createdAt: "2026-12-01T10:00:00Z" },
-      } as never),
-    );
-    const row = detail("Repository");
-    expect(row, "a Repository row").toBeTruthy();
-    expect(row!.textContent).toContain("web");
-    expect(row!.textContent).toContain("chosen by Architect");
-    expect(row!.textContent).toContain("The login page lives in web.");
-    expect(row!.querySelector("button, select, input")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Repository" })).toBeNull();
+      },
+    ],
+    ["not chosen yet", { repoName: null, repoChoice: null, repoOpen: true }],
+    ["supplied by the project", { repoName: "api", repoChoice: null, repoOpen: false }],
+  ])("shows no Repository row when the repository is %s", (_case, fields) => {
+    setup(issue(fields as never));
+    expect(term("Repository"), "a Repository row").toBeUndefined();
+    expect(document.body.textContent).not.toMatch(/chosen by/);
+    expect(document.body.textContent).not.toMatch(/Not chosen yet/);
   });
 
-  it("says the first turn chooses while the repository is open", () => {
-    setup(issue({ repoName: null, repoChoice: null, repoOpen: true } as never));
-    const row = detail("Repository");
-    expect(row, "a Repository row").toBeTruthy();
-    expect(row!.textContent).toMatch(/Not chosen yet/);
-    expect(row!.querySelector("button, select, input")).toBeNull();
-  });
-
-  it("shows a repository the project supplied without saying an agent chose it", () => {
-    setup(issue({ repoName: "api", repoChoice: null, repoOpen: false } as never));
-    const row = detail("Repository");
-    expect(row, "a Repository row").toBeTruthy();
-    expect(row!.textContent).toContain("api");
-    expect(row!.textContent).not.toMatch(/chosen by/);
-  });
-
-  it("has no Repository row when there is neither a repository nor a choice to make", () => {
-    setup(issue({ repoName: null, repoChoice: null, repoOpen: false } as never));
-    expect(term("Repository")).toBeUndefined();
-  });
-
-  // The panel reads the task from the detail query, not from the board's
-  // summary: the row only has data if that document selects the fields.
-  it("is fed by the task panel's query, and costs the board list nothing", () => {
+  it("the task panel's query no longer asks for the repository", () => {
     const selects = (doc: string, field: string) => new RegExp(`\\b${field}\\b`).test(doc);
+    const withoutSiblings = ISSUE_DETAIL_FIELDS.replace(/siblings \{[^}]*\}/, "");
+    expect(selects(ISSUE_DETAIL_FIELDS, "repoOpen"), "ISSUE_DETAIL_FIELDS selects repoOpen").toBe(false);
+    expect(selects(ISSUE_DETAIL_FIELDS, "repoChoice"), "ISSUE_DETAIL_FIELDS selects repoChoice").toBe(false);
+    expect(selects(withoutSiblings, "repoName"), "ISSUE_DETAIL_FIELDS selects repoName outside siblings").toBe(false);
     for (const field of ["repoName", "repoOpen", "repoChoice"]) {
-      expect(selects(ISSUE_DETAIL_FIELDS, field), `ISSUE_DETAIL_FIELDS selects ${field}`).toBe(true);
-      expect(selects(ISSUE_SUMMARY_FIELDS, field), `ISSUE_SUMMARY_FIELDS leaves out ${field}`).toBe(false);
+      expect(selects(ISSUE_SUMMARY_FIELDS, field), `ISSUE_SUMMARY_FIELDS selects ${field}`).toBe(false);
     }
-    expect(ISSUE_DETAIL_FIELDS).toMatch(/repoChoice \{ agent reason createdAt \}/);
   });
 });
 
