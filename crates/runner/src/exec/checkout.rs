@@ -92,6 +92,12 @@ pub(super) fn conflict_note(landing: &str, conflicts: &[String]) -> String {
     )
 }
 
+/// What the agent is told when an earlier attempt at this turn failed and its
+/// changes were brought into the checkout.
+pub(super) fn unfinished_note() -> &'static str {
+    "\n\nAn earlier attempt at this turn was cut short before it ended. What it had changed is already in the checkout, as uncommitted work of this turn. Read those changes first, check that they hold, and carry on from them instead of starting over."
+}
+
 /// Whether the server sent a run for a task with no repository. Such a run has
 /// no checkout to make: the server says so with `checkout: "none"`.
 pub(super) fn is_repo_less(spec: &Value) -> bool {

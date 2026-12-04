@@ -214,6 +214,26 @@ impl RunService<'_> {
         Ok(query.bind(limit).fetch_all(&self.db.pool).await?)
     }
 
+    /// The commit a failed attempt at the same turn left: the run just before
+    /// this one on the task, when the same agent ran it, it failed or ran out
+    /// of time, and it reported what it had changed. A run a person cancelled
+    /// is not carried on from.
+    pub async fn unfinished_before(&self, run: &Run) -> Result<Option<String>> {
+        Ok(sqlx::query_scalar(
+            "select head_revision from runs
+              where agent_id = ? and status in ('failed', 'timed_out') and head_revision is not null
+                and id = (select id from runs where issue_id = ? and id != ?
+                           and created_at <= (select created_at from runs where id = ?)
+                           order by created_at desc limit 1)",
+        )
+        .bind(run.agent_id)
+        .bind(run.issue_id)
+        .bind(run.id)
+        .bind(run.id)
+        .fetch_optional(&self.db.pool)
+        .await?)
+    }
+
     /// When the run before this one on the same task was created, as stored.
     pub async fn previous_created_at(&self, run: &Run) -> Result<Option<String>> {
         Ok(sqlx::query_scalar(

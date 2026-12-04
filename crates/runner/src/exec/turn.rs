@@ -424,6 +424,20 @@ impl Executor {
         };
         // The scaffolding merge goes before the run is reported, however it
         // ends: the server starts the task's next turn the moment it hears.
+        // What a failed attempt at this turn left is brought over after the
+        // carry, so it lands on the newest base like the rest of the work.
+        let resumed = match spec["unfinished_revision"]
+            .as_str()
+            .filter(|revision| !revision.is_empty())
+        {
+            Some(revision) => vcs
+                .take_unfinished(&checkout, revision)
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, run_id, "could not bring over the failed attempt's changes; starting without them");
+                    false
+                }),
+            None => false,
+        };
         *scaffold = carried.as_ref().and_then(|c| c.merge.clone());
         drop(turn);
         if let Some(carried) = &carried {
@@ -510,6 +524,9 @@ impl Executor {
         write_memories(spec, &checkout)?;
         let agent_name = spec["agent_name"].as_str().unwrap_or_default();
         let mut message = adapter::message_for(agent_name, &input_path, &checkout);
+        if resumed {
+            message.push_str(unfinished_note());
+        }
         if let Some(conflicts) = carried
             .as_ref()
             .map(|c| &c.conflicts)

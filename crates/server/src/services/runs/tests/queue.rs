@@ -180,3 +180,52 @@ async fn a_measure_with_an_unknown_scope_is_not_history() {
         "a measure not sent keeps what was there"
     );
 }
+
+/// The unfinished commit the run `id` would carry on from.
+async fn before(db: &Db, id: Uuid) -> Option<String> {
+    let run = RunService::new(db).get(id).await.unwrap();
+    RunService::new(db).unfinished_before(&run).await.unwrap()
+}
+
+/// What a failed attempt changed is handed to the next attempt only when
+/// that attempt is the run just before it, by the same agent, and failed or
+/// ran out of time with something to show.
+#[tokio::test]
+async fn only_the_same_agents_failed_attempt_just_before_is_carried_on_from() {
+    let (db, issue, agent) = task().await;
+    let first = run(&db, issue, agent, 1, "failed", Some("abc")).await;
+    assert_eq!(before(&db, first).await, None, "nothing ran before it");
+    let second = run(&db, issue, agent, 2, "timed_out", Some("def")).await;
+    assert_eq!(before(&db, second).await.as_deref(), Some("abc"));
+    let third = run(&db, issue, agent, 3, "cancelled", Some("ghi")).await;
+    assert_eq!(before(&db, third).await.as_deref(), Some("def"));
+    let fourth = run(&db, issue, agent, 4, "failed", None).await;
+    assert_eq!(
+        before(&db, fourth).await,
+        None,
+        "a cancelled run is not carried on from"
+    );
+    let fifth = run(&db, issue, agent, 5, "succeeded", Some("jkl")).await;
+    assert_eq!(
+        before(&db, fifth).await,
+        None,
+        "the failed run changed nothing"
+    );
+    let sixth = run(&db, issue, agent, 6, "failed", Some("mno")).await;
+    assert_eq!(
+        before(&db, sixth).await,
+        None,
+        "the run before it succeeded"
+    );
+
+    // Another agent's failed attempt is not this agent's unfinished work.
+    let other = Uuid::now_v7();
+    sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) select ?, workspace_id, 'reviewer', adapter, model, created_at, updated_at from agents where id = ?")
+        .bind(other)
+        .bind(agent)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let seventh = run(&db, issue, other, 7, "queued", None).await;
+    assert_eq!(before(&db, seventh).await, None);
+}
