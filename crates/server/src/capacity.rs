@@ -32,6 +32,16 @@ const LATER_TURN_DISK: u64 = GIB;
 /// too few to mean anything.
 const HISTORY: i64 = 20;
 const MIN_HISTORY: usize = 3;
+/// Memory is predicted from the typical run, not the near-worst. Runs of one
+/// agent are of two kinds, the ones that build and the ones that only read,
+/// and room set aside for the heaviest of them is room no other run may use
+/// for a whole run's length, for a peak that lasts moments. A run that takes
+/// more than predicted is the runner's to handle: it pauses builds when the
+/// host runs short and holds each run to a hard limit.
+const TYPICAL: f64 = 50.0;
+/// Disk and CPU keep the cautious figure: a full disk fails every run on the
+/// host, and CPU is shared out by the runner whatever is predicted.
+const CAUTIOUS: f64 = 90.0;
 /// A run that has waited this long for room stops newer, smaller runs from
 /// jumping ahead of it; otherwise a big run could wait forever.
 const FAIRNESS_SECS: i64 = 10 * 60;
@@ -514,8 +524,8 @@ impl Engine {
         Ok(!issue.status_enum().is_terminal())
     }
 
-    /// What a run is expected to need: the 90th percentile of what runs like
-    /// it used. Like it means the same repository and agent; with fewer than
+    /// What a run is expected to need, from what runs like it used: the
+    /// median for memory, the 90th percentile for disk and CPU. Like it means the same repository and agent; with fewer than
     /// three of those, the same repository; with fewer still, the defaults.
     pub async fn predict_need(&self, run: &Run) -> Result<Need> {
         let later_turn = self.checkout_exists(run).await?;
@@ -551,7 +561,7 @@ impl Engine {
             .filter_map(|m| m.4)
             .filter(|cores| *cores >= 1.0)
             .collect();
-        let floor_bytes = percentile(&floor, 90.0).unwrap_or(0);
+        let floor_bytes = percentile(&floor, TYPICAL).unwrap_or(0);
         let measured_cores = percentile(&allowed, 50.0);
         // Runs are measured with whatever share of the cores they had, so
         // their peaks are not compared as they are: each says what one core
@@ -566,34 +576,34 @@ impl Engine {
             })
             .collect();
         let every_run_said = per_core.len() == history.len();
-        let memory_bytes = match (percentile(&per_core, 90.0), measured_cores) {
+        let memory_bytes = match (percentile(&per_core, TYPICAL), measured_cores) {
             (Some(per_core), Some(cores)) if every_run_said => {
                 floor_bytes.saturating_add((per_core * cores) as u64)
             }
-            _ => percentile(&memory, 90.0).unwrap_or(DEFAULT_MEMORY),
+            _ => percentile(&memory, TYPICAL).unwrap_or(DEFAULT_MEMORY),
         };
 
         let disk_bytes = if repo.is_none() {
-            percentile(&disk, 90.0).unwrap_or(REPO_LESS_DISK)
+            percentile(&disk, CAUTIOUS).unwrap_or(REPO_LESS_DISK)
         } else if later_turn {
             // A later turn adds to a checkout that is already there, so only
             // what later turns added says anything about it.
             match self.history_from(&tiers, true).await? {
                 Some((later, _)) => {
                     let growth: Vec<u64> = later.iter().map(|m| m.2.max(0) as u64).collect();
-                    percentile(&growth, 90.0).unwrap_or(LATER_TURN_DISK)
+                    percentile(&growth, CAUTIOUS).unwrap_or(LATER_TURN_DISK)
                 }
                 None => LATER_TURN_DISK,
             }
         } else {
-            percentile(&disk, 90.0).unwrap_or(DEFAULT_DISK)
+            percentile(&disk, CAUTIOUS).unwrap_or(DEFAULT_DISK)
         };
         Ok(Need {
             // Never zero: a run always takes some memory, so a runner whose
             // live runs reserved all the room fits nothing more beside them.
             memory_bytes: memory_bytes.max(1),
             disk_bytes,
-            cpu_cores: percentile(&cpu, 90.0).unwrap_or(DEFAULT_CPU),
+            cpu_cores: percentile(&cpu, CAUTIOUS).unwrap_or(DEFAULT_CPU),
             basis,
             floor_bytes,
             measured_cores,
