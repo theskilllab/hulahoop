@@ -228,15 +228,16 @@ export default function NewTaskDialog({
   }
 
   const onKeyDown = (event: KeyboardEvent) => {
-    // The editor handles its own ⌘↵ and marks the event handled.
-    if (event.defaultPrevented) return;
-    // The web view raises no `cancel` for an Escape the editor takes, so the
-    // sheet closes on the key itself.
+    // The editor marks every Escape as handled (ProseMirror prevents it), so
+    // the web view raises no `cancel` and the flag cannot tell us to skip it.
+    // An open dropdown owns its Escape by stopping it before it gets here.
     if (event.key === "Escape" && !event.nativeEvent.isComposing) {
       event.preventDefault();
       dismiss();
       return;
     }
+    // The editor handles its own ⌘↵ and marks the event handled.
+    if (event.defaultPrevented) return;
     if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
       event.preventDefault();
       void create(event.shiftKey);
