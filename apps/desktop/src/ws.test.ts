@@ -171,6 +171,34 @@ describe("subscribeAt", () => {
     expect(handlers.error).not.toHaveBeenCalled();
   });
 
+  it("calls a connection dead after the silence it was told to allow, and not before", () => {
+    vi.useFakeTimers();
+    const handlers = { next: vi.fn(), error: vi.fn(), complete: vi.fn() };
+    subscribeAt("http://127.0.0.1:7777", "secret", QUERY, { runId: "r1" }, handlers, { quietAfterMs: 1_000 });
+    const socket = FakeSocket.last!;
+    socket.open();
+    socket.receive({ type: "connection_ack" });
+
+    // Any message counts as a sign of life.
+    vi.advanceTimersByTime(900);
+    socket.receive({ type: "ping" });
+    vi.advanceTimersByTime(900);
+    expect(handlers.error).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(100);
+    expect(handlers.error).toHaveBeenCalledWith("The server went quiet", true);
+    expect(socket.closedWith).toBe(1000);
+  });
+
+  it("never calls a connection dead for silence unless asked to", () => {
+    vi.useFakeTimers();
+    const { handlers, socket } = start();
+    socket.open();
+    socket.receive({ type: "connection_ack" });
+    vi.advanceTimersByTime(3_600_000);
+    expect(handlers.error).not.toHaveBeenCalled();
+  });
+
   it("sends complete when the caller stops, and stays quiet after", () => {
     const { handlers, socket, stop } = start();
     socket.open();

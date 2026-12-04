@@ -7,6 +7,7 @@ vi.mock("./api", () => ({
 
 import {
   announce,
+  BANNER_AFTER_MS,
   concerns,
   FALLBACK_POLL_MS,
   onWorkspaceChange,
@@ -14,7 +15,10 @@ import {
   useReloadOnChange,
   watchWorkspace,
   type WorkspaceChange,
+  QUIET_AFTER_MS,
+  SUSPECT_AFTER_MS,
 } from "./changes";
+import { retryNow, useConnection } from "./connection";
 
 /** Just enough of a WebSocket to answer the client and to drop on it. */
 class FakeSocket {
@@ -55,9 +59,9 @@ class FakeSocket {
     this.onmessage?.({ data: JSON.stringify({ type: "next", id, payload: { data: { workspaceChanges } } }) });
   }
 
-  drop() {
+  drop(code = 1006) {
     this.readyState = FakeSocket.CLOSED;
-    this.onclose?.({ code: 1006, reason: "" });
+    this.onclose?.({ code, reason: "" });
   }
 }
 
@@ -216,5 +220,143 @@ describe("watchWorkspace", () => {
     FakeSocket.all[0].drop();
     await act(async () => void (await vi.advanceTimersByTimeAsync(30_000)));
     expect(FakeSocket.all).toHaveLength(1);
+  });
+});
+
+describe("a connection that dies without closing", () => {
+  const advance = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+
+  async function watching() {
+    const seen: WorkspaceChange[] = [];
+    const stopListening = onWorkspaceChange((event) => seen.push(event));
+    const stop = watchWorkspace("w1");
+    await settle();
+    FakeSocket.all[0].accept();
+    return {
+      seen,
+      stop: () => {
+        stop();
+        stopListening();
+      },
+    };
+  }
+
+  it("takes the server's empty change as a sign of life and reloads nothing for it", async () => {
+    const { seen, stop } = await watching();
+    for (let beat = 0; beat < 4; beat += 1) {
+      await advance(30_000);
+      FakeSocket.all[0].push({});
+    }
+    expect(seen).toEqual([]);
+    expect(FakeSocket.all).toHaveLength(1);
+    stop();
+  });
+
+  it("reconnects after too long a silence, and asks for a full reload", async () => {
+    const { seen, stop } = await watching();
+    await advance(QUIET_AFTER_MS - 1);
+    expect(FakeSocket.all).toHaveLength(1);
+    await advance(1);
+    expect(FakeSocket.all[0].readyState).toBe(FakeSocket.CLOSED);
+
+    await advance(1_000);
+    expect(FakeSocket.all).toHaveLength(2);
+    FakeSocket.all[1].accept();
+    expect(seen).toEqual([change({ reloadAll: true })]);
+    stop();
+  });
+
+  it("checks at once when the window comes back to a connection that missed a beat", async () => {
+    const { stop } = await watching();
+    await advance(SUSPECT_AFTER_MS - 1);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await settle();
+    expect(FakeSocket.all).toHaveLength(1);
+
+    await advance(2);
+    window.dispatchEvent(new Event("online"));
+    await settle();
+    expect(FakeSocket.all).toHaveLength(2);
+    expect(FakeSocket.all[0].readyState).toBe(FakeSocket.CLOSED);
+    stop();
+  });
+
+  it("ignores a connection it replaced", async () => {
+    const { seen, stop } = await watching();
+    await advance(SUSPECT_AFTER_MS + 1);
+    window.dispatchEvent(new Event("online"));
+    await settle();
+    FakeSocket.all[1].accept();
+    seen.length = 0;
+    FakeSocket.all[0].push({ tables: ["issues"] });
+    expect(seen).toEqual([]);
+    stop();
+  });
+});
+
+describe("what the banner is told", () => {
+  const advance = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+  const newest = () => FakeSocket.all[FakeSocket.all.length - 1];
+
+  async function watching() {
+    const { result } = renderHook(() => useConnection());
+    const stop = watchWorkspace("w1");
+    await settle();
+    FakeSocket.all[0].accept();
+    return { state: () => result.current, stop };
+  }
+
+  it("says nothing about a drop that heals within five seconds", async () => {
+    const { state, stop } = await watching();
+    FakeSocket.all[0].drop();
+    await advance(1_000);
+    act(() => newest().accept());
+    await advance(BANNER_AFTER_MS);
+    expect(state()).toBe("ok");
+    stop();
+  });
+
+  it("says the connection is down after five seconds, and that it is back", async () => {
+    const { state, stop } = await watching();
+    FakeSocket.all[0].drop();
+    await advance(BANNER_AFTER_MS - 1);
+    expect(state()).toBe("ok");
+    await advance(1);
+    expect(state()).toBe("down");
+
+    act(() => newest().accept());
+    expect(state()).toBe("ok");
+    stop();
+  });
+
+  it("retries at once when asked, instead of waiting out the backoff", async () => {
+    const { stop } = await watching();
+    FakeSocket.all[0].drop();
+    await advance(1_000);
+    newest().drop();
+    // The second wait is two seconds; asking skips it.
+    const before = FakeSocket.all.length;
+    act(() => retryNow());
+    await settle();
+    expect(FakeSocket.all).toHaveLength(before + 1);
+    stop();
+  });
+
+  it("says the server refused, and does not try again", async () => {
+    const { state, stop } = await watching();
+    act(() => FakeSocket.all[0].drop(4403));
+    expect(state()).toBe("refused");
+    await advance(60_000);
+    expect(FakeSocket.all).toHaveLength(1);
+    stop();
+  });
+
+  it("is quiet again once the workspace is no longer watched", async () => {
+    const { state, stop } = await watching();
+    FakeSocket.all[0].drop();
+    await advance(BANNER_AFTER_MS);
+    expect(state()).toBe("down");
+    act(() => stop());
+    expect(state()).toBe("ok");
   });
 });

@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { offerRetry, publishConnection } from "./connection";
 import { RETRY_DELAYS_MS, subscribe } from "./ws";
 
 /**
@@ -48,9 +49,24 @@ export function onWorkspaceChange(listener: Listener): () => void {
 }
 
 /**
+ * The server sends an empty change on a quiet connection every 30 seconds
+ * (`heartbeat.rs`). Hearing nothing for this long means the connection died
+ * without closing. The app sends nothing of its own to find out.
+ */
+export const QUIET_AFTER_MS = 75_000;
+/** Coming back to the window, a connection this quiet is not trusted: one beat was already missed. */
+export const SUSPECT_AFTER_MS = 40_000;
+/** A drop that heals faster than this is never mentioned. */
+export const BANNER_AFTER_MS = 5_000;
+
+const isBeat = (change: WorkspaceChange) =>
+  !change.reloadAll && change.tables.length === 0 && change.issueIds.length === 0 && change.runIds.length === 0;
+
+/**
  * Keeps the subscription for one workspace open, reconnecting with backoff
- * when it drops (a server restart, the Mac sleeping). Whatever was missed while
- * it was down is unknown, so every reconnect asks the screens to reload.
+ * when it drops (a server restart, the Mac sleeping) or goes silent. Whatever
+ * was missed while it was down is unknown, so every reconnect asks the screens
+ * to reload. It also says how the connection is, for the banner.
  * Returns a function that closes it. A null workspace opens nothing.
  */
 export function watchWorkspace(workspaceId: string | null): () => void {
@@ -58,54 +74,115 @@ export function watchWorkspace(workspaceId: string | null): () => void {
   let stop: (() => void) | null = null;
   let cancelled = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
+  let grace: ReturnType<typeof setTimeout> | undefined;
   let attempt = 0;
+  // Each connection has a number; one that was replaced is closed and ignored.
+  let latest = 0;
+  let lastHeard = Date.now();
   // The first connection follows the screens' own first load; later ones follow a gap.
   let connectedBefore = false;
+
+  const lost = () => {
+    grace ??= setTimeout(() => publishConnection("down"), BANNER_AFTER_MS);
+  };
+  const back = () => {
+    clearTimeout(grace);
+    grace = undefined;
+    publishConnection("ok");
+  };
 
   const again = () => {
     if (cancelled) return;
     stop = null;
+    lost();
     const delay = RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length - 1)];
     attempt += 1;
     retry = setTimeout(open, delay);
   };
 
+  /** Opens a connection now, whatever was open or waiting. */
+  const reopen = () => {
+    if (cancelled) return;
+    clearTimeout(retry);
+    stop?.();
+    stop = null;
+    lost();
+    open();
+  };
+
+  // Sleep, a closed lid or a lost network leave no trace on the socket. When
+  // the window or the network comes back, a connection that is waiting to
+  // retry, or has already missed a beat, is opened again at once.
+  const wake = () => {
+    if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+    if (retry !== undefined || Date.now() - lastHeard > SUSPECT_AFTER_MS) reopen();
+  };
+
   function open() {
     retry = undefined;
+    const mine = ++latest;
+    const stale = () => cancelled || mine !== latest;
     subscribe<{ workspaceChanges: WorkspaceChange }>(
       WORKSPACE_CHANGES_SUBSCRIPTION,
       { workspaceId },
       {
         ready: () => {
-          if (cancelled) return;
+          if (stale()) return;
           attempt = 0;
+          lastHeard = Date.now();
+          back();
           if (connectedBefore) announce(RELOAD_ALL);
           connectedBefore = true;
         },
         next: (data) => {
-          if (!cancelled) announce(data.workspaceChanges);
+          if (stale()) return;
+          lastHeard = Date.now();
+          if (!isBeat(data.workspaceChanges)) announce(data.workspaceChanges);
         },
         // A refused subscription (signed out, removed from the workspace) is not
-        // retried: the fallback poll keeps the screens honest, and the next
-        // request says why.
+        // retried: the banner says so, and the fallback poll keeps the screens honest.
         error: (_message, retryable) => {
+          if (stale()) return;
           if (retryable) again();
+          else {
+            clearTimeout(grace);
+            publishConnection("refused");
+          }
         },
-        complete: () => again(),
+        complete: () => {
+          if (!stale()) again();
+        },
       },
+      { quietAfterMs: QUIET_AFTER_MS },
     )
       .then((unsubscribe) => {
-        if (cancelled) unsubscribe();
+        if (stale()) unsubscribe();
         else stop = unsubscribe;
       })
-      .catch(() => again());
+      .catch(() => {
+        if (!stale()) again();
+      });
   }
 
   open();
+  offerRetry(() => {
+    if (retry !== undefined) reopen();
+  });
+  if (typeof window !== "undefined") {
+    window.addEventListener("online", wake);
+    document.addEventListener("visibilitychange", wake);
+  }
   return () => {
     cancelled = true;
-    if (retry !== undefined) clearTimeout(retry);
+    clearTimeout(retry);
+    clearTimeout(grace);
     stop?.();
+    offerRetry(null);
+    publishConnection("ok");
+    if (typeof window !== "undefined") {
+      window.removeEventListener("online", wake);
+      document.removeEventListener("visibilitychange", wake);
+    }
   };
 }
 
