@@ -23,6 +23,15 @@ export interface SubscriptionHandlers<T> {
   complete?: () => void;
 }
 
+export interface SubscriptionOptions {
+  /**
+   * Treat the connection as dead after this long without a message. Only for a
+   * subscription the server keeps from going quiet: a network can drop a
+   * connection without closing it, and silence is then the only sign.
+   */
+  quietAfterMs?: number;
+}
+
 type Message =
   | { type: "connection_ack"; payload?: unknown }
   | { type: "ping"; payload?: unknown }
@@ -53,6 +62,7 @@ export function subscribeAt<T>(
   query: string,
   variables: Record<string, unknown>,
   handlers: SubscriptionHandlers<T>,
+  options: SubscriptionOptions = {},
 ): () => void {
   const id = String(++nextId);
   const socket = new WebSocket(socketUrl(serverUrl), WS_PROTOCOL);
@@ -70,12 +80,25 @@ export function subscribeAt<T>(
     ackTimer = undefined;
   };
 
+  let quietTimer: ReturnType<typeof setTimeout> | undefined;
+  const heard = () => {
+    if (options.quietAfterMs === undefined) return;
+    clearTimeout(quietTimer);
+    quietTimer = setTimeout(() => {
+      if (finished) return;
+      finished = true;
+      handlers.error?.("The server went quiet", true);
+      finish();
+    }, options.quietAfterMs);
+  };
+
   const send = (message: Record<string, unknown>) => {
     if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
   };
   const finish = () => {
     finished = true;
     stopTimer();
+    clearTimeout(quietTimer);
     if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) socket.close(1000);
   };
 
@@ -88,6 +111,7 @@ export function subscribeAt<T>(
     } catch {
       return;
     }
+    if (!finished) heard();
     switch (message.type) {
       case "connection_ack":
         stopTimer();
@@ -124,6 +148,7 @@ export function subscribeAt<T>(
 
   socket.onclose = (event: CloseEvent) => {
     stopTimer();
+    clearTimeout(quietTimer);
     if (finished) return;
     finished = true;
     // 4403 is the protocol's "forbidden": the token did not match, and trying again will not change that.
@@ -143,9 +168,10 @@ export async function subscribe<T>(
   query: string,
   variables: Record<string, unknown>,
   handlers: SubscriptionHandlers<T>,
+  options: SubscriptionOptions = {},
 ): Promise<() => void> {
   const { url, token } = await connect();
-  return subscribeAt(url, token, query, variables, handlers);
+  return subscribeAt(url, token, query, variables, handlers, options);
 }
 
 export const RUN_DIFF_SUBSCRIPTION = `subscription ($runId: UUID!) { runDiff(runId: $runId) { runId patch sha live updatedAt } }`;

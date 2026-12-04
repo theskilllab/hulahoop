@@ -1,0 +1,45 @@
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { offerRetry, publishConnection } from "../connection";
+import { ConnectionBanner } from "./ConnectionBanner";
+
+afterEach(() => {
+  act(() => publishConnection("ok"));
+  offerRetry(null);
+  cleanup();
+});
+
+describe("ConnectionBanner", () => {
+  it("shows nothing while connected", () => {
+    const { container } = render(<ConnectionBanner onSignIn={() => {}} />);
+    expect(container.firstChild).toBeNull();
+  });
+
+  it("says the connection is lost and offers to retry now", () => {
+    const retry = vi.fn();
+    offerRetry(retry);
+    render(<ConnectionBanner onSignIn={() => {}} />);
+    act(() => publishConnection("down"));
+    expect(screen.getByRole("status").textContent).toContain("Connection to the server lost. Reconnecting…");
+    fireEvent.click(screen.getByRole("button", { name: "Retry now" }));
+    expect(retry).toHaveBeenCalledOnce();
+  });
+
+  it("offers to sign in, and not to retry, when the server refused", () => {
+    const signIn = vi.fn();
+    render(<ConnectionBanner onSignIn={signIn} />);
+    act(() => publishConnection("refused"));
+    expect(screen.getByRole("status").textContent).toContain("Signed out of the server.");
+    expect(screen.queryByRole("button", { name: "Retry now" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(signIn).toHaveBeenCalledOnce();
+  });
+
+  it("goes away when the connection is back", () => {
+    const { container } = render(<ConnectionBanner onSignIn={() => {}} />);
+    act(() => publishConnection("down"));
+    expect(container.firstChild).not.toBeNull();
+    act(() => publishConnection("ok"));
+    expect(container.firstChild).toBeNull();
+  });
+});

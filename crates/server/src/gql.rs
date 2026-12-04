@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use crate::auth::{self, AuthError, CurrentUser};
 use crate::capacity::RunnerCapacity;
+use crate::changes::heartbeat;
 use crate::changes::WorkspaceChange;
 use crate::decisions::{Decision, DecisionSetup};
 use crate::engine::Engine;
@@ -692,6 +693,8 @@ impl SubscriptionRoot {
     /// and runs the changed rows belong to. It carries ids only, so a client
     /// reloads what it shows through its usual queries. Only a member may
     /// listen, and the stream ends when they stop being one.
+    /// A quiet connection carries an empty change every 30 seconds, so a
+    /// client that hears nothing for longer knows the connection is dead.
     async fn workspace_changes(
         &self,
         ctx: &Context<'_>,
@@ -708,12 +711,8 @@ impl SubscriptionRoot {
                 "you are not a member of this workspace",
             ));
         }
-        Ok(changes::watch_workspace(
-            &db.changes,
-            db.pool.clone(),
-            workspace_id,
-            user,
-        ))
+        let watched = changes::watch_workspace(&db.changes, db.pool.clone(), workspace_id, user);
+        Ok(heartbeat::add(watched, heartbeat::QUIET))
     }
 }
 

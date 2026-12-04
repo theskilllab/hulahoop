@@ -15,6 +15,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+pub mod heartbeat;
+
 use crate::services::changes::Plan;
 use crate::services::{ChangeService, MemberService};
 use futures::stream;

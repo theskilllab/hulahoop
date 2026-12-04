@@ -48,6 +48,7 @@ import { Activity, Projects } from "./screens/Misc";
 import PullRequests from "./screens/PullRequests";
 import Cost from "./screens/Cost";
 import { touches, useReloadOnChange, watchWorkspace } from "./changes";
+import { ConnectionBanner } from "./components/ConnectionBanner";
 import { commandForKey, GO_VIEWS, hasShell, syncThemeMenu, type MenuCommand } from "./menu";
 import { inboxItems } from "./inbox";
 import { statusTarget } from "./statusMenu";
@@ -484,6 +485,7 @@ export default function App() {
 
   return (
     <div className={collapsed ? "shell collapsed" : "shell"}>
+      <ConnectionBanner onSignIn={() => void logOut()} />
       <aside className={collapsed ? "rail collapsed" : "rail"}>
         <div className="brand" data-drag>
           {collapsed ? null : <Logo />}
