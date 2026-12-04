@@ -154,6 +154,25 @@ Result: `{"recorded": "commit", "title": <as stored>}`. Cleaned (wrapping
 backticks, quotes and asterisks stripped, cut to 72 characters at a word);
 refused when nothing is left.
 
+### `name_branch`
+
+| Argument | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `name` | string | yes | the whole name of the branch the task's pull request is opened from |
+
+Result: `{"recorded": "branch", "name": <as stored>}`. Stored at once, on the
+task. For a task whose skills or repository set a branch naming convention,
+such as gitflow's `feat/` and `fix/`; without a call the branch is the task's
+key and title, as `hul-95-remove-the-repository-line`. A later call replaces
+an earlier one. Refused when:
+
+- the name has anything but letters, digits, `-`, `_`, `.` and `/`, is longer
+  than 100 characters, or is one git does not take;
+- it is the branch the repository's pull requests are opened against;
+- it is another task's branch, or already a branch on GitHub;
+- the task's pull request is open: its branch does not change;
+- the task has no repository.
+
 ### `save_note`
 
 | Argument | Type | Required | Meaning |

@@ -164,6 +164,37 @@ impl IssueService<'_> {
         Ok(())
     }
 
+    /// Record the branch an agent named for a task's pull request.
+    pub async fn set_branch_name(&self, id: Uuid, name: &str) -> Result<()> {
+        sqlx::query("update issues set branch_name = ? where id = ?")
+            .bind(name)
+            .bind(id)
+            .execute(&self.db.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// The key of another task in the repository whose pull request is, or
+    /// will be, on `branch`.
+    pub async fn branch_holder(
+        &self,
+        repo_id: Uuid,
+        branch: &str,
+        except: Uuid,
+    ) -> Result<Option<String>> {
+        Ok(sqlx::query_scalar(
+            "select issue_key from issues
+             where repo_id = ? and id != ? and (pr_branch = ? or (pr_branch is null and branch_name = ?))
+             limit 1",
+        )
+        .bind(repo_id)
+        .bind(except)
+        .bind(branch)
+        .bind(branch)
+        .fetch_optional(&self.db.pool)
+        .await?)
+    }
+
     /// Record the pull request a task's work was opened as.
     pub async fn set_pull_request(
         &self,

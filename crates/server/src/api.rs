@@ -3,6 +3,7 @@
 
 use crate::auth;
 use crate::auth::Authenticator;
+use crate::branches;
 use crate::capacity::{Capacity, Need};
 use crate::connectors::Credential;
 use crate::engine::Engine;
@@ -1182,10 +1183,11 @@ async fn build_job_spec(engine: &Engine, job: &RunnerJob) -> anyhow::Result<Valu
                     "branch": issue
                         .as_ref()
                         .and_then(|i| i.pr_branch.clone())
+                        .or_else(|| issue.as_ref().and_then(|i| i.branch_name.clone()))
                         .or_else(|| {
-                            run.as_ref().map(|r| {
-                                format!("hulahoop/issue-{}-attempt-{}", r.issue_id, r.attempt)
-                            })
+                            issue
+                                .as_ref()
+                                .map(|i| branches::default_name(&i.issue_key, &i.title))
                         }),
                     "head_revision": run.as_ref().and_then(|r| r.head_revision.clone()),
                     "attempt": run.as_ref().map(|r| r.attempt),

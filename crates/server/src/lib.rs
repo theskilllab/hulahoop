@@ -3,6 +3,7 @@
 
 pub mod api;
 pub mod auth;
+pub mod branches;
 pub mod capacity;
 pub mod changes;
 pub mod checklists;

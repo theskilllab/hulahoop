@@ -4,6 +4,7 @@
 //! credential `Authenticator::resolve` accepts (a person). Every `tools/call`
 //! leaves a row in `mcp_calls`. `docs/MCP.md` is the published contract.
 
+mod branch_tools;
 mod checklist_tools;
 mod person_tools;
 mod proposal_tools;

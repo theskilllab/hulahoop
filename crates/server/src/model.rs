@@ -204,6 +204,9 @@ pub struct Issue {
     pub pr_url: Option<String>,
     pub pr_number: Option<i64>,
     pub pr_branch: Option<String>,
+    /// The branch an agent named for the pull request, before it is opened.
+    #[graphql(skip)]
+    pub branch_name: Option<String>,
     pub abandon_reason: Option<String>,
     /// A calendar day, `YYYY-MM-DD`. Informational: nothing is scheduled on it.
     pub due_date: Option<String>,
