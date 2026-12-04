@@ -1,5 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { deleteArtifact, downloadArtifact, fetchArtifactBlob, uploadArtifact, type Artifact } from "../api";
+import {
+  deleteArtifact,
+  downloadArtifact,
+  fetchArtifactBlob,
+  removeArtifactFile,
+  uploadArtifact,
+  type ArtifactFile,
+  type TaskFile,
+} from "../api";
 import Icon from "../Icon";
 import { fmtWhen } from "./TaskBits";
 
@@ -12,8 +20,8 @@ function fmtSize(bytes: number): string {
 const TEXT_MIME = /^(text\/|application\/(json|xml|x-yaml|yaml|toml|javascript|typescript))/;
 const TEXT_EXT = /\.(md|txt|json|ya?ml|toml|csv|log|ts|tsx|js|rs|py|go|sh|sql|html|css)$/i;
 
-/** What a preview needs of a file: an artifact row or one of an artifact's files. */
-export type Previewable = Pick<Artifact, "id" | "filename" | "mime"> & { title?: string };
+/** What a preview needs of a file: one of an artifact's files, with its title when known. */
+export type Previewable = Pick<ArtifactFile, "id" | "filename" | "mime"> & { title?: string };
 
 export function previewKind(file: Previewable): "image" | "text" | null {
   if (file.mime?.startsWith("image/")) return "image";
@@ -57,8 +65,10 @@ export function Preview({ file }: { file: Previewable }) {
 }
 
 /**
- * A task's files: the artifacts linked to it. Add by button or by dropping on
- * the section, preview images and text inline, download or remove.
+ * A task's files: every file of every artifact on the task. Add by button or
+ * by dropping on the section, preview images and text inline, download or
+ * remove. Removing a plain upload removes its artifact; removing one file of
+ * a document keeps the document.
  */
 export default function FilesSection({
   files,
@@ -68,7 +78,7 @@ export default function FilesSection({
   onChanged,
   onError,
 }: {
-  files: Artifact[];
+  files: TaskFile[];
   workspaceId: string;
   projectId: string | null;
   issueId: string;
@@ -96,10 +106,11 @@ export default function FilesSection({
     }
   }
 
-  async function remove(file: Artifact) {
+  async function remove(file: TaskFile) {
     if (!window.confirm(`Remove ${file.filename} from this task?`)) return;
     try {
-      await deleteArtifact(file.id);
+      if (file.whole) await deleteArtifact(file.artifactId);
+      else await removeArtifactFile(file.id);
       await onChanged();
     } catch (cause) {
       onError(cause instanceof Error ? cause.message : String(cause));

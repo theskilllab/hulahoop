@@ -391,9 +391,9 @@ function Detail({
             <div key={file.id} className="mt-row">
               <button type="button" className="mt-main" onClick={onOpenArtifacts}>
                 <Icon name="file" size={12} />
-                <span className="od-fill ms-name">{file.title || file.filename}</span>
+                <span className="od-fill ms-name">{file.title}</span>
                 {file.issueId && keyOf.has(file.issueId) && <span className="mono muted ms-nowrap">via {keyOf.get(file.issueId)}</span>}
-                <span className="chip">{file.kind}</span>
+                <span className="chip">{file.type}</span>
                 <span className="muted ms-nowrap">{formatDate(file.createdAt)}</span>
               </button>
             </div>

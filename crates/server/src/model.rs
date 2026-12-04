@@ -470,13 +470,7 @@ pub struct Artifact {
     pub project_id: Option<Uuid>,
     pub milestone_id: Option<Uuid>,
     pub title: String,
-    /// `document`, `image`, `archive`, `link` — a label, never a rule.
-    pub kind: String,
-    pub filename: String,
-    pub mime: String,
-    pub size: i64,
-    pub sha256: String,
-    /// The task this file is attached to, when it is one of a task's files.
+    /// The task this artifact belongs to, when it belongs to one.
     pub issue_id: Option<Uuid>,
     /// `plan`, `spec`, `report`, `notes` or `file`.
     #[graphql(name = "type")]

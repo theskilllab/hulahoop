@@ -158,7 +158,6 @@ async fn run_input_carries_files_and_recent_comments() {
             None,
             Some(issue),
             "Spec".into(),
-            None,
             "spec.md".into(),
             None,
             b"# Spec",
@@ -174,7 +173,6 @@ async fn run_input_carries_files_and_recent_comments() {
             None,
             None,
             "Prototype".into(),
-            None,
             "prototype.zip".into(),
             None,
             b"zip bytes",
@@ -182,7 +180,7 @@ async fn run_input_carries_files_and_recent_comments() {
         .await
         .unwrap();
     // A document is text on its row and holds no file.
-    sqlx::query("insert into artifacts (id, workspace_id, project_id, title, kind, filename, artifact_type, content, created_at, updated_at) values (?,?,?, 'Notes','document','','notes','# Notes',?,?)")
+    sqlx::query("insert into artifacts (id, workspace_id, project_id, title, artifact_type, content, created_at, updated_at) values (?,?,?, 'Notes','notes','# Notes',?,?)")
             .bind(Uuid::now_v7()).bind(workspace).bind(project)
             .bind(now + Duration::minutes(30)).bind(now + Duration::minutes(30))
             .execute(&engine.db.pool).await.unwrap();
@@ -203,7 +201,6 @@ async fn run_input_carries_files_and_recent_comments() {
             None,
             None,
             "Theirs".into(),
-            None,
             "theirs.md".into(),
             None,
             b"theirs",
@@ -223,7 +220,7 @@ async fn run_input_carries_files_and_recent_comments() {
     assert_eq!(files.len(), 1);
     assert_eq!(files[0]["filename"], "spec.md");
     let path = PathBuf::from(files[0]["path"].as_str().unwrap());
-    assert_eq!(path, ArtifactService::new(&engine.db).path(&file));
+    assert_eq!(path, stored_path(&engine, file.id).await);
     assert_eq!(fs::read_to_string(&path).unwrap(), "# Spec");
 
     // The project's artifacts come beside the task's files, and not the
@@ -234,7 +231,7 @@ async fn run_input_carries_files_and_recent_comments() {
         .map(|file| file["title"].as_str().unwrap())
         .collect();
     assert_eq!(named, ["Prototype", "Notes"]);
-    let prototype_path = ArtifactService::new(&engine.db).path(&prototype);
+    let prototype_path = stored_path(&engine, prototype.id).await;
     assert_eq!(
         project_files[0]["path"].as_str().unwrap(),
         prototype_path.to_str().unwrap()
@@ -256,12 +253,7 @@ async fn run_input_carries_files_and_recent_comments() {
         shown,
         [path.to_str().unwrap(), prototype_path.to_str().unwrap()]
     );
-    assert!(!shown.contains(
-        &ArtifactService::new(&engine.db)
-            .path(&foreign)
-            .to_str()
-            .unwrap()
-    ));
+    assert!(!shown.contains(&stored_path(&engine, foreign.id).await.to_str().unwrap()));
 
     let comments: Vec<(String, String)> = input["comments"]
         .as_array()
@@ -562,7 +554,7 @@ async fn a_second_review_carries_the_first_review_and_its_handover() {
 
 /// A repo-less task with a planner, a test author and a developer, and the
 /// developer's run ready to claim. Returns what a test needs.
-async fn plan_fixture(tag: &str) -> (PathBuf, Engine, Uuid, Uuid, Uuid, PathBuf) {
+pub(super) async fn plan_fixture(tag: &str) -> (PathBuf, Engine, Uuid, Uuid, Uuid, PathBuf) {
     let directory = env::temp_dir().join(format!("hulahoop-plan-{tag}-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
@@ -597,7 +589,11 @@ async fn plan_fixture(tag: &str) -> (PathBuf, Engine, Uuid, Uuid, Uuid, PathBuf)
 }
 
 /// Claim the run and read the `input.json` it was handed.
-async fn input_of(engine: &Engine, run_id: Uuid, artifacts: &path::Path) -> serde_json::Value {
+pub(super) async fn input_of(
+    engine: &Engine,
+    run_id: Uuid,
+    artifacts: &path::Path,
+) -> serde_json::Value {
     let run: Run = sqlx::query_as("select * from runs where id = ?")
         .bind(run_id)
         .fetch_one(&engine.db.pool)
@@ -743,4 +739,10 @@ async fn the_spec_carries_the_sandbox_switch_and_the_run_row_records_it() {
     let spec = build_run_spec(&engine, &run).await.unwrap();
     assert_eq!(spec["sandbox"], "off");
     assert_eq!(load(&engine).await.sandbox, "off");
+}
+
+/// Where the artifact store keeps the file `store` wrote, which shares its artifact's id.
+async fn stored_path(engine: &Engine, id: Uuid) -> PathBuf {
+    let artifacts = ArtifactService::new(&engine.db);
+    artifacts.file_path(&artifacts.file(id).await.unwrap())
 }

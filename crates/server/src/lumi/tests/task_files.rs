@@ -35,7 +35,6 @@ async fn attach(db: &TestDb, workspace: Uuid, issue: &Issue, name: &str, mime: &
             None,
             Some(issue.id),
             String::new(),
-            None,
             name.to_string(),
             Some(mime.to_string()),
             bytes,
