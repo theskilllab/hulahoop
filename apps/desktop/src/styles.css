@@ -3233,6 +3233,13 @@ a.task-key {
   outline-offset: 2px;
 }
 
+.run-opt .stack {
+  flex: 1 1 0;
+  min-width: 0;
+  display: grid;
+  gap: var(--s1h);
+}
+
 /* Theme cards: grouped by family, each with its six swatch dots. */
 .th-group {
   display: grid;
@@ -3253,13 +3260,6 @@ a.task-key {
 
 .th-card {
   padding: var(--s2) var(--s3);
-}
-
-.th-card .stack {
-  flex: 1 1 0;
-  min-width: 0;
-  display: grid;
-  gap: var(--s1h);
 }
 
 .th-card .row {
@@ -4406,10 +4406,8 @@ button.link.new-milestone-choose { justify-self: start; font-size: var(--fs-xs);
 .diff-outside > span { padding: 0 var(--s3); }
 
 /* ---------- Settings → Personal: GitHub account ---------- */
-.gh-who { gap: var(--s3); }
 .gh-avatar { width: 32px; height: 32px; border-radius: 50%; flex: none; }
 .gh-problems { margin: 0; padding: var(--s2) var(--s3) var(--s2) var(--s5); border-radius: var(--r-sm); background: var(--warn-soft); color: var(--warn); font-size: var(--fs-xs); }
-.gh-token { align-items: flex-end; gap: var(--s2); }
 
 /* Narrow: the list, then the one being read with a way back. Never both squeezed together. */
 @media (max-width: 900px) {

@@ -40,4 +40,36 @@ describe("ApiTokens", () => {
     await userEvent.type(await screen.findByLabelText("Token name"), "x{Enter}");
     expect((await screen.findByRole("alert")).textContent).toBe("that token name is too long");
   });
+
+  it("themes the name box as a text input, in a create row under the list with no second heading", async () => {
+    api.loadApiTokens.mockResolvedValue([]);
+    const { container } = render(<ApiTokens />);
+    const input = (await screen.findByLabelText("Token name")) as HTMLInputElement;
+    expect(input.type).toBe("text");
+    expect(input.getAttribute("type")).toBe("text");
+    expect(input.closest("form")?.classList.contains("mem-inv")).toBe(true);
+    const labels = Array.from(container.querySelectorAll(".field-label")).map((el) => el.textContent);
+    expect(labels).toEqual(["API tokens"]);
+  });
+
+  it("says there are no tokens instead of drawing an empty list", async () => {
+    api.loadApiTokens.mockResolvedValue([]);
+    render(<ApiTokens />);
+    expect(await screen.findByText("No tokens yet.")).toBeTruthy();
+    expect(screen.queryByRole("list", { name: "API tokens" })).toBeNull();
+  });
+
+  it("lists tokens in the member-list look, name over its date, with an icon revoke button", async () => {
+    api.loadApiTokens.mockResolvedValue([{ id: "t1", name: "laptop", createdAt: new Date().toISOString() }]);
+    render(<ApiTokens />);
+    const list = await screen.findByRole("list", { name: "API tokens" });
+    expect(list.classList.contains("mem-list")).toBe(true);
+    const rows = list.querySelectorAll(":scope > li");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].classList.contains("mem")).toBe(true);
+    expect(rows[0].querySelector(".mem-who .mem-sub")?.textContent).toMatch(/^created /);
+    const revoke = screen.getByRole("button", { name: "Revoke laptop" });
+    expect(revoke.classList.contains("icon-btn")).toBe(true);
+    expect(screen.queryByText("No tokens yet.")).toBeNull();
+  });
 });

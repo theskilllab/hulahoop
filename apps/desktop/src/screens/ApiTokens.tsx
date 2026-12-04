@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { createApiToken, loadApiTokens, revokeApiToken, type ApiToken } from "../api";
 import { fmtWhen } from "../components/TaskBits";
+import Icon from "../Icon";
 
 /** Personal API tokens: each one calls the API as its owner until it is revoked. */
 export default function ApiTokens() {
@@ -40,24 +41,38 @@ export default function ApiTokens() {
   return (
     <div className="settings-block">
       <span className="field-label">API tokens</span>
-      <ul className="stack" aria-label="API tokens">
-        {tokens.map((token) => (
-          <li className="row" key={token.id}>
-            <span className="stack fill">
-              <strong>{token.name}</strong>
-              <span className="dim small">created {fmtWhen(token.createdAt)}</span>
-            </span>
-            <button type="button" className="danger" aria-label={`Revoke ${token.name}`} onClick={() => void revoke(token.id)}>
-              Revoke
-            </button>
-          </li>
-        ))}
-      </ul>
-      <form className="row" onSubmit={(event) => { event.preventDefault(); void create(); }}>
-        <label className="field fill">
-          <span className="field-label">Token name</span>
-          <input value={name} onChange={(event) => setName(event.target.value)} placeholder="my laptop" />
-        </label>
+      {tokens.length > 0 ? (
+        <ul className="mem-list" aria-label="API tokens">
+          {tokens.map((token) => (
+            <li className="mem" key={token.id}>
+              <span className="fill mem-who">
+                <span>{token.name}</span>
+                <span className="dim mem-sub">created {fmtWhen(token.createdAt)}</span>
+              </span>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label={`Revoke ${token.name}`}
+                title="Revoke"
+                onClick={() => void revoke(token.id)}
+              >
+                <Icon name="close" size={14} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="dim small">No tokens yet.</p>
+      )}
+      <form className="mem-inv" onSubmit={(event) => { event.preventDefault(); void create(); }}>
+        <input
+          type="text"
+          className="fill"
+          aria-label="Token name"
+          placeholder="Token name, such as my laptop"
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+        />
         <button type="submit" className="secondary" disabled={!name.trim()}>Create token</button>
       </form>
       {created && (

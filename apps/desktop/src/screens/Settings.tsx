@@ -139,14 +139,16 @@ export function GithubAccountBlock() {
         )
       ) : account && !replacing ? (
         <>
-          <div className="row gh-who">
-            {account.avatarUrl ? <img className="gh-avatar" src={account.avatarUrl} alt="" /> : <Avatar name={account.login} />}
-            <span className="stack fill">
-              <strong>{account.name ?? account.login}</strong>
-              <span className="dim small">
-                @{account.login} · <span className="mono">{account.tokenHint}</span> · checked {fmtWhen(account.validatedAt)}
+          <div className="mem-list">
+            <div className="mem">
+              {account.avatarUrl ? <img className="gh-avatar" src={account.avatarUrl} alt="" /> : <Avatar name={account.login} />}
+              <span className="fill mem-who">
+                <span>{account.name ?? account.login}</span>
+                <span className="dim mem-sub">@{account.login}</span>
               </span>
-            </span>
+              <span className="mono dim">{account.tokenHint}</span>
+              <span className="dim mem-ro">checked {fmtWhen(account.validatedAt)}</span>
+            </div>
           </div>
           {account.problems.length > 0 ? (
             <ul className="gh-problems" aria-label="What the token cannot do">
@@ -168,18 +170,17 @@ export function GithubAccountBlock() {
         </>
       ) : null}
       {form ? (
-        <form className="row gh-token" onSubmit={(event) => { event.preventDefault(); void save(); }}>
-          <label className="field fill">
-            <span className="field-label">Personal access token</span>
-            <input
-              type="password"
-              autoComplete="off"
-              spellCheck={false}
-              placeholder="github_pat_…"
-              value={token}
-              onChange={(event) => setToken(event.target.value)}
-            />
-          </label>
+        <form className="mem-inv" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+          <input
+            type="password"
+            className="fill"
+            aria-label="Personal access token"
+            placeholder="Personal access token (github_pat_…)"
+            autoComplete="off"
+            spellCheck={false}
+            value={token}
+            onChange={(event) => setToken(event.target.value)}
+          />
           <button type="submit" className="secondary" disabled={busy || !token.trim()}>{busy ? "Checking…" : "Save"}</button>
           {replacing ? <button type="button" className="ghost" disabled={busy} onClick={() => { setReplacing(false); setToken(""); setError(null); }}>Cancel</button> : null}
         </form>

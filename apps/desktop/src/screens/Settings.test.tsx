@@ -212,4 +212,39 @@ describe("Settings styles", () => {
     expect(block).toMatch(/border:\s*0/);
     expect(block).toMatch(/padding:\s*0/);
   });
+
+  it("lays out every run option's title over its description, not only the theme cards'", () => {
+    expect(rulesFor(".run-opt .stack").join(";")).toMatch(/display:\s*grid/);
+    expect(css).not.toContain(".th-card .stack");
+  });
+});
+
+describe("GithubAccountBlock layout", () => {
+  it("shows the account as a member row: name, @login, key hint and checked, each in its own element", async () => {
+    api.loadGithubAccount.mockResolvedValue(account);
+    const { container } = render(<GithubAccountBlock />);
+    await screen.findByText("Rez Muh");
+    const row = container.querySelector(".mem-list .mem");
+    expect(row).not.toBeNull();
+    const own = (text: string | RegExp) =>
+      Array.from(row!.querySelectorAll("*")).filter((el) =>
+        el.children.length === 0 && (typeof text === "string" ? el.textContent === text : text.test(el.textContent ?? "")),
+      );
+    expect(own("Rez Muh")).toHaveLength(1);
+    expect(own("@rez")).toHaveLength(1);
+    expect(own("github_pat_…a1B2")).toHaveLength(1);
+    expect(own(/^checked /)).toHaveLength(1);
+    expect(row!.textContent).not.toContain("·");
+    expect(row!.querySelector(".mem-who .mem-sub")?.textContent).toBe("@rez");
+    expect(row!.querySelector(".mem-ro")?.textContent).toMatch(/^checked /);
+  });
+
+  it("asks for the token in a row with no heading-style label of its own", async () => {
+    const { container } = render(<GithubAccountBlock />);
+    const input = (await screen.findByLabelText("Personal access token")) as HTMLInputElement;
+    expect(input.type).toBe("password");
+    expect(input.closest("form")?.classList.contains("mem-inv")).toBe(true);
+    const labels = Array.from(container.querySelectorAll(".field-label")).map((el) => el.textContent);
+    expect(labels).toEqual(["GitHub account"]);
+  });
 });
