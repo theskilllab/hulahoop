@@ -1,9 +1,11 @@
-import { useId, useRef, useState, type DragEvent, type FormEvent } from "react";
+import { useId, useRef, useState, type DragEvent, type FormEvent, type KeyboardEvent } from "react";
 import { createArtifact, PartialArtifactError, type Artifact, type IssueSummary, type Milestone, type Project } from "../api";
 import { ARTIFACT_TYPES, formatSize, MAX_FILE_BYTES, ownerIds, ownerOptions } from "../artifactBits";
 import Icon from "../Icon";
+import { RichText } from "./prose";
 import Select from "./Select";
 import { useModal } from "../useModal";
+import "./NewArtifactDialog.css";
 
 const PLAN_TEMPLATE = "## Goal\n\n## Steps\n\n## Risks\n";
 const carriesFiles = (event: DragEvent) => event.dataTransfer.types.includes("Files");
@@ -30,7 +32,7 @@ export default function NewArtifactDialog({
   onClose: () => void;
   onToast: (text: string, bad?: boolean) => void;
 }) {
-  const ids = { title: useId(), content: useId() };
+  const titleId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   const options = ownerOptions(issues, milestones);
   const [title, setTitle] = useState("");
@@ -57,8 +59,22 @@ export default function NewArtifactDialog({
     if (type === "plan" && !content.trim()) setType("file");
   }
 
-  async function submit(event: FormEvent) {
+  function submit(event: FormEvent) {
     event.preventDefault();
+    void create();
+  }
+
+  // The web view raises no `cancel` for an Escape the editor takes, so the
+  // dialog closes on the key itself. No `defaultPrevented` guard: ProseMirror
+  // marks every Escape handled.
+  function onKeyDown(event: KeyboardEvent) {
+    if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      onClose();
+    }
+  }
+
+  async function create() {
     if (busy) return;
     const name = title.trim() || files[0]?.name.replace(/\.[^.]+$/, "") || "";
     if (!name) {
@@ -92,6 +108,7 @@ export default function NewArtifactDialog({
       ref={dialog}
       aria-labelledby="new-artifact-title"
       className={`settings-dialog new-artifact-dialog${over ? " drop" : ""}`}
+      onKeyDown={onKeyDown}
       onCancel={(event) => {
         event.preventDefault();
         onClose();
@@ -109,17 +126,17 @@ export default function NewArtifactDialog({
         take(event.dataTransfer.files);
       }}
     >
-      <form className="settings-form" onSubmit={(event) => void submit(event)}>
+      <form className="settings-form" onSubmit={submit}>
         <div className="settings-head">
           <h2 id="new-artifact-title">New artifact</h2>
         </div>
         <div className="settings-content">
           <div className="field">
-            <label className="field-label" htmlFor={ids.title}>
+            <label className="field-label" htmlFor={titleId}>
               Title <span aria-hidden="true">*</span>
             </label>
             <input
-              id={ids.title}
+              id={titleId}
               type="text"
               autoFocus
               value={title}
@@ -145,15 +162,13 @@ export default function NewArtifactDialog({
             </div>
           </div>
           <div className="field">
-            <label className="field-label" htmlFor={ids.content}>
-              Content (Markdown, optional)
-            </label>
-            <textarea
-              id={ids.content}
-              rows={5}
+            <span className="field-label">Content (optional)</span>
+            <RichText
               value={content}
+              onChange={setContent}
+              ariaLabel="Content"
               placeholder="Leave empty to start from a template. You can drag and drop files anywhere in this window to attach them."
-              onChange={(event) => setContent(event.target.value)}
+              onSubmit={() => void create()}
             />
           </div>
           {files.length ? (
