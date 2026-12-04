@@ -291,24 +291,72 @@ describe("NewTaskDialog shows no title preview", () => {
   });
 });
 
-// The web view raises no `cancel` for an Escape the editor takes, so the sheet handles the key itself.
+// ProseMirror marks every Escape inside the editor as handled, so the web view raises no
+// `cancel` and the sheet must close on the key itself. ProseMirror reads `keyCode`; without
+// 27 the event is not the one a real key press sends.
+const realEscape = { key: "Escape", code: "Escape", keyCode: 27 };
+
 describe("NewTaskDialog closes on an Escape key press", () => {
   it("an Escape keydown on the editor closes the sheet once and keeps the draft", async () => {
     const { onClose, onDraft } = setup();
     await vi.waitFor(() => expect(document.activeElement).toBe(editor()));
     await userEvent.type(editor(), "Keep me");
-    fireEvent.keyDown(editor(), { key: "Escape", code: "Escape" });
+    const seen: boolean[] = [];
+    editor().parentElement?.addEventListener("keydown", (event) => seen.push(event.defaultPrevented));
+    fireEvent.keyDown(editor(), realEscape);
+    expect(seen).toEqual([true]);
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onDraft).toHaveBeenCalledTimes(1);
     expect(onDraft).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining("Keep me") }));
   });
 
-  it("an Escape keydown that something already handled does not close the sheet", async () => {
+  it("an Escape keydown on the empty editor closes the sheet and hands back no draft", async () => {
+    const { onClose, onDraft } = setup();
+    await vi.waitFor(() => expect(document.activeElement).toBe(editor()));
+    fireEvent.keyDown(editor(), realEscape);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onDraft).toHaveBeenCalledTimes(1);
+    expect(onDraft).toHaveBeenCalledWith(null);
+  });
+
+  it("an Escape keydown on a button in the sheet closes it and keeps the draft", async () => {
+    const { onClose, onDraft } = setup();
+    await userEvent.type(editor(), "Keep me too");
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    cancel.focus();
+    fireEvent.keyDown(cancel, realEscape);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onDraft).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining("Keep me too") }));
+  });
+
+  it("an Escape keydown during IME composition does not close the sheet", async () => {
     const { onClose } = setup();
     await vi.waitFor(() => expect(document.activeElement).toBe(editor()));
-    const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
-    escape.preventDefault();
-    fireEvent(editor(), escape);
+    fireEvent.keyDown(editor(), { ...realEscape, isComposing: true });
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("an Escape keydown while a create is in flight does not close the sheet", async () => {
+    let finish: (value: unknown) => void = () => {};
+    api.createIssue.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    const { onClose, onDraft } = setup();
+    await userEvent.type(editor(), "Slow");
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
+    await screen.findByText("Creating…");
+    fireEvent.keyDown(editor(), realEscape);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onDraft).not.toHaveBeenCalled();
+    finish({ id: "i1", key: "BAL-1", projectId: "p1" });
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalled());
+  });
+
+  it("a ⌘↵ the editor already handled is not submitted twice", async () => {
+    setup();
+    await userEvent.type(editor(), "Once only");
+    const enter = new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true });
+    enter.preventDefault();
+    fireEvent(screen.getByRole("button", { name: "Cancel" }), enter);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(api.createIssue).not.toHaveBeenCalled();
   });
 });
