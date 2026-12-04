@@ -12,16 +12,30 @@ use std::process::Child;
 use std::process::{Command, Stdio};
 use std::{env, fs};
 
-/// Which pass of a turn a harness process is: the turn itself, or the one
-/// reminder a turn gets when it ended without the tool call it owed.
+/// Which pass of a turn a harness process is: the turn itself, the one more
+/// try a turn gets when its harness quit on an error, or the one reminder a
+/// turn gets when it ended without the tool call it owed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pass {
     First,
+    Again,
     Reminder,
 }
 
-/// The harness session a run turn keeps, so its reminder lands in the same
-/// conversation. The run's id is the session's.
+impl Pass {
+    /// What the harness is told of a pass after the first, for the fake
+    /// adapter's scripts.
+    fn name(self) -> Option<&'static str> {
+        match self {
+            Pass::First => None,
+            Pass::Again => Some("again"),
+            Pass::Reminder => Some("reminder"),
+        }
+    }
+}
+
+/// The harness session a run turn keeps, so a second try and the reminder land
+/// in the same conversation. The run's id is the session's.
 pub struct Session<'a> {
     pub id: &'a str,
     pub home: &'a Path,
@@ -64,8 +78,8 @@ pub fn invocation(
 ) -> Result<Invocation> {
     let system_prompt_file = system_prompt_file.to_string_lossy().to_string();
     let mut env: Vec<(String, String)> = Vec::new();
-    if session.is_some_and(|session| session.pass == Pass::Reminder) {
-        env.push(("HULAHOOP_TURN_PASS".to_string(), "reminder".to_string()));
+    if let Some(pass) = session.and_then(|session| session.pass.name()) {
+        env.push(("HULAHOOP_TURN_PASS".to_string(), pass.to_string()));
     }
     let (program, args) = match adapter {
         Adapter::Pi => {
@@ -143,7 +157,7 @@ pub fn invocation(
                     args.push("--session-id".to_string());
                     args.push(id.to_string());
                 }
-                Some((Pass::Reminder, id)) => {
+                Some((Pass::Again | Pass::Reminder, id)) => {
                     args.push("--resume".to_string());
                     args.push(id.to_string());
                 }
@@ -233,6 +247,15 @@ pub fn reminder_message(owes_result: bool, owes_title: bool) -> String {
         " Make only these calls: do no other work and do not repeat your closing message.",
     );
     message
+}
+
+/// What a turn is told when its harness quit on an error and it is started
+/// once more in the same session.
+pub fn cut_off_message() -> String {
+    "Your turn was cut off: the harness stopped on an error before the turn ended. What you \
+     did so far is still in place. Check where you were, carry on from there, and end the \
+     turn with the tool call that ends it."
+        .to_string()
 }
 
 /// The message the agent receives. Everything it must know is in `input.json`

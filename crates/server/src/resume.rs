@@ -36,6 +36,14 @@ const OUT_OF_MEMORY: &str = "the host ran out of memory%";
 /// host, not of the agent.
 const TOOLS_UNREACHABLE: &str = "the run could not reach Hulahoop's tools%";
 
+/// Whether `error` is how a run the host cut short ended: the kind the sweep
+/// tries once more by itself.
+pub(crate) fn host_lost(error: &str) -> bool {
+    [LOST_RUN, OUT_OF_MEMORY, TOOLS_UNREACHABLE]
+        .iter()
+        .any(|pattern| error.starts_with(pattern.trim_end_matches('%')))
+}
+
 impl Engine {
     /// Start every turn the workflows owe and nothing is serving. Returns the
     /// tasks it started a turn for.
@@ -46,7 +54,7 @@ impl Engine {
     /// host lost (the runner stopped heartbeating, which is what a restart
     /// looks like, the runner stopped it because the host was nearly out of
     /// memory, or the run could not reach Hulahoop's tools). That run is tried once more, with its turn given back; a
-    /// second loss in a row waits for a person too.
+    /// second loss in a row goes to a person like any other failure.
     pub async fn resume_owed_turns(&self) -> Result<Vec<Uuid>> {
         let settled = (Utc::now() - Duration::seconds(SETTLE_SECS)).to_rfc3339();
         // Statuses a person owns are filtered by `dispatch_if_agent_owns`; the
@@ -88,6 +96,11 @@ impl Engine {
                     .get(1)
                     .is_some_and(|(_, status, lost)| status == "failed" && *lost);
                 if lost_twice {
+                    // Two in a row is not a passing fault of the host: a
+                    // person hears of it.
+                    if let Some(run) = RunService::new(&self.db).newest_of_issue(issue_id).await? {
+                        self.hand_failure_to_person(run.id, false).await?;
+                    }
                     return Ok(false);
                 }
                 true

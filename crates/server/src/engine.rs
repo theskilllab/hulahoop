@@ -18,6 +18,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 mod connectors;
+mod failed_turn;
 mod gate;
 mod housekeeping;
 mod issues;
@@ -645,6 +646,10 @@ pub struct RunCompletion {
     /// tool call it owed.
     #[serde(default)]
     pub reminded: bool,
+    /// The runner started the turn once more, in the same session, after its
+    /// harness quit on an error.
+    #[serde(default)]
+    pub tried_again: bool,
     /// The text of `plan.md` the turn left in its artifact directory.
     #[serde(default)]
     pub plan: Option<String>,

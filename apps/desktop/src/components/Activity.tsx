@@ -374,7 +374,8 @@ export default function Activity({
   // finishing, nothing else is running and the run limit still has room.
   const [starting, setStarting] = useState(false);
   const rerunnable = useMemo(() => {
-    if (issue.status === "done" || issue.status === "cancelled") return null;
+    // A blocked task is resumed, which runs the failed agent again.
+    if (issue.status === "done" || issue.status === "cancelled" || issue.status === "blocked") return null;
     if (issue.runs.some((run) => isLiveRun(run.status))) return null;
     if (issue.runLimit !== undefined && (issue.runsSinceCap ?? 0) >= issue.runLimit) return null;
     const newest = issue.runs.reduce<Run | null>(

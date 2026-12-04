@@ -573,6 +573,17 @@ async fn waiting(engine: &Engine, issue: Uuid) -> i64 {
     .unwrap()
 }
 
+/// The body of the comment pinned on a blocked task.
+async fn pinned_note(engine: &Engine, issue: Uuid) -> String {
+    let issue = IssueService::new(&engine.db).get(issue).await.unwrap();
+    assert_eq!(issue.status, "blocked");
+    sqlx::query_scalar("select body from comments where id = ?")
+        .bind(issue.pinned_comment_id.expect("the reason is pinned"))
+        .fetch_one(&engine.db.pool)
+        .await
+        .unwrap()
+}
+
 /// HUL-13 Reviewer attempt 4: a full review that recorded no verdict was
 /// failed as "said nothing" and never posted. It is posted, and a person
 /// decides.
@@ -657,14 +668,27 @@ async fn a_turn_with_no_closing_message_still_fails() {
 
     assert_eq!(run.status, "failed");
     assert!(run.error.unwrap().contains("said nothing"));
-    assert_ne!(
-        IssueService::new(&engine.db)
-            .get(issue)
-            .await
-            .unwrap()
-            .status,
-        "blocked"
-    );
+    // It goes to a person as a failure, not as a turn waiting for a verdict.
+    let note = pinned_note(&engine, issue).await;
+    assert!(note.starts_with("Reviewer's run failed"), "got {note}");
+
+    // No preflight is seeded, so the turn the resume starts is refused: the
+    // task stays blocked with its reason, and the refusal names the reviewer,
+    // not the status's first agent.
+    let refused = engine
+        .resume_issue(issue, "")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("has not passed preflight"), "{refused}");
+    let reviewer: Uuid = sqlx::query_scalar("select agent_id from runs where id = ?")
+        .bind(turn)
+        .fetch_one(&engine.db.pool)
+        .await
+        .unwrap();
+    assert!(refused.contains(&reviewer.to_string()), "{refused}");
+    let note = pinned_note(&engine, issue).await;
+    assert!(note.starts_with("Reviewer's run failed"), "got {note}");
 
     let _ = fs::remove_dir_all(directory);
 }
@@ -685,14 +709,8 @@ async fn a_harness_failure_is_not_mistaken_for_a_missing_verdict() {
 
     assert_eq!(run.status, "failed");
     assert!(run.error.unwrap().contains("404 model not found"));
-    assert_ne!(
-        IssueService::new(&engine.db)
-            .get(issue)
-            .await
-            .unwrap()
-            .status,
-        "blocked"
-    );
+    let note = pinned_note(&engine, issue).await;
+    assert!(note.starts_with("Developer's run failed"), "got {note}");
 
     let _ = fs::remove_dir_all(directory);
 }

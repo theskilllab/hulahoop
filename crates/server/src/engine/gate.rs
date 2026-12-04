@@ -37,6 +37,13 @@ impl Engine {
             .as_ref()
             .and_then(|(_, _, run)| *run)
             .filter(|_| asked);
+        // The server's note on a failed run names the run: resuming starts
+        // that agent again, where anything else the server pins starts the
+        // status again.
+        let failed_run = pinned
+            .as_ref()
+            .filter(|(_, author, _)| author == "server")
+            .and_then(|(_, _, run)| *run);
         let answer = answer.trim();
         if answer.is_empty() && asked {
             bail!("the agent asked a question; answer it to resume the task");
@@ -53,6 +60,18 @@ impl Engine {
         .ok_or_else(|| {
             anyhow!("this task has no status to return to; move it where it should go instead")
         })?;
+        if let Some(failed) = failed_run {
+            // The agent is started before anything is written: a start that is
+            // refused leaves the task blocked, reason and all, and the person
+            // who resumed it is told why.
+            IssueService::new(&self.db)
+                .set_status(issue_id, restored.as_str(), None, &db::now_rfc3339())
+                .await?;
+            if let Err(error) = self.run_failed_turn_again(issue_id, failed).await {
+                self.transition(issue_id, IssueEvent::Blocked).await?;
+                return Err(error);
+            }
+        }
         if answer.is_empty() {
             // Nothing was asked and nothing was said, so there is no pair for the
             // next turn to read. The pin goes now: left in place, the next run
@@ -89,6 +108,9 @@ impl Engine {
         IssueService::new(&self.db)
             .set_status(issue_id, restored.as_str(), None, &db::now_rfc3339())
             .await?;
+        if failed_run.is_some() {
+            return IssueService::new(&self.db).get(issue_id).await;
+        }
         // An answer resumes the status where it stopped: only the asker needs
         // it, so agents that had their turn before the question stay served.
         // Anything else that unblocks a task starts the status again.

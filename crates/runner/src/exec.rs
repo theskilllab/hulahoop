@@ -182,6 +182,11 @@ struct Outcome {
     final_text: String,
     /// Whether the turn was asked once more for the tool call it owed.
     reminded: bool,
+    /// The harness ended by itself with an error: nothing of the runner's or
+    /// the server's stopped it.
+    quit: bool,
+    /// Whether the turn was started once more after its harness quit.
+    tried_again: bool,
     lines: Vec<String>,
     error: Option<String>,
 }

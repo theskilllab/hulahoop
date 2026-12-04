@@ -166,8 +166,8 @@ async fn a_pi_run_with_an_opencode_go_key_gets_the_generated_auth_file() {
 }
 
 /// With no key for its model the run fails at claim, before the runner gets
-/// anything: the run says which connector to add, the task stays where it
-/// was, and a second poll hands out nothing.
+/// anything: the run says which connector to add, the task goes to a person
+/// with that reason, and a second poll hands out nothing.
 #[tokio::test]
 async fn a_pi_run_without_its_providers_key_fails_before_it_starts() {
     let f = fixture().await;
@@ -184,7 +184,7 @@ async fn a_pi_run_without_its_providers_key_fails_before_it_starts() {
     assert_eq!(failed.status, "failed");
     assert_eq!(failed.error.as_deref(), Some(REFUSAL));
     assert!(failed.finished_at.is_some());
-    assert_eq!(f.issue_status(issue).await, "todo");
+    assert_eq!(f.issue_status(issue).await, "blocked");
 
     let again = f.post("/internal/runs/claim", json!({})).await;
     assert!(again.is_null(), "a refused run was handed out: {again}");

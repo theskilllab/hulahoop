@@ -401,7 +401,8 @@ impl Engine {
             } else {
                 // A review that never finished judged nothing, so the task waits
                 // for a person or a retry.
-                let _ = self.transition(run.issue_id, IssueEvent::CancelRun).await;
+                self.after_unfinished_run(&run, error.as_deref(), payload.tried_again)
+                    .await;
             }
         } else {
             match final_status {
@@ -424,9 +425,11 @@ impl Engine {
                     self.advance_after_turn(run.issue_id, run.agent_id).await?;
                 }
                 _ => {
-                    // A failed attempt leaves the task where it is so the human, or
-                    // a retry, decides what happens next.
-                    let _ = self.transition(run.issue_id, IssueEvent::CancelRun).await;
+                    // A failed attempt changes nothing of the task's work: a
+                    // person, or the one retry a lost run gets, decides what
+                    // happens next.
+                    self.after_unfinished_run(&run, error.as_deref(), payload.tried_again)
+                        .await;
                 }
             }
         }

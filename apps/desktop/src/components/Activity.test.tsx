@@ -199,6 +199,11 @@ describe("running an agent again", () => {
     show(task([run({ id: "r1", status: "failed", createdAt: "2026-01-01T00:00:00Z" })], { runsSinceCap: 12 }));
     expect(screen.queryByRole("button", { name: "Run Reviewer again" })).toBeNull();
   });
+
+  it("is not offered on a blocked task, which is resumed instead", () => {
+    show(task([run({ id: "r1", status: "failed", createdAt: "2026-01-01T00:00:00Z" })], { status: "blocked" }));
+    expect(screen.queryByRole("button", { name: "Run Reviewer again" })).toBeNull();
+  });
 });
 
 describe("a blocked task", () => {

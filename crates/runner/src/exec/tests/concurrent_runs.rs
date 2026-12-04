@@ -262,11 +262,11 @@ printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"
 }
 
 /// What one repo-less run with Hulahoop's tools left behind.
-struct ToolTurn {
-    completion: Value,
+pub(super) struct ToolTurn {
+    pub(super) completion: Value,
     /// `HULAHOOP_TURN_PASS` of each time the agent was started, in order.
-    passes: Vec<String>,
-    prompts: Vec<Value>,
+    pub(super) passes: Vec<String>,
+    pub(super) prompts: Vec<Value>,
     /// Every line the agent printed to stdout.
     lines: Vec<String>,
     run: String,
@@ -276,7 +276,12 @@ struct ToolTurn {
 /// `pass=<HULAHOOP_TURN_PASS or first>` and then runs `script` (shell);
 /// `/mcp` answers its `n`th request with `mcp(n)`, the turn-result lookup
 /// its `n`th with `turn_result(n)`.
-async fn tool_turn(tag: &str, script: &str, mcp: Answer, turn_result: Answer) -> ToolTurn {
+pub(super) async fn tool_turn(
+    tag: &str,
+    script: &str,
+    mcp: Answer,
+    turn_result: Answer,
+) -> ToolTurn {
     harness_turn(tag, "fake", script, mcp, turn_result).await
 }
 
@@ -372,17 +377,17 @@ async fn harness_turn_with(
 }
 
 /// A closing message as the fake adapter's JSON line.
-fn closing(text: &str) -> String {
+pub(super) fn closing(text: &str) -> String {
     let message = json!({"type": "message_end", "message": {"role": "assistant",
             "content": [{"type": "text", "text": text}]}});
     format!("cat <<'EOF'\n{message}\nEOF")
 }
 
-fn tools_up() -> Answer {
+pub(super) fn tools_up() -> Answer {
     Arc::new(|_| mcp_tools(&["read_task", "record_verdict", "ask_question"]))
 }
 
-fn nothing_recorded() -> Answer {
+pub(super) fn nothing_recorded() -> Answer {
     Arc::new(|_| {
         (
             200,
@@ -391,7 +396,7 @@ fn nothing_recorded() -> Answer {
     })
 }
 
-fn verdict_recorded() -> Answer {
+pub(super) fn verdict_recorded() -> Answer {
     Arc::new(|_| {
         (
             200,
@@ -463,22 +468,6 @@ async fn a_turn_that_recorded_its_result_is_not_reminded() {
         "nothing is read from prose: {body}"
     );
     assert!(body["question"].is_null(), "{body}");
-}
-
-/// A turn that failed is not asked to record anything: it is started once
-/// and fails as it did.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_failed_turn_is_not_reminded() {
-    let turn = tool_turn(
-        "failed-turn",
-        "echo 'it broke' >&2\nexit 3",
-        tools_up(),
-        nothing_recorded(),
-    )
-    .await;
-    assert_eq!(turn.passes, ["first"], "{}", turn.completion);
-    assert_eq!(turn.completion["status"], "failed");
-    assert_ne!(turn.completion["reminded"], true);
 }
 
 /// Tools that answered when the run started but not when the turn owes
@@ -1315,7 +1304,7 @@ async fn described_commit(tag: &str, closing: &str, turn_result: (u16, Value)) -
 }
 
 /// The answer a fake endpoint gives to its `n`th request (from 0).
-type Answer = Arc<dyn Fn(usize) -> (u16, Value) + Send + Sync>;
+pub(super) type Answer = Arc<dyn Fn(usize) -> (u16, Value) + Send + Sync>;
 
 /// What one checkout turn left behind.
 struct CheckoutTurn {

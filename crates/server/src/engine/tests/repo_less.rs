@@ -12,7 +12,7 @@ const DOC: &str = "# Workflows\n\nTurns: 6\n\n## Backlog\n\nUsers: human\n\nNext
 
 /// A workspace with one agent and no repository anywhere, and the
 /// workflow above.
-async fn fixture(tag: &str) -> (PathBuf, Engine, Uuid, Uuid) {
+pub(super) async fn fixture(tag: &str) -> (PathBuf, Engine, Uuid, Uuid) {
     let directory = env::temp_dir().join(format!("hulahoop-repo-less-{tag}-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
@@ -26,7 +26,7 @@ async fn fixture(tag: &str) -> (PathBuf, Engine, Uuid, Uuid) {
 }
 
 /// A task with no project and no repository, in progress.
-async fn task(engine: &Engine, workspace: Uuid, number: i64) -> Uuid {
+pub(super) async fn task(engine: &Engine, workspace: Uuid, number: i64) -> Uuid {
     let issue = Uuid::now_v7();
     let now = Utc::now();
     sqlx::query("insert into issues (id, workspace_id, project_id, repo_id, issue_key, number, title, status, created_at, updated_at) values (?,?,null,null,?,?,'Task','in_progress',?,?)")
@@ -61,8 +61,8 @@ async fn jobs(engine: &Engine) -> i64 {
         .unwrap()
 }
 
-/// A failed run leaves the task for a person: nothing retries on its own,
-/// so a broken host cannot burn through the task's runs.
+/// A failed run leaves the task for a person, blocked: nothing retries on
+/// its own, so a broken host cannot burn through the task's runs.
 #[tokio::test]
 async fn a_failed_run_does_not_start_another() {
     let (directory, engine, workspace, developer) = fixture("no-retry").await;
@@ -92,7 +92,7 @@ async fn a_failed_run_does_not_start_another() {
             .await
             .unwrap()
             .status,
-        "in_progress"
+        "blocked"
     );
 
     let _ = fs::remove_dir_all(directory);
@@ -631,10 +631,13 @@ async fn a_failed_or_planless_run_stores_no_plan() {
     engine.complete_run(failed.id, failure).await.unwrap();
     assert!(plans(&engine, issue).await.is_empty());
 
-    let planless = engine
-        .start_run(issue, Some(developer), None)
+    // The failure blocked the task; resuming it runs the agent again.
+    engine.resume_issue(issue, "").await.unwrap();
+    let planless = crate::services::RunService::new(&engine.db)
+        .live_on(issue)
         .await
-        .unwrap();
+        .unwrap()
+        .expect("resuming started the agent again");
     engine
         .complete_run(
             planless.id,

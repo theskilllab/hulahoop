@@ -12,6 +12,7 @@ fn completion(transcript: &str) -> RunCompletion {
         verdict: None,
         body: String::new(),
         reminded: false,
+        tried_again: false,
         plan: None,
         artifact_limit_hit: false,
         transcript: Some(transcript.to_string()),

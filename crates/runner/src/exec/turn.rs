@@ -12,6 +12,8 @@ use std::thread;
 use tokio::task::JoinHandle;
 use tokio::{task, time};
 
+mod again;
+
 /// The turn's plan: `plan.md` in the artifact directory, when it is there, not
 /// blank and not oversized.
 pub(super) fn read_plan(artifact_dir: &Path) -> Option<String> {
@@ -48,6 +50,8 @@ pub(super) struct ReminderPass<'a> {
     started: Instant,
     /// Whether the turn changed files, so it owes a commit title.
     changed: bool,
+    /// What the live diff of a second try reads, when git can read the checkout.
+    live_diff: Option<LiveDiffSource>,
 }
 
 /// Whether a turn ended cleanly enough to be asked for a call it owed.
@@ -251,7 +255,10 @@ impl Executor {
                 wall_clock_minutes: wall_clock,
                 started,
                 changed: false,
+                live_diff: None,
             };
+            self.try_again_if_cut_off(run_id, watch, outcome, &pass)
+                .await;
             self.remind_if_owed(run_id, watch, outcome, pass).await;
         }
         self.hand_back(&format!("runs/{run_id}"), spec, &home).await;
@@ -275,6 +282,7 @@ impl Executor {
                 "commit": Value::Null,
                 "body": outcome.final_text,
                 "reminded": outcome.reminded,
+                "tried_again": outcome.tried_again,
                 "plan": read_plan(&artifact_dir),
                 "artifact_limit_hit": artifact_limit_hit,
                 "transcript": transcript_tail(&outcome),
@@ -569,20 +577,15 @@ impl Executor {
                 &message,
                 &env,
                 wall_clock,
-                live_diff,
+                live_diff.clone(),
                 &redactor,
                 watch,
                 confine.as_ref(),
             )
             .await;
-        // The reminder pass needs the login files, so it comes before they go.
+        // The second try and the reminder need the login files, so they come
+        // before those go.
         if let (Ok(outcome), Some(tools)) = (outcome.as_mut(), run_tools.as_ref()) {
-            let changed = may_remind(outcome, watch) && {
-                let _turn = mirror_turn.lock().await;
-                !vcs.changed_paths(&checkout, &base)
-                    .unwrap_or_default()
-                    .is_empty()
-            };
             let pass = ReminderPass {
                 adapter,
                 model: &model,
@@ -600,8 +603,18 @@ impl Executor {
                 confine: confine.as_ref(),
                 wall_clock_minutes: wall_clock,
                 started,
-                changed,
+                changed: false,
+                live_diff,
             };
+            self.try_again_if_cut_off(run_id, watch, outcome, &pass)
+                .await;
+            let changed = may_remind(outcome, watch) && {
+                let _turn = mirror_turn.lock().await;
+                !vcs.changed_paths(&checkout, &base)
+                    .unwrap_or_default()
+                    .is_empty()
+            };
+            let pass = ReminderPass { changed, ..pass };
             self.remind_if_owed(run_id, watch, outcome, pass).await;
         }
         self.hand_back(&format!("runs/{run_id}"), spec, &home).await;
@@ -735,6 +748,7 @@ impl Executor {
                 "commit": if changed { Some(commit.clone()) } else { None },
                 "body": outcome.final_text,
                 "reminded": outcome.reminded,
+                "tried_again": outcome.tried_again,
                 "plan": read_plan(&artifact_dir),
                 "artifact_limit_hit": artifact_limit_hit,
                 "commit_name": commit_name,
@@ -1053,6 +1067,7 @@ impl Executor {
                 .take(15)
                 .map(String::as_str)
                 .collect();
+            outcome.quit = true;
             outcome.error = Some(format!(
                 "the agent exited with {:?}.\n{}",
                 outcome.exit_code,
