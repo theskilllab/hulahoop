@@ -562,7 +562,7 @@ async fn a_second_review_carries_the_first_review_and_its_handover() {
 
 /// A repo-less task with a planner, a test author and a developer, and the
 /// developer's run ready to claim. Returns what a test needs.
-async fn plan_fixture(tag: &str) -> (PathBuf, Engine, Uuid, Uuid, Uuid, PathBuf) {
+pub(super) async fn plan_fixture(tag: &str) -> (PathBuf, Engine, Uuid, Uuid, Uuid, PathBuf) {
     let directory = env::temp_dir().join(format!("hulahoop-plan-{tag}-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
@@ -597,7 +597,11 @@ async fn plan_fixture(tag: &str) -> (PathBuf, Engine, Uuid, Uuid, Uuid, PathBuf)
 }
 
 /// Claim the run and read the `input.json` it was handed.
-async fn input_of(engine: &Engine, run_id: Uuid, artifacts: &path::Path) -> serde_json::Value {
+pub(super) async fn input_of(
+    engine: &Engine,
+    run_id: Uuid,
+    artifacts: &path::Path,
+) -> serde_json::Value {
     let run: Run = sqlx::query_as("select * from runs where id = ?")
         .bind(run_id)
         .fetch_one(&engine.db.pool)

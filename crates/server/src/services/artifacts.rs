@@ -443,3 +443,5 @@ pub(crate) fn unique_filename(filename: &str, taken: &[String]) -> String {
 }
 
 mod files;
+#[cfg(test)]
+mod tests;
