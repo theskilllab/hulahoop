@@ -649,6 +649,10 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
         Some(repo_id) => Some(RepoService::new(&engine.db).get(repo_id).await?),
         None => None,
     };
+    let unfinished = match repo {
+        Some(_) => RunService::new(&engine.db).unfinished_before(run).await?,
+        None => None,
+    };
     let mut agent = AgentService::new(&engine.db).get(run.agent_id).await?;
     // The queued run owns the execution identity and its price snapshot.
     // Agent edits after dispatch affect only future runs.
@@ -899,6 +903,9 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
         "clone_url": repo_clone_url,
         "base_bookmark": run.base_bookmark,
         "base_revision": run.base_revision,
+        // What a failed attempt at this turn had changed, for the runner to
+        // bring into the checkout so the turn carries on from it.
+        "unfinished_revision": unfinished,
         // The bookmark the task lands on. A rework starts from the previous head,
         // and the runner moves that work onto the newest base before the turn.
         "repo_base_bookmark": repo.as_ref().map(|repo| repo.base_bookmark.clone()),

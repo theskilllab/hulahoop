@@ -786,6 +786,11 @@ fn workspace_name(checkout: &Path) -> String {
     format!("issue-{dir}")
 }
 
+mod unfinished;
+
+#[cfg(test)]
+mod tests;
+
 #[cfg(test)]
 mod carry_tests {
     use super::*;
