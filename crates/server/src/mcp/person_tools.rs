@@ -308,6 +308,17 @@ async fn retry_run(
     let Some((agent, status)) = newest else {
         bail!("{} has no run to retry", issue.issue_key);
     };
+    // A failed run's task is blocked with the server's reason: resuming it
+    // is what runs the agent again.
+    if issue.status == "blocked" && status != "cancelled" {
+        engine.resume_issue_as(issue.id, "", Some(user)).await?;
+        let run = RunService::new(&engine.db).live_on(issue.id).await?;
+        return Ok(json!({
+            "key": issue.issue_key,
+            "run": run.as_ref().map(|run| run.id),
+            "status": run.map(|run| run.status),
+        }));
+    }
     if !matches!(status.as_str(), "failed" | "timed_out" | "cancelled") {
         bail!(
             "the last run of {} is {status}; only a failed, timed out or cancelled run is retried",

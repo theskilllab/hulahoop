@@ -15,6 +15,7 @@ mod plan_file;
 mod reclaim;
 mod remote;
 mod scratch;
+mod second_try;
 #[cfg(unix)]
 mod stop;
 mod write_memories;
