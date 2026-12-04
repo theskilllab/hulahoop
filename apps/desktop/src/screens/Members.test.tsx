@@ -130,4 +130,20 @@ describe("Members list, as the prototype draws it", () => {
     const registration = screen.getByRole("radiogroup", { name: "Registration" });
     expect(Boolean(list.compareDocumentPosition(registration) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
   });
+
+  it("puts each registration choice's title and description together in a .stack inside its .run-opt", async () => {
+    api.loadMe.mockResolvedValue({ ...ada, id: "u1" });
+    render(<Members workspaceId="w1" />);
+    const group = await screen.findByRole("radiogroup", { name: "Registration" });
+    const options = group.querySelectorAll(".run-opt");
+    expect(options.length).toBeGreaterThan(0);
+    for (const option of Array.from(options)) {
+      const title = option.querySelector("strong");
+      expect(title).not.toBeNull();
+      const stack = title!.parentElement!;
+      expect(stack.classList.contains("stack")).toBe(true);
+      expect(stack.children).toHaveLength(2);
+      expect(stack.children[1].textContent).not.toBe("");
+    }
+  });
 });
