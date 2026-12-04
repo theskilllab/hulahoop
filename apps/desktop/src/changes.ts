@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { offerRetry, publishConnection } from "./connection";
+import { clearOutdated } from "./serverAge";
 import { RETRY_DELAYS_MS, subscribe } from "./ws";
 
 /**
@@ -131,7 +132,10 @@ export function watchWorkspace(workspaceId: string | null): () => void {
           attempt = 0;
           lastHeard = Date.now();
           back();
-          if (connectedBefore) announce(RELOAD_ALL);
+          if (connectedBefore) {
+            clearOutdated();
+            announce(RELOAD_ALL);
+          }
           connectedBefore = true;
         },
         next: (data) => {
