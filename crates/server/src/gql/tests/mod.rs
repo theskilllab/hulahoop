@@ -3,4 +3,5 @@
 use super::*;
 
 mod repo_less;
+mod repo_settings;
 mod repo_url;

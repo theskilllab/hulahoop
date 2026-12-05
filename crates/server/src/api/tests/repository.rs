@@ -3,9 +3,10 @@
 
 use super::{build_run_spec, ApiState};
 use crate::api::repository::{record, section, Found};
-use crate::db::Db;
+use crate::db::{now_rfc3339, Db};
 use crate::engine::Engine;
 use crate::model::Run;
+use crate::services::repos::settings::Edit;
 use crate::services::RepoService;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
@@ -180,5 +181,64 @@ async fn a_run_with_no_repository_has_no_section_and_cannot_record() {
     )
     .await;
     assert_eq!(refused.unwrap_err(), "400 Bad Request");
+    let _ = fs::remove_dir_all(&fixture.directory);
+}
+
+/// Done when 2: what an owner set is what the next run is told, and a run's
+/// post after it changes none of it.
+#[tokio::test]
+async fn an_owners_edit_is_what_the_next_run_uses() {
+    let fixture = fixture().await;
+    post(
+        &fixture,
+        fixture.with_repo,
+        json!({ "environment": "flake", "files": { "justfile": "setup:\n    x\nfmt:\n    y\n" } }),
+    )
+    .await
+    .unwrap();
+
+    let db = &fixture.state.engine.db;
+    let owner = Uuid::now_v7();
+    sqlx::query("insert into users (id, name, email, created_at) values (?, 'Reza', null, ?)")
+        .bind(owner)
+        .bind(now_rfc3339())
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    RepoService::new(db)
+        .set_by_person(
+            fixture.repo,
+            owner,
+            Edit {
+                environment: Some("host".into()),
+                setup: Some("npm ci\nnpm run build".into()),
+                format: Some("npm run fmt".into()),
+            },
+        )
+        .await
+        .unwrap();
+
+    let corrected = json!({
+        "environment": "host",
+        "setup_command": "npm ci\nnpm run build",
+        "format_command": "npm run fmt",
+    });
+    assert_eq!(
+        spec(&fixture, fixture.with_repo).await["repository"],
+        corrected
+    );
+
+    let reply = post(
+        &fixture,
+        fixture.with_repo,
+        json!({ "environment": "flake", "files": { "justfile": "setup:\n    z\n" } }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reply, corrected);
+    assert_eq!(
+        spec(&fixture, fixture.with_repo).await["repository"],
+        corrected
+    );
     let _ = fs::remove_dir_all(&fixture.directory);
 }
