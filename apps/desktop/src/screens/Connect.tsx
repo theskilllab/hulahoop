@@ -14,11 +14,14 @@ export default function Connect({
   onConnected,
   onCancel,
   failure,
+  status,
 }: {
   onConnected: () => void;
   onCancel?: () => void;
   /** Why the last attempt did not get as far as the board. */
   failure?: string | null;
+  /** What the app is doing on its own while this screen is up, such as checking the server. */
+  status?: string | null;
 }) {
   // A person who logged out of a server, or whose server failed, lands back on its form.
   const [saved] = useState(savedRemote);
@@ -82,6 +85,7 @@ export default function Connect({
   return (
     <Welcome title="Welcome to Hulahoop" subtitle="Choose where your workspace lives.">
       <WelcomeChoices value={where} onChange={choose} />
+      {status && <p className="hint">{status}</p>}
       {where === "local" ? (
         <div className="wl-panel">
           <p className="muted">Agents run on this Mac. To use a server later, choose Log out in the workspace menu.</p>

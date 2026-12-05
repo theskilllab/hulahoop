@@ -86,6 +86,28 @@ describe("ConnectionBanner", () => {
       expect(screen.getByRole("status").textContent).toBe(outdatedLine);
     });
 
+    it("names the screens affected", () => {
+      render(<ConnectionBanner onSignIn={() => {}} />);
+      act(() => reportOutdated(["Tasks", "Agents", "Cost"]));
+      expect(screen.getByRole("status").textContent).toBe(
+        "This server is older than the app needs. Update the server. Affected: Tasks, Agents, Cost.",
+      );
+    });
+
+    it("names at most three screens, then counts the rest", () => {
+      render(<ConnectionBanner onSignIn={() => {}} />);
+      act(() => reportOutdated(["Tasks", "Agents", "Cost", "Inbox", "Settings"]));
+      expect(screen.getByRole("status").textContent).toBe(
+        "This server is older than the app needs. Update the server. Affected: Tasks, Agents, Cost and 2 more.",
+      );
+    });
+
+    it("says no more than before when it knows no screen", () => {
+      render(<ConnectionBanner onSignIn={() => {}} />);
+      act(() => reportOutdated([]));
+      expect(screen.getByRole("status").textContent).toBe(outdatedLine);
+    });
+
     it("goes away when the flag is lowered", () => {
       const { container } = render(<ConnectionBanner onSignIn={() => {}} />);
       act(() => reportOutdated());

@@ -1,0 +1,2600 @@
+{
+  "mutation": {
+    "abandonIssue": {
+      "args": {
+        "issueId": {},
+        "reason": {}
+      },
+      "fields": {
+        "id": {},
+        "status": {}
+      },
+      "screens": [
+        "Issue detail",
+        "Tasks"
+      ],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    },
+    "addArtifactFile": {
+      "args": {
+        "artifactId": {},
+        "contentBase64": {},
+        "filename": {},
+        "mime": {}
+      },
+      "fields": {
+        "id": {}
+      },
+      "screens": [
+        "Artifact detail",
+        "Artifacts",
+        "Issue detail",
+        "Milestones",
+        "Tasks"
+      ],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    },
+    "addComment": {
+      "args": {
+        "body": {},
+        "issueId": {}
+      },
+      "fields": {
+        "id": {}
+      },
+      "screens": [
+        "Issue detail",
+        "Tasks"
+      ],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    },
+    "addPullRequestComment": {
+      "args": {
+        "body": {},
+        "line": {},
+        "number": {},
+        "path": {},
+        "repoId": {},
+        "side": {}
+      },
+      "fields": {
+        "authorLogin": {},
+        "body": {},
+        "createdAt": {},
+        "id": {},
+        "line": {},
+        "onlyInHulahoop": {},
+        "path": {},
+        "pending": {},
+        "side": {}
+      },
+      "screens": [
+        "Inbox",
+        "Pull requests"
+      ],
+      "types": [
+        "DiffSide",
+        "Int",
+        "String",
+        "UUID"
+      ]
+    },
+    "addRepo": {
+      "args": {
+        "name": {},
+        "projectId": {},
+        "remoteUrl": {}
+      },
+      "fields": {
+        "id": {}
+      },
+      "screens": [
+        "Misc"
+      ],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    },
+    "applyLumiProposal": {
+      "args": {
+        "items": {},
+        "messageId": {}
+      },
+      "fields": {
+        "body": {},
+        "context": {},
+        "createdAt": {},
+        "id": {},
+        "proposal": {},
+        "proposalState": {},
+        "role": {}
+      },
+      "screens": [
+        "Lumi"
+      ],
+      "types": [
+        "Int",
+        "UUID"
+      ]
+    },
+    "askLumi": {
+      "args": {
+        "context": {},
+        "text": {},
+        "workspaceId": {}
+      },
+      "fields": {
+        "body": {},
+        "context": {},
+        "createdAt": {},
+        "id": {},
+        "proposal": {},
+        "proposalState": {},
+        "role": {}
+      },
+      "screens": [
+        "Lumi"
+      ],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    },
+    "cancelRun": {
+      "args": {
+        "runId": {}
+      },
+      "fields": {
+        "id": {},
+        "status": {}
+      },
+      "screens": [
+        "Agents",
+        "Issue detail",
+        "Tasks"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
+    "cancelSignIn": {
+      "args": {
+        "signInId": {}
+      },
+      "screens": [
+        "Connectors"
+      ],
+      "types": [
+        "ID"
+      ]
+    },
+    "clearGithubToken": {
+      "screens": [
+        "Settings"
+      ],
+      "types": []
+    },
+    "clearRunCap": {
+      "args": {
+        "issueId": {}
+      },
+      "fields": {
+        "id": {},
+        "status": {}
+      },
+      "screens": [
+        "Issue detail",
+        "Tasks"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
+    "createAgent": {
+      "args": {
+        "adapter": {},
+        "connector": {},
+        "model": {},
+        "name": {},
+        "workspaceId": {}
+      },
+      "fields": {
+        "id": {}
+      },
+      "screens": [
+        "Agent dialog",
+        "Agents"
+      ],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    },
+    "createApiToken": {
+      "args": {
+        "name": {}
+      },
+      "fields": {
+        "id": {},
+        "token": {}
+      },
+      "screens": [
+        "Api tokens",
+        "Settings"
+      ],
+      "types": [
+        "String"
+      ]
+    },
+    "createArtifact": {
+      "args": {
+        "contentBase64": {},
+        "filename": {},
+        "issueId": {},
+        "milestoneId": {},
+        "mime": {},
+        "projectId": {},
+        "title": {},
+        "workspaceId": {}
+      },
+      "fields": {
+        "author": {},
+        "authorIsAgent": {},
+        "content": {},
+        "createdAt": {},
+        "files": {
+          "fields": {
+            "filename": {},
+            "id": {},
+            "mime": {},
+            "size": {}
+          }
+        },
+        "id": {},
+        "issueId": {},
+        "milestoneId": {},
+        "projectId": {},
+        "title": {},
+        "type": {},
+        "updatedAt": {}
+      },
+      "screens": [
+        "Issue detail",
+        "Milestones",
+        "Tasks"
+      ],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    },
+    "createArtifactDocument": {
+      "args": {
+        "content": {},
+        "issueId": {},
+        "milestoneId": {},
+        "title": {},
+        "type": {},
+        "workspaceId": {}
+      },
+      "fields": {
+        "author": {},
+        "authorIsAgent": {},
+        "content": {},
+        "createdAt": {},
+        "files": {
+          "fields": {
+            "filename": {},
+            "id": {},
+            "mime": {},
+            "size": {}
+          }
+        },
+        "id": {},
+        "issueId": {},
+        "milestoneId": {},
+        "projectId": {},
+        "title": {},
+        "type": {},
+        "updatedAt": {}
+      },
+      "screens": [
+        "Artifacts",
+        "Issue detail",
+        "Milestones",
+        "Tasks"
+      ],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    },
+    "createGithubApp": {
+      "args": {
+        "appId": {},
+        "privateKey": {}
+      },
+      "fields": {
+        "connected": {},
+        "id": {}
+      },
+      "screens": [
+        "Connectors"
+      ],
+      "types": [
+        "String"
+      ]
+    },
+    "createIssue": {
+      "args": {
+        "assigneeId": {},
+        "assigneeType": {},
+        "body": {},
+        "dueDate": {},
+        "milestoneId": {},
+        "priority": {},
+        "projectId": {},
+        "title": {},
+        "workspaceId": {}
+      },
+      "fields": {
+        "assignee": {
+          "fields": {
+            "id": {},
+            "name": {},
+            "type": {}
+          }
+        },
+        "attempt": {},
+        "blockedBy": {},
+        "currentRun": {
+          "fields": {
+            "agentId": {},
+            "id": {},
+            "status": {},
+            "waitReason": {}
+          }
+        },
+        "dueDate": {},
+        "fileCount": {},
+        "id": {},
+        "key": {},
+        "mergeAfter": {},
+        "mergeBefore": {},
+        "mergeRevision": {},
+        "milestoneId": {},
+        "moves": {},
+        "number": {},
+        "pinnedComment": {
+          "fields": {
+            "author": {},
+            "authorType": {},
+            "body": {},
+            "createdAt": {},
+            "id": {},
+            "pinned": {}
+          }
+        },
+        "pinnedCommentId": {},
+        "prNumber": {},
+        "prUrl": {},
+        "priority": {},
+        "projectId": {},
+        "projectName": {},
+        "projectPrefix": {},
+        "runCount": {},
+        "status": {},
+        "title": {},
+        "updatedAt": {}
+      },
+      "screens": [],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    },
+    "createMilestone": {
+      "args": {
+        "body": {},
+        "projectId": {},
+        "targetDate": {},
+        "title": {},
+        "workspaceId": {}
+      },
+      "fields": {
+        "id": {}
+      },
+      "screens": [
+        "Milestones"
+      ],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    },
+    "createProject": {
+      "args": {
+        "color": {},
+        "name": {},
+        "prefix": {},
+        "repos": {},
+        "workspaceId": {}
+      },
+      "fields": {
+        "id": {}
+      },
+      "screens": [
+        "Misc"
+      ],
+      "types": [
+        "NewRepoInput",
+        "String",
+        "UUID"
+      ]
+    },
+    "createSkill": {
+      "args": {
+        "description": {},
+        "name": {},
+        "source": {},
+        "workspaceId": {}
+      },
+      "fields": {
+        "description": {},
+        "id": {},
+        "name": {},
+        "source": {},
+        "updatedAt": {}
+      },
+      "screens": [
+        "Skills"
+      ],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    },
+    "createWorkspace": {
+      "args": {
+        "name": {},
+        "prefix": {}
+      },
+      "fields": {
+        "defaultPrefix": {},
+        "id": {},
+        "name": {},
+        "slug": {}
+      },
+      "screens": [
+        "Create workspace"
+      ],
+      "types": [
+        "String"
+      ]
+    },
+    "deleteAgent": {
+      "args": {
+        "id": {}
+      },
+      "screens": [
+        "Agent dialog",
+        "Agents"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
+    "deleteArtifact": {
+      "args": {
+        "id": {}
+      },
+      "screens": [
+        "Artifacts",
+        "Issue detail",
+        "Tasks"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
+    "deletePullRequestBranch": {
+      "args": {
+        "number": {},
+        "repoId": {}
+      },
+      "fields": {
+        "body": {},
+        "canDeleteBranch": {},
+        "canMerge": {},
+        "canReview": {},
+        "checks": {
+          "fields": {
+            "conclusion": {},
+            "name": {},
+            "status": {},
+            "url": {}
+          }
+        },
+        "comments": {
+          "fields": {
+            "authorLogin": {},
+            "body": {},
+            "createdAt": {},
+            "id": {},
+            "line": {},
+            "onlyInHulahoop": {},
+            "path": {},
+            "pending": {},
+            "side": {}
+          }
+        },
+        "files": {
+          "fields": {
+            "additions": {},
+            "deletions": {},
+            "patch": {},
+            "path": {},
+            "previousPath": {},
+            "status": {}
+          }
+        },
+        "lastMergeMethod": {},
+        "mergeBlockedReason": {},
+        "mergeMethods": {},
+        "pullRequest": {
+          "fields": {
+            "additions": {},
+            "authorAvatarUrl": {},
+            "authorLogin": {},
+            "baseRef": {},
+            "byAgent": {},
+            "changedFiles": {},
+            "changesRequested": {},
+            "ciState": {},
+            "createdAt": {},
+            "deletions": {},
+            "draft": {},
+            "headRef": {},
+            "headSha": {},
+            "id": {},
+            "issue": {
+              "fields": {
+                "id": {},
+                "key": {},
+                "status": {},
+                "title": {}
+              }
+            },
+            "liveRun": {
+              "fields": {
+                "agentId": {},
+                "id": {},
+                "status": {}
+              }
+            },
+            "mergeable": {},
+            "merged": {},
+            "mergedAt": {},
+            "number": {},
+            "repoId": {},
+            "repoName": {},
+            "reviewRequestedFromMe": {},
+            "reviewState": {},
+            "state": {},
+            "title": {},
+            "updatedAt": {},
+            "url": {}
+          }
+        },
+        "reviewBlockedReason": {},
+        "reviews": {
+          "fields": {
+            "authorLogin": {},
+            "body": {},
+            "state": {},
+            "submittedAt": {}
+          }
+        }
+      },
+      "screens": [
+        "Inbox",
+        "Pull requests"
+      ],
+      "types": [
+        "Int",
+        "UUID"
+      ]
+    },
+    "deletePullRequestComment": {
+      "args": {
+        "id": {}
+      },
+      "screens": [
+        "Inbox",
+        "Pull requests"
+      ],
+      "types": [
+        "ID"
+      ]
+    },
+    "deleteSkill": {
+      "args": {
+        "id": {}
+      },
+      "screens": [
+        "Skills"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
+    "disconnectConnection": {
+      "args": {
+        "id": {}
+      },
+      "fields": {
+        "connected": {},
+        "id": {}
+      },
+      "screens": [
+        "Connectors"
+      ],
+      "types": [
+        "String"
+      ]
+    },
+    "dismissLumiProposal": {
+      "args": {
+        "messageId": {}
+      },
+      "fields": {
+        "body": {},
+        "context": {},
+        "createdAt": {},
+        "id": {},
+        "proposal": {},
+        "proposalState": {},
+        "role": {}
+      },
+      "screens": [
+        "Lumi"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
+    "fetchRepo": {
+      "args": {
+        "id": {}
+      },
+      "fields": {
+        "id": {}
+      },
+      "screens": [
+        "Misc"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
+    "mergeIssue": {
+      "args": {
+        "issueId": {}
+      },
+      "fields": {
+        "id": {},
+        "status": {}
+      },
+      "screens": [
+        "Issue detail",
+        "Tasks"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
+    "mergePullRequest": {
+      "args": {
+        "headSha": {},
+        "method": {},
+        "number": {},
+        "repoId": {}
+      },
+      "fields": {
+        "additions": {},
+        "authorAvatarUrl": {},
+        "authorLogin": {},
+        "baseRef": {},
+        "byAgent": {},
+        "changedFiles": {},
+        "changesRequested": {},
+        "ciState": {},
+        "createdAt": {},
+        "deletions": {},
+        "draft": {},
+        "headRef": {},
+        "headSha": {},
+        "id": {},
+        "issue": {
+          "fields": {
+            "id": {},
+            "key": {},
+            "status": {},
+            "title": {}
+          }
+        },
+        "liveRun": {
+          "fields": {
+            "agentId": {},
+            "id": {},
+            "status": {}
+          }
+        },
+        "mergeable": {},
+        "merged": {},
+        "mergedAt": {},
+        "number": {},
+        "repoId": {},
+        "repoName": {},
+        "reviewRequestedFromMe": {},
+        "reviewState": {},
+        "state": {},
+        "title": {},
+        "updatedAt": {},
+        "url": {}
+      },
+      "screens": [
+        "Inbox",
+        "Pull requests"
+      ],
+      "types": [
+        "Int",
+        "MergeMethod",
+        "String",
+        "UUID"
+      ]
+    },
+    "moveArtifact": {
+      "args": {
+        "id": {},
+        "issueId": {},
+        "milestoneId": {}
+      },
+      "fields": {
+        "id": {}
+      },
+      "screens": [
+        "Artifact detail",
+        "Artifacts"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
+    "moveIssue": {
+      "args": {
+        "issueId": {},
+        "status": {}
+      },
+      "fields": {
+        "id": {}
+      },
+      "screens": [
+        "Inbox",
+        "Issue detail",
+        "Tasks"
+      ],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    },
+    "planIssue": {
+      "args": {
+        "issueId": {},
+        "planned": {}
+      },
+      "fields": {
+        "id": {},
+        "status": {}
+      },
+      "screens": [
+        "Issue detail",
+        "Tasks"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
+    "removeArtifactFile": {
+      "args": {
+        "id": {}
+      },
+      "screens": [
+        "Artifact detail",
+        "Artifacts",
+        "Issue detail",
+        "Tasks"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
+    "removeMember": {
+      "args": {
+        "userId": {},
+        "workspaceId": {}
+      },
+      "screens": [
+        "Members",
+        "Settings"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
+    "reopenIssue": {
+      "args": {
+        "issueId": {}
+      },
+      "fields": {
+        "id": {},
+        "status": {}
+      },
+      "screens": [
+        "Issue detail",
+        "Tasks"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
+    "requestChanges": {
+      "args": {
+        "body": {},
+        "issueId": {}
+      },
+      "fields": {
+        "id": {},
+        "status": {}
+      },
+      "screens": [
+        "Issue detail",
+        "Tasks"
+      ],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    },
+    "resumeIssue": {
+      "args": {
+        "answer": {},
+        "issueId": {}
+      },
+      "fields": {
+        "id": {}
+      },
+      "screens": [
+        "Inbox",
+        "Issue detail",
+        "Tasks"
+      ],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    },
+    "reviewPullRequest": {
+      "args": {
+        "body": {},
+        "event": {},
+        "number": {},
+        "repoId": {}
+      },
+      "fields": {
+        "body": {},
+        "canDeleteBranch": {},
+        "canMerge": {},
+        "canReview": {},
+        "checks": {
+          "fields": {
+            "conclusion": {},
+            "name": {},
+            "status": {},
+            "url": {}
+          }
+        },
+        "comments": {
+          "fields": {
+            "authorLogin": {},
+            "body": {},
+            "createdAt": {},
+            "id": {},
+            "line": {},
+            "onlyInHulahoop": {},
+            "path": {},
+            "pending": {},
+            "side": {}
+          }
+        },
+        "files": {
+          "fields": {
+            "additions": {},
+            "deletions": {},
+            "patch": {},
+            "path": {},
+            "previousPath": {},
+            "status": {}
+          }
+        },
+        "lastMergeMethod": {},
+        "mergeBlockedReason": {},
+        "mergeMethods": {},
+        "pullRequest": {
+          "fields": {
+            "additions": {},
+            "authorAvatarUrl": {},
+            "authorLogin": {},
+            "baseRef": {},
+            "byAgent": {},
+            "changedFiles": {},
+            "changesRequested": {},
+            "ciState": {},
+            "createdAt": {},
+            "deletions": {},
+            "draft": {},
+            "headRef": {},
+            "headSha": {},
+            "id": {},
+            "issue": {
+              "fields": {
+                "id": {},
+                "key": {},
+                "status": {},
+                "title": {}
+              }
+            },
+            "liveRun": {
+              "fields": {
+                "agentId": {},
+                "id": {},
+                "status": {}
+              }
+            },
+            "mergeable": {},
+            "merged": {},
+            "mergedAt": {},
+            "number": {},
+            "repoId": {},
+            "repoName": {},
+            "reviewRequestedFromMe": {},
+            "reviewState": {},
+            "state": {},
+            "title": {},
+            "updatedAt": {},
+            "url": {}
+          }
+        },
+        "reviewBlockedReason": {},
+        "reviews": {
+          "fields": {
+            "authorLogin": {},
+            "body": {},
+            "state": {},
+            "submittedAt": {}
+          }
+        }
+      },
+      "screens": [
+        "Inbox",
+        "Pull requests"
+      ],
+      "types": [
+        "Int",
+        "ReviewEvent",
+        "String",
+        "UUID"
+      ]
+    },
+    "revokeApiToken": {
+      "args": {
+        "id": {}
+      },
+      "screens": [
+        "Api tokens",
+        "Settings"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
+    "runPreflight": {
+      "args": {
+        "agentId": {},
+        "repoId": {}
+      },
+      "screens": [
+        "Agents"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
+    "saveCostPlan": {
+      "args": {
+        "allowanceTokens": {},
+        "connectorId": {},
+        "label": {},
+        "monthlyFeeUsd": {},
+        "workspaceId": {}
+      },
+      "screens": [
+        "Cost"
+      ],
+      "types": [
+        "Float",
+        "Int",
+        "String",
+        "UUID"
+      ]
+    },
+    "saveCostSettings": {
+      "args": {
+        "apiBudgetUsd": {},
+        "successTargetPercent": {},
+        "workspaceId": {}
+      },
+      "screens": [
+        "Cost"
+      ],
+      "types": [
+        "Float",
+        "UUID"
+      ]
+    },
+    "setAgentInstructions": {
+      "args": {
+        "agentId": {},
+        "agentsMd": {}
+      },
+      "screens": [
+        "Agent dialog",
+        "Agents"
+      ],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    },
+    "setAgentKey": {
+      "args": {
+        "id": {},
+        "key": {}
+      },
+      "fields": {
+        "connected": {},
+        "id": {}
+      },
+      "screens": [
+        "Connectors"
+      ],
+      "types": [
+        "String"
+      ]
+    },
+    "setAgentSkills": {
+      "args": {
+        "agentId": {},
+        "skillIds": {}
+      },
+      "fields": {
+        "description": {},
+        "id": {},
+        "name": {},
+        "source": {},
+        "updatedAt": {}
+      },
+      "screens": [
+        "Agent dialog",
+        "Agents",
+        "Skills"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
+    "setAgentSubscription": {
+      "args": {
+        "contents": {},
+        "id": {}
+      },
+      "fields": {
+        "connected": {},
+        "id": {}
+      },
+      "screens": [
+        "Connectors"
+      ],
+      "types": [
+        "String"
+      ]
+    },
+    "setAgentToken": {
+      "args": {
+        "id": {},
+        "token": {}
+      },
+      "fields": {
+        "connected": {},
+        "id": {}
+      },
+      "screens": [
+        "Connectors"
+      ],
+      "types": [
+        "String"
+      ]
+    },
+    "setConnectorPlan": {
+      "args": {
+        "id": {},
+        "plan": {}
+      },
+      "fields": {
+        "appId": {},
+        "connected": {},
+        "connectedAt": {},
+        "desc": {},
+        "enables": {},
+        "group": {},
+        "harnesses": {},
+        "icon": {},
+        "id": {},
+        "kind": {},
+        "label": {},
+        "name": {},
+        "plan": {},
+        "plans": {
+          "fields": {
+            "id": {},
+            "name": {}
+          }
+        },
+        "provider": {}
+      },
+      "screens": [
+        "Connectors"
+      ],
+      "types": [
+        "String"
+      ]
+    },
+    "setDecisionSource": {
+      "args": {
+        "model": {},
+        "source": {}
+      },
+      "fields": {
+        "active": {},
+        "source": {},
+        "sources": {
+          "fields": {
+            "connected": {},
+            "id": {},
+            "model": {},
+            "models": {
+              "fields": {
+                "id": {},
+                "name": {}
+              }
+            },
+            "name": {}
+          }
+        }
+      },
+      "screens": [
+        "Connectors"
+      ],
+      "types": [
+        "String"
+      ]
+    },
+    "setGithubToken": {
+      "args": {
+        "token": {}
+      },
+      "fields": {
+        "avatarUrl": {},
+        "login": {},
+        "name": {},
+        "problems": {},
+        "tokenHint": {},
+        "validatedAt": {}
+      },
+      "screens": [
+        "Settings"
+      ],
+      "types": [
+        "String"
+      ]
+    },
+    "setIssueMilestone": {
+      "args": {
+        "issueId": {},
+        "milestoneId": {}
+      },
+      "fields": {
+        "id": {},
+        "milestoneId": {}
+      },
+      "screens": [
+        "Issue detail",
+        "Milestones",
+        "Tasks"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
+    "setMemberRole": {
+      "args": {
+        "role": {},
+        "userId": {},
+        "workspaceId": {}
+      },
+      "screens": [
+        "Members",
+        "Settings"
+      ],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    },
+    "setProjectPrefix": {
+      "args": {
+        "prefix": {},
+        "projectId": {}
+      },
+      "fields": {
+        "id": {}
+      },
+      "screens": [
+        "Misc"
+      ],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    },
+    "setRegistration": {
+      "args": {
+        "mode": {}
+      },
+      "screens": [
+        "Members",
+        "Settings"
+      ],
+      "types": [
+        "String"
+      ]
+    },
+    "setWorkflow": {
+      "args": {
+        "source": {},
+        "workspaceId": {}
+      },
+      "fields": {
+        "errors": {},
+        "sections": {
+          "fields": {
+            "agent": {},
+            "agents": {},
+            "anyAgent": {},
+            "body": {},
+            "next": {},
+            "nexts": {},
+            "owner": {},
+            "status": {},
+            "title": {},
+            "transitions": {
+              "fields": {
+                "title": {},
+                "to": {},
+                "when": {}
+              }
+            },
+            "users": {},
+            "when": {}
+          }
+        },
+        "source": {},
+        "updatedAt": {}
+      },
+      "screens": [
+        "Workflow"
+      ],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    },
+    "setWorkspaceLumi": {
+      "args": {
+        "harness": {},
+        "model": {},
+        "workspaceId": {}
+      },
+      "fields": {
+        "defaultPrefix": {},
+        "id": {},
+        "lumiHarness": {},
+        "lumiModel": {},
+        "name": {},
+        "slug": {}
+      },
+      "screens": [
+        "Settings"
+      ],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    },
+    "startRun": {
+      "args": {
+        "agentId": {},
+        "issueId": {},
+        "parentRunId": {}
+      },
+      "fields": {
+        "id": {},
+        "status": {}
+      },
+      "screens": [
+        "Issue detail",
+        "Tasks"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
+    "startSignIn": {
+      "args": {
+        "id": {}
+      },
+      "fields": {
+        "connectorId": {},
+        "error": {},
+        "id": {},
+        "needsCode": {},
+        "state": {},
+        "url": {},
+        "userCode": {}
+      },
+      "screens": [
+        "Connectors"
+      ],
+      "types": [
+        "String"
+      ]
+    },
+    "submitSignInCode": {
+      "args": {
+        "code": {},
+        "signInId": {}
+      },
+      "fields": {
+        "connectorId": {},
+        "error": {},
+        "id": {},
+        "needsCode": {},
+        "state": {},
+        "url": {},
+        "userCode": {}
+      },
+      "screens": [
+        "Connectors"
+      ],
+      "types": [
+        "ID",
+        "String"
+      ]
+    },
+    "syncPullRequests": {
+      "screens": [
+        "Pull requests"
+      ],
+      "types": []
+    },
+    "unlinkRepo": {
+      "args": {
+        "id": {}
+      },
+      "fields": {
+        "id": {}
+      },
+      "screens": [
+        "Misc"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
+    "updateAgent": {
+      "args": {
+        "adapter": {},
+        "connector": {},
+        "id": {},
+        "model": {},
+        "name": {}
+      },
+      "fields": {
+        "id": {}
+      },
+      "screens": [
+        "Agent dialog",
+        "Agents"
+      ],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    },
+    "updateArtifact": {
+      "args": {
+        "content": {},
+        "id": {},
+        "title": {},
+        "type": {}
+      },
+      "fields": {
+        "id": {}
+      },
+      "screens": [
+        "Artifact detail",
+        "Artifacts"
+      ],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    },
+    "updateIssue": {
+      "args": {
+        "assigneeId": {},
+        "assigneeType": {},
+        "body": {},
+        "dueDate": {},
+        "id": {},
+        "priority": {},
+        "projectId": {},
+        "title": {}
+      },
+      "fields": {
+        "id": {}
+      },
+      "screens": [
+        "Issue detail",
+        "Tasks"
+      ],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    },
+    "updateMilestone": {
+      "args": {
+        "id": {},
+        "status": {}
+      },
+      "fields": {
+        "id": {},
+        "status": {}
+      },
+      "screens": [
+        "Milestones"
+      ],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    },
+    "updateProject": {
+      "args": {
+        "color": {},
+        "id": {},
+        "name": {}
+      },
+      "fields": {
+        "id": {}
+      },
+      "screens": [
+        "Misc"
+      ],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    },
+    "updateRepo": {
+      "args": {
+        "baseBookmark": {},
+        "description": {},
+        "id": {}
+      },
+      "fields": {
+        "id": {}
+      },
+      "screens": [
+        "Misc"
+      ],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    },
+    "updateSkill": {
+      "args": {
+        "description": {},
+        "id": {},
+        "name": {},
+        "source": {}
+      },
+      "fields": {
+        "description": {},
+        "id": {},
+        "name": {},
+        "source": {},
+        "updatedAt": {}
+      },
+      "screens": [
+        "Skills"
+      ],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    },
+    "updateWorkspace": {
+      "args": {
+        "defaultPrefix": {},
+        "id": {},
+        "name": {}
+      },
+      "fields": {
+        "defaultPrefix": {},
+        "id": {},
+        "name": {},
+        "slug": {}
+      },
+      "screens": [
+        "Settings"
+      ],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    }
+  },
+  "query": {
+    "agents": {
+      "args": {
+        "workspaceId": {}
+      },
+      "fields": {
+        "adapter": {},
+        "agentsMd": {},
+        "connector": {},
+        "id": {},
+        "model": {},
+        "name": {},
+        "skills": {
+          "fields": {
+            "description": {},
+            "id": {},
+            "name": {},
+            "source": {},
+            "updatedAt": {}
+          }
+        }
+      },
+      "screens": [
+        "Skills"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
+    "apiTokens": {
+      "fields": {
+        "createdAt": {},
+        "id": {},
+        "name": {}
+      },
+      "screens": [
+        "Api tokens",
+        "Settings"
+      ],
+      "types": []
+    },
+    "artifacts": {
+      "args": {
+        "workspaceId": {}
+      },
+      "fields": {
+        "author": {},
+        "authorIsAgent": {},
+        "content": {},
+        "createdAt": {},
+        "files": {
+          "fields": {
+            "filename": {},
+            "id": {},
+            "mime": {},
+            "size": {}
+          }
+        },
+        "id": {},
+        "issueId": {},
+        "milestoneId": {},
+        "projectId": {},
+        "title": {},
+        "type": {},
+        "updatedAt": {}
+      },
+      "screens": [],
+      "types": [
+        "UUID"
+      ]
+    },
+    "connections": {
+      "fields": {
+        "appId": {},
+        "connected": {},
+        "connectedAt": {},
+        "desc": {},
+        "enables": {},
+        "group": {},
+        "harnesses": {},
+        "icon": {},
+        "id": {},
+        "kind": {},
+        "label": {},
+        "name": {},
+        "plan": {},
+        "plans": {
+          "fields": {
+            "id": {},
+            "name": {}
+          }
+        },
+        "provider": {}
+      },
+      "screens": [
+        "Agent dialog",
+        "Agents",
+        "Connectors",
+        "Pull requests"
+      ],
+      "types": []
+    },
+    "costReport": {
+      "args": {
+        "agentId": {},
+        "model": {},
+        "period": {},
+        "workspaceId": {}
+      },
+      "screens": [
+        "Cost"
+      ],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    },
+    "decisionSetup": {
+      "fields": {
+        "active": {},
+        "source": {},
+        "sources": {
+          "fields": {
+            "connected": {},
+            "id": {},
+            "model": {},
+            "models": {
+              "fields": {
+                "id": {},
+                "name": {}
+              }
+            },
+            "name": {}
+          }
+        }
+      },
+      "screens": [
+        "Connectors"
+      ],
+      "types": []
+    },
+    "doneIssueCount": {
+      "args": {
+        "noProject": {},
+        "projectIds": {},
+        "workspaceId": {}
+      },
+      "screens": [],
+      "types": [
+        "Boolean",
+        "UUID"
+      ]
+    },
+    "githubAccount": {
+      "fields": {
+        "avatarUrl": {},
+        "login": {},
+        "name": {},
+        "problems": {},
+        "tokenHint": {},
+        "validatedAt": {}
+      },
+      "screens": [
+        "Pull requests",
+        "Settings"
+      ],
+      "types": []
+    },
+    "githubInstallations": {
+      "fields": {
+        "account": {},
+        "accountType": {},
+        "allRepositories": {},
+        "id": {},
+        "permissions": {
+          "fields": {
+            "granted": {},
+            "key": {},
+            "name": {},
+            "needed": {},
+            "ok": {},
+            "serves": {}
+          }
+        },
+        "suspended": {}
+      },
+      "screens": [
+        "Connectors"
+      ],
+      "types": []
+    },
+    "githubRepos": {
+      "fields": {
+        "archived": {},
+        "cloneUrl": {},
+        "defaultBranch": {},
+        "fullName": {},
+        "name": {},
+        "owner": {},
+        "private": {}
+      },
+      "screens": [
+        "Misc"
+      ],
+      "types": []
+    },
+    "issue": {
+      "args": {
+        "id": {}
+      },
+      "fields": {
+        "assignee": {
+          "fields": {
+            "id": {},
+            "name": {},
+            "type": {}
+          }
+        },
+        "attempt": {},
+        "blockedBy": {},
+        "body": {},
+        "comments": {
+          "args": {
+            "newestFirst": {}
+          },
+          "fields": {
+            "author": {},
+            "authorType": {},
+            "body": {},
+            "createdAt": {},
+            "id": {},
+            "mentions": {
+              "fields": {
+                "id": {},
+                "name": {},
+                "type": {}
+              }
+            },
+            "pinned": {},
+            "runId": {}
+          }
+        },
+        "currentRun": {
+          "fields": {
+            "adapter": {},
+            "agentId": {},
+            "attempt": {},
+            "commitEmail": {},
+            "commitName": {},
+            "cpuCores": {},
+            "credentialSource": {},
+            "diffSha": {},
+            "diskGrowthBytes": {},
+            "error": {},
+            "finishedAt": {},
+            "flags": {},
+            "headBookmark": {},
+            "headRevision": {},
+            "id": {},
+            "peakMemoryBytes": {},
+            "prNumber": {},
+            "prUrl": {},
+            "sandbox": {},
+            "startedAt": {},
+            "status": {},
+            "tokensIn": {},
+            "tokensOut": {},
+            "waitReason": {}
+          }
+        },
+        "dueDate": {},
+        "fileCount": {},
+        "files": {
+          "fields": {
+            "artifactId": {},
+            "createdAt": {},
+            "filename": {},
+            "id": {},
+            "mime": {},
+            "size": {},
+            "title": {},
+            "whole": {}
+          }
+        },
+        "id": {},
+        "key": {},
+        "mergeAfter": {},
+        "mergeBefore": {},
+        "mergeOrder": {},
+        "mergeRevision": {},
+        "milestoneId": {},
+        "moves": {},
+        "nextAgent": {
+          "fields": {
+            "id": {},
+            "name": {}
+          }
+        },
+        "number": {},
+        "pinnedCommentId": {},
+        "prNumber": {},
+        "prUrl": {},
+        "priority": {},
+        "projectId": {},
+        "projectName": {},
+        "projectPrefix": {},
+        "reviews": {
+          "fields": {
+            "body": {},
+            "createdAt": {},
+            "id": {},
+            "reviewedRunId": {},
+            "reviewerRunId": {},
+            "verdict": {}
+          }
+        },
+        "runCount": {},
+        "runLimit": {},
+        "runs": {
+          "fields": {
+            "actualModel": {},
+            "adapter": {},
+            "agentId": {},
+            "apiEquivalentUsd": {},
+            "attempt": {},
+            "cacheReadTokens": {},
+            "commitEmail": {},
+            "commitName": {},
+            "cpuCores": {},
+            "createdAt": {},
+            "credentialSource": {},
+            "decisions": {
+              "fields": {
+                "answer": {},
+                "kind": {},
+                "probability": {},
+                "reader": {},
+                "used": {}
+              }
+            },
+            "diffSha": {},
+            "diskGrowthBytes": {},
+            "error": {},
+            "failureCategory": {},
+            "finishedAt": {},
+            "flags": {},
+            "headBookmark": {},
+            "headRevision": {},
+            "id": {},
+            "model": {},
+            "modelTurns": {},
+            "parentRunId": {},
+            "peakMemoryBytes": {},
+            "prNumber": {},
+            "prUrl": {},
+            "sandbox": {},
+            "startedAt": {},
+            "status": {},
+            "summary": {},
+            "tokensIn": {},
+            "tokensOut": {},
+            "toolCalls": {},
+            "waitReason": {}
+          }
+        },
+        "runsExcludedFromCap": {},
+        "runsSinceCap": {},
+        "siblings": {
+          "fields": {
+            "id": {},
+            "key": {},
+            "mergeOrder": {},
+            "prNumber": {},
+            "prUrl": {},
+            "repoName": {},
+            "settled": {},
+            "status": {},
+            "title": {}
+          }
+        },
+        "stats": {
+          "fields": {
+            "activeMinutes": {},
+            "apiEquivalentUsd": {},
+            "failedRuns": {},
+            "runs": {},
+            "tokens": {},
+            "toolCalls": {},
+            "turns": {}
+          }
+        },
+        "status": {},
+        "title": {},
+        "turnRemaining": {},
+        "turnsUsed": {}
+      },
+      "screens": [
+        "Issue detail",
+        "Tasks"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
+    "issues": {
+      "args": {
+        "includeDone": {},
+        "workspaceId": {}
+      },
+      "fields": {
+        "assignee": {
+          "fields": {
+            "id": {},
+            "name": {},
+            "type": {}
+          }
+        },
+        "attempt": {},
+        "blockedBy": {},
+        "currentRun": {
+          "fields": {
+            "agentId": {},
+            "id": {},
+            "status": {},
+            "waitReason": {}
+          }
+        },
+        "dueDate": {},
+        "fileCount": {},
+        "id": {},
+        "key": {},
+        "mergeAfter": {},
+        "mergeBefore": {},
+        "mergeRevision": {},
+        "milestoneId": {},
+        "moves": {},
+        "number": {},
+        "pinnedComment": {
+          "fields": {
+            "author": {},
+            "authorType": {},
+            "body": {},
+            "createdAt": {},
+            "id": {},
+            "pinned": {}
+          }
+        },
+        "pinnedCommentId": {},
+        "prNumber": {},
+        "prUrl": {},
+        "priority": {},
+        "projectId": {},
+        "projectName": {},
+        "projectPrefix": {},
+        "runCount": {},
+        "status": {},
+        "title": {},
+        "updatedAt": {}
+      },
+      "screens": [],
+      "types": [
+        "Boolean",
+        "UUID"
+      ]
+    },
+    "lumiMessages": {
+      "args": {
+        "workspaceId": {}
+      },
+      "fields": {
+        "body": {},
+        "context": {},
+        "createdAt": {},
+        "id": {},
+        "proposal": {},
+        "proposalState": {},
+        "role": {}
+      },
+      "screens": [
+        "Lumi"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
+    "me": {
+      "fields": {
+        "email": {},
+        "id": {},
+        "name": {},
+        "role": {}
+      },
+      "screens": [
+        "Members",
+        "Settings"
+      ],
+      "types": []
+    },
+    "milestones": {
+      "args": {
+        "workspaceId": {}
+      },
+      "fields": {
+        "body": {},
+        "createdAt": {},
+        "id": {},
+        "projectId": {},
+        "status": {},
+        "targetDate": {},
+        "title": {}
+      },
+      "screens": [],
+      "types": [
+        "UUID"
+      ]
+    },
+    "models": {
+      "args": {
+        "harness": {}
+      },
+      "fields": {
+        "contextWindow": {},
+        "costIn": {},
+        "costOut": {},
+        "id": {},
+        "label": {},
+        "provider": {}
+      },
+      "screens": [
+        "Agent dialog",
+        "Agents",
+        "Settings"
+      ],
+      "types": [
+        "String"
+      ]
+    },
+    "openPullRequestCount": {
+      "screens": [],
+      "types": []
+    },
+    "preflight": {
+      "args": {
+        "projectId": {}
+      },
+      "fields": {
+        "agentId": {},
+        "checkedAt": {},
+        "detail": {},
+        "ok": {},
+        "repoId": {}
+      },
+      "screens": [
+        "Agents"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
+    "projects": {
+      "args": {
+        "workspaceId": {}
+      },
+      "fields": {
+        "color": {},
+        "id": {},
+        "name": {},
+        "prefix": {},
+        "repos": {
+          "fields": {
+            "baseBookmark": {},
+            "contractVersion": {},
+            "description": {},
+            "fetchedAt": {},
+            "id": {},
+            "name": {},
+            "remoteUrl": {},
+            "vcs": {}
+          }
+        }
+      },
+      "screens": [],
+      "types": [
+        "UUID"
+      ]
+    },
+    "pullRequest": {
+      "args": {
+        "number": {},
+        "repoId": {}
+      },
+      "fields": {
+        "body": {},
+        "canDeleteBranch": {},
+        "canMerge": {},
+        "canReview": {},
+        "checks": {
+          "fields": {
+            "conclusion": {},
+            "name": {},
+            "status": {},
+            "url": {}
+          }
+        },
+        "comments": {
+          "fields": {
+            "authorLogin": {},
+            "body": {},
+            "createdAt": {},
+            "id": {},
+            "line": {},
+            "onlyInHulahoop": {},
+            "path": {},
+            "pending": {},
+            "side": {}
+          }
+        },
+        "files": {
+          "fields": {
+            "additions": {},
+            "deletions": {},
+            "patch": {},
+            "path": {},
+            "previousPath": {},
+            "status": {}
+          }
+        },
+        "lastMergeMethod": {},
+        "mergeBlockedReason": {},
+        "mergeMethods": {},
+        "pullRequest": {
+          "fields": {
+            "additions": {},
+            "authorAvatarUrl": {},
+            "authorLogin": {},
+            "baseRef": {},
+            "byAgent": {},
+            "changedFiles": {},
+            "changesRequested": {},
+            "ciState": {},
+            "createdAt": {},
+            "deletions": {},
+            "draft": {},
+            "headRef": {},
+            "headSha": {},
+            "id": {},
+            "issue": {
+              "fields": {
+                "id": {},
+                "key": {},
+                "status": {},
+                "title": {}
+              }
+            },
+            "liveRun": {
+              "fields": {
+                "agentId": {},
+                "id": {},
+                "status": {}
+              }
+            },
+            "mergeable": {},
+            "merged": {},
+            "mergedAt": {},
+            "number": {},
+            "repoId": {},
+            "repoName": {},
+            "reviewRequestedFromMe": {},
+            "reviewState": {},
+            "state": {},
+            "title": {},
+            "updatedAt": {},
+            "url": {}
+          }
+        },
+        "reviewBlockedReason": {},
+        "reviews": {
+          "fields": {
+            "authorLogin": {},
+            "body": {},
+            "state": {},
+            "submittedAt": {}
+          }
+        }
+      },
+      "screens": [
+        "Inbox",
+        "Pull requests"
+      ],
+      "types": [
+        "Int",
+        "UUID"
+      ]
+    },
+    "pullRequestSyncProblems": {
+      "screens": [
+        "Pull requests"
+      ],
+      "types": []
+    },
+    "pullRequests": {
+      "args": {
+        "filter": {}
+      },
+      "fields": {
+        "additions": {},
+        "authorAvatarUrl": {},
+        "authorLogin": {},
+        "baseRef": {},
+        "byAgent": {},
+        "changedFiles": {},
+        "changesRequested": {},
+        "ciState": {},
+        "createdAt": {},
+        "deletions": {},
+        "draft": {},
+        "headRef": {},
+        "headSha": {},
+        "id": {},
+        "issue": {
+          "fields": {
+            "id": {},
+            "key": {},
+            "status": {},
+            "title": {}
+          }
+        },
+        "liveRun": {
+          "fields": {
+            "agentId": {},
+            "id": {},
+            "status": {}
+          }
+        },
+        "mergeable": {},
+        "merged": {},
+        "mergedAt": {},
+        "number": {},
+        "repoId": {},
+        "repoName": {},
+        "reviewRequestedFromMe": {},
+        "reviewState": {},
+        "state": {},
+        "title": {},
+        "updatedAt": {},
+        "url": {}
+      },
+      "screens": [
+        "Inbox",
+        "Pull requests"
+      ],
+      "types": [
+        "PullRequestFilter"
+      ]
+    },
+    "pullRequestsSyncedAt": {
+      "screens": [
+        "Pull requests"
+      ],
+      "types": []
+    },
+    "recentRuns": {
+      "args": {
+        "limit": {},
+        "workspaceId": {}
+      },
+      "fields": {
+        "adapter": {},
+        "agentId": {},
+        "attempt": {},
+        "error": {},
+        "finishedAt": {},
+        "headBookmark": {},
+        "id": {},
+        "issueId": {},
+        "model": {},
+        "startedAt": {},
+        "status": {},
+        "tokensIn": {},
+        "tokensOut": {}
+      },
+      "screens": [
+        "Misc"
+      ],
+      "types": [
+        "Int",
+        "UUID"
+      ]
+    },
+    "registration": {
+      "screens": [
+        "Members",
+        "Settings"
+      ],
+      "types": []
+    },
+    "run": {
+      "args": {
+        "id": {}
+      },
+      "fields": {
+        "transcript": {
+          "args": {
+            "afterSeq": {}
+          },
+          "fields": {
+            "entries": {
+              "fields": {
+                "input": {},
+                "isError": {},
+                "kind": {},
+                "output": {},
+                "seq": {},
+                "text": {},
+                "tool": {},
+                "toolId": {}
+              }
+            },
+            "lastSeq": {},
+            "live": {}
+          }
+        }
+      },
+      "screens": [],
+      "types": [
+        "Int",
+        "UUID"
+      ]
+    },
+    "runnerCapacity": {
+      "fields": {
+        "freeCpuCores": {},
+        "freeDiskBytes": {},
+        "freeMemoryBytes": {},
+        "maxRuns": {},
+        "paused": {},
+        "reportedAt": {},
+        "running": {},
+        "shortBytes": {},
+        "shortOf": {},
+        "shortReason": {},
+        "waiting": {}
+      },
+      "screens": [
+        "Issue detail",
+        "Tasks"
+      ],
+      "types": []
+    },
+    "signIn": {
+      "args": {
+        "signInId": {}
+      },
+      "fields": {
+        "connectorId": {},
+        "error": {},
+        "id": {},
+        "needsCode": {},
+        "state": {},
+        "url": {},
+        "userCode": {}
+      },
+      "screens": [
+        "Connectors"
+      ],
+      "types": [
+        "ID"
+      ]
+    },
+    "skillUsage": {
+      "args": {
+        "workspaceId": {}
+      },
+      "fields": {
+        "agentNames": {},
+        "skillId": {}
+      },
+      "screens": [
+        "Skills"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
+    "skills": {
+      "args": {
+        "workspaceId": {}
+      },
+      "fields": {
+        "description": {},
+        "id": {},
+        "name": {},
+        "source": {},
+        "updatedAt": {}
+      },
+      "screens": [
+        "Skills"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
+    "workflow": {
+      "args": {
+        "workspaceId": {}
+      },
+      "fields": {
+        "errors": {},
+        "sections": {
+          "fields": {
+            "agent": {},
+            "agents": {},
+            "anyAgent": {},
+            "body": {},
+            "next": {},
+            "nexts": {},
+            "owner": {},
+            "status": {},
+            "title": {},
+            "transitions": {
+              "fields": {
+                "title": {},
+                "to": {},
+                "when": {}
+              }
+            },
+            "users": {},
+            "when": {}
+          }
+        },
+        "source": {},
+        "updatedAt": {}
+      },
+      "screens": [
+        "Workflow"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
+    "workspaceMembers": {
+      "args": {
+        "workspaceId": {}
+      },
+      "fields": {
+        "email": {},
+        "name": {},
+        "role": {},
+        "userId": {}
+      },
+      "screens": [
+        "Members",
+        "Settings"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
+    "workspaces": {
+      "fields": {
+        "defaultPrefix": {},
+        "id": {},
+        "lumiHarness": {},
+        "lumiModel": {},
+        "name": {},
+        "slug": {}
+      },
+      "screens": [],
+      "types": []
+    }
+  },
+  "subscription": {
+    "runDiff": {
+      "args": {
+        "runId": {}
+      },
+      "fields": {
+        "live": {},
+        "patch": {},
+        "runId": {},
+        "sha": {},
+        "updatedAt": {}
+      },
+      "screens": [
+        "Agent tabs",
+        "Agents",
+        "Inbox",
+        "Pull requests"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
+    "workspaceChanges": {
+      "args": {
+        "workspaceId": {}
+      },
+      "fields": {
+        "issueIds": {},
+        "reloadAll": {},
+        "runIds": {},
+        "tables": {}
+      },
+      "screens": [],
+      "types": [
+        "UUID"
+      ]
+    }
+  }
+}

@@ -228,3 +228,17 @@ describe("Connect: the shared stylesheet", () => {
     expect(plain).not.toMatch(/\.connect\b/);
   });
 });
+
+describe("Connect: while the app checks the server", () => {
+  it("says so as a hint", () => {
+    render(<Connect onConnected={vi.fn()} status="Checking compatibility…" />);
+    const hint = screen.getByText("Checking compatibility…");
+    expect(hint.tagName).toBe("P");
+    expect(hint.classList.contains("hint")).toBe(true);
+  });
+
+  it("says nothing of it without a status", () => {
+    render(<Connect onConnected={vi.fn()} status={null} />);
+    expect(screen.queryByText("Checking compatibility…")).toBeNull();
+  });
+});

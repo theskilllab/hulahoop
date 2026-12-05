@@ -16,5 +16,8 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src"]
+  "include": ["src"],
+  // These two run in Node and read files; Node's types are not a dependency of
+  // the app, so the compiler cannot check them. Vitest runs them as they are.
+  "exclude": ["src/serverNeeds.test.ts", "src/serverNeeds.collector.test.ts"]
 }

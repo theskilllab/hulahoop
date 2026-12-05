@@ -1,5 +1,5 @@
 import { retryNow, useConnection } from "../connection";
-import { useOutdated } from "../serverAge";
+import { useOutdated, useOutdatedScreens } from "../serverAge";
 import "./ConnectionBanner.css";
 
 /**
@@ -11,11 +11,12 @@ import "./ConnectionBanner.css";
 export function ConnectionBanner({ onSignIn }: { onSignIn: () => void }) {
   const connection = useConnection();
   const outdated = useOutdated();
+  const screens = useOutdatedScreens();
   if (connection === "ok") {
     if (!outdated) return null;
     return (
       <div className="conn-banner" role="status">
-        <span>This server is older than the app needs. Update the server.</span>
+        <span>This server is older than the app needs. Update the server.{affected(screens)}</span>
       </div>
     );
   }
@@ -38,4 +39,15 @@ export function ConnectionBanner({ onSignIn }: { onSignIn: () => void }) {
       )}
     </div>
   );
+}
+
+/** How many screens the line names before it only counts the rest. */
+const NAMED_SCREENS = 3;
+
+/** " Affected: Tasks, Agents and 2 more." or nothing when no screen is known. */
+function affected(screens: readonly string[]): string {
+  if (screens.length === 0) return "";
+  const named = screens.slice(0, NAMED_SCREENS).join(", ");
+  const rest = screens.length - NAMED_SCREENS;
+  return rest > 0 ? ` Affected: ${named} and ${rest} more.` : ` Affected: ${named}.`;
 }

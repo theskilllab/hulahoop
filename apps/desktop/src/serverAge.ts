@@ -28,20 +28,32 @@ export function outdatedMessage(document: string): string {
   return `Could not ${verb}: ${TOO_OLD}`;
 }
 
-function publish(next: boolean): void {
-  if (next === outdated) return;
-  outdated = next;
+const NO_SCREENS: readonly string[] = [];
+let screens = NO_SCREENS;
+
+function notify(): void {
   for (const listener of [...listeners]) listener();
 }
 
-/** Raises the flag. Raising it twice notifies listeners once. */
-export function reportOutdated(): void {
-  publish(true);
+/**
+ * Raises the flag; raising it again without screens notifies no one. `affected` names
+ * the screens that need what the server lacks; it replaces the names stored
+ * before, and a report without it keeps them.
+ */
+export function reportOutdated(affected?: readonly string[]): void {
+  const renamed = affected !== undefined;
+  if (renamed) screens = affected.length === 0 ? NO_SCREENS : [...affected];
+  if (outdated && !renamed) return;
+  outdated = true;
+  notify();
 }
 
 /** Lowers the flag: the app is talking to a server again. Does nothing when it is down. */
 export function clearOutdated(): void {
-  publish(false);
+  if (!outdated && screens === NO_SCREENS) return;
+  outdated = false;
+  screens = NO_SCREENS;
+  notify();
 }
 
 function subscribe(listener: () => void): () => void {
@@ -54,4 +66,9 @@ function subscribe(listener: () => void): () => void {
 /** Whether a request was rejected for asking more than this server has. */
 export function useOutdated(): boolean {
   return useSyncExternalStore(subscribe, () => outdated);
+}
+
+/** The screens named by the last report that named any; empty when none did. */
+export function useOutdatedScreens(): readonly string[] {
+  return useSyncExternalStore(subscribe, () => screens);
 }
