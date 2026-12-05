@@ -237,7 +237,7 @@ describe("A question", () => {
     const handlers = props([asking, asking2]);
     render(<Inbox {...handlers} />);
     expect(screen.getByText("Postgres or SQLite?")).toBeTruthy();
-    expect(screen.getByText("Architect asks")).toBeTruthy();
+    expect(screen.getByText("Question from Architect")).toBeTruthy();
 
     await userEvent.type(screen.getByRole("textbox", { name: "Your answer" }), "Postgres");
     await userEvent.click(screen.getByRole("button", { name: "Answer and resume" }));
@@ -304,6 +304,22 @@ describe("A stopped task", () => {
     render(<Inbox {...handlers} />);
     await userEvent.click(screen.getByRole("button", { name: /Open task HUL-3/ }));
     expect(handlers.onOpenTask).toHaveBeenCalledWith("t3");
+  });
+});
+
+describe("The question box uses the thread's question and answer styles", () => {
+  it("draws an agent's question with the question style and heading", () => {
+    render(<Inbox {...props([asking])} />);
+    const box = screen.getByRole("region", { name: "Question from the agent" });
+    expect(box.classList.contains("qa-question")).toBe(true);
+    expect(box.textContent).toContain("Question from Architect");
+  });
+
+  it("draws a stopped task's reason with the reason style", () => {
+    render(<Inbox {...props([stopped])} />);
+    const box = screen.getByRole("region", { name: "Why the task is blocked" });
+    expect(box.classList.contains("qa-reason")).toBe(true);
+    expect(box.classList.contains("qa-question")).toBe(false);
   });
 });
 

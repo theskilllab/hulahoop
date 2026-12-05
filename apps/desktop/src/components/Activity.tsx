@@ -1,8 +1,10 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { addComment, gql, type Agent, type Comment, type Issue, type IssueStats, type Run } from "../api";
+import { answerText, commentRoles, type CommentRole } from "../questionAnswer";
 import { useRunnerOnline } from "../runnerCapacity";
 import type { MentionCandidate } from "./MentionEditor";
 import { MarkdownView, MentionEditor } from "./prose";
+import { QaComment, QaHead } from "./QuestionAnswer";
 import Seg from "./Seg";
 import { Avatar, RunStatusChip, fmtDuration, fmtTokens, fmtUsd, fmtWhen, isLiveRun, plural, waitingFor } from "./TaskBits";
 
@@ -130,7 +132,15 @@ function ClampedMarkdown({ value, mentions, clamp = true }: { value: string; men
   );
 }
 
-export function CommentItem({ comment, mentions }: { comment: Comment; mentions: string[] }) {
+export function CommentItem({ comment, mentions, role }: { comment: Comment; mentions: string[]; role?: CommentRole }) {
+  if (role && role.kind !== "plain") {
+    const value = role.kind === "answer" ? answerText(comment, role.question) : comment.body;
+    return (
+      <QaComment comment={comment} role={role}>
+        <ClampedMarkdown value={value} mentions={mentions} clamp={role.kind === "answer"} />
+      </QaComment>
+    );
+  }
   const kind = commentKind(comment);
   const name = kind === "human" ? (comment.author === "you" ? "You" : comment.author) : comment.author;
   if (kind === "server") {
@@ -142,16 +152,15 @@ export function CommentItem({ comment, mentions }: { comment: Comment; mentions:
     );
   }
   return (
-    <li className={`act${comment.pinned ? " pinned" : ""}`} id={`comment-${comment.id}`}>
+    <li className="act" id={`comment-${comment.id}`}>
       <Avatar name={name} kind={kind} />
       <div className="act-main">
         <div className="act-head">
           <strong>{name}</strong>
           {CHIP[kind] ? <span className="chip">{CHIP[kind]}</span> : null}
-          {comment.pinned ? <span className="chip warn">question</span> : null}
           <time className="dim">{fmtWhen(comment.createdAt)}</time>
         </div>
-        <ClampedMarkdown value={comment.body} mentions={mentions} clamp={!comment.pinned} />
+        <ClampedMarkdown value={comment.body} mentions={mentions} />
       </div>
     </li>
   );
@@ -275,17 +284,19 @@ export function BlockedQuestion({ issue, question, onChanged, onError }: {
     }
   }
   return (
-    <div className="blocked-q" role="region" aria-label={asked ? "Question from the agent" : "Why the task is blocked"}>
-      <div className="act-head">
-        <span className="chip bad">Blocked</span>
-        <strong>
-          {question?.authorType === "server"
-            ? "Hulahoop stopped the task"
-            : question
-              ? `${question.author} asks`
-              : "This task is blocked"}
-        </strong>
-      </div>
+    <div
+      className={`blocked-q qa ${asked ? "qa-question" : "qa-reason"}`}
+      role="region"
+      aria-label={asked ? "Question from the agent" : "Why the task is blocked"}
+    >
+      {question ? (
+        <QaHead kind={asked ? "question" : "reason"} author={question.author} state="open" />
+      ) : (
+        <div className="act-head">
+          <span className="chip bad">Blocked</span>
+          <strong>This task is blocked</strong>
+        </div>
+      )}
       {question ? <MarkdownView className="cm-body" value={question.body} /> : issue.blockedBy ? <p>{issue.blockedBy}</p> : null}
       {asked ? (
         <textarea
@@ -351,6 +362,7 @@ export default function Activity({
   const mentionNames = useMemo(() => candidates.map((entry) => entry.name), [candidates]);
 
   const question = issue.comments.find((comment) => comment.id === issue.pinnedCommentId) ?? null;
+  const roles = useMemo(() => commentRoles(issue), [issue]);
   const entries = useMemo(() => {
     const list: { at: string; comment?: Comment; run?: Run }[] = [];
     if (filter !== "runs") for (const comment of issue.comments) list.push({ at: comment.createdAt, comment });
@@ -454,7 +466,7 @@ export default function Activity({
         <ol className="act-list">
           {entries.map((entry) =>
             entry.comment ? (
-              <CommentItem key={`c-${entry.comment.id}`} comment={entry.comment} mentions={mentionNames} />
+              <CommentItem key={`c-${entry.comment.id}`} comment={entry.comment} mentions={mentionNames} role={roles.get(entry.comment.id)} />
             ) : entry.run ? (
               <RunCard
                 key={`r-${entry.run.id}`}

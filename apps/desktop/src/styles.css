@@ -4005,8 +4005,6 @@ input[type="date"].date-empty::-webkit-datetime-edit { color: var(--line); }
   display: grid;
   gap: var(--s2);
   padding: var(--s3);
-  border: 1px solid color-mix(in srgb, var(--bad) 35%, var(--line));
-  background: var(--bad-soft);
   border-radius: var(--r-md);
 }
 .blocked-q textarea { width: 100%; background: var(--bg); }

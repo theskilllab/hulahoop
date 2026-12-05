@@ -1,0 +1,60 @@
+import type { Comment, Issue } from "./api";
+
+/** Where a question or blocked reason stands: waiting, answered, or let go without an answer. */
+export type AskState = "open" | "answered" | "closed";
+
+/** What a comment is in its thread, which decides how it is drawn. */
+export type CommentRole =
+  | { kind: "question"; state: AskState; answerId: string | null }
+  | { kind: "reason"; state: AskState; answerId: string | null }
+  | { kind: "answer"; question: Comment }
+  | { kind: "plain" };
+
+/**
+ * The role of every comment of a task, by comment id. A question or reason is
+ * known by `pinned` and its author, which never change; the task's pin only
+ * says it is open while the task is blocked, because the server keeps the pin
+ * after the answer until the next run reads it.
+ */
+export function commentRoles(issue: Pick<Issue, "status" | "pinnedCommentId" | "comments">): Map<string, CommentRole> {
+  const byId = new Map(issue.comments.map((comment) => [comment.id, comment]));
+  const firstAnswer = new Map<string, Comment>();
+  for (const comment of issue.comments) {
+    const asked = comment.answersCommentId ? byId.get(comment.answersCommentId) : undefined;
+    if (!asked) continue;
+    const known = firstAnswer.get(asked.id);
+    if (!known || comment.createdAt < known.createdAt) firstAnswer.set(asked.id, comment);
+  }
+
+  const roles = new Map<string, CommentRole>();
+  for (const comment of issue.comments) {
+    const asked = comment.answersCommentId ? byId.get(comment.answersCommentId) : undefined;
+    if (asked) {
+      roles.set(comment.id, { kind: "answer", question: asked });
+      continue;
+    }
+    const kind = askKind(comment);
+    if (!kind) {
+      roles.set(comment.id, { kind: "plain" });
+      continue;
+    }
+    const answer = firstAnswer.get(comment.id) ?? null;
+    const open = issue.status === "blocked" && issue.pinnedCommentId === comment.id;
+    const state: AskState = answer ? "answered" : open ? "open" : "closed";
+    roles.set(comment.id, { kind, state, answerId: answer?.id ?? null });
+  }
+  return roles;
+}
+
+function askKind(comment: Comment): "question" | "reason" | null {
+  if (!comment.pinned) return null;
+  if (comment.authorType === "agent") return "question";
+  if (comment.authorType === "server") return "reason";
+  return null;
+}
+
+/** What the person wrote, without the quoted question the server stores in front of it. */
+export function answerText(answer: Comment, question: Comment): string {
+  const prefix = `Answer to "${question.body}":\n\n`;
+  return answer.body.startsWith(prefix) ? answer.body.slice(prefix.length) : answer.body;
+}

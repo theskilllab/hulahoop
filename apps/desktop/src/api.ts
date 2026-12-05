@@ -123,6 +123,8 @@ export interface Comment {
   createdAt: string;
   /** The run that wrote it, for an agent's summary, question or verdict. */
   runId?: string | null;
+  /** The question or blocked reason this comment answers. */
+  answersCommentId?: string | null;
   mentions?: Mention[];
 }
 
@@ -619,7 +621,7 @@ export const ISSUE_DETAIL_FIELDS = `
   files { id artifactId title filename mime size createdAt whole }
   runs { ${RUN_FIELDS} summary model actualModel modelTurns toolCalls apiEquivalentUsd cacheReadTokens failureCategory parentRunId createdAt decisions { kind answer probability used reader } }
   reviews { id reviewedRunId reviewerRunId verdict body createdAt }
-  comments(newestFirst: true) { id author authorType body pinned createdAt runId mentions { type id name } }
+  comments(newestFirst: true) { id author authorType body pinned createdAt runId answersCommentId mentions { type id name } }
   turnNumber turnLimit nextAgent { id name } runsSinceCap runsExcludedFromCap runLimit moves
   currentRun { ${RUN_FIELDS} }
 `;

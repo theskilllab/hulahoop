@@ -29,6 +29,7 @@ async fn say(
             body,
             pinned: false,
             run_id: None,
+            answers: None,
         })
         .await
         .unwrap()
@@ -169,6 +170,7 @@ async fn a_comment_added_in_a_transaction_goes_with_it() {
             body: "kept only if the transaction is",
             pinned: false,
             run_id: None,
+            answers: None,
         },
     )
     .await
@@ -193,3 +195,5 @@ async fn mentions_are_stored_as_given() {
         .contains("Developer"));
     assert!(CommentService::new(&db).get(Uuid::now_v7()).await.is_err());
 }
+
+mod backfill;

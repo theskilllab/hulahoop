@@ -320,6 +320,14 @@ describe("IssueDetail lists the tasks it was split with", () => {
     expect(ISSUE_DETAIL_FIELDS).toMatch(/siblings \{ id key title status repoName mergeOrder prNumber prUrl settled \}/);
     expect(selects(ISSUE_SUMMARY_FIELDS, "siblings"), "the board list does not load siblings").toBe(false);
   });
+
+  // The task panel pairs an answer with its question from the detail query.
+  it("asks each comment which comment it answers", () => {
+    const selects = (doc: string, field: string) => new RegExp(`\\b${field}\\b`).test(doc);
+    const comments = ISSUE_DETAIL_FIELDS.match(/comments\(newestFirst: true\) \{.*$/m)?.[0] ?? "";
+    expect(comments, "ISSUE_DETAIL_FIELDS selects comments").not.toBe("");
+    expect(selects(comments, "answersCommentId"), "ISSUE_DETAIL_FIELDS comments select answersCommentId").toBe(true);
+  });
 });
 
 // The prototype's agent box sits in the side column: it follows a live run,

@@ -1842,6 +1842,7 @@
             "newestFirst": {}
           },
           "fields": {
+            "answersCommentId": {},
             "author": {},
             "authorType": {},
             "body": {},

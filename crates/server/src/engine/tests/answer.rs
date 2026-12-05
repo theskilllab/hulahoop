@@ -4,7 +4,7 @@
 
 use super::Engine;
 use crate::db::Db;
-use crate::services::IssueService;
+use crate::services::{CommentService, IssueService};
 use chrono::{DateTime, Duration, Utc};
 use hulahoop_core::{AuthorType, IssueEvent, IssueStatus};
 use std::path::PathBuf;
@@ -322,5 +322,86 @@ async fn an_answer_nobody_is_left_to_read_starts_the_status_again() {
     assert_eq!(answered.status, "in_progress");
     assert_eq!(answered.turn_served, "[]");
     assert_eq!(task.next().await.as_deref(), Some("Developer"));
+    task.clean_up();
+}
+
+impl Task {
+    /// The task's comments oldest first, as plain JSON: the field names of the
+    /// stored row.
+    async fn thread(&self) -> Vec<serde_json::Value> {
+        CommentService::new(&self.engine.db)
+            .thread(self.issue, false)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|comment| serde_json::to_value(comment).unwrap())
+            .collect()
+    }
+}
+
+/// The answer that resumes a task stores which comment it answers, so the
+/// pair survives later comments; a later comment by the same person is an
+/// ordinary one.
+#[tokio::test]
+async fn an_answer_stores_the_question_it_answers() {
+    let task = in_progress("answer-link", &[], 2, false).await;
+    task.ask(task.developer).await;
+    task.engine
+        .resume_issue(task.issue, "a larger diff is fine")
+        .await
+        .unwrap();
+    task.engine
+        .comment(
+            task.issue,
+            AuthorType::Human,
+            None,
+            "and keep the tests green",
+            false,
+        )
+        .await
+        .unwrap();
+
+    let thread = task.thread().await;
+    let by = |author: &str| -> Vec<&serde_json::Value> {
+        thread
+            .iter()
+            .filter(|c| c["author_type"] == author)
+            .collect()
+    };
+    let (asked, people) = (by("agent"), by("human"));
+    assert_eq!((asked.len(), people.len()), (1, 2), "{thread:?}");
+    let (question, answer, later) = (asked[0], people[0], people[1]);
+    assert_eq!(answer["answers_comment_id"], question["id"], "{answer}");
+    assert!(later["answers_comment_id"].is_null(), "{later}");
+    assert!(question["answers_comment_id"].is_null(), "{question}");
+    task.clean_up();
+}
+
+/// A task the server stopped resumes without a word: no comment is written,
+/// so nothing claims to answer the reason.
+#[tokio::test]
+async fn a_resume_with_no_answer_writes_no_comment() {
+    let task = in_progress("answer-empty", &[], 2, false).await;
+    task.engine
+        .comment(
+            task.issue,
+            AuthorType::Server,
+            None,
+            "The harness could not start.",
+            true,
+        )
+        .await
+        .unwrap();
+    task.engine
+        .transition(task.issue, IssueEvent::Blocked)
+        .await
+        .unwrap();
+    task.engine.resume_issue(task.issue, "  ").await.unwrap();
+
+    let thread = task.thread().await;
+    assert!(
+        thread.iter().all(|c| c["author_type"] != "human"),
+        "{thread:?}"
+    );
     task.clean_up();
 }

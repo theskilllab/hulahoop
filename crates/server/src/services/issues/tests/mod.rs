@@ -148,6 +148,7 @@ async fn a_question_is_pinned_and_unpinned_and_a_pull_request_recorded() {
             body: "Which database?",
             pinned: true,
             run_id: None,
+            answers: None,
         })
         .await
         .unwrap();

@@ -389,6 +389,8 @@ pub struct Comment {
     pub pinned: bool,
     /// The run that wrote this comment, when an agent wrote it during a run.
     pub run_id: Option<Uuid>,
+    /// The question or blocked reason this comment answers, when it resumed the task.
+    pub answers_comment_id: Option<Uuid>,
     /// JSON `[{type, id, name}]`; read through the `mentions` resolver.
     #[graphql(skip)]
     pub mentions: String,
