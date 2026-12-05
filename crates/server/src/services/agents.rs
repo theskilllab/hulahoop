@@ -215,6 +215,24 @@ impl<'a> AgentService<'a> {
         Ok(())
     }
 
+    /// The adapters some agent runs on, each once. Empty when the database
+    /// has no agents yet: `doctor` reads databases of any age.
+    pub async fn adapters_in_use(&self) -> Result<Vec<String>> {
+        let tables: i64 = sqlx::query_scalar(
+            "select count(*) from sqlite_master where type = 'table' and name = 'agents'",
+        )
+        .fetch_one(&self.db.pool)
+        .await?;
+        if tables == 0 {
+            return Ok(Vec::new());
+        }
+        Ok(
+            sqlx::query_scalar("select distinct adapter from agents order by adapter")
+                .fetch_all(&self.db.pool)
+                .await?,
+        )
+    }
+
     /// Every probe result for the repositories of a project.
     pub async fn preflights_in_project(&self, project_id: Uuid) -> Result<Vec<AgentPreflight>> {
         Ok(sqlx::query_as::<_, AgentPreflight>(

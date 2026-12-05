@@ -55,6 +55,11 @@ jobs:
       # The loop itself: the fake adapter, the real state machine, a throwaway repo.
       - name: end-to-end loop
         run: nix develop --command bash tests/e2e/loop.sh
+      # The same loop as the without-nix job, with a flake repository beside the
+      # host one, so a change for one environment cannot quietly alter the other.
+      - name: a flake repository and a host repository side by side
+        if: matrix.os == 'ubuntu-latest'
+        run: nix develop --command bash tests/e2e/environments.sh flake host
       # The desktop shell is a separate Cargo build; compiling it here means a shell
       # bug fails on every push instead of on the next release tag.
       - name: desktop shell compiles
@@ -67,6 +72,40 @@ jobs:
           name: junit-${{ matrix.os }}
           path: .hulahoop/junit.xml
           if-no-files-found: ignore
+
+  # Hulahoop on a machine with no nix: the binary a release ships, a repository
+  # with no flake, the sandbox on. No nix, direnv, just or pnpm is installed.
+  without-nix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      JJ_VERSION: 0.47.1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2
+      # The same step a person's Ubuntu machine needs: docs/SANDBOX.md.
+      - name: bubblewrap, and the user namespaces it needs
+        run: |
+          sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # Under /usr: the sandbox shows /usr to a run and hides the home directory.
+      - name: jj
+        run: |
+          curl -sfL "https://github.com/jj-vcs/jj/releases/download/v$JJ_VERSION/jj-v$JJ_VERSION-x86_64-unknown-linux-musl.tar.gz" \
+            | sudo tar -xz -C /usr/local/bin ./jj
+          jj --version
+      # Built as release.yml's headless job builds it.
+      - name: the binary a release ships
+        run: |
+          bash scripts/headless.sh
+          mkdir -p /tmp/pack
+          tar -xzf dist/hulahoop-x86_64-unknown-linux-gnu.tar.gz -C /tmp/pack
+          ! ldd /tmp/pack/hulahoop | grep -q '/nix/store/'
+      - name: the loop on a repository with no flake, then doctor
+        run: HULAHOOP_BIN=/tmp/pack/hulahoop bash tests/e2e/environments.sh host
 
   # Nothing else builds the nix package for aarch64-linux.
   nix-build-arm64:
