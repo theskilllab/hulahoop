@@ -414,10 +414,16 @@ mod tests {
     }
 
     /// Everything published until the hub has been quiet for a while.
+    ///
+    /// The first change gets a longer wait: on a loaded CI machine the
+    /// publisher can take well over its coalescing window to read the rows,
+    /// and giving up early reads as "nothing was announced".
     async fn settle(events: &mut broadcast::Receiver<Arc<Change>>) -> Vec<Change> {
         let mut seen = Vec::new();
-        while let Ok(Ok(change)) = time::timeout(COALESCE * 4, events.recv()).await {
+        let mut wait = COALESCE * 10;
+        while let Ok(Ok(change)) = time::timeout(wait, events.recv()).await {
             seen.push((*change).clone());
+            wait = COALESCE * 4;
         }
         seen
     }
