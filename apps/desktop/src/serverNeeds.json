@@ -105,6 +105,37 @@
         "UUID"
       ]
     },
+    "addToolFolder": {
+      "args": {
+        "onPath": {},
+        "path": {},
+        "repoId": {},
+        "why": {}
+      },
+      "fields": {
+        "toolFolders": {
+          "fields": {
+            "askedBy": {},
+            "createdAt": {},
+            "decidedAt": {},
+            "decidedBy": {},
+            "id": {},
+            "issueKey": {},
+            "onPath": {},
+            "path": {},
+            "state": {},
+            "why": {}
+          }
+        }
+      },
+      "screens": [
+        "Misc"
+      ],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    },
     "applyLumiProposal": {
       "args": {
         "items": {},
@@ -482,6 +513,35 @@
         "String"
       ]
     },
+    "decideToolFolder": {
+      "args": {
+        "approve": {},
+        "id": {}
+      },
+      "fields": {
+        "toolFolders": {
+          "fields": {
+            "askedBy": {},
+            "createdAt": {},
+            "decidedAt": {},
+            "decidedBy": {},
+            "id": {},
+            "issueKey": {},
+            "onPath": {},
+            "path": {},
+            "state": {},
+            "why": {}
+          }
+        }
+      },
+      "screens": [
+        "Misc"
+      ],
+      "types": [
+        "Boolean",
+        "UUID"
+      ]
+    },
     "deleteAgent": {
       "args": {
         "id": {}
@@ -838,6 +898,33 @@
       "screens": [
         "Members",
         "Settings"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
+    "removeToolFolder": {
+      "args": {
+        "id": {}
+      },
+      "fields": {
+        "toolFolders": {
+          "fields": {
+            "askedBy": {},
+            "createdAt": {},
+            "decidedAt": {},
+            "decidedBy": {},
+            "id": {},
+            "issueKey": {},
+            "onPath": {},
+            "path": {},
+            "state": {},
+            "why": {}
+          }
+        }
+      },
+      "screens": [
+        "Misc"
       ],
       "types": [
         "UUID"
@@ -1292,6 +1379,7 @@
     },
     "setRepoSettings": {
       "args": {
+        "cacheVariables": {},
         "environment": {},
         "formatCommand": {},
         "id": {},
@@ -1762,7 +1850,8 @@
     "environments": {
       "fields": {
         "label": {},
-        "name": {}
+        "name": {},
+        "recordsTools": {}
       },
       "screens": [
         "Misc"
@@ -2188,6 +2277,7 @@
         "repos": {
           "fields": {
             "baseBookmark": {},
+            "cacheVariables": {},
             "contractVersion": {},
             "description": {},
             "environment": {},
@@ -2208,6 +2298,20 @@
             },
             "remoteUrl": {},
             "setupCommand": {},
+            "toolFolders": {
+              "fields": {
+                "askedBy": {},
+                "createdAt": {},
+                "decidedAt": {},
+                "decidedBy": {},
+                "id": {},
+                "issueKey": {},
+                "onPath": {},
+                "path": {},
+                "state": {},
+                "why": {}
+              }
+            },
             "vcs": {}
           }
         }

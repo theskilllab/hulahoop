@@ -209,15 +209,15 @@ repo_row() {
 # The first run, ada's, ran the setup and format commands; its logs show what
 # the commands saw from inside the sandbox.
 first_run_dir() {
-  gql 'query ($id: UUID!) { issue(id: $id) { runs { status sandbox artifactDir agentId } } }' "{\"id\":\"$1\"}" \
-    | jq -r --arg a "$ADA" '[.data.issue.runs[] | select(.agentId == $a)] | first | .artifactDir'
+  gql 'query ($id: UUID!) { issue(id: $id) { runs { status sandbox artifactDir agentId createdAt } } }' "{\"id\":\"$1\"}" \
+    | jq -r --arg a "$ADA" '[.data.issue.runs[] | select(.agentId == $a)] | sort_by(.createdAt) | first | .artifactDir'
 }
 
 # The newest of ada's runs: on the host task, the one after the folder was
 # approved.
 last_run_dir() {
-  gql 'query ($id: UUID!) { issue(id: $id) { runs { status sandbox artifactDir agentId } } }' "{\"id\":\"$1\"}" \
-    | jq -r --arg a "$ADA" '[.data.issue.runs[] | select(.agentId == $a)] | last | .artifactDir'
+  gql 'query ($id: UUID!) { issue(id: $id) { runs { status sandbox artifactDir agentId createdAt } } }' "{\"id\":\"$1\"}" \
+    | jq -r --arg a "$ADA" '[.data.issue.runs[] | select(.agentId == $a)] | sort_by(.createdAt) | last | .artifactDir'
 }
 
 wait_blocked() {
@@ -271,8 +271,8 @@ asked_for_folder() {
 # it downloaded is in the repository's cache.
 assert_nothing_downloaded_committed() {
   local issue="${ISSUES[host]}" repo="${REPOS[host]}" head files cached
-  head="$(gql 'query ($id: UUID!) { issue(id: $id) { runs { headRevision } } }' "{\"id\":\"$issue\"}" \
-    | jq -r '[.data.issue.runs[] | .headRevision | select(. != null)] | last // ""')"
+  head="$(gql 'query ($id: UUID!) { issue(id: $id) { runs { headRevision createdAt } } }' "{\"id\":\"$issue\"}" \
+    | jq -r '[.data.issue.runs | sort_by(.createdAt)[] | .headRevision | select(. != null)] | last // ""')"
   [ -n "$head" ] || fail "host: no head revision"
   files="$(git -C "$DATA/mirrors/$repo" diff-tree --no-commit-id --name-only -r "$head" 2>/dev/null \
     || jj -R "$DATA/mirrors/$repo" --ignore-working-copy diff --name-only -r "$head")" \

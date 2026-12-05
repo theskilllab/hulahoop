@@ -917,7 +917,7 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
         // The bookmark the task lands on. A rework starts from the previous head,
         // and the runner moves that work onto the newest base before the turn.
         "repo_base_bookmark": repo.as_ref().map(|repo| repo.base_bookmark.clone()),
-        "repository": repository::section(repo.as_ref()),
+        "repository": repository::section_for_run(&engine.db, repo.as_ref()).await?,
         "github_token": github_token,
         "sandbox": engine.sandbox_mode(),
         // What this adapter authenticates with: a key in the environment or the

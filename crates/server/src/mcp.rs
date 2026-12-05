@@ -6,6 +6,7 @@
 
 mod branch_tools;
 mod checklist_tools;
+mod folder_tools;
 mod person_tools;
 mod proposal_tools;
 mod run_tools;

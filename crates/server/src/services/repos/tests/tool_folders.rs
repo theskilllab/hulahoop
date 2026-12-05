@@ -8,6 +8,7 @@ use crate::services::repos::settings::Edit;
 use crate::services::repos::tool_folders::{Asked, Asking, ToolFolder};
 use crate::services::testing::TestDb;
 use crate::services::RepoService;
+use std::slice;
 use uuid::Uuid;
 
 /// A repository whose recorded environment is `environment`, set by a person.
@@ -78,7 +79,10 @@ async fn a_folder_a_run_asks_for_waits_for_a_person() {
     assert_eq!(state(&folder), "pending");
     assert_eq!(folder.asked_by_run, Some(run));
     assert_eq!(folder.decided_by, None);
-    assert_eq!(repos.tool_folders(repo.id).await.unwrap(), [folder.clone()]);
+    assert_eq!(
+        repos.tool_folders(repo.id).await.unwrap(),
+        slice::from_ref(&folder)
+    );
     assert_eq!(repos.pending_asked_by(run).await.unwrap(), [folder]);
 }
 

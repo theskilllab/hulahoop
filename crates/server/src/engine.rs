@@ -26,6 +26,7 @@ mod next_agent;
 mod pi_key;
 mod runner_api;
 mod runs;
+mod tool_folders;
 mod turn_line;
 
 use crate::capacity::Report;

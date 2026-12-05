@@ -214,6 +214,7 @@ async fn an_owners_edit_is_what_the_next_run_uses() {
                 environment: Some("host".into()),
                 setup: Some("npm ci\nnpm run build".into()),
                 format: Some("npm run fmt".into()),
+                ..Edit::default()
             },
         )
         .await

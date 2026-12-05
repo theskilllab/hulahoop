@@ -2,17 +2,21 @@ import { Fragment, useId } from "react";
 import type { Repo } from "../api";
 import { whoSet, type EnvironmentChoice, type Recording, type RepoSettingsDraft } from "../repoSettings";
 import Select, { type SelectOption } from "./Select";
+import ToolFolders from "./ToolFolders";
 import "./RepoSettings.css";
 
 const NOT_RECORDED = "Not recorded yet. The first run in this repository records it.";
 const COMMAND_HINT = "Leave empty for none. One step per line.";
+const CACHE_HINT = "One name per line. Each points at a folder of its own in this repository's cache.";
 
 type Field = "environment" | "setup" | "format";
 
 /**
  * A saved repository's environment and its setup and format commands, with who
  * set each. Closed, it shows them; open (`editing`), an owner corrects them in
- * `draft`, which the project dialog saves with its other fields.
+ * `draft`, which the project dialog saves with its other fields. Where the
+ * repository's environment records tools, its tool folders follow, and its
+ * cache variables are edited with the commands.
  */
 export default function RepoSettings({
   repo,
@@ -28,7 +32,24 @@ export default function RepoSettings({
   onChange: (draft: RepoSettingsDraft) => void;
 }) {
   const recordingOf = (field: Field) => repo.recordings.find((recording) => recording.field === field);
-  if (editing) return <SettingsForm draft={draft} environments={environments} recordingOf={recordingOf} onChange={onChange} />;
+  const recordsTools = environments.some((choice) => choice.name === repo.environment && choice.recordsTools);
+  // One element in the same place open and closed, so the folders an owner
+  // changed are still shown after the form closes.
+  const folders = recordsTools ? <ToolFolders repoId={repo.id} folders={repo.toolFolders ?? []} editing={editing} /> : null;
+  if (editing) {
+    return (
+      <>
+        <SettingsForm
+          draft={draft}
+          environments={environments}
+          recordsTools={recordsTools}
+          recordingOf={recordingOf}
+          onChange={onChange}
+        />
+        {folders}
+      </>
+    );
+  }
   const label = (name: string) => environments.find((choice) => choice.name === name)?.label ?? name;
   const rows: { term: string; field: Field; value: string | null; command: boolean }[] = [
     { term: "Environment", field: "environment", value: repo.environment === null ? null : label(repo.environment), command: false },
@@ -36,16 +57,19 @@ export default function RepoSettings({
     { term: "Format", field: "format", value: repo.formatCommand, command: true },
   ];
   return (
-    <dl className="repo-settings">
-      {rows.map((row) => (
-        <Fragment key={row.field}>
-          <dt>{row.term}</dt>
-          <dd>
-            <RecordedValue recording={recordingOf(row.field)} value={row.value} command={row.command} />
-          </dd>
-        </Fragment>
-      ))}
-    </dl>
+    <>
+      <dl className="repo-settings">
+        {rows.map((row) => (
+          <Fragment key={row.field}>
+            <dt>{row.term}</dt>
+            <dd>
+              <RecordedValue recording={recordingOf(row.field)} value={row.value} command={row.command} />
+            </dd>
+          </Fragment>
+        ))}
+      </dl>
+      {folders}
+    </>
   );
 }
 
@@ -72,15 +96,17 @@ function WhoSet({ recording }: { recording?: Recording }) {
 function SettingsForm({
   draft,
   environments,
+  recordsTools,
   recordingOf,
   onChange,
 }: {
   draft: RepoSettingsDraft;
   environments: EnvironmentChoice[];
+  recordsTools: boolean;
   recordingOf: (field: Field) => Recording | undefined;
   onChange: (draft: RepoSettingsDraft) => void;
 }) {
-  const ids = { setup: useId(), format: useId(), hint: useId() };
+  const ids = { setup: useId(), format: useId(), hint: useId(), cache: useId(), cacheHint: useId() };
   const options: SelectOption[] = environments.map((choice) => ({ value: choice.name, label: choice.label }));
   if (draft.environment === null) options.unshift({ value: "", label: "Not recorded yet" });
   else if (!environments.some((choice) => choice.name === draft.environment)) {
@@ -123,6 +149,24 @@ function SettingsForm({
       <p className="pj-hint" id={ids.hint}>
         {COMMAND_HINT}
       </p>
+      {recordsTools ? (
+        <>
+          <label className="field-label" htmlFor={ids.cache}>
+            Cache variables
+          </label>
+          <textarea
+            id={ids.cache}
+            className="mono"
+            rows={2}
+            value={draft.cacheVariables ?? ""}
+            aria-describedby={ids.cacheHint}
+            onChange={(event) => onChange({ ...draft, cacheVariables: event.target.value })}
+          />
+          <p className="pj-hint" id={ids.cacheHint}>
+            {CACHE_HINT}
+          </p>
+        </>
+      ) : null}
     </div>
   );
 }

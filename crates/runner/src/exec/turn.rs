@@ -3,7 +3,7 @@
 
 use super::commands::{self, InTree, Recorded};
 use super::*;
-use crate::environment;
+use crate::environment::{self, Machine};
 use crate::live;
 use crate::live::LiveDiffSource;
 use std::fs;
@@ -476,7 +476,18 @@ impl Executor {
         // After the carry: the working copy it builds starts from the base's tree,
         // which would drop what entering the environment writes before it.
         let recorded = Recorded::from_spec(spec);
-        let tree_env = environment::of(recorded.environment.as_deref(), &checkout)?;
+        let home_dir = host_home();
+        let machine = Machine {
+            home: home_dir.as_deref(),
+            data_dir: &self.data_dir,
+        };
+        let tree_env = environment::of(
+            recorded.environment.as_deref(),
+            &checkout,
+            &recorded.tools,
+            &machine,
+        )?;
+        let tree_env = tree_env.as_ref();
         tree_env.enter(&checkout)?;
         let recorded = commands::fill(&self.client, run_id, &checkout, tree_env, recorded).await?;
 

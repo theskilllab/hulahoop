@@ -97,6 +97,38 @@ token.
 `HULAHOOP_SANDBOX_READ` is a colon-separated list of absolute paths on the
 runner that are shown read-only. There is no write escape hatch.
 
+## A host repository's tool folders and cache variables
+
+A repository in the `host` environment can record **tool folders**: folders on
+the runner's machine its turns may read, each with the sub-folders of it that
+go on the PATH. Only a folder a person approved reaches a run (an agent asks
+with the MCP tool `ask_for_folder`; an owner approves, refuses or adds one in
+the repository's row). The runner shows each one read-only, canonical, and
+puts its PATH entries, in recorded order, ahead of its own PATH. A flake
+repository is given none of it. Preflight and Lumi jobs are given none either:
+they run a harness, not the repository's commands.
+
+Whoever recorded it, the runner refuses a folder that is not a folder on the
+machine, the home folder or a folder that holds it, the data directory, a
+folder inside it or one that holds it, and a credential place, a folder inside
+one, or one that holds one: `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.azure`,
+`~/.kube`, `~/.docker`, `~/.config/gcloud`, `~/.config/gh`,
+`~/.password-store`, `~/.local/share/keyrings`, `~/Library/Keychains`,
+`~/.pi`, `~/.claude`, `~/.codex`. With no home known, every folder under
+`/home`, `/Users` and `/root` is refused. A link is followed before the check.
+A refused folder fails the run before setup, naming the folder and why. The
+list is not complete (a token can sit anywhere, `~/.cargo/credentials.toml`
+for one): a person's approval of each folder is the real gate.
+
+A repository can also record **cache variables**, names only. Each is set to
+`cache/<repo id>/recorded/<NAME>`, made by the runner, unless the run already
+holds that name; the runner's own variables (`HOME`, `CARGO_HOME` and the
+rest) and a run's credential are never replaced.
+
+When the setup command exits 127, the runner asks the run's shell, in the
+same sandbox, for the first word of each of its lines; the run's failure then
+names the programs it does not find.
+
 ## The GitHub token
 
 An agent's `GITHUB_TOKEN` is an installation token requested with

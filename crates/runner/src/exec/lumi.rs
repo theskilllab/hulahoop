@@ -121,7 +121,7 @@ impl Executor {
         fs::create_dir_all(&home)?;
         seed_home(&home);
         let home = fs::canonicalize(&home).unwrap_or(home);
-        let path = job_tool_path(spec, repo_path, adapter)?;
+        let path = job_tool_path(spec, repo_path, &self.data_dir, adapter)?;
         let mut env: Vec<(String, String)> = vec![
             ("PATH".into(), path),
             ("HOME".into(), home.to_string_lossy().to_string()),

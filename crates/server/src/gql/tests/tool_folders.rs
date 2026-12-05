@@ -118,7 +118,14 @@ async fn pending(f: &Fixture) -> Uuid {
         )
         .await
         .unwrap();
-    RepoService::new(db).tool_folders(f.repo).await.unwrap()[0].id
+    RepoService::new(db)
+        .tool_folders(f.repo)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|folder| folder.path == "/opt/go")
+        .unwrap()
+        .id
 }
 
 #[tokio::test]

@@ -4,7 +4,7 @@
 use crate::environment::{self, Environment, Flake, Host, Machine, ToolFolder, Tools};
 use serde_json::json;
 use std::path::PathBuf;
-use std::{env, fs};
+use std::{env, fs, slice};
 
 /// A made-up home and data directory, and a tool folder beside them with
 /// `bin` and `sbin` inside.
@@ -130,7 +130,7 @@ fn the_host_shows_its_folders_and_names_its_cache_variables() {
         .with_tools(&layout.tools(&["bin"], &["GOMODCACHE"]), &layout.machine())
         .unwrap();
     let footprint = given.footprint();
-    assert_eq!(footprint.read_dirs, [layout.tools.clone()]);
+    assert_eq!(footprint.read_dirs, slice::from_ref(&layout.tools));
     assert_eq!(footprint.cache_variables, ["GOMODCACHE"]);
 }
 
@@ -169,7 +169,7 @@ fn a_run_s_environment_is_the_recorded_one_given_its_tools() {
     let layout = Layout::new("of");
     let tools = layout.tools(&["bin"], &["GOMODCACHE"]);
     let host = environment::of(Some("host"), &layout.root, &tools, &layout.machine()).unwrap();
-    assert_eq!(host.footprint().read_dirs, [layout.tools.clone()]);
+    assert_eq!(host.footprint().read_dirs, slice::from_ref(&layout.tools));
     let flake = environment::of(Some("flake"), &layout.root, &tools, &layout.machine()).unwrap();
     assert_eq!(flake.name(), "flake");
     assert!(flake.footprint().read_dirs.is_empty());

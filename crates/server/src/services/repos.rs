@@ -10,8 +10,10 @@ use settings::Field;
 use sqlx::SqliteConnection;
 use uuid::Uuid;
 
+mod cache_variables;
 pub mod fill;
 pub mod settings;
+pub mod tool_folders;
 
 /// The commands a run executes in a repository, and the files they depend on.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

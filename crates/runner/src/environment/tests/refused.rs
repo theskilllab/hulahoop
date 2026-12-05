@@ -6,7 +6,7 @@
 use crate::environment::{Environment, Host, Machine, ToolFolder, Tools};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::{env, fs};
+use std::{env, fs, slice};
 
 /// A made-up machine: `root/home/u` is the home, `root/machine/data` the
 /// data directory, and `root/tools` a folder that is neither.
@@ -89,7 +89,7 @@ fn a_folder_that_is_neither_home_data_nor_credentials_is_accepted() {
     let layout = Layout::new("accepted");
     let env = layout.give(&layout.tools, &["bin"]).unwrap();
     assert_eq!(env.name(), "host");
-    assert_eq!(env.footprint().read_dirs, [layout.tools.clone()]);
+    assert_eq!(env.footprint().read_dirs, slice::from_ref(&layout.tools));
 }
 
 #[test]

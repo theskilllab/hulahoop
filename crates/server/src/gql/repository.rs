@@ -1,9 +1,11 @@
 //! A repository's recorded environment and commands: who set each, the
-//! environments a person can choose from, and an owner's correction.
+//! environments a person can choose from, an owner's correction, and the
+//! tool folders its runs may read.
 
 use super::{engine, owner_only, signed_in};
 use crate::model::Repo;
 use crate::services::repos::settings::{Edit, Recording};
+use crate::services::repos::tool_folders::ToolFolder;
 use crate::services::RepoService;
 use async_graphql::{ComplexObject, Context, SimpleObject};
 use hulahoop_core::environment;
@@ -16,6 +18,8 @@ pub struct EnvironmentChoice {
     pub name: String,
     /// How it is shown to a person, such as "nix flake".
     pub label: String,
+    /// Whether a repository in it records tool folders and cache variables.
+    pub records_tools: bool,
 }
 
 #[ComplexObject]
@@ -27,6 +31,14 @@ impl Repo {
             .recordings(self.id)
             .await?)
     }
+
+    /// The folders on the runner's machine its runs may read, whatever their
+    /// state, oldest first.
+    async fn tool_folders(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<ToolFolder>> {
+        Ok(RepoService::new(&engine(ctx).db)
+            .tool_folders(self.id)
+            .await?)
+    }
 }
 
 /// Every environment a repository can record, in the order detection tries them.
@@ -36,6 +48,7 @@ pub(super) fn environments() -> Vec<EnvironmentChoice> {
         .map(|kind| EnvironmentChoice {
             name: kind.name.to_string(),
             label: kind.label.to_string(),
+            records_tools: kind.records_tools,
         })
         .collect()
 }

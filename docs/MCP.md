@@ -144,6 +144,33 @@ remains the review body.
 Result: `{"recorded": "question", "takes_effect": "when the turn ends"}`.
 Clears an earlier `record_verdict`. Refused when blank or too long.
 
+### `ask_for_folder`
+
+| Argument | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `path` | string | yes | a folder on the runner's machine, absolute, at most 1024 bytes |
+| `why` | string | yes | why the repository's runs need it, at most 500 bytes |
+| `on_path` | string | no | sub-folders of it that go on a run's PATH, one per line; `.` is the folder itself |
+
+For a repository in an environment that records tool folders (`host`). A
+folder widens the sandbox, so a run cannot record one: it asks, and an owner
+decides in the repository's row. Results:
+
+- a new folder: `{"recorded": "question", "folder": {"path", "state": "pending"}, "takes_effect": "when the turn ends"}`.
+  The folder is stored as pending and the turn's question, which replaces an
+  earlier verdict or question, names every folder this run asked for. The
+  task resumes once each is decided; the next turn's `blocked_answer` has one
+  line per folder, `` `<path>`: approved `` or `` `<path>`: refused ``.
+- a folder already waiting: `{"folder": {"path", "state": "pending"}}`; nothing is recorded.
+- an approved folder: `{"folder": {"path", "state": "approved"}}`; the next run reads it.
+
+Refused when the run has no repository, its environment is not recorded or
+records no tool folders, a person refused the folder, the path or an entry is
+not of the right form, the repository records 32 folders, or the question
+would pass 4096 bytes. The server checks only the form; the runner refuses the
+home folder, Hulahoop's data and credential folders when a run starts
+(`docs/SANDBOX.md`).
+
 ### `name_commit`
 
 | Argument | Type | Required | Meaning |

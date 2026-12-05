@@ -17,7 +17,7 @@ import {
 } from "../api";
 import Icon from "../Icon";
 import { deriveKey, firstUnusedColor, PROJECT_COLORS, validateKey } from "../projectStats";
-import { changed, loadEnvironments, saveRepoSettings, type EnvironmentChoice, type RepoSettingsDraft } from "../repoSettings";
+import { changed, loadEnvironments, saveRepoSettings, settingsDraft, type EnvironmentChoice, type RepoSettingsDraft } from "../repoSettings";
 import { closeModal } from "../useModal";
 import RepoSettings from "./RepoSettings";
 
@@ -77,7 +77,7 @@ export default function ProjectDialog({
       remoteUrl: repo.remoteUrl ?? "",
       baseBookmark: repo.baseBookmark,
       description: repo.description ?? "",
-      settings: { environment: repo.environment, setupCommand: repo.setupCommand, formatCommand: repo.formatCommand },
+      settings: settingsDraft(repo),
     })) ?? [],
   );
   const [tried, setTried] = useState(false);

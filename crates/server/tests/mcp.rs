@@ -923,12 +923,21 @@ async fn a_repository_note_belongs_to_the_runs_repository() {
 
 // --- Run token: tool folders ------------------------------------------------
 
-/// `alpha` records the `host` environment, as its owner set it.
+/// `alpha` records the `host` environment, as its owner set it, and the
+/// Developer has passed preflight there, so an answer can start its turn.
 async fn host_repository_run(f: &Fixture) -> (Uuid, Uuid) {
     let (alpha, _, run) = repository_run(f).await;
+    let pool = &f.engine.db.pool;
     sqlx::query("update repos set environment = 'host' where id = ?")
         .bind(alpha)
-        .execute(&f.engine.db.pool)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("insert into agent_preflight (agent_id, repo_id, ok, detail, checked_at) select agent_id, ?, 1, '', ? from runs where id = ?")
+        .bind(alpha)
+        .bind(Utc::now())
+        .bind(run)
+        .execute(pool)
         .await
         .unwrap();
     (alpha, run)
