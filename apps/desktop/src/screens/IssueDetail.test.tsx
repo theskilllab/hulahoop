@@ -387,3 +387,40 @@ describe("IssueDetail's agent box", () => {
     expect(/\bnextAgent\b/.test(ISSUE_SUMMARY_FIELDS)).toBe(false);
   });
 });
+
+// The turn line says which turn the status is on, and never who takes it.
+describe("IssueDetail's turn line", () => {
+  const term = (name: string) => Array.from(document.querySelectorAll("dt")).find((dt) => dt.textContent?.trim() === name);
+  const agents = [
+    { id: "a1", name: "Architect" },
+    { id: "a2", name: "Test Author" },
+  ] as unknown as Agent[];
+
+  it("has no Turn row when the server gives no turn number", () => {
+    setup(issue({ status: "blocked", turnNumber: null, turnLimit: 6 } as never), agents);
+    expect(term("Turn"), "a Turn row").toBeUndefined();
+    expect(term("Turns"), "the old Turns row").toBeUndefined();
+  });
+
+  it("reads exactly the turn and, when near, the limit", () => {
+    setup(issue({ status: "in_progress", turnNumber: 5, turnLimit: 6 } as never), agents);
+    const row = term("Turn");
+    expect(row, "a Turn row").toBeDefined();
+    const value = row?.nextElementSibling?.textContent?.trim();
+    expect(value).toBe("5th turn of 6");
+    expect(value).not.toMatch(/Architect|Test Author|still to go/);
+  });
+
+  it("reads the first turn during the first run", () => {
+    setup(issue({ status: "in_progress", turnNumber: 1, turnLimit: 6 } as never), agents);
+    expect(term("Turn")?.nextElementSibling?.textContent?.trim()).toBe("1st turn");
+  });
+
+  it("is fed by the task panel's query, which no longer asks for the queue", () => {
+    const selects = (doc: string, field: string) => new RegExp(`\\b${field}\\b`).test(doc);
+    expect(selects(ISSUE_DETAIL_FIELDS, "turnNumber"), "ISSUE_DETAIL_FIELDS selects turnNumber").toBe(true);
+    expect(selects(ISSUE_DETAIL_FIELDS, "turnLimit"), "ISSUE_DETAIL_FIELDS selects turnLimit").toBe(true);
+    expect(selects(ISSUE_DETAIL_FIELDS, "turnRemaining"), "ISSUE_DETAIL_FIELDS selects turnRemaining").toBe(false);
+    expect(selects(ISSUE_DETAIL_FIELDS, "turnsUsed"), "ISSUE_DETAIL_FIELDS selects turnsUsed").toBe(false);
+  });
+});

@@ -2152,6 +2152,20 @@ impl Issue {
         Ok(left)
     }
 
+    /// The turn the task's status is on: the live run's turn, or the next
+    /// one's. Null when no turn line applies (a person holds the task, or
+    /// nobody is owed a turn and no run is going).
+    async fn turn_number(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<i64>> {
+        Ok(engine(ctx).turn_number(self).await?)
+    }
+
+    /// How many turns the task's status may take (`Turns:` in the workflow).
+    async fn turn_limit(&self, ctx: &Context<'_>) -> async_graphql::Result<i64> {
+        Ok(engine(ctx)
+            .turn_cap(self.workspace_id, self.status_enum())
+            .await?)
+    }
+
     /// The agent a start without `agentId` would run now: the next in the
     /// status's turn queue, or the least recently run agent when the workflow
     /// says `any`. Null when the workflow names nobody who can take a turn.

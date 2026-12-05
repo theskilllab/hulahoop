@@ -2894,8 +2894,8 @@ table.transitions td {
   stroke-dasharray: none;
 }
 
-/* Progress through a status that several agents work in turn. */
-.turn-queue {
+/* Which turn a status is on. */
+.turn-line {
   font-size: var(--fs-xs);
   color: var(--muted);
   white-space: nowrap;

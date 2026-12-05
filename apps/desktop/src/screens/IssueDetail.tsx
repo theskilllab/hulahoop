@@ -22,7 +22,7 @@ import Select, { type SelectOption } from "../components/Select";
 import { type Column } from "../components/TaskBoard";
 import {
   RunStatusChip,
-  TurnQueue,
+  TurnLine,
   assigneeChoices,
   assigneeKey,
   isLiveRun,
@@ -537,11 +537,11 @@ function Properties({
         </>
       ) : null}
 
-      {issue.turnRemaining?.length ? (
+      {issue.turnNumber != null ? (
         <>
-          <dt>Turns</dt>
+          <dt>Turn</dt>
           <dd className="props-text">
-            <TurnQueue issue={issue} />
+            <TurnLine issue={issue} />
           </dd>
         </>
       ) : null}
