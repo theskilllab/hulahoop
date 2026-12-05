@@ -6,10 +6,12 @@ use crate::model::Repo;
 use anyhow::{anyhow, Result};
 use hulahoop_core::contract::one_line;
 use hulahoop_core::CONTRACT_VERSION;
+use settings::Field;
 use sqlx::SqliteConnection;
 use uuid::Uuid;
 
 pub mod fill;
+pub mod settings;
 
 /// The commands a run executes in a repository, and the files they depend on.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -287,33 +289,38 @@ impl<'a> RepoService<'a> {
         Ok(())
     }
 
-    /// Record the environment a run found the repository using. One already
-    /// recorded is kept, so two runs starting at once record the first.
-    pub async fn record_environment(&self, id: Uuid, environment: &str) -> Result<()> {
-        sqlx::query("update repos set environment = ? where id = ? and environment is null")
-            .bind(environment)
-            .bind(id)
-            .execute(&self.db.pool)
-            .await?;
+    /// Record the environment run `run_id` found the repository using, unless
+    /// one is recorded already: by a person, or by a run that got there first.
+    pub async fn record_environment(
+        &self,
+        id: Uuid,
+        environment: &str,
+        run_id: Uuid,
+    ) -> Result<()> {
+        let mut tx = self.db.pool.begin().await?;
+        settings::record_by_run(&mut tx, id, Field::Environment, environment, run_id).await?;
+        tx.commit().await?;
         Ok(())
     }
 
-    /// Record the repository's commands, once: commands already recorded,
-    /// even empty ones, are kept, so two runs starting at once record the
-    /// first.
-    pub async fn record_commands(&self, id: Uuid, commands: &Commands) -> Result<()> {
+    /// Record the repository's commands as run `run_id` found them. Each
+    /// command is written only while nothing recorded it, so a command a
+    /// person set, or one an earlier run found (even an empty one), is kept.
+    /// The files they depend on are recorded with the first commands.
+    pub async fn record_commands(&self, id: Uuid, commands: &Commands, run_id: Uuid) -> Result<()> {
+        let mut tx = self.db.pool.begin().await?;
+        settings::record_by_run(&mut tx, id, Field::Setup, &commands.setup, run_id).await?;
+        settings::record_by_run(&mut tx, id, Field::Format, &commands.format, run_id).await?;
         sqlx::query(
-            "update repos set setup_command = ?, format_command = ?, command_files = ?,
-               commands_recorded_at = ?
+            "update repos set command_files = ?, commands_recorded_at = ?
              where id = ? and commands_recorded_at is null",
         )
-        .bind(&commands.setup)
-        .bind(&commands.format)
         .bind(commands.files.join("\n"))
         .bind(now_rfc3339())
         .bind(id)
-        .execute(&self.db.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(())
     }
 

@@ -63,7 +63,9 @@ impl Project {
     }
 }
 
+// `complex` lets `gql/repository.rs` add who set the recorded values.
 #[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]
+#[graphql(complex)]
 pub struct Repo {
     pub id: Uuid,
     pub project_id: Uuid,
@@ -84,15 +86,12 @@ pub struct Repo {
     /// How a run gets the repository's tools, by the name of the runner's
     /// environment (`flake`, `host`). `None` until the first run records the
     /// one it found at the checkout.
-    #[graphql(skip)]
     pub environment: Option<String>,
     /// The shell text a run executes before the agent starts, inside the
     /// environment. Empty: there is none.
-    #[graphql(skip)]
     pub setup_command: String,
     /// The shell text a run executes on the tree after the agent ends, inside
     /// the environment. Empty: there is none.
-    #[graphql(skip)]
     pub format_command: String,
     /// The repository-relative files the two commands depend on, one per
     /// line, as whoever recorded the commands named them. Hulahoop does not

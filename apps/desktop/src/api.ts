@@ -1,5 +1,6 @@
 /* eslint-disable max-lines -- longer than the limit when it was set; split it */
 import { outdatedMessage, reportOutdated, unknownToServer } from "./serverAge";
+import type { Recording } from "./repoSettings";
 
 /** The six columns of the board, plus the states a task can leave it through. */
 export type IssueStatus =
@@ -254,6 +255,14 @@ export interface Repo {
   fetchedAt: string | null;
   /** One line that tells agents what the repository is for; null until seeded or written. */
   description: string | null;
+  /** The environment's name, such as `flake`; null until recorded. */
+  environment: string | null;
+  /** Run before the agent starts; "" for none. */
+  setupCommand: string;
+  /** Run after the agent ends; "" for none. */
+  formatCommand: string;
+  /** Who set the environment and each command. A field with none was never recorded. */
+  recordings: Recording[];
 }
 
 export interface Agent {
@@ -1174,7 +1183,7 @@ export async function loadWorkspace(workspaceId?: string | null): Promise<Worksp
     data.workspaces.find((entry) => entry.id === workspaceId) ?? data.workspaces[0];
   if (!workspace) throw new Error("the server has no workspace yet");
   const projects = await gql<{ projects: Project[] }>(
-    `query ($id: UUID!) { projects(workspaceId: $id) { id name prefix color repos { id name remoteUrl vcs baseBookmark contractVersion fetchedAt description } } }`,
+    `query ($id: UUID!) { projects(workspaceId: $id) { id name prefix color repos { id name remoteUrl vcs baseBookmark contractVersion fetchedAt description environment setupCommand formatCommand recordings { field setBy person agent issueKey runId setAt } } } }`,
     { id: workspace.id },
   );
   const agents = await gql<{ agents: Agent[] }>(

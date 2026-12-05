@@ -3,6 +3,7 @@
 use super::{Environment, Footprint, Requirement};
 use crate::sandbox::Confinement;
 use anyhow::Result;
+use hulahoop_core::environment::HOST;
 use std::path::Path;
 
 /// The tools already on the machine. Every tree can use it.
@@ -10,7 +11,7 @@ pub struct Host;
 
 impl Environment for Host {
     fn name(&self) -> &'static str {
-        "host"
+        HOST.name
     }
 
     fn used_by(&self, _dir: &Path) -> bool {

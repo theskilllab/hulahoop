@@ -1,0 +1,33 @@
+.repo-settings {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--s1) var(--s3);
+  margin: 0;
+  padding-top: var(--s1);
+  font-size: var(--fs-xs);
+}
+
+.repo-settings dt {
+  color: var(--muted);
+}
+
+.repo-settings dd {
+  display: grid;
+  gap: var(--s0);
+  margin: 0;
+  min-width: 0;
+}
+
+.repo-settings-command {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.repo-settings-none {
+  color: var(--muted);
+}
+
+.repo-settings-form {
+  display: grid;
+  gap: var(--s1);
+}
