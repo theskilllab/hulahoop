@@ -177,15 +177,23 @@ an earlier one. Refused when:
 
 | Argument | Type | Required | Meaning |
 | --- | --- | --- | --- |
-| `scope` | string | yes | `workspace`, `project`, `agent`, `agent:<name>` or `person:<name>`; `agent` alone is the run's own agent |
-| `kind` | `decision` \| `convention` \| `preference` \| `fact` \| `gotcha` | yes | what kind of note |
+| `scope` | string | yes | `workspace`, `project`, `repository`, `agent`, `agent:<name>` or `person:<name>`; `agent` alone is the run's own agent, `repository` the run's own repository |
+| `kind` | `decision` \| `convention` \| `preference` \| `fact` \| `gotcha` \| `onboarding` | yes | what kind of note; `onboarding` only with scope `repository` |
 | `title` | string | yes | at most 120 characters |
-| `body` | string | yes | at most 600 characters |
+| `body` | string | yes | at most 600 characters, on one line; an onboarding note keeps its line breaks and may have 4000 |
 
 Result: `{"saved": "added" | "updated" | "replaced" | "unchanged", "id": <note id | null>}`.
 Saved at once, with the near-duplicate rule every note follows. At most 3
 saves per run; the fourth is refused. A note saved here stays even when the run
 later fails.
+
+A repository note belongs to the repository the run works in; a run with no
+repository is refused with `this run has no repository`. A repository has one
+live onboarding note, how to work there: saving one replaces the last (which
+is kept as replaced), and one with the same body is `unchanged`. Every run in
+the repository is given it whole, in its prompt and as
+`.hulahoop/memory/onboarding.md`, outside the index budget. An ordinary note is
+never merged into it.
 
 ### `search_notes`
 
@@ -195,8 +203,10 @@ later fails.
 | `limit` | integer | no | how many, 10 by default, at most 50 |
 
 Result: `{"notes": [{"id", "scope", "kind", "title", "body", "updated_at"}]}`,
-only notes in the run's reach: the workspace's, the people's, its project's and
-its own agent's.
+only notes in the run's reach: the workspace's, the people's, its project's,
+its own agent's and, for a run in a repository, the notes of every repository
+of its project. A repository note carries one more key, `"repository"`, the
+repository's name.
 
 ### `read_task`
 
@@ -363,7 +373,7 @@ with a request for the id.
 | `create_task` | **`title`**, `body`, `project` (id), `workspace`, `priority` (`urgent`, `high`, `medium` or `low`; default `medium`) | `{"id", "key", "status": "backlog"}`; without a project, a task with no repository |
 | `comment` | **`task`**, **`body`** | `{"id", "created_at"}`; mentions act as in the desktop |
 | `answer_question` | **`task`**, **`answer`** | `{"key", "status"}`; refused when blank or when the task is not blocked |
-| `list_notes` | `workspace`, `scope`, `query`, `include_archived` (bool) | `{"notes": [{"id", "scope", "scope_ref", "kind", "title", "body", "archived", "updated_at"}]}` |
+| `list_notes` | `workspace`, `scope` (`workspace`, `project`, `repository`, `agent` or `person`), `query`, `include_archived` (bool) | `{"notes": [{"id", "scope", "scope_ref", "kind", "title", "body", "archived", "updated_at"}]}` |
 | `archive_note` | **`id`**, `archived` (bool, default true; false brings it back) | `{"id", "archived"}` |
 | `move_task` | **`task`**, **`status`** (`backlog`, `todo`, `in_progress`, `in_review`, `blocked` or `done`) | `{"key", "status", "started": {"run", "agent"} \| null}`; as dragging the card: only a move the workflow allows from where the task is, with the caller recorded on it. `started` names the run the move set off, when the new status belongs to an agent |
 | `cancel_run` | **`task`**, `run` (id; the task's live run when left out) | `{"key", "cancelled": <run id>, "agent", "status"}`; refused when the task has no queued or running run, or `run` is not one of them. The task stays where it is |

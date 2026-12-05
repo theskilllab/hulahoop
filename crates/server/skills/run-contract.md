@@ -150,7 +150,7 @@ Hulahoop keeps short notes across turns and tasks. When you learn something
 that will still be true next week and would save a later turn from learning it
 again, call `save_note` with its scope, kind, title and body:
 
-- `scope`: `workspace`, `project`, `agent` (you), `agent:<name>` or `person:<name>`.
+- `scope`: `workspace`, `project`, `repository` (the one this run works in), `agent` (you), `agent:<name>` or `person:<name>`.
 - `kind`: `decision`, `convention`, `preference`, `fact` or `gotcha`.
 - `title` at most 120 characters, `body` at most 600.
 

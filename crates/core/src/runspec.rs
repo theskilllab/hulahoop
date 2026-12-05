@@ -52,7 +52,9 @@ pub struct RunSpec {
     #[serde(default)]
     pub skills: Vec<SkillInput>,
     /// The memory notes listed in the prompt's index, so the runner can write
-    /// them into `.hulahoop/memory/` for the agent to open.
+    /// them into `.hulahoop/memory/` for the agent to open. The run's
+    /// repository's onboarding note, when it has one, is the first, as
+    /// `onboarding.md`, whatever the index budget.
     #[serde(default)]
     pub memories: Vec<MemoryNote>,
     /// Files attached to the task, as absolute paths the agent can read.

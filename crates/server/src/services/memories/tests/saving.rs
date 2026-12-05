@@ -389,7 +389,7 @@ async fn agent_and_person_scopes_resolve_to_a_name() {
 async fn index_for(w: &World, issue: Uuid, budget: usize) -> MemoryIndex {
     let issue = IssueService::new(&w.engine.db).get(issue).await.unwrap();
     MemoryService::new(&w.engine.db)
-        .index(&issue, "Developer", budget)
+        .index(&issue, None, "Developer", budget)
         .await
         .unwrap()
 }

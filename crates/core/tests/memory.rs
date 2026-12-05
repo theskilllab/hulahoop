@@ -126,3 +126,30 @@ fn dedupe_threshold_is_named() {
 fn one_line_collapses_whitespace_and_drops_control_characters() {
     assert_eq!(memory::one_line("  a\n\nb\t c\u{1b}[0m \r\n"), "a b c[0m");
 }
+
+#[test]
+fn a_repository_scope_and_an_onboarding_kind_exist() {
+    assert!(SCOPES.contains(&"repository"));
+    assert!(KINDS.contains(&ONBOARDING));
+    assert_eq!(ONBOARDING, "onboarding");
+    assert_eq!(ONBOARDING_FILE, "onboarding.md");
+}
+
+#[test]
+fn only_an_onboarding_note_may_be_long() {
+    assert_eq!(body_max(ONBOARDING), ONBOARDING_BODY_MAX);
+    assert_eq!(ONBOARDING_BODY_MAX, 4000);
+    for kind in ["decision", "convention", "preference", "fact", "gotcha"] {
+        assert_eq!(body_max(kind), MEMORY_BODY_MAX, "{kind}");
+    }
+}
+
+#[test]
+fn an_onboarding_body_keeps_its_lines_and_others_stay_on_one() {
+    let typed = "  ## Testing  \n\nRun `just test`.\t\u{7}\nOne test: `cargo test name`.   \n\n";
+    assert_eq!(
+        clean_body(ONBOARDING, typed),
+        "## Testing\n\nRun `just test`.\nOne test: `cargo test name`."
+    );
+    assert_eq!(clean_body("fact", typed), one_line(typed));
+}

@@ -106,13 +106,15 @@ impl Engine {
     /// works in an empty scratch directory and reports through its summary.
     /// `choose_from` lists the repositories when the turn has to choose one;
     /// it is told so instead. `memory_index` is the rendered memory index,
-    /// empty when there is none.
+    /// empty when there is none. `onboarding` is the run's repository's
+    /// onboarding note, given in its own section; empty when there is none.
     pub async fn compose_prompt(
         &self,
         agent: &Agent,
         has_repo: bool,
         choose_from: &[Repo],
         memory_index: &str,
+        onboarding: &str,
     ) -> anyhow::Result<String> {
         let skills = SkillService::new(&self.db).of_agent(agent.id).await?;
         let mut prompt = String::new();
@@ -130,6 +132,12 @@ impl Engine {
         if !agent.agents_md.trim().is_empty() {
             prompt.push_str("# How you work\n\n");
             prompt.push_str(agent.agents_md.trim());
+            prompt.push('\n');
+        }
+        let onboarding = onboarding.trim();
+        if !onboarding.is_empty() {
+            prompt.push_str("\n# How to work in this repository\n\n");
+            prompt.push_str(onboarding);
             prompt.push('\n');
         }
         if !memory_index.is_empty() {

@@ -17,11 +17,10 @@ use crate::splits::{Merge, OtherEntry};
 use anyhow::{bail, Result};
 use hulahoop_core::memory;
 use hulahoop_core::memory::SCOPES;
-use hulahoop_core::memory::{
-    MemoryLine, KINDS, MEMORY_BODY_MAX, MEMORY_TITLE_MAX, MEMORY_WRITES_PER_RUN,
-};
+use hulahoop_core::memory::{MemoryLine, KINDS, MEMORY_TITLE_MAX, MEMORY_WRITES_PER_RUN};
 use hulahoop_core::runspec::MAX_COMMENT_BYTES;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use uuid::Uuid;
@@ -155,15 +154,16 @@ async fn save_note(engine: &Engine, run: &Run, issue: &Issue, args: &Args) -> Re
     if saved >= MEMORY_WRITES_PER_RUN as i64 {
         bail!("a run saves at most {MEMORY_WRITES_PER_RUN} notes");
     }
+    let kind = args.given("kind");
     let line = MemoryLine {
         scope: args.given("scope").trim().to_string(),
-        kind: args.given("kind").to_string(),
+        kind: kind.to_string(),
         title: memory::one_line(args.given("title")),
-        body: memory::one_line(args.given("body")),
+        body: memory::clean_body(kind, args.given("body")),
     };
     let base = line.scope.split(':').next().unwrap_or_default();
     if !SCOPES.contains(&base) {
-        bail!("scope is workspace, project, agent, agent:<name> or person:<name>");
+        bail!("scope is workspace, project, repository, agent, agent:<name> or person:<name>");
     }
     if !KINDS.contains(&line.kind.as_str()) {
         bail!("kind must be one of {}", KINDS.join(", "));
@@ -171,8 +171,9 @@ async fn save_note(engine: &Engine, run: &Run, issue: &Issue, args: &Args) -> Re
     if line.title.is_empty() || line.title.chars().count() > MEMORY_TITLE_MAX {
         bail!("a title has 1 to {MEMORY_TITLE_MAX} characters");
     }
-    if line.body.is_empty() || line.body.chars().count() > MEMORY_BODY_MAX {
-        bail!("a body has 1 to {MEMORY_BODY_MAX} characters");
+    let body_max = memory::body_max(kind);
+    if line.body.is_empty() || line.body.chars().count() > body_max {
+        bail!("a body has 1 to {body_max} characters");
     }
     let note = MemoryService::new(&engine.db)
         .from_line(run, issue, line)
@@ -187,8 +188,9 @@ async fn save_note(engine: &Engine, run: &Run, issue: &Issue, args: &Args) -> Re
     Ok(json!({ "saved": outcome, "id": id }))
 }
 
-/// The notes in the run's reach: the workspace's, the people's, its project's
-/// and its own agent's.
+/// The notes in the run's reach: the workspace's, the people's, its project's,
+/// its own agent's and those of every repository of its project, each of the
+/// last named by its repository.
 async fn search_notes(engine: &Engine, run: &Run, issue: &Issue, args: &Args) -> Result<Value> {
     let limit = args
         .number("limit")
@@ -199,6 +201,7 @@ async fn search_notes(engine: &Engine, run: &Run, issue: &Issue, args: &Args) ->
         .project_id
         .map(|id| id.to_string())
         .unwrap_or_default();
+    let repositories = sibling_repositories(engine, run).await?;
     let notes: Vec<Value> = MemoryService::new(&engine.db)
         .list(issue.workspace_id, None, Some(args.given("query")), false)
         .await?
@@ -207,15 +210,36 @@ async fn search_notes(engine: &Engine, run: &Run, issue: &Issue, args: &Args) ->
             "workspace" | "person" => true,
             "project" => note.scope_ref == project,
             "agent" => note.scope_ref == agent,
+            "repository" => repositories.contains_key(&note.scope_ref),
             _ => false,
         })
         .take(limit as usize)
         .map(|note| {
-            json!({ "id": note.id, "scope": note.scope, "kind": note.kind, "title": note.title,
-                    "body": note.body, "updated_at": note.updated_at.to_rfc3339() })
+            let mut found = json!({ "id": note.id, "scope": note.scope, "kind": note.kind,
+                "title": note.title, "body": note.body, "updated_at": note.updated_at.to_rfc3339() });
+            if let Some(name) = repositories.get(&note.scope_ref) {
+                found["repository"] = json!(name);
+            }
+            found
         })
         .collect();
     Ok(json!({ "notes": notes }))
+}
+
+/// The names of the repositories of the run's project, by id as a note's
+/// `scope_ref` holds it. A run with no repository reaches none.
+async fn sibling_repositories(engine: &Engine, run: &Run) -> Result<HashMap<String, String>> {
+    let Some(repo_id) = run.repo_id else {
+        return Ok(HashMap::new());
+    };
+    let repos = RepoService::new(&engine.db);
+    let project_id = repos.get(repo_id).await?.project_id;
+    Ok(repos
+        .of_project(project_id)
+        .await?
+        .into_iter()
+        .map(|repo| (repo.id.to_string(), repo.name))
+        .collect())
 }
 
 /// `read_task`'s answer, for either token kind.
