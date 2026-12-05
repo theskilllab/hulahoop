@@ -68,6 +68,16 @@ case "$AGENT" in
       tool ask_question '{"question":"shall subtract saturate at zero instead of going negative?"}'
       exit 0
     fi
+    # A task whose tool sits in a folder under the person's home asks for
+    # that folder, named on the body's `tool folder:` line, and ends the turn.
+    if titled '^needs a tool' &&
+      jq -e '.blocked_answer == null' "$HULAHOOP_INPUT" >/dev/null 2>&1; then
+      folder="$(jq -r '.issue.body' "$HULAHOOP_INPUT" | sed -n 's/^tool folder: //p' | head -1)"
+      echo '{"type":"message","text":"The setup needs e2e-tool, which is in a folder no run can read yet."}'
+      tool ask_for_folder "$(jq -cn --arg p "$folder" \
+        '{path:$p, on_path:"bin", why:"the setup command runs e2e-tool, which is installed there"}')"
+      exit 0
+    fi
     # One commit does the whole job: the implementation and the test that proves
     # it. An agent owns both now, so there is no separate authoring stage.
     cat > tests/test_subtract.py <<'PY'

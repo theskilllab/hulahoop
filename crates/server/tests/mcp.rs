@@ -16,7 +16,7 @@ use hulahoop_server::api::ApiState;
 use hulahoop_server::auth;
 use hulahoop_server::db::Db;
 use hulahoop_server::engine::Engine;
-use hulahoop_server::services::{IssueService, RunService};
+use hulahoop_server::services::{IssueService, RepoService, RunService};
 use hulahoop_server::skills::TOOLS_SKILL;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -36,7 +36,8 @@ const WORKFLOW: &str = "# Workflows\n\nTurns: 6\n\n## Backlog\n\nUsers: human\n\
 /// A change to either list breaks the contract `docs/MCP.md` publishes and the
 /// settings in `hulahoop-extensions` depend on: tools may be added, never
 /// renamed or removed.
-const RUN_TOOLS: [&str; 14] = [
+const RUN_TOOLS: [&str; 15] = [
+    "ask_for_folder",
     "ask_question",
     "check_item",
     "list_artifacts",
@@ -918,6 +919,188 @@ async fn a_repository_note_belongs_to_the_runs_repository() {
         )
         .await;
     assert!(refused.contains("this run has no repository"), "{refused}");
+}
+
+// --- Run token: tool folders ------------------------------------------------
+
+/// `alpha` records the `host` environment, as its owner set it.
+async fn host_repository_run(f: &Fixture) -> (Uuid, Uuid) {
+    let (alpha, _, run) = repository_run(f).await;
+    sqlx::query("update repos set environment = 'host' where id = ?")
+        .bind(alpha)
+        .execute(&f.engine.db.pool)
+        .await
+        .unwrap();
+    (alpha, run)
+}
+
+/// The task a run works on.
+async fn task_of(f: &Fixture, run: Uuid) -> Uuid {
+    sqlx::query_scalar("select issue_id from runs where id = ?")
+        .bind(run)
+        .fetch_one(&f.engine.db.pool)
+        .await
+        .unwrap()
+}
+
+/// Done when 3, the server's half: a folder a run asks for reaches no run
+/// until a person decides it, and the task waits in the Inbox naming it.
+#[tokio::test]
+async fn asking_for_a_folder_blocks_the_task_on_a_question_naming_it() {
+    let f = fixture().await;
+    let (alpha, run) = host_repository_run(&f).await;
+    let task = task_of(&f, run).await;
+    let token = f.run_token(run).await;
+    let asked = f
+        .ok(
+            &token,
+            "ask_for_folder",
+            json!({"path": "/home/u/.local/go", "why": "the setup command runs go", "on_path": "bin"}),
+        )
+        .await;
+    assert_eq!(asked["recorded"], "question", "{asked}");
+    assert_eq!(asked["folder"]["path"], "/home/u/.local/go", "{asked}");
+    assert_eq!(asked["folder"]["state"], "pending", "{asked}");
+    assert_eq!(asked["takes_effect"], "when the turn ends", "{asked}");
+    let folders = RepoService::new(&f.engine.db)
+        .tool_folders(alpha)
+        .await
+        .unwrap();
+    assert_eq!(folders.len(), 1);
+    assert_eq!(folders[0].state.to_string(), "pending");
+
+    f.complete(run, finished("Need a folder.", None)).await;
+    assert_eq!(f.status(task).await, "blocked");
+    let pinned = f.pinned(task).await.expect("a pinned question");
+    assert!(pinned.contains("`alpha`"), "{pinned}");
+    assert!(pinned.contains("`/home/u/.local/go`"), "{pinned}");
+    assert!(pinned.contains("the setup command runs go"), "{pinned}");
+    assert!(pinned.contains("`bin`"), "{pinned}");
+}
+
+#[tokio::test]
+async fn a_second_ask_for_the_same_folder_writes_no_second_question() {
+    let f = fixture().await;
+    let (alpha, run) = host_repository_run(&f).await;
+    let token = f.run_token(run).await;
+    let arguments = json!({"path": "/opt/go", "why": "go", "on_path": "bin"});
+    f.ok(&token, "ask_for_folder", arguments.clone()).await;
+    let questions =
+        "select count(*) from run_turn_results where run_id = ? and question is not null";
+    assert_eq!(f.count(questions, run).await, 1);
+    let first: String =
+        sqlx::query_scalar("select question from run_turn_results where run_id = ?")
+            .bind(run)
+            .fetch_one(&f.engine.db.pool)
+            .await
+            .unwrap();
+
+    let again = f.ok(&token, "ask_for_folder", arguments).await;
+    assert_eq!(again["folder"]["state"], "pending", "{again}");
+    assert!(
+        again["recorded"].is_null(),
+        "nothing is recorded again: {again}"
+    );
+    let still: String =
+        sqlx::query_scalar("select question from run_turn_results where run_id = ?")
+            .bind(run)
+            .fetch_one(&f.engine.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(still, first);
+    assert_eq!(
+        RepoService::new(&f.engine.db)
+            .tool_folders(alpha)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_folder_is_refused_where_the_environment_takes_none() {
+    let f = fixture().await;
+    let none = f.run_token(f.run).await;
+    let refused = f
+        .refused(
+            &none,
+            "ask_for_folder",
+            json!({"path": "/opt/go", "why": "go"}),
+        )
+        .await;
+    assert!(refused.contains("no repository"), "{refused}");
+
+    let (alpha, _, run) = repository_run(&f).await;
+    sqlx::query("update repos set environment = 'flake' where id = ?")
+        .bind(alpha)
+        .execute(&f.engine.db.pool)
+        .await
+        .unwrap();
+    let token = f.run_token(run).await;
+    f.refused(
+        &token,
+        "ask_for_folder",
+        json!({"path": "/opt/go", "why": "go"}),
+    )
+    .await;
+    assert!(RepoService::new(&f.engine.db)
+        .tool_folders(alpha)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+/// Deciding the last folder a run asked for resumes the task, and the next
+/// run is told what was decided.
+#[tokio::test]
+async fn deciding_a_folder_resumes_the_task_and_the_next_run_reads_the_decision() {
+    let f = fixture().await;
+    let (alpha, run) = host_repository_run(&f).await;
+    let task = task_of(&f, run).await;
+    let token = f.run_token(run).await;
+    f.ok(
+        &token,
+        "ask_for_folder",
+        json!({"path": "/opt/go", "why": "go", "on_path": "bin"}),
+    )
+    .await;
+    f.complete(run, finished("Need a folder.", None)).await;
+    assert_eq!(f.status(task).await, "blocked");
+
+    let folder = RepoService::new(&f.engine.db)
+        .tool_folders(alpha)
+        .await
+        .unwrap()
+        .remove(0);
+    f.engine
+        .decide_tool_folder(folder.id, f.owner, true)
+        .await
+        .unwrap();
+    assert_eq!(f.status(task).await, "in_progress");
+
+    let next: Uuid = sqlx::query_scalar(
+        "select id from runs where issue_id = ? and id != ? order by created_at desc limit 1",
+    )
+    .bind(task)
+    .bind(run)
+    .fetch_one(&f.engine.db.pool)
+    .await
+    .expect("the decision starts a turn again");
+    f.run_token(next).await;
+    let next = RunService::new(&f.engine.db).get(next).await.unwrap();
+    let input: Value = serde_json::from_str(
+        &fs::read_to_string(Path::new(&next.artifact_dir).join("input.json")).unwrap(),
+    )
+    .unwrap();
+    let answer = input["blocked_answer"]["answer"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        answer.contains("`/opt/go`: approved"),
+        "{}",
+        input["blocked_answer"]
+    );
 }
 
 #[tokio::test]

@@ -69,6 +69,14 @@ CONN="$DATA/connection.json"
 mkdir -p "$DATA"
 echo "work dir: $WORK"
 
+# A tool installed under the person's home, the way many people install their
+# language tools: the host repository's setup runs it only once an owner has
+# approved the folder.
+TOOLS="$(mktemp -d "$HOME/.hulahoop-e2e-tools.XXXXXX")"
+mkdir -p "$TOOLS/bin"
+printf '#!/bin/sh\necho "e2e-tool ran"\n' >"$TOOLS/bin/e2e-tool"
+chmod +x "$TOOLS/bin/e2e-tool"
+
 port() { jq -r .port "$CONN"; }
 token() { jq -r .token "$CONN"; }
 gql() {
@@ -87,6 +95,7 @@ stop_loop() {
 cleanup() {
   local code=$?
   stop_loop
+  rm -rf "$TOOLS"
   if [ "$code" -ne 0 ]; then
     echo "kept $WORK for inspection" >&2
   else
@@ -180,18 +189,20 @@ wait_review() {
   fail "task $issue stayed at $seen"
 }
 
-# How the host repository's commands get recorded: today through the owner's
-# correction, the one call that records commands for a repository without a
-# justfile. When agents gain their own call for it, only this function changes.
+# How the host repository's commands and cache variable get recorded: today
+# through the owner's correction, the one call that records commands for a
+# repository without a justfile. When agents gain their own call for it, only
+# this function changes.
 record_commands() {
-  local repo="$1"
-  gql 'mutation ($id: UUID!, $s: String!, $f: String!) { setRepoSettings(id: $id, setupCommand: $s, formatCommand: $f) { id } }' \
-    "$(jq -cn --arg id "$repo" --arg s "sh tools/prepare.sh $CONN" --arg f "sh tools/tidy.sh $CONN" '{id:$id,s:$s,f:$f}')" \
-    | jq -e '.data.setRepoSettings.id' >/dev/null || fail "recording the host repository's commands"
+  local repo="$1" reply
+  reply="$(gql 'mutation ($id: UUID!, $s: String!, $f: String!, $c: String!) { setRepoSettings(id: $id, setupCommand: $s, formatCommand: $f, cacheVariables: $c) { id cacheVariables } }' \
+    "$(jq -cn --arg id "$repo" --arg s "sh tools/prepare.sh $CONN $TOOLS" --arg f "sh tools/tidy.sh $CONN" --arg c "E2E_CACHE" '{id:$id,s:$s,f:$f,c:$c}')" || true)"
+  jq -e '.data.setRepoSettings.cacheVariables == "E2E_CACHE"' <<<"$reply" >/dev/null \
+    || fail "recording the host repository's commands and cache variable: $reply"
 }
 
 repo_row() {
-  gql 'query ($p: UUID!) { repos(projectId: $p) { id name environment setupCommand formatCommand recordings { field setBy } } }' \
+  gql 'query ($p: UUID!) { repos(projectId: $p) { id name environment setupCommand formatCommand cacheVariables recordings { field setBy } toolFolders { id path onPath why state } } }' \
     "{\"p\":\"$PROJECT\"}" | jq -c --arg n "$1" '.data.repos[] | select(.name == $n)'
 }
 
@@ -200,6 +211,77 @@ repo_row() {
 first_run_dir() {
   gql 'query ($id: UUID!) { issue(id: $id) { runs { status sandbox artifactDir agentId } } }' "{\"id\":\"$1\"}" \
     | jq -r --arg a "$ADA" '[.data.issue.runs[] | select(.agentId == $a)] | first | .artifactDir'
+}
+
+# The newest of ada's runs: on the host task, the one after the folder was
+# approved.
+last_run_dir() {
+  gql 'query ($id: UUID!) { issue(id: $id) { runs { status sandbox artifactDir agentId } } }' "{\"id\":\"$1\"}" \
+    | jq -r --arg a "$ADA" '[.data.issue.runs[] | select(.agentId == $a)] | last | .artifactDir'
+}
+
+wait_blocked() {
+  local issue="$1" seen=""
+  for _ in $(seq 1 "${SLOW_WAIT:-600}"); do
+    seen="$(gql 'query ($id: UUID!) { issue(id: $id) { status } }' "{\"id\":\"$issue\"}" | jq -r '.data.issue.status // "?"')"
+    [ "$seen" = "blocked" ] && return 0
+    case "$seen" in
+      in_review|done|cancelled)
+        gql 'query ($id: UUID!) { issue(id: $id) { runs { status error } comments(newestFirst: false) { body } } }' \
+          "{\"id\":\"$issue\"}" >&2
+        fail "task $issue reached $seen without asking for the tool folder" ;;
+    esac
+    sleep 1
+  done
+  fail "task $issue never asked for the tool folder; it stayed at $seen"
+}
+
+assert_log_lacks() {
+  local kind="$1" log="$2" unwanted="$3"
+  [ -f "$log" ] || fail "$kind: no $log"
+  if grep -qF "$unwanted" "$log"; then cat "$log" >&2; fail "$kind: $log has '$unwanted'"; fi
+}
+
+# Done when 3 and the first half of 5: before approval the run cannot read the
+# folder, its tool is not on PATH, the folder waits for a person, and the
+# first run fetched into both caches. Then the owner approves it.
+asked_for_folder() {
+  local issue="${ISSUES[host]}" row folder dir question
+  wait_blocked "$issue"
+  dir="$(first_run_dir "$issue")"
+  assert_log host "$dir/setup.log" "tool folder: hidden"
+  assert_log host "$dir/setup.log" "e2e-tool: not on PATH"
+  assert_log host "$dir/setup.log" "XDG_CACHE_HOME: fetched"
+  assert_log host "$dir/setup.log" "E2E_CACHE: fetched"
+  row="$(repo_row host)"
+  echo "host while blocked: $row"
+  folder="$(jq -c --arg p "$TOOLS" '[.toolFolders[] | select(.path == $p)] | first // empty' <<<"$row")"
+  [ -n "$folder" ] || fail "host: the folder $TOOLS was not recorded: $row"
+  jq -e '.state == "pending" and .onPath == ["bin"]' <<<"$folder" >/dev/null \
+    || fail "host: the folder is not pending with bin on PATH: $folder"
+  question="$(gql 'query ($id: UUID!) { issue(id: $id) { comments(newestFirst: false) { body pinned } } }' "{\"id\":\"$issue\"}" \
+    | jq -r '[.data.issue.comments[] | select(.pinned) | .body] | last // ""')"
+  grep -qF "$TOOLS" <<<"$question" || fail "host: the pinned question does not name the folder: '$question'"
+  gql 'mutation ($id: UUID!) { decideToolFolder(id: $id, approve: true) { id } }' \
+    "$(jq -cn --arg id "$(jq -r .id <<<"$folder")" '{id:$id}')" \
+    | jq -e '.data.decideToolFolder.id' >/dev/null || fail "host: approving the folder"
+}
+
+# Done when 6: the task's last head holds nothing setup downloaded, and what
+# it downloaded is in the repository's cache.
+assert_nothing_downloaded_committed() {
+  local issue="${ISSUES[host]}" repo="${REPOS[host]}" head files cached
+  head="$(gql 'query ($id: UUID!) { issue(id: $id) { runs { headRevision } } }' "{\"id\":\"$issue\"}" \
+    | jq -r '[.data.issue.runs[] | .headRevision | select(. != null)] | last // ""')"
+  [ -n "$head" ] || fail "host: no head revision"
+  files="$(git -C "$DATA/mirrors/$repo" diff-tree --no-commit-id --name-only -r "$head" 2>/dev/null \
+    || jj -R "$DATA/mirrors/$repo" --ignore-working-copy diff --name-only -r "$head")" \
+    || fail "host: cannot read the head $head from the mirror"
+  echo "host head $head changes: $(tr '\n' ' ' <<<"$files")"
+  [ -n "$files" ] || fail "host: the head $head changes no file"
+  if grep -q 'fetched-words.txt' <<<"$files"; then fail "host: the commit holds a download: $files"; fi
+  cached="$(find "$DATA/cache/$repo" -name fetched-words.txt 2>/dev/null | wc -l)"
+  [ "$cached" -ge 2 ] || fail "host: the downloads are not under $DATA/cache/$repo"
 }
 
 assert_runs() {
@@ -224,7 +306,7 @@ assert_host() {
   jq -e '.environment == "host"' <<<"$row" >/dev/null || fail "host was not recorded as host: $row"
   jq -e '.recordings[] | select(.field == "environment") | .setBy == "run"' <<<"$row" >/dev/null \
     || fail "host's environment was not recorded by a run: $row"
-  jq -e --arg s "sh tools/prepare.sh $CONN" --arg f "sh tools/tidy.sh $CONN" \
+  jq -e --arg s "sh tools/prepare.sh $CONN $TOOLS" --arg f "sh tools/tidy.sh $CONN" \
     '.setupCommand == $s and .formatCommand == $f' <<<"$row" >/dev/null || fail "host's commands changed: $row"
   jq -e '[.recordings[] | select(.field == "setup" or .field == "format") | .setBy] == ["person","person"]' \
     <<<"$row" >/dev/null || fail "host's commands are not the person's: $row"
@@ -234,6 +316,15 @@ assert_host() {
   assert_log host "$dir/setup.log" "connection file: hidden"
   assert_log host "$dir/format.log" "tidied"
   assert_log host "$dir/format.log" "connection file: hidden"
+  # Done when 2: once approved, the setup reads the folder and runs its tool.
+  dir="$(last_run_dir "${ISSUES[host]}")"
+  assert_log host "$dir/setup.log" "tool folder: visible"
+  assert_log host "$dir/setup.log" "e2e-tool ran"
+  # Done when 5: a later run of the same repository downloads nothing again.
+  assert_log host "$dir/setup.log" "XDG_CACHE_HOME: already in the cache"
+  assert_log host "$dir/setup.log" "E2E_CACHE: already in the cache"
+  assert_log_lacks host "$dir/setup.log" "fetched"
+  assert_nothing_downloaded_committed
 }
 
 assert_flake() {
@@ -245,6 +336,8 @@ assert_flake() {
   assert_runs flake "${ISSUES[flake]}"
   dir="$(first_run_dir "${ISSUES[flake]}")"
   assert_log flake "$dir/setup.log" "fixture: nothing to provision"
+  # Done when 1: a flake repository gets no tool folders from this.
+  jq -e '.toolFolders == []' <<<"$row" >/dev/null || fail "flake has tool folders: $row"
 }
 
 assert_doctor() {
@@ -295,11 +388,19 @@ main() {
     "$(jq -cn --arg w "$workspace" --arg s "$WORKFLOW" '{w:$w,s:$s}')" \
     | jq -e '.data.setWorkflow.errors == []' >/dev/null || fail "the workflow was refused"
 
+  local title body
   for kind in "${KINDS[@]}"; do
-    ISSUES[$kind]="$(gql 'mutation ($w: UUID!, $p: UUID!, $r: UUID!) { createIssue(workspaceId: $w, projectId: $p, repoId: $r, title: "subtract two numbers", body: "add subtract") { id } }' \
-      "{\"w\":\"$workspace\",\"p\":\"$PROJECT\",\"r\":\"${REPOS[$kind]}\"}" | jq -r '.data.createIssue.id')"
+    title="subtract two numbers" body="add subtract"
+    if [ "$kind" = host ]; then
+      title="needs a tool: subtract two numbers"
+      body="$(printf 'add subtract\n\ntool folder: %s' "$TOOLS")"
+    fi
+    ISSUES[$kind]="$(gql 'mutation ($w: UUID!, $p: UUID!, $r: UUID!, $t: String!, $b: String!) { createIssue(workspaceId: $w, projectId: $p, repoId: $r, title: $t, body: $b) { id } }' \
+      "$(jq -cn --arg w "$workspace" --arg p "$PROJECT" --arg r "${REPOS[$kind]}" --arg t "$title" --arg b "$body" '{w:$w,p:$p,r:$r,t:$t,b:$b}')" \
+      | jq -r '.data.createIssue.id')"
     gql 'mutation ($id: UUID!) { planIssue(issueId: $id, planned: true) { status } }' "{\"id\":\"${ISSUES[$kind]}\"}" >/dev/null
   done
+  if [ -n "${ISSUES[host]:-}" ]; then asked_for_folder; fi
   for kind in "${KINDS[@]}"; do wait_review "${ISSUES[$kind]}"; done
 
   local before after

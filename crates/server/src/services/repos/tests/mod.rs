@@ -10,6 +10,8 @@ mod environment_backfill;
 mod recording;
 mod recordings_backfill;
 mod settings;
+mod tool_folders;
+mod tool_folders_migration;
 
 /// An empty database with one project to attach repositories to.
 async fn project() -> (TestDb, Uuid) {

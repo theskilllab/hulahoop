@@ -72,6 +72,12 @@ describe("changed", () => {
     expect(changed(repo, { ...same, setupCommand: "" })).toEqual({ setupCommand: "" });
   });
 
+  it("sends changed cache variables", () => {
+    const before = { ...repo, cacheVariables: "GOMODCACHE" };
+    expect(changed(before, { ...same, cacheVariables: "GOMODCACHE" })).toEqual({});
+    expect(changed(before, { ...same, cacheVariables: "" })).toEqual({ cacheVariables: "" });
+  });
+
   it("sends no environment while none is recorded and none was chosen", () => {
     expect(changed({ ...repo, environment: null }, { ...same, environment: null })).toEqual({});
   });
