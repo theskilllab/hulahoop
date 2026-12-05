@@ -26,9 +26,23 @@ jobs:
     # build would try to sign on its own if it saw them.
     env:
       SIGNED: ${{ secrets.APPLE_SIGNING_IDENTITY != '' && secrets.APPLE_API_KEY != '' }}
+      # An update is published only for a signed release with the updater's
+      # key pair, and never for a pre-release: the updater would take
+      # v0.3.0-rc1 as newer than v0.2.0.
+      UPDATES: ${{ secrets.UPDATER_PRIVATE_KEY != '' && vars.UPDATER_PUBLIC_KEY != '' && secrets.APPLE_SIGNING_IDENTITY != '' && secrets.APPLE_API_KEY != '' && !contains(github.ref_name, '-') }}
     outputs:
       signed: ${{ env.SIGNED }}
     steps:
+      - name: the updater's key pair is complete
+        # Half a pair builds apps that can never update, or updates no app accepts.
+        env:
+          HAS_PRIVATE: ${{ secrets.UPDATER_PRIVATE_KEY != '' }}
+          HAS_PUBLIC: ${{ vars.UPDATER_PUBLIC_KEY != '' }}
+        run: |
+          if [[ "$HAS_PRIVATE" != "$HAS_PUBLIC" ]]; then
+            echo "::error::set both the UPDATER_PRIVATE_KEY secret and the UPDATER_PUBLIC_KEY variable, or neither"
+            exit 1
+          fi
       - uses: actions/checkout@v4
       - uses: DeterminateSystems/nix-installer-action@main
       - uses: nix-community/cache-nix-action@v7
@@ -44,9 +58,12 @@ jobs:
         with:
           version: 12.9.0
       - name: bundle the app
-        # The tag names the release, and the tag is what the dmg says.
+        # The tag names the release, and the tag is what the dmg says. A
+        # pre-release gets the updater's public key too, so an installed rc
+        # can update to the final version. The private key is not given here.
         env:
           HULAHOOP_VERSION: ${{ github.ref_name }}
+          HULAHOOP_UPDATER_PUBKEY: ${{ vars.UPDATER_PUBLIC_KEY }}
         run: nix develop --command just bundle aarch64-apple-darwin
       - name: pack the server, the runner, and the cli
         run: nix develop --command just headless aarch64-apple-darwin
@@ -135,12 +152,26 @@ jobs:
           else
             grep -q "Signature=adhoc" /tmp/codesign.txt
           fi
+      - name: pack the update
+        # After signing: the update has to carry the signed, notarized app.
+        if: env.UPDATES == 'true'
+        env:
+          HULAHOOP_VERSION: ${{ github.ref_name }}
+          TAG: ${{ github.ref_name }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATER_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.UPDATER_PRIVATE_KEY_PASSWORD }}
+          UPDATER_PUBLIC_KEY: ${{ vars.UPDATER_PUBLIC_KEY }}
+        run: |
+          BUNDLE=apps/desktop/src-tauri/target/aarch64-apple-darwin/release/bundle
+          nix develop --command scripts/macos-update.sh "$BUNDLE/macos/Hulahoop.app" dist/update
       - uses: actions/upload-artifact@v4
         with:
           name: darwin-aarch64
           path: |
             apps/desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
             dist/*.tar.gz
+            dist/update/*.app.tar.gz
+            dist/update/latest.json
 
   headless:
     # Deliberately built with the runner's own toolchain, not the nix shell: the
@@ -209,8 +240,15 @@ jobs:
           mkdir -p release
           find artifacts -name '*.dmg' -exec cp {} release/ \;
           find artifacts -name '*.tar.gz' -exec cp {} release/ \;
+          # The app's updater reads latest.json from the latest release.
+          find artifacts -name 'latest.json' -exec cp {} release/ \;
+          # A pre-release is not "latest", so the updater never sees it.
+          PRERELEASE=()
+          if [[ "$TAG" == *-* ]]; then
+            PRERELEASE=(--prerelease)
+          fi
           ls -l release
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" \
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" "${PRERELEASE[@]}" \
             --notes "Hulahoop $TAG.
 
           **The desktop app** (\`Hulahoop_<version>_aarch64.dmg\`) needs macOS 14 on Apple silicon. $SIGNING

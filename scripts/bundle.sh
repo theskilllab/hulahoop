@@ -8,7 +8,15 @@ cd "$(dirname "$0")/.."
 # The app version follows the release tag, not tauri.conf.json, so the dmg and the
 # bundle both say 0.0.12 while the release is v0.0.12.
 VERSION=$(scripts/release-version.sh)
-CONFIG=$(printf '{"version":"%s"}' "$VERSION")
+# The updater's public key is given by the release only; an app built without
+# one never asks for an update (a local build, `tauri dev`, a fork).
+# `--config` is a JSON merge patch, so the endpoint in tauri.conf.json stays.
+PUBKEY="${HULAHOOP_UPDATER_PUBKEY:-}"
+if [[ -n "$PUBKEY" ]]; then
+  CONFIG=$(jq -cn --arg version "$VERSION" --arg pubkey "$PUBKEY" '{version: $version, plugins: {updater: {pubkey: $pubkey}}}')
+else
+  CONFIG=$(jq -cn --arg version "$VERSION" '{version: $version}')
+fi
 
 cargo build --release --target "$TARGET" -p hulahoop-cli
 

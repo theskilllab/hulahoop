@@ -182,3 +182,29 @@ open those the first time. Right-click the app and choose Open, or run
 
 A build you make yourself with `just bundle` is signed ad hoc, which is enough
 to run it on the Mac that built it.
+
+### Updates
+
+The app looks for a newer release when it starts and every four hours after.
+When it finds one, a line along the bottom of the window says "Version x is
+available" with "Restart to update"; the app never restarts by itself, and
+"Dismiss" hides the offer until the next launch. Before offering, it checks
+that the server it is connected to offers what the new version needs; when it
+does not, the line says "Version x needs a newer server" and the person decides.
+An update waits while a run is active on the app's own server: the update
+replaces that server too. Pre-releases are never offered.
+
+The first version with the updater is installed by hand once; it updates itself
+from then on. A build without the updater's public key (`just bundle`,
+`tauri dev`, a fork) never looks for updates.
+
+For the maintainer: the updater signs each release with its own key pair,
+separate from Apple's. Make one with
+`pnpm --prefix apps/desktop tauri signer generate -w <file>`, then add to the
+repository the secrets `UPDATER_PRIVATE_KEY` (the content of the key file) and
+`UPDATER_PRIVATE_KEY_PASSWORD`, and the variable `UPDATER_PUBLIC_KEY` (the
+public key). Set both halves or neither: the release fails when only one is
+set. Keep the private key safe: if it is lost, installed apps can no longer
+update, and every one of them needs a manual reinstall. The releases must be
+public, since the app reads `latest.json` from the latest release without a
+token. To stop offering a release, delete `latest.json` from it.

@@ -6,9 +6,11 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{Manager, State};
+use update::{update_check, update_download, update_install, Pending};
 
 mod menu;
 mod tray;
+mod update;
 mod window;
 
 struct Shell {
@@ -168,6 +170,8 @@ fn main() {
             server: Mutex::new(None),
             runner: Mutex::new(None),
         })
+        .manage(Pending::default())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             connection,
             start_drag,
@@ -175,6 +179,9 @@ fn main() {
             open_url,
             menu::set_theme_menu,
             tray::set_status,
+            update_check,
+            update_download,
+            update_install,
         ])
         .menu(menu::build)
         .on_menu_event(menu::on_event)
@@ -225,10 +232,20 @@ fn main() {
 /// Stops the server and runner this shell started. Safe to call twice.
 fn stop_children(app: &tauri::AppHandle) {
     let shell: State<Shell> = app.state();
-    for slot in [&shell.runner, &shell.server] {
-        if let Some(mut child) = slot.lock().unwrap().take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+    let _ = stop(&shell.runner);
+    // A killed server leaves its connection.json behind, and the next launch
+    // would take it for a server that is still running and start none.
+    if stop(&shell.server) {
+        let _ = std::fs::remove_file(data_dir().join("connection.json"));
     }
+}
+
+/// Kills and reaps the child in `slot`; true when there was one.
+fn stop(slot: &Mutex<Option<Child>>) -> bool {
+    let Some(mut child) = slot.lock().unwrap().take() else {
+        return false;
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    true
 }

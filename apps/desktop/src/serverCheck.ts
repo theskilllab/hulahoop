@@ -143,6 +143,12 @@ function isSchema(value: unknown): value is { __schema: Schema } {
   return !!schema && Array.isArray(schema.types);
 }
 
+/** The server's description of itself; null when its answer is not one. Throws when it cannot be asked. */
+export async function loadSchema(): Promise<Schema | null> {
+  const answer = await gql<unknown>(INTROSPECTION);
+  return isSchema(answer) ? answer.__schema : null;
+}
+
 /** Only the newest check may report: one started before a reconnect answers for the old server. */
 let latest = 0;
 
@@ -155,9 +161,9 @@ let latest = 0;
 export async function checkServer(): Promise<void> {
   const ticket = ++latest;
   try {
-    const answer = await gql<unknown>(INTROSPECTION);
-    if (ticket !== latest || !isSchema(answer)) return;
-    const { missing, screens } = missingFrom(serverNeeds as Needs, answer.__schema);
+    const schema = await loadSchema();
+    if (ticket !== latest || !schema) return;
+    const { missing, screens } = missingFrom(serverNeeds as Needs, schema);
     if (missing.length > 0) reportOutdated(screens);
   } catch {
     // The server cannot be asked; a request it rejects later says so instead.

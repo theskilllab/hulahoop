@@ -37,6 +37,12 @@
       "csp": "default-src 'self'; connect-src 'self' http: https: ws: wss:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://avatars.githubusercontent.com"
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "",
+      "endpoints": ["https://github.com/theskilllab/hulahoop/releases/latest/download/latest.json"]
+    }
+  },
   "bundle": {
     "active": true,
     "targets": [
