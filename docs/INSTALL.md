@@ -1,9 +1,10 @@
 # Installing and running
 
 Hulahoop runs as two processes on one host, the server and the runner, and a
-desktop app that connects to them. The host needs `jj` and at least one agent CLI
-(`pi` or `claude`), plus `nix` and `direnv` when a repository uses a nix flake
-for its tools; `hulahoop doctor` checks for them. The desktop app needs none of these.
+desktop app that connects to them. The host needs `jj` and the CLI of each harness
+an agent or Lumi uses (`pi`, `claude`), plus `nix` and `direnv` when a repository
+uses a nix flake for its tools; `hulahoop doctor` checks for them, and asks for an
+agent CLI only once an agent or Lumi uses it. The desktop app needs none of these.
 
 ## One host, and an app that connects to it
 
@@ -71,6 +72,20 @@ The app reaches that address over plain HTTP. Its content-security policy permit
 first time an app really opens a socket to the LAN — an entry can only appear after
 that first attempt, so a request that never shows up means the app is running from a
 translocated path such as `~/Downloads`, or a VPN is handling the traffic first.
+
+## Ubuntu without nix
+
+A host needs no nix when none of its repositories uses a flake. What it needs is
+what the `without-nix` CI job installs, and that job checks it on every pull
+request: the loop with the sandbox on, then `hulahoop doctor`.
+
+- `bubblewrap`, for the sandbox, and the user-namespace step in
+  [SANDBOX.md](SANDBOX.md#known-limits);
+- `jj`, somewhere under `/usr` (`/usr/local/bin` will do): a run's sandbox shows
+  `/usr` and hides the home directory, so a `jj` in `~/.cargo/bin` or
+  `~/.local/bin` is not found by a run;
+- the release tarball, `hulahoop-x86_64-unknown-linux-gnu.tar.gz`, unpacked
+  anywhere on the PATH.
 
 ## Installing with Nix
 

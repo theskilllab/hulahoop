@@ -58,3 +58,23 @@ async fn ids_can_be_read_inside_a_transaction() {
     let mut tx = db.pool.begin().await.unwrap();
     assert_eq!(WorkspaceService::ids_in(&mut tx).await.unwrap(), [local]);
 }
+
+#[tokio::test]
+async fn lumis_harnesses_are_listed_once_and_only_when_chosen() {
+    let (db, local) = server().await;
+    let workspaces = WorkspaceService::new(&db);
+    let before = workspaces.lumi_harnesses_in_use().await.unwrap().unwrap();
+    assert!(!before.contains(&"claude_code".to_string()));
+
+    let other = workspaces.create("Bali", "BAL").await.unwrap();
+    workspaces
+        .set_lumi(local, "claude_code", "m")
+        .await
+        .unwrap();
+    workspaces
+        .set_lumi(other.id, "claude_code", "m")
+        .await
+        .unwrap();
+    let after = workspaces.lumi_harnesses_in_use().await.unwrap().unwrap();
+    assert_eq!(after, ["claude_code"]);
+}
