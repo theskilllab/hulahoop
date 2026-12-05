@@ -27,6 +27,7 @@ use crate::services::agents::{AgentChanges, NewAgent};
 use crate::services::artifacts::TaskFile;
 use crate::services::issues::TextField;
 use crate::services::projects::{check_color, NewProject};
+use crate::services::repos::settings::Edit;
 use crate::services::repos::NewRepo;
 use crate::services::runs::RunEvent;
 use crate::services::users::UserName;
@@ -50,6 +51,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use base64::engine::general_purpose::STANDARD;
 use futures::{future, stream};
+use repository::EnvironmentChoice;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -368,6 +370,11 @@ impl Query {
         Ok(AgentService::new(&engine(ctx).db)
             .list(workspace_id)
             .await?)
+    }
+
+    /// The environments a repository can use, to choose one from.
+    async fn environments(&self) -> Vec<EnvironmentChoice> {
+        repository::environments()
     }
 
     /// What a harness can run, read from the harness's own catalogue: pi reports the
@@ -1579,6 +1586,24 @@ impl Mutation {
         Ok(repos.get(id).await?)
     }
 
+    /// An owner corrects a repository's environment or commands. An omitted
+    /// argument leaves its field alone; an empty command means there is none.
+    async fn set_repo_settings(
+        &self,
+        ctx: &Context<'_>,
+        id: Uuid,
+        environment: Option<String>,
+        setup_command: Option<String>,
+        format_command: Option<String>,
+    ) -> async_graphql::Result<Repo> {
+        let edit = Edit {
+            environment,
+            setup: setup_command,
+            format: format_command,
+        };
+        repository::set_settings(ctx, id, edit).await
+    }
+
     async fn fetch_repo(&self, ctx: &Context<'_>, id: Uuid) -> async_graphql::Result<Repo> {
         let engine = engine(ctx);
         RunnerJobService::new(&engine.db)
@@ -2490,6 +2515,8 @@ async fn set_issue_project(
     }
     Ok(())
 }
+
+mod repository;
 
 #[cfg(test)]
 mod tests;

@@ -17,11 +17,15 @@ import {
 } from "../api";
 import Icon from "../Icon";
 import { deriveKey, firstUnusedColor, PROJECT_COLORS, validateKey } from "../projectStats";
+import { changed, loadEnvironments, saveRepoSettings, type EnvironmentChoice, type RepoSettingsDraft } from "../repoSettings";
 import { closeModal } from "../useModal";
+import RepoSettings from "./RepoSettings";
 
 /** A repository in the dialog: `id` is set once it exists on the server. */
 interface DraftRepo extends NewRepo {
   id?: string;
+  /** The environment and commands, for a repository the server has. */
+  settings?: RepoSettingsDraft;
 }
 
 /** Stores a person's one-line description of a repository; an empty one stays empty. */
@@ -73,6 +77,7 @@ export default function ProjectDialog({
       remoteUrl: repo.remoteUrl ?? "",
       baseBookmark: repo.baseBookmark,
       description: repo.description ?? "",
+      settings: { environment: repo.environment, setupCommand: repo.setupCommand, formatCommand: repo.formatCommand },
     })) ?? [],
   );
   const [tried, setTried] = useState(false);
@@ -135,6 +140,8 @@ export default function ProjectDialog({
       }
       if (before.baseBookmark !== repo.baseBookmark) await setBaseBookmark(before.id, repo.baseBookmark);
       if ((before.description ?? "") !== repo.description) await setRepoDescription(before.id, repo.description);
+      const settings = repo.settings ? changed(before, repo.settings) : {};
+      if (Object.keys(settings).length > 0) await saveRepoSettings(before.id, settings);
     }
   }
 
@@ -272,6 +279,20 @@ function RepoLinker({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [fetchState, setFetchState] = useState<string | null>(null);
+  const [environments, setEnvironments] = useState<EnvironmentChoice[]>([]);
+  const hasSaved = Boolean(self?.repos.length);
+
+  useEffect(() => {
+    if (!hasSaved) return;
+    let live = true;
+    // Without the list a recorded environment still shows, by its name.
+    loadEnvironments()
+      .then((found) => live && setEnvironments(found))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [hasSaved]);
 
   useEffect(() => {
     if (!panel) return;
@@ -299,6 +320,21 @@ function RepoLinker({
 
   function edit(index: number, change: Partial<DraftRepo>) {
     onChange(repos.map((repo, at) => (at === index ? { ...repo, ...change } : repo)));
+  }
+
+  /** The recorded settings of a repository the server has; nothing for one linked in this session. */
+  function settingsOf(repo: DraftRepo, index: number) {
+    const saved = self?.repos.find((entry) => entry.id === repo.id);
+    if (!saved || !repo.settings) return null;
+    return (
+      <RepoSettings
+        repo={saved}
+        draft={repo.settings}
+        environments={environments}
+        editing={open === repo.remoteUrl}
+        onChange={(settings) => edit(index, { settings })}
+      />
+    );
   }
 
   async function fetchBase(id: string) {
@@ -339,6 +375,7 @@ function RepoLinker({
                 <Icon name="close" size={12} />
               </button>
             </div>
+            {open === repo.remoteUrl ? null : settingsOf(repo, index)}
             {open === repo.remoteUrl ? (
               <div className="pj-repo-more">
                 <p className="pj-hint truncate">{repo.remoteUrl}</p>
@@ -379,6 +416,7 @@ function RepoLinker({
                   ) : null}
                 </div>
                 {fetchState ? <p className="pj-hint">{fetchState}</p> : null}
+                {settingsOf(repo, index)}
               </div>
             ) : null}
           </li>

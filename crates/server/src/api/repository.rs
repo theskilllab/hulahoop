@@ -47,7 +47,7 @@ pub(super) struct Found {
 /// `POST /internal/runs/{id}/repository`: records what the run found where
 /// the repository records nothing yet, and replies with what is recorded now
 /// (`environment`, `setup_command`, `format_command`). What is already
-/// recorded is kept, so two runs that post at once record the first.
+/// recorded is kept, whether a person set it or a run that posted first.
 pub(super) async fn record(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
@@ -69,9 +69,11 @@ pub(super) async fn record(
     }
     let repos = RepoService::new(db);
     let recorded = async {
-        repos.record_environment(repo_id, &body.environment).await?;
         repos
-            .record_commands(repo_id, &fill::commands_from(&body.files))
+            .record_environment(repo_id, &body.environment, run.id)
+            .await?;
+        repos
+            .record_commands(repo_id, &fill::commands_from(&body.files), run.id)
             .await?;
         repos.get(repo_id).await
     }

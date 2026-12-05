@@ -1,7 +1,7 @@
 //! Recording a repository's environment and commands: once, by the first
 //! run that finds them.
 
-use super::{attach, project};
+use super::{attach, project, run_in};
 use crate::services::repos::{Commands, RepoService};
 
 #[tokio::test]
@@ -21,14 +21,21 @@ async fn the_first_record_is_kept() {
     let (db, project) = project().await;
     let repo = attach(&db, project, "app").await;
     let repos = RepoService::new(&db);
+    let (one, two) = (run_in(&db, repo.id, 1).await, run_in(&db, repo.id, 2).await);
     let first = Commands {
         setup: "just setup".into(),
         format: "just fmt".into(),
         files: vec!["justfile".into()],
     };
-    repos.record_environment(repo.id, "flake").await.unwrap();
-    repos.record_commands(repo.id, &first).await.unwrap();
-    repos.record_environment(repo.id, "host").await.unwrap();
+    repos
+        .record_environment(repo.id, "flake", one)
+        .await
+        .unwrap();
+    repos.record_commands(repo.id, &first, one).await.unwrap();
+    repos
+        .record_environment(repo.id, "host", two)
+        .await
+        .unwrap();
     repos
         .record_commands(
             repo.id,
@@ -36,6 +43,7 @@ async fn the_first_record_is_kept() {
                 setup: "make deps".into(),
                 ..Commands::default()
             },
+            two,
         )
         .await
         .unwrap();
@@ -58,8 +66,9 @@ async fn no_commands_found_is_still_a_record() {
     let (db, project) = project().await;
     let repo = attach(&db, project, "app").await;
     let repos = RepoService::new(&db);
+    let (one, two) = (run_in(&db, repo.id, 1).await, run_in(&db, repo.id, 2).await);
     repos
-        .record_commands(repo.id, &Commands::default())
+        .record_commands(repo.id, &Commands::default(), one)
         .await
         .unwrap();
     repos
@@ -69,6 +78,7 @@ async fn no_commands_found_is_still_a_record() {
                 setup: "just setup".into(),
                 ..Commands::default()
             },
+            two,
         )
         .await
         .unwrap();

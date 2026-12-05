@@ -3,6 +3,7 @@
 use super::{Environment, Footprint, Requirement};
 use crate::sandbox::Confinement;
 use anyhow::Result;
+use hulahoop_core::environment::FLAKE;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -29,7 +30,7 @@ const REQUIREMENTS: [Requirement; 2] = [
 
 impl Environment for Flake {
     fn name(&self) -> &'static str {
-        "flake"
+        FLAKE.name
     }
 
     fn used_by(&self, dir: &Path) -> bool {

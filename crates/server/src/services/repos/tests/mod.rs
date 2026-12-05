@@ -8,6 +8,8 @@ use tokio::time;
 
 mod environment_backfill;
 mod recording;
+mod recordings_backfill;
+mod settings;
 
 /// An empty database with one project to attach repositories to.
 async fn project() -> (TestDb, Uuid) {
@@ -28,6 +30,42 @@ async fn project() -> (TestDb, Uuid) {
     .unwrap();
     tx.commit().await.unwrap();
     (db, id)
+}
+
+/// A running run of the agent `Developer` on the task `BAL-<number>` in
+/// `repo`: what records a repository's environment and commands.
+async fn run_in(db: &Db, repo: Uuid, number: i64) -> Uuid {
+    let (workspace, project): (Uuid, Uuid) =
+        sqlx::query_as("select p.workspace_id, p.id from repos r join projects p on p.id = r.project_id where r.id = ?")
+            .bind(repo)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    let (agent, issue, run) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    let now = now_rfc3339();
+    sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?, ?, 'Developer', 'fake', 'fake', ?, ?)")
+        .bind(agent).bind(workspace).bind(&now).bind(&now).execute(&db.pool).await.unwrap();
+    sqlx::query("insert into issues (id, workspace_id, project_id, repo_id, issue_key, number, title, status, created_at, updated_at) values (?, ?, ?, ?, ?, ?, 'Task', 'in_progress', ?, ?)")
+        .bind(issue).bind(workspace).bind(project).bind(repo)
+        .bind(format!("BAL-{number}")).bind(number).bind(&now).bind(&now)
+        .execute(&db.pool).await.unwrap();
+    sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, created_at) values (?, ?, ?, ?, 1, 'main', 'prompt', '/tmp/none', 'running', 'fake', ?)")
+        .bind(run).bind(issue).bind(repo).bind(agent).bind(&now)
+        .execute(&db.pool).await.unwrap();
+    run
+}
+
+/// A person of the local workspace, by the name the members list shows.
+async fn person(db: &Db, name: &str) -> Uuid {
+    let id = Uuid::now_v7();
+    sqlx::query("insert into users (id, name, email, created_at) values (?, ?, null, ?)")
+        .bind(id)
+        .bind(name)
+        .bind(now_rfc3339())
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    id
 }
 
 async fn attach(db: &Db, project_id: Uuid, name: &str) -> Repo {

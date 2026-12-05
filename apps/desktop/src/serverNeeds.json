@@ -1290,6 +1290,24 @@
         "String"
       ]
     },
+    "setRepoSettings": {
+      "args": {
+        "environment": {},
+        "formatCommand": {},
+        "id": {},
+        "setupCommand": {}
+      },
+      "fields": {
+        "id": {}
+      },
+      "screens": [
+        "Misc"
+      ],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    },
     "setWorkflow": {
       "args": {
         "source": {},
@@ -1741,6 +1759,16 @@
         "UUID"
       ]
     },
+    "environments": {
+      "fields": {
+        "label": {},
+        "name": {}
+      },
+      "screens": [
+        "Misc"
+      ],
+      "types": []
+    },
     "githubAccount": {
       "fields": {
         "avatarUrl": {},
@@ -1981,8 +2009,8 @@
         },
         "status": {},
         "title": {},
-        "turnRemaining": {},
-        "turnsUsed": {}
+        "turnLimit": {},
+        "turnNumber": {}
       },
       "screens": [
         "Issue detail",
@@ -2161,10 +2189,24 @@
             "baseBookmark": {},
             "contractVersion": {},
             "description": {},
+            "environment": {},
             "fetchedAt": {},
+            "formatCommand": {},
             "id": {},
             "name": {},
+            "recordings": {
+              "fields": {
+                "agent": {},
+                "field": {},
+                "issueKey": {},
+                "person": {},
+                "runId": {},
+                "setAt": {},
+                "setBy": {}
+              }
+            },
             "remoteUrl": {},
+            "setupCommand": {},
             "vcs": {}
           }
         }

@@ -7,6 +7,7 @@ use super::*;
 use crate::db::Db;
 use crate::services::repos::Commands;
 use crate::services::RepoService;
+use chrono::Utc;
 use hulahoop_core::diff;
 use std::path::PathBuf;
 use std::{env, fs};
@@ -21,7 +22,7 @@ async fn engine(command_files: &[&str]) -> (Engine, Uuid, PathBuf) {
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let (project, repo) = (Uuid::now_v7(), Uuid::now_v7());
-    let now = chrono::Utc::now();
+    let now = Utc::now();
     sqlx::query("insert into projects (id, workspace_id, name, created_at) values (?,?, 'Gate',?)")
         .bind(project)
         .bind(workspace)
@@ -32,16 +33,32 @@ async fn engine(command_files: &[&str]) -> (Engine, Uuid, PathBuf) {
     sqlx::query("insert into repos (id, project_id, name, remote_url, contract_version, created_at) values (?,?, 'app','/srv/app','1',?)")
         .bind(repo).bind(project).bind(now)
         .execute(&db.pool).await.unwrap();
+    let run = run_in(&db, workspace, project, repo).await;
     let commands = Commands {
         setup: "make deps".into(),
         format: String::new(),
         files: command_files.iter().map(|file| file.to_string()).collect(),
     };
     RepoService::new(&db)
-        .record_commands(repo, &commands)
+        .record_commands(repo, &commands, run)
         .await
         .unwrap();
     (Engine::new(db), repo, directory)
+}
+
+/// A running run in `repo`, the one that records its commands.
+async fn run_in(db: &Db, workspace: Uuid, project: Uuid, repo: Uuid) -> Uuid {
+    let (agent, issue, run) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    let now = Utc::now();
+    sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?, 'builder','fake','fake',?,?)")
+        .bind(agent).bind(workspace).bind(now).bind(now).execute(&db.pool).await.unwrap();
+    sqlx::query("insert into issues (id, workspace_id, project_id, repo_id, issue_key, number, title, status, created_at, updated_at) values (?,?,?,?,'GAT-1',1,'Task','in_progress',?,?)")
+        .bind(issue).bind(workspace).bind(project).bind(repo).bind(now).bind(now)
+        .execute(&db.pool).await.unwrap();
+    sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, created_at) values (?,?,?,?,1,'main','prompt','/tmp/none','running','fake',?)")
+        .bind(run).bind(issue).bind(repo).bind(agent).bind(now)
+        .execute(&db.pool).await.unwrap();
+    run
 }
 
 async fn flagged(engine: &Engine, repo: Option<Uuid>, environment: &[&str], changed: &str) -> bool {

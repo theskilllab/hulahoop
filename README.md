@@ -112,7 +112,8 @@ tools (a nix flake, entered through direnv, or the host's own tools), and two
 format command it runs after. Either command can be empty. A repository with a
 `flake.nix` and a `justfile` is one kind among others: until repositories are
 onboarded, one whose justfile has `setup` or `fmt` recipes gets those recorded
-on its first run.
+on its first run. An owner can correct the environment and the
+commands in the project's settings, and a run keeps what a person set.
 
 **The desktop app**
 

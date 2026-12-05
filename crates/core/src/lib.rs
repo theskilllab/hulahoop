@@ -6,6 +6,7 @@
 pub mod contract;
 pub mod credential;
 pub mod diff;
+pub mod environment;
 pub mod lumi_reply;
 pub mod memory;
 pub mod pricing;
