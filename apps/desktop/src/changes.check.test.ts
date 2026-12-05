@@ -10,6 +10,19 @@ vi.mock("./api", () => ({
 }));
 const check = vi.hoisted(() => ({ checkServer: vi.fn() }));
 vi.mock("./serverCheck", () => check);
+// The order of calls is read from the store's own door: a hook's value only
+// changes when React renders, after the reconnect has run to its end.
+const calls = vi.hoisted(() => ({ order: [] as string[] }));
+vi.mock("./serverAge", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./serverAge")>();
+  return {
+    ...actual,
+    clearOutdated: () => {
+      calls.order.push("clear");
+      actual.clearOutdated();
+    },
+  };
+});
 
 import { onWorkspaceChange, watchWorkspace } from "./changes";
 import { clearOutdated, reportOutdated, useOutdated } from "./serverAge";
@@ -74,15 +87,15 @@ describe("the check on a reconnect", () => {
   });
 
   it("is made once when the connection comes back, after the flag came down and before the screens reload", async () => {
-    const order: string[] = [];
     const flag = renderHook(() => useOutdated());
     check.checkServer.mockImplementation(async () => {
-      order.push(flag.result.current ? "check while up" : "check");
+      calls.order.push("check");
     });
     const stopListening = onWorkspaceChange((event) => {
-      if (event.reloadAll) order.push("reload");
+      if (event.reloadAll) calls.order.push("reload");
     });
     act(() => reportOutdated(["Tasks"]));
+    calls.order.length = 0;
 
     const stop = watchWorkspace("w1");
     await settle();
@@ -93,7 +106,8 @@ describe("the check on a reconnect", () => {
     act(() => FakeSocket.all[1].accept());
 
     expect(check.checkServer).toHaveBeenCalledTimes(1);
-    expect(order).toEqual(["check", "reload"]);
+    expect(calls.order).toEqual(["clear", "check", "reload"]);
+    expect(flag.result.current).toBe(false);
     stop();
     stopListening();
   });

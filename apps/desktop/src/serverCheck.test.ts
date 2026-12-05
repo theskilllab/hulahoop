@@ -168,7 +168,7 @@ describe("INTROSPECTION", () => {
 });
 
 /** A server built from the list itself: one made-up type per node, so everything needed is there. */
-function schemaFrom(list: Needs): Schema {
+function schemaFrom(needsList: Needs): Schema {
   const types: SchemaType[] = [];
   const typeNames = new Set<string>();
 
@@ -203,9 +203,9 @@ function schemaFrom(list: Needs): Schema {
     return field(key, type, args);
   }
 
-  const queryType = objectType("Q", list.query);
-  const mutationType = objectType("M", list.mutation);
-  const subscriptionType = objectType("S", list.subscription);
+  const queryType = objectType("Q", needsList.query);
+  const mutationType = objectType("M", needsList.mutation);
+  const subscriptionType = objectType("S", needsList.subscription);
   typeNames.add("String");
   for (const name of typeNames) types.push(scalarType(name));
   return {

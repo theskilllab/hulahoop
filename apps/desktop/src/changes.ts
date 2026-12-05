@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { offerRetry, publishConnection } from "./connection";
 import { clearOutdated } from "./serverAge";
+import { checkServer } from "./serverCheck";
 import { RETRY_DELAYS_MS, subscribe } from "./ws";
 
 /**
@@ -134,6 +135,8 @@ export function watchWorkspace(workspaceId: string | null): () => void {
           back();
           if (connectedBefore) {
             clearOutdated();
+            // The server may have been updated while it was away.
+            void checkServer();
             announce(RELOAD_ALL);
           }
           connectedBefore = true;

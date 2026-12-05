@@ -50,6 +50,7 @@ import Cost from "./screens/Cost";
 import { touches, useReloadOnChange, watchWorkspace } from "./changes";
 import { ConnectionBanner } from "./components/ConnectionBanner";
 import { clearOutdated } from "./serverAge";
+import { CHECKING_TEXT, useServerCheck } from "./useServerCheck";
 import { commandForKey, GO_VIEWS, hasShell, syncThemeMenu, type MenuCommand } from "./menu";
 import { inboxItems } from "./inbox";
 import { statusTarget } from "./statusMenu";
@@ -227,17 +228,22 @@ export default function App() {
   const openConnectors = useCallback(() => setView({ name: "connectors" }), []);
   const clearAgentFocus = useCallback(() => setAgentFocus(null), []);
 
+  const serverCheck = useServerCheck();
+  const startCheck = serverCheck.start;
   const load = useCallback(async (preferred?: string | null) => {
     await connect();
+    const waitForCheck = startCheck();
     const remembered = preferred ?? localStorage.getItem(WORKSPACE_KEY);
     const loaded = await loadWorkspace(remembered);
+    await waitForCheck();
     setWorkspaces(loaded.workspaces);
     setWorkspace(loaded.workspace);
     localStorage.setItem(WORKSPACE_KEY, loaded.workspace.id);
     setProjects(loaded.projects);
     setAgents(loaded.agents);
     setError(null);
-  }, []);
+  }, [startCheck]);
+  const checkStatus = serverCheck.checking ? CHECKING_TEXT : null;
 
   /** A different workspace means different projects, tasks and shelves. */
   const switchWorkspace = useCallback(
@@ -432,6 +438,7 @@ export default function App() {
     return (
       <Connect
         failure={error}
+        status={checkStatus}
         onCancel={connected ? () => setView({ name: "tasks" }) : undefined}
         onConnected={() => {
           clearOutdated();
@@ -463,6 +470,7 @@ export default function App() {
       <main className="boot">
         <h1>Hulahoop</h1>
         <p className="hint">loading the workspace…</p>
+        {checkStatus && <p className="hint">{checkStatus}</p>}
       </main>
     );
   }
