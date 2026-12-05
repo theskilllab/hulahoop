@@ -56,7 +56,7 @@ pkgs.testers.runNixOSTest {
     assert "DIRENV_CONFIG=/etc/direnv" in machine.succeed(f"tr '\\0' '\\n' < /proc/{pid}/environ")
     for tool in ["jujutsu", "git", "direnv", "unzip"]:
         assert tool in service_path, f"{tool} missing from the service PATH: {service_path}"
-    # pi and claude are absent here, so doctor exits non-zero; read its lines.
+    # pi and claude are absent, but no agent uses them, so doctor only skips them; read its lines.
     doctor = machine.succeed("${nodes.machine.services.hulahoop.package}/bin/hulahoop doctor || true")
     assert "ok    jj" in doctor, doctor
     # No repository uses the flake environment, so doctor does not ask for its tools.

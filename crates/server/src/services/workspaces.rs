@@ -128,6 +128,36 @@ impl<'a> WorkspaceService<'a> {
         Ok(())
     }
 
+    /// The harnesses Lumi answers with in some workspace, each once. `None`
+    /// when the database is older than Lumi, so nothing tells which harness
+    /// it would use; empty when it has no workspaces table.
+    pub async fn lumi_harnesses_in_use(&self) -> Result<Option<Vec<String>>> {
+        let tables: i64 = sqlx::query_scalar(
+            "select count(*) from sqlite_master where type = 'table' and name = 'workspaces'",
+        )
+        .fetch_one(&self.db.pool)
+        .await?;
+        if tables == 0 {
+            return Ok(Some(Vec::new()));
+        }
+        let recorded: i64 = sqlx::query_scalar(
+            "select count(*) from pragma_table_info('workspaces') where name = 'lumi_harness'",
+        )
+        .fetch_one(&self.db.pool)
+        .await?;
+        if recorded == 0 {
+            return Ok(None);
+        }
+        Ok(Some(
+            sqlx::query_scalar(
+                "select distinct lumi_harness from workspaces where lumi_harness is not null
+                 order by lumi_harness",
+            )
+            .fetch_all(&self.db.pool)
+            .await?,
+        ))
+    }
+
     /// Choose the harness and model Lumi answers with in this workspace.
     pub async fn set_lumi(&self, id: Uuid, harness: &str, model: &str) -> Result<Workspace> {
         sqlx::query("update workspaces set lumi_harness = ?, lumi_model = ? where id = ?")

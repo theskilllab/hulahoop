@@ -338,33 +338,11 @@ fn platform_data_dir() -> Result<PathBuf> {
 }
 
 async fn doctor() -> Result<()> {
-    let mut ok = true;
-    let mut installed = Vec::new();
-    for probe in requirements::probes(&platform_data_dir()?).await? {
-        let name = probe.program;
-        match Command::new(name).args(probe.version_args).output() {
-            Ok(output) if output.status.success() => {
-                let text = String::from_utf8_lossy(&output.stdout)
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .to_string();
-                println!("ok    {name:<8} {text}");
-                installed.push(name);
-            }
-            Ok(output) => {
-                ok = false;
-                println!("fail  {name:<8} exited with {}", output.status);
-            }
-            Err(_) => {
-                ok = false;
-                println!("fail  {name:<8} missing — {}", probe.why);
-            }
-        }
-    }
-    ok &= report_tools(&platform_data_dir()?, &installed);
+    let probes = requirements::probes(&platform_data_dir()?).await?;
+    let report = requirements::report(&probes);
+    let tools_ok = report_tools(&platform_data_dir()?, &report.installed);
     let schema = report_schema().await?;
-    if !ok {
+    if !(report.ok && tools_ok) {
         bail!("some prerequisites are missing");
     }
     schema?;

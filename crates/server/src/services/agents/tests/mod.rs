@@ -96,3 +96,13 @@ async fn any_means_the_agent_that_has_waited_longest() {
     );
     let _ = zed;
 }
+
+#[tokio::test]
+async fn each_adapter_in_use_is_listed_once() {
+    let (db, workspace) = workspace().await;
+    hire(&db, workspace, "First").await;
+    hire(&db, workspace, "Second").await;
+
+    let adapters = AgentService::new(&db).adapters_in_use().await.unwrap();
+    assert_eq!(adapters.iter().filter(|a| *a == "pi").count(), 1);
+}

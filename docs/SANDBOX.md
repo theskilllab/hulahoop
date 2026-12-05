@@ -122,8 +122,14 @@ reported (`bwrap:<16 hex>` / `seatbelt:<16 hex>`).
 - `/etc` is readable, including `/etc/nix/nix.conf`.
 - The dev-shell evaluation for Lumi and preflight reads the mirror's merged
   `.envrc` outside the sandbox; only the commands it starts are confined.
-- Ubuntu 24.04 restricts unprivileged user namespaces; run
-  `sysctl kernel.apparmor_restrict_unprivileged_userns=0` (CI does).
+- Ubuntu 23.10 and later, GitHub's Ubuntu runners among them, refuse
+  unprivileged user namespaces through AppArmor, and bubblewrap needs them.
+  Allow them once with
+  `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`; this is what
+  the `without-nix` CI job does. To keep it across restarts, put
+  `kernel.apparmor_restrict_unprivileged_userns=0` in
+  `/etc/sysctl.d/60-hulahoop-userns.conf` and run `sudo sysctl --system`. The
+  setting is machine-wide: it applies to every program, not only to Hulahoop.
 
 ## Tools found writing to unexpected places
 
