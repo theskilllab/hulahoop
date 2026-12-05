@@ -130,7 +130,17 @@ fn one_line_collapses_whitespace_and_drops_control_characters() {
 #[test]
 fn a_repository_scope_and_an_onboarding_kind_exist() {
     assert!(SCOPES.contains(&"repository"));
-    assert!(KINDS.contains(&ONBOARDING));
+    assert_eq!(
+        KINDS,
+        [
+            "decision",
+            "convention",
+            "preference",
+            "fact",
+            "gotcha",
+            "onboarding"
+        ]
+    );
     assert_eq!(ONBOARDING, "onboarding");
     assert_eq!(ONBOARDING_FILE, "onboarding.md");
 }

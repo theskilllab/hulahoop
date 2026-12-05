@@ -28,7 +28,7 @@ pub const KINDS: [&str; 6] = [
     "preference",
     "fact",
     "gotcha",
-    ONBOARDING,
+    "onboarding",
 ];
 /// Whose a memory can be.
 pub const SCOPES: [&str; 5] = ["workspace", "project", "person", "agent", "repository"];
