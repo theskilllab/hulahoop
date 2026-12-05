@@ -181,12 +181,26 @@ export function plural(count: number, word: string, many = `${word}s`): string {
   return `${count} ${count === 1 ? word : many}`;
 }
 
-/** Who still owes a turn in the task's status, in the workflow's order. */
-export function TurnQueue({ issue }: { issue: { turnRemaining?: string[]; turnsUsed?: number } }) {
-  if (!issue.turnRemaining || issue.turnRemaining.length === 0) return null;
+/** An English ordinal: 1st, 2nd, 3rd, 4th, 11th, 21st. */
+export function ordinal(n: number): string {
+  const teen = n % 100 >= 11 && n % 100 <= 13;
+  const suffix = teen ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th");
+  return `${n}${suffix}`;
+}
+
+/** "5th turn", with " of 6" added only within two turns of the status's limit,
+ *  so a task going round in rework is seen before it is stopped. */
+export function turnLine(turnNumber: number, turnLimit?: number | null): string {
+  const near = turnLimit != null && turnNumber >= turnLimit - 1;
+  return near ? `${ordinal(turnNumber)} turn of ${turnLimit}` : `${ordinal(turnNumber)} turn`;
+}
+
+/** The turn the task's status is on; nothing when the server says no line applies. */
+export function TurnLine({ issue }: { issue: { turnNumber?: number | null; turnLimit?: number | null } }) {
+  if (issue.turnNumber == null) return null;
   return (
-    <span className="turn-queue" title="Turns left in this status">
-      turn {(issue.turnsUsed ?? 0) + 1} · {issue.turnRemaining.join(", ")} still to go
+    <span className="turn-line" title="The turn this status is on">
+      {turnLine(issue.turnNumber, issue.turnLimit)}
     </span>
   );
 }

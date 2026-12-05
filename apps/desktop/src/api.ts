@@ -199,13 +199,14 @@ export interface Issue {
   mergeOrder: number | null;
   /** The other tasks of its split, in merge order; only the detail query carries them. */
   siblings: Sibling[];
-  /** Who still owes a turn in the current status, in the workflow's order. */
-  turnRemaining?: string[];
+  /** The turn the current status is on; null when no turn line applies. */
+  turnNumber?: number | null;
+  /** How many turns the current status may take (`Turns:` in the workflow). */
+  turnLimit?: number;
   /** The agent a start without a chosen agent would run now; null when the workflow names nobody. */
   nextAgent?: { id: string; name: string } | null;
   /** Where the workflow document says this status may go. */
   moves?: IssueStatus[];
-  turnsUsed?: number;
   /** Runs used since a person last allowed more; at `runLimit` no agent starts. */
   runsSinceCap?: number;
   /** Runs the cap leaves out: cancelled by a person, or lost to the runner or server. */
@@ -224,9 +225,9 @@ export interface Issue {
 export type IssueSummary = Omit<
   Issue,
   | "body"
-  | "turnRemaining"
+  | "turnNumber"
+  | "turnLimit"
   | "nextAgent"
-  | "turnsUsed"
   | "runsSinceCap"
   | "runsExcludedFromCap"
   | "runLimit"
@@ -610,7 +611,7 @@ export const ISSUE_DETAIL_FIELDS = `
   runs { ${RUN_FIELDS} summary model actualModel modelTurns toolCalls apiEquivalentUsd cacheReadTokens failureCategory parentRunId createdAt decisions { kind answer probability used reader } }
   reviews { id reviewedRunId reviewerRunId verdict body createdAt }
   comments(newestFirst: true) { id author authorType body pinned createdAt runId mentions { type id name } }
-  turnRemaining nextAgent { id name } turnsUsed runsSinceCap runsExcludedFromCap runLimit moves
+  turnNumber turnLimit nextAgent { id name } runsSinceCap runsExcludedFromCap runLimit moves
   currentRun { ${RUN_FIELDS} }
 `;
 
