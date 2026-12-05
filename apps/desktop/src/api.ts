@@ -1,4 +1,6 @@
 /* eslint-disable max-lines -- longer than the limit when it was set; split it */
+import { outdatedMessage, reportOutdated, unknownToServer } from "./serverAge";
+
 /** The six columns of the board, plus the states a task can leave it through. */
 export type IssueStatus =
   | "backlog"
@@ -568,7 +570,12 @@ export async function gql<T>(query: string, variables?: Record<string, unknown>)
     });
     const payload = await response.json();
     if (payload.errors?.length) {
-      throw new GqlError(payload.errors.map((e: { message: string }) => e.message).join("\n"));
+      const messages: string[] = payload.errors.map((e: { message: string }) => e.message);
+      if (unknownToServer(messages)) {
+        reportOutdated();
+        throw new GqlError(outdatedMessage(query), { cause: messages.join("\n") });
+      }
+      throw new GqlError(messages.join("\n"));
     }
     return payload.data as T;
   } finally {

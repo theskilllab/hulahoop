@@ -49,6 +49,7 @@ import PullRequests from "./screens/PullRequests";
 import Cost from "./screens/Cost";
 import { touches, useReloadOnChange, watchWorkspace } from "./changes";
 import { ConnectionBanner } from "./components/ConnectionBanner";
+import { clearOutdated } from "./serverAge";
 import { commandForKey, GO_VIEWS, hasShell, syncThemeMenu, type MenuCommand } from "./menu";
 import { inboxItems } from "./inbox";
 import { statusTarget } from "./statusMenu";
@@ -433,6 +434,7 @@ export default function App() {
         failure={error}
         onCancel={connected ? () => setView({ name: "tasks" }) : undefined}
         onConnected={() => {
+          clearOutdated();
           setConnected(false);
           setView({ name: "tasks" });
           void load()
