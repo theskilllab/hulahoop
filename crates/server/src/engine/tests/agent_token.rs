@@ -32,6 +32,11 @@ fn repo(remote: Option<&str>) -> Repo {
         fetched_at: None,
         created_at: chrono::Utc::now(),
         description: None,
+        environment: None,
+        setup_command: String::new(),
+        format_command: String::new(),
+        command_files: String::new(),
+        commands_recorded_at: None,
     }
 }
 

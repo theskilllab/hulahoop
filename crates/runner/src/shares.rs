@@ -576,7 +576,7 @@ mod tests {
     #[test]
     fn a_paused_run_goes_on_when_there_is_room_and_is_stopped_when_there_never_is() {
         let reserve = 2 * GIB;
-        // Just out of the reserve is not room yet: it would be paused again.
+        // Barely out of the reserve is not room yet: it would be paused again.
         assert_eq!(
             memory_guard(reserve + 1, reserve, None, &[GOING, paused(30)]),
             MemoryGuard::Fine

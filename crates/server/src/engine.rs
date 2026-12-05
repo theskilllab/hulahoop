@@ -687,6 +687,10 @@ pub struct RunCompletion {
     /// The sandbox the runner ran the turn in: its fingerprint, or `off`.
     #[serde(default)]
     pub sandbox: Option<String>,
+    /// The files that define the repository's environment, as the runner's
+    /// environment names them. A diff that changes one is flagged.
+    #[serde(default)]
+    pub environment_files: Vec<String>,
 }
 
 /// Twelve characters of a revision, which is what a human reads in a comment.

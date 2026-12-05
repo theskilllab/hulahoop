@@ -3,6 +3,7 @@
 
 mod adapter;
 mod client;
+pub mod environment;
 mod exec;
 mod live;
 mod reclaim;
@@ -18,9 +19,9 @@ mod tools_tests;
 mod vcs;
 
 use anyhow::Context;
+use std::env;
 use std::path::PathBuf;
 use std::time::Duration;
-use std::{env, fs};
 use std::{process, thread};
 use tokio::time;
 
@@ -113,15 +114,14 @@ pub async fn run(args: Vec<String>) -> anyhow::Result<()> {
         })
         .context("cannot locate the data directory; set HULAHOOP_DATA")?;
 
-    // direnv keeps its allow-list under XDG_DATA_HOME, and every child runs with
-    // a different HOME (the scratch home) and a different working directory (the
-    // checkout). An absolute path here is what makes `direnv allow` and the agent's
-    // `direnv exec` talk about the same allow-list; a relative one resolves inside
-    // the checkout and every run reports `.envrc is blocked`.
+    // Every child runs with a different HOME (the scratch home) and a
+    // different working directory (the checkout), so what an environment
+    // keeps for the whole machine is set here, from an absolute data
+    // directory: a relative one would resolve inside each checkout.
     let data_dir = absolute(data_dir);
-    let direnv_data = data_dir.join("direnv");
-    fs::create_dir_all(&direnv_data)?;
-    env::set_var("XDG_DATA_HOME", &direnv_data);
+    for (key, value) in environment::machine_variables(&data_dir) {
+        env::set_var(key, value);
+    }
 
     let (connection, data_dir) = resolve_connection(&args, data_dir)?;
     let data_dir = absolute(data_dir);

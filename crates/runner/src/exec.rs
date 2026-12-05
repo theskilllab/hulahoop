@@ -21,6 +21,7 @@ use tokio::sync::mpsc;
 
 mod capacity;
 mod checkout;
+mod commands;
 mod confine;
 mod github;
 mod home;
@@ -79,8 +80,8 @@ fn ranks_of<'a>(live: impl Iterator<Item = &'a LiveRun>) -> Vec<Rank> {
 }
 
 /// One live run as its work, its keepalive and the loop share it: what it
-/// uses, the process group working for it now (the agent, `just setup`,
-/// `just fmt`), and whether the server has stopped it.
+/// uses, the process group working for it now (the agent, the setup or
+/// the format command), and whether the server has stopped it.
 pub struct RunWatch {
     meter: Arc<Meter>,
     group: AtomicI64,
@@ -260,8 +261,8 @@ impl Executor {
         }
         let executor = self.clone();
         let task_watch = watch.clone();
-        // A run spends long stretches in blocking calls (jj, `just setup`, the
-        // checkout walk), so it gets a thread of its own instead of a runtime
+        // A run spends long stretches in blocking calls (jj, the setup command,
+        // the checkout walk), so it gets a thread of its own instead of a runtime
         // worker: several runs at once must not starve the loop or each
         // other's heartbeats.
         let task = task::spawn_blocking(move || {
@@ -276,7 +277,7 @@ impl Executor {
             task,
             watch,
         });
-        // The run that just joined takes its share before it starts a build.
+        // The run that has joined takes its share before it starts a build.
         self.share(live, host.as_ref());
         Ok(true)
     }

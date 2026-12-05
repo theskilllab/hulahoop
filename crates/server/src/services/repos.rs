@@ -9,6 +9,19 @@ use hulahoop_core::CONTRACT_VERSION;
 use sqlx::SqliteConnection;
 use uuid::Uuid;
 
+pub mod fill;
+
+/// The commands a run executes in a repository, and the files they depend on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Commands {
+    /// Shell text run before the agent starts; empty for none.
+    pub setup: String,
+    /// Shell text run on the tree after the agent ends; empty for none.
+    pub format: String,
+    /// Repository-relative files the commands depend on.
+    pub files: Vec<String>,
+}
+
 /// A repository to attach to a project.
 pub struct NewRepo<'a> {
     pub project_id: Uuid,
@@ -272,6 +285,66 @@ impl<'a> RepoService<'a> {
             .execute(&self.db.pool)
             .await?;
         Ok(())
+    }
+
+    /// Record the environment a run found the repository using. One already
+    /// recorded is kept, so two runs starting at once record the first.
+    pub async fn record_environment(&self, id: Uuid, environment: &str) -> Result<()> {
+        sqlx::query("update repos set environment = ? where id = ? and environment is null")
+            .bind(environment)
+            .bind(id)
+            .execute(&self.db.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Record the repository's commands, once: commands already recorded,
+    /// even empty ones, are kept, so two runs starting at once record the
+    /// first.
+    pub async fn record_commands(&self, id: Uuid, commands: &Commands) -> Result<()> {
+        sqlx::query(
+            "update repos set setup_command = ?, format_command = ?, command_files = ?,
+               commands_recorded_at = ?
+             where id = ? and commands_recorded_at is null",
+        )
+        .bind(&commands.setup)
+        .bind(&commands.format)
+        .bind(commands.files.join("\n"))
+        .bind(now_rfc3339())
+        .bind(id)
+        .execute(&self.db.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The environments some repository records, by name. `None` when the
+    /// database is older than the recording, so nothing can be told about
+    /// which environments are in use.
+    pub async fn environments_in_use(&self) -> Result<Option<Vec<String>>> {
+        let tables: i64 = sqlx::query_scalar(
+            "select count(*) from sqlite_master where type = 'table' and name = 'repos'",
+        )
+        .fetch_one(&self.db.pool)
+        .await?;
+        if tables == 0 {
+            return Ok(Some(Vec::new()));
+        }
+        let recorded: i64 = sqlx::query_scalar(
+            "select count(*) from pragma_table_info('repos') where name = 'environment'",
+        )
+        .fetch_one(&self.db.pool)
+        .await?;
+        if recorded == 0 {
+            return Ok(None);
+        }
+        Ok(Some(
+            sqlx::query_scalar(
+                "select distinct environment from repos where environment is not null
+                 order by environment",
+            )
+            .fetch_all(&self.db.pool)
+            .await?,
+        ))
     }
 
     /// The workspace a repository belongs to, through its project.

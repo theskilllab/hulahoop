@@ -1,6 +1,8 @@
 //! Lumi's jobs: asking the model and reading its reply.
 
+use super::jobs::job_tool_path;
 use super::*;
+use crate::environment;
 use hulahoop_core::read_lumi_answer;
 use std::{env, fs, thread};
 use tokio::time;
@@ -112,17 +114,6 @@ impl Executor {
         let workdir = PathBuf::from(spec["artifact_dir"].as_str().unwrap_or_default());
         fs::create_dir_all(&workdir)?;
 
-        let has_envrc = repo_path.join(".envrc").exists();
-        let direnv_home = self.data_dir.join("direnv");
-        if has_envrc {
-            fs::create_dir_all(&direnv_home).ok();
-            let _ = Command::new("direnv")
-                .arg("allow")
-                .arg(repo_path)
-                .env("XDG_DATA_HOME", &direnv_home)
-                .env("NO_COLOR", "1")
-                .output();
-        }
         // Each question has a private home: concurrent runners and credential
         // changes cannot replace another question's live login files.
         let id = uuid::Uuid::parse_str(job_id).context("invalid Lumi job id")?;
@@ -130,13 +121,7 @@ impl Executor {
         fs::create_dir_all(&home)?;
         seed_home(&home);
         let home = fs::canonicalize(&home).unwrap_or(home);
-        // The repository's own dev shell is asked from outside the sandbox: its
-        // `.envrc` is the merged one, in the mirror an agent cannot write.
-        let path = if adapter == Adapter::Fake {
-            env::var("PATH").unwrap_or_default()
-        } else {
-            dev_shell_path(repo_path, None).unwrap_or_else(|| env::var("PATH").unwrap_or_default())
-        };
+        let path = job_tool_path(spec, repo_path, adapter)?;
         let mut env: Vec<(String, String)> = vec![
             ("PATH".into(), path),
             ("HOME".into(), home.to_string_lossy().to_string()),
@@ -145,11 +130,8 @@ impl Executor {
                 env::temp_dir().to_string_lossy().to_string(),
             ),
             ("NO_COLOR".into(), "1".into()),
-            (
-                "XDG_DATA_HOME".into(),
-                direnv_home.to_string_lossy().to_string(),
-            ),
         ];
+        env.extend(environment::machine_variables(&self.data_dir));
 
         let login = LoginFiles::new(spec, &home);
         apply_credential(&mut env, spec, &home)?;

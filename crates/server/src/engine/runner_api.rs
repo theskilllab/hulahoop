@@ -72,6 +72,24 @@ impl Engine {
             .await
     }
 
+    /// The files a run's approval has to acknowledge when its diff changes
+    /// them: the ones the runner says define the repository's environment,
+    /// and the ones its recorded commands name. A run with no repository has
+    /// only the former, which a repo-less runner leaves empty.
+    pub(super) async fn gated_files(
+        &self,
+        repo_id: Option<Uuid>,
+        environment_files: &[String],
+    ) -> Result<Vec<String>> {
+        let mut gated = environment_files.to_vec();
+        if let Some(repo_id) = repo_id {
+            if let Some(repo) = RepoService::new(&self.db).find(repo_id).await? {
+                gated.extend(repo.gated_files());
+            }
+        }
+        Ok(gated)
+    }
+
     /// Records what a run reported and moves its task on from there.
     #[expect(
         clippy::too_many_lines,
@@ -149,7 +167,10 @@ impl Engine {
         } else {
             payload.changed_paths.clone()
         };
-        let verdict = diff::classify(&payload.diff);
+        let gated = self
+            .gated_files(run.repo_id, &payload.environment_files)
+            .await?;
+        let verdict = diff::classify(&payload.diff, &gated);
         let diff_sha = sha256_hex(payload.diff.as_bytes());
         let artifact_dir = Path::new(&run.artifact_dir);
         fs::create_dir_all(artifact_dir)?;

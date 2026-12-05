@@ -66,14 +66,14 @@ pub fn summarize(patch: &str) -> DiffSummary {
     summary
 }
 
-/// Classify a diff against the contract, and derive the flags the approve
-/// dialog has to show.
-pub fn classify(patch: &str) -> DiffVerdict {
+/// Classify a diff against the `gated` files (see [`classify_path`]), and
+/// derive the flags the approve dialog has to show.
+pub fn classify(patch: &str, gated: &[String]) -> DiffVerdict {
     let summary = summarize(patch);
     let mut flags = Vec::new();
 
     for path in &summary.files {
-        match classify_path(path) {
+        match classify_path(path, gated) {
             PathVerdict::Gated(flag) => flags.push(flag),
             PathVerdict::Allowed => {}
         }
@@ -119,9 +119,15 @@ diff --git a/justfile b/justfile
     }
 
     #[test]
-    fn contract_files_are_flagged_not_rejected() {
-        let verdict = classify(PATCH);
+    fn gated_files_are_flagged_not_rejected() {
+        let verdict = classify(PATCH, &["justfile".to_string()]);
         assert!(verdict.flags.contains(&RunFlag::TouchedContract));
+    }
+
+    #[test]
+    fn a_file_nothing_names_raises_nothing() {
+        let verdict = classify(PATCH, &[]);
+        assert!(!verdict.flags.contains(&RunFlag::TouchedContract));
     }
 
     #[test]

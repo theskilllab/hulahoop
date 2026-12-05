@@ -60,12 +60,12 @@ second message, no waiting for an answer.
 
 ## The machine is shared
 
-- `just setup` has already run. If a dependency is genuinely missing, say so and
-  stop.
+- The repository's setup command, when it has one, has already run. If a
+  dependency is genuinely missing, say so and stop.
 - Stop only processes you started, by the PID you got when you started them
   (`kill <pid>`). Never use `pkill -f`, `killall` or another kill by name or
   pattern: other agents, the runner and the person's own shells run on the same
-  machine, and a pattern such as `pkill -f "just test"` kills them too, your own
+  machine, and a pattern such as `pkill -f "run tests"` kills them too, your own
   agent process included. Wait for a long command to finish rather than killing
   it; if one hangs, say so in your final message.
 
@@ -104,7 +104,8 @@ When you review a task, the review ends: it does not audit the branch afresh.
 **What may send work back (blocking).** Only these:
 
 - an unmet "Done when" item, or a requirement of the plan;
-- a failing house check (`just test`, `just fmt-check`, `just lint`);
+- a failing check that the house rules or the repository's own instructions
+  require;
 - a defect in the changed code: wrong behaviour, data loss, a security hole, a crash;
 - a breach of a rule in the repository's own instructions (its `AGENTS.md`), in
   code the change adds or edits. A breach that was already there is a follow-up.

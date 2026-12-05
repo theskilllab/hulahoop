@@ -9,6 +9,7 @@ mod checkout_lifecycle;
 mod cost_counting;
 mod credential;
 mod failed_turn;
+mod gated_files;
 mod lumi_claim;
 mod next_agent;
 mod pull_request_comment;

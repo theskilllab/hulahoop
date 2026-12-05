@@ -56,8 +56,8 @@ pub struct Invocation {
 /// prompt text is the role, the message is the task.
 ///
 /// The instructions go in by file, never as an argument. Anything in argv is in
-/// every process listing, and an agent cleaning up with `pkill -f "just test"`
-/// matched its own instructions (which name `just test`) and killed itself.
+/// every process listing, and an agent cleaning up with `pkill -f "run tests"`
+/// matched its own instructions (which name `run tests`) and killed itself.
 ///
 /// `tools` are Hulahoop's MCP settings and skill for this run; without them
 /// (a job, or the fake adapter) the argv is the harness's bare one.
@@ -193,7 +193,7 @@ pub fn invocation(
                 "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS".to_string(),
                 "1".to_string(),
             ));
-            // With no background tasks, builds and `just test` run in the
+            // With no background tasks, builds and test suites run in the
             // foreground. Claude Code cuts a shell call at 2 minutes by default
             // and 10 at most; size both against the 120 minute turn limit.
             env.push((
@@ -380,7 +380,7 @@ mod tests {
     #[test]
     fn instructions_stay_out_of_argv() {
         let dir = env::temp_dir().join(format!("hulahoop-argv-{}", uuid::Uuid::now_v7()));
-        let instructions = "Run `just test` before you hand over.";
+        let instructions = "Run `make check` before you hand over.";
         let file = write_system_prompt(&dir, instructions).unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), instructions);
         for (adapter, flag) in [
@@ -389,7 +389,10 @@ mod tests {
         ] {
             let invocation =
                 invocation(adapter, "model-x", &file, "Read input.json", None, None).unwrap();
-            assert!(invocation.args.iter().all(|arg| !arg.contains("just test")));
+            assert!(invocation
+                .args
+                .iter()
+                .all(|arg| !arg.contains("make check")));
             let at = invocation.args.iter().position(|arg| arg == flag).unwrap();
             assert_eq!(invocation.args[at + 1], file.to_string_lossy());
         }
@@ -430,9 +433,9 @@ mod tests {
         assert_eq!(repo_instructions(Adapter::Pi, &dir), "");
         fs::write(dir.join("CLAUDE.md"), "Claude notes").unwrap();
         assert!(repo_instructions(Adapter::Pi, &dir).contains("Claude notes"));
-        fs::write(dir.join("AGENTS.md"), "Use just test.").unwrap();
+        fs::write(dir.join("AGENTS.md"), "Use make check.").unwrap();
         let added = repo_instructions(Adapter::Pi, &dir);
-        assert!(added.contains("(AGENTS.md)") && added.contains("Use just test."));
+        assert!(added.contains("(AGENTS.md)") && added.contains("Use make check."));
         assert_eq!(repo_instructions(Adapter::ClaudeCode, &dir), "");
         #[cfg(unix)]
         {

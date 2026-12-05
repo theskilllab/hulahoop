@@ -131,7 +131,7 @@ pub(super) enum DiskGuard {
 /// reclaim is running and `tried` that one finished a moment ago.
 ///
 /// A run is stopped only as the last resort: the disk is below half the
-/// reserve, reclaiming has just been tried, and a run is there to stop. The
+/// reserve, reclaiming has been tried a moment ago, and a run is there to stop. The
 /// one whose checkout grew most is the one filling the disk.
 pub(super) fn disk_guard(
     available: u64,
@@ -332,7 +332,7 @@ impl Executor {
     ///
     /// `urgent` is how much to free when the disk is inside the host's
     /// reserve: then it may run more often, and a checkout only has to have
-    /// been idle for a minute, so one whose run was just stopped gives its
+    /// been idle for a minute, so one whose run was stopped a moment ago gives its
     /// build outputs back.
     pub(super) fn reclaim_when_short(&self, room: u64, urgent: Option<u64>) {
         static LAST: Mutex<Option<Instant>> = Mutex::new(None);

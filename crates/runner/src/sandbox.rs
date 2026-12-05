@@ -6,6 +6,7 @@
 //! decides what the sandbox is. It fails closed: a missing or unusable tool is
 //! an error the run reports, never a run without the sandbox.
 
+use crate::environment;
 use anyhow::{bail, Context, Result};
 use nix::unistd;
 use serde_json::Value;
@@ -66,8 +67,15 @@ pub struct Profile {
     artifact_dir: PathBuf,
 }
 
-/// Where the data directory keeps what no agent may reach.
-const DENIED_IN_DATA: [&str; 4] = ["secrets", "signin", "backups", "direnv"];
+/// Where the data directory keeps what no agent may reach, besides what each
+/// environment keeps there (its footprint's `data_dirs`).
+const DENIED_IN_DATA: [&str; 3] = ["secrets", "signin", "backups"];
+
+/// Whether `name`, a directory under the data directory, is kept from agents.
+fn denied_in_data(name: &str) -> bool {
+    DENIED_IN_DATA.contains(&name)
+        || environment::footprints().any(|footprint| footprint.data_dirs.contains(&name))
+}
 
 impl Profile {
     /// The profile of a turn. Fails when a writable path would reach into what
@@ -97,8 +105,12 @@ impl Profile {
             write.push(make_dir(cache)?);
         }
         for path in &write {
-            let inside = |name: &str| path.starts_with(data_dir.join(name));
-            if data_dir.starts_with(path) || DENIED_IN_DATA.iter().any(|name| inside(name)) {
+            let inside = path
+                .strip_prefix(&data_dir)
+                .ok()
+                .and_then(|rest| rest.components().next())
+                .is_some_and(|first| denied_in_data(&first.as_os_str().to_string_lossy()));
+            if data_dir.starts_with(path) || inside {
                 bail!("{} is not a path a run may write", path.display());
             }
         }
@@ -506,13 +518,13 @@ pub fn check_tool(program: &str) -> Result<()> {
     }
 }
 
-/// Variables passed through from the runner when it has them: where nix lives,
-/// the certificates and proxies the network needs, the locale.
-const PASS_THROUGH: [&str; 12] = [
+/// Variables passed through from the runner when it has them: where nix lives
+/// (the host's own tools can live in its store too), the certificates and
+/// proxies the network needs, the locale. Each environment adds its own.
+const PASS_THROUGH: [&str; 11] = [
     "NIX_REMOTE",
     "NIX_SSL_CERT_FILE",
     "SSL_CERT_FILE",
-    "DIRENV_CONFIG",
     "HTTP_PROXY",
     "HTTPS_PROXY",
     "NO_PROXY",
@@ -534,11 +546,13 @@ pub struct Confinement {
 }
 
 impl Confinement {
-    /// Confines to `profile`. The tools the runner runs inside it (`direnv`,
-    /// `just`, `jj`, `git`) are found on the runner's PATH and made readable.
+    /// Confines to `profile`. The tools the runner runs inside it (`jj`,
+    /// `git`, `sh` and every environment's own programs) are found on the
+    /// runner's PATH and made readable.
     pub fn new(mut profile: Profile, home: &Path, cache: Option<&Path>) -> Self {
         let raw_path = env::var("PATH").unwrap_or_default();
-        for tool in ["direnv", "just", "jj", "git", "sh"] {
+        let programs = environment::footprints().flat_map(|footprint| footprint.programs.iter());
+        for tool in ["jj", "git", "sh"].iter().chain(programs) {
             let _ = profile.with_program(tool, &raw_path);
         }
         Confinement {
@@ -589,9 +603,10 @@ impl Confinement {
         set("PATH", sandbox_path(&self.raw_path, &self.profile));
         set("HOME", text(&self.home));
         set("TMPDIR", text(&self.profile.tmp));
-        // direnv's allow-list lives in the run's home: the shared one is not
-        // visible, and the runner allows the checkout there before it starts.
-        set("XDG_DATA_HOME", text(&self.direnv_data_home()));
+        // What an environment keeps for a tree (such as the trees it trusts)
+        // lives in the run's home: the shared one is not visible, and the
+        // runner trusts the checkout there before it starts.
+        set("XDG_DATA_HOME", text(&self.data_home()));
         if let Some(cache) = &self.cache {
             set("CARGO_HOME", text(&cache.join("cargo")));
             set("XDG_CACHE_HOME", text(&cache.join("xdg")));
@@ -602,15 +617,16 @@ impl Confinement {
             set("npm_config_store_dir", text(&cache.join("pnpm-store")));
             set("pnpm_config_store_dir", text(&cache.join("pnpm-store")));
         }
-        for key in PASS_THROUGH {
+        let own = environment::footprints().flat_map(|footprint| footprint.pass_through.iter());
+        for key in PASS_THROUGH.iter().chain(own) {
             if let Ok(value) = env::var(key) {
                 set(key, value);
             }
         }
     }
 
-    /// Where direnv keeps what it has allowed, inside the run's home.
-    pub fn direnv_data_home(&self) -> PathBuf {
+    /// The run's own XDG data home, inside its home.
+    pub fn data_home(&self) -> PathBuf {
         self.home.join(".local/share")
     }
 

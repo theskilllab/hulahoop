@@ -85,10 +85,13 @@ fn the_contract_holds_the_protocol_and_the_starter_holds_the_policy() {
         !CONTRACT.trim_start().starts_with("---"),
         "it is not a SKILL.md"
     );
-    assert!(HOUSE_RULES.contains("just test"));
+    assert!(HOUSE_RULES.contains("whole test suite"));
     assert!(HOUSE_RULES.contains("only judges"));
     assert!(HOUSE_RULES.contains("does not run the whole suite"));
-    assert!(HOUSE_RULES.contains("flake.nix"));
+    assert!(HOUSE_RULES.contains("define the repository's environment"));
+    for named in ["just", "direnv", "flake.nix"] {
+        assert!(!HOUSE_RULES.contains(named), "the rules name {named}");
+    }
 }
 
 /// A workspace starts with the house rules on every agent: a skill like

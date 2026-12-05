@@ -1,9 +1,11 @@
+use super::commands::Recorded;
 use super::{checkout_lock, confinement, mirror_lock, run_command, Executor, LiveRun, TestEnv};
 #[cfg(target_os = "linux")]
 use crate::adapter;
 #[cfg(target_os = "linux")]
 use crate::adapter::Invocation;
 use crate::client::{Client, Connection};
+use crate::environment;
 #[cfg(target_os = "linux")]
 use crate::sandbox::{Confinement, Profile};
 use crate::tools::UNREACHABLE;
@@ -22,7 +24,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::time;
 
-type Seen = Arc<Mutex<Vec<(String, Value)>>>;
+pub(super) type Seen = Arc<Mutex<Vec<(String, Value)>>>;
 
 /// A server that answers each POST with what `answer` makes of it (no body
 /// for `null`) and keeps what it was sent.
@@ -32,7 +34,7 @@ async fn fake_server(answer: impl Fn(&str) -> Value + Send + Sync + 'static) -> 
 
 /// [`fake_server`] that also picks the status line, from the path and the
 /// body it was sent.
-async fn fake_server_with_status(
+pub(super) async fn fake_server_with_status(
     answer: impl Fn(&str, &Value) -> (u16, Value) + Send + Sync + 'static,
 ) -> (String, Seen) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -118,13 +120,13 @@ fn envelope(root: &Path, run_id: &str) -> Value {
 }
 
 /// A fresh, canonical directory for one test.
-fn temp_root(tag: &str) -> PathBuf {
+pub(super) fn temp_root(tag: &str) -> PathBuf {
     let root = env::temp_dir().join(format!("hulahoop-{tag}-{}", uuid::Uuid::now_v7()));
     fs::create_dir_all(&root).unwrap();
     root.canonicalize().unwrap()
 }
 
-fn executable(path: &Path, text: &str) {
+pub(super) fn executable(path: &Path, text: &str) {
     use std::os::unix::fs::PermissionsExt;
     fs::write(path, text).unwrap();
     fs::set_permissions(path, Permissions::from_mode(0o755)).unwrap();
@@ -143,7 +145,7 @@ async fn serve(envelopes: Vec<Value>, heartbeat: Value) -> (String, Seen) {
     .await
 }
 
-async fn until_finished(live: &[LiveRun], seconds: u64) {
+pub(super) async fn until_finished(live: &[LiveRun], seconds: u64) {
     for _ in 0..seconds * 10 {
         if live.iter().all(LiveRun::is_finished) {
             return;
@@ -152,7 +154,7 @@ async fn until_finished(live: &[LiveRun], seconds: u64) {
     }
 }
 
-fn posted_to(seen: &Seen, path: &str) -> Vec<Value> {
+pub(super) fn posted_to(seen: &Seen, path: &str) -> Vec<Value> {
     seen.lock()
         .unwrap()
         .iter()
@@ -1278,7 +1280,7 @@ async fn a_cleanup_waits_for_the_run_in_its_checkout() {
     let _ = fs::remove_dir_all(root);
 }
 
-fn sh(cwd: &Path, program: &str, args: &[&str]) -> String {
+pub(super) fn sh(cwd: &Path, program: &str, args: &[&str]) -> String {
     let output = Command::new(program)
         .args(args)
         .current_dir(cwd)
@@ -1723,8 +1725,8 @@ async fn a_turn_tidies_the_mirror_before_it_reports() {
 
 /// A turn in a real checkout runs inside the sandbox from setup to the
 /// formatter: it commits through jj, reports the sandbox it ran under, and
-/// neither the agent nor an agent-written `fmt` recipe can read the data
-/// directory.
+/// neither the agent nor an agent-written recipe behind the recorded format
+/// command can read the data directory.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sandboxed_turn_commits_and_cannot_read_the_data_dir() {
     let mut test_env = TestEnv::new().await;
@@ -1788,6 +1790,11 @@ async fn a_sandboxed_turn_commits_and_cannot_read_the_data_dir() {
             "issue_id": uuid::Uuid::now_v7(),
             "base_bookmark": "main", "attempt": 1,
             "issue": { "title": "Change a" },
+            "repository": {
+                "environment": "flake",
+                "setup_command": "just setup",
+                "format_command": "just fmt",
+            },
         },
         "need": { "memoryBytes": 1_000_000, "diskBytes": 1_000_000, "cpuCores": 0.5 },
     });
@@ -1816,7 +1823,7 @@ async fn a_sandboxed_turn_commits_and_cannot_read_the_data_dir() {
         let read = fs::read_to_string(artifacts.join(leak)).unwrap_or_default();
         assert!(read.is_empty(), "{leak} read the data directory: {read:?}");
     }
-    let fmt = fs::read_to_string(artifacts.join("just-fmt.log")).unwrap_or_default();
+    let fmt = fs::read_to_string(artifacts.join("format.log")).unwrap_or_default();
     assert!(
         !fmt.contains("owner-token"),
         "fmt read connection.json: {fmt}"
@@ -1971,7 +1978,12 @@ fn a_real_just_test_passes_inside_the_sandbox() {
         mirror: Some(&mirror),
         cache: Some(&cache),
     };
-    let confine = confinement(&json!({}), &paths, &data)
+    let recorded = Recorded {
+        setup: "just test".to_string(),
+        ..Recorded::default()
+    };
+    let flake = environment::named("flake").unwrap();
+    let confine = confinement(&json!({}), &paths, &data, flake, &recorded)
         .unwrap()
         .expect("the sandbox is on");
     let outcome = run_command(

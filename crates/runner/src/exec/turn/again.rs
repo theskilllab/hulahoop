@@ -3,7 +3,7 @@
 //! A harness that quits on an error (a refused request, a dropped connection)
 //! ends the run, and a new run starts the turn from nothing: the conversation
 //! is gone and so are the edits nobody handed over. Started once more in the
-//! same session, the turn keeps both and usually just finishes.
+//! same session, the turn keeps both and usually simply finishes.
 
 use super::*;
 use std::mem;
