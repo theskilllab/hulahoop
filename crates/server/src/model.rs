@@ -562,7 +562,8 @@ pub struct Memory {
     pub id: Uuid,
     pub workspace_id: Uuid,
     pub scope: String,
-    /// The project id for `project`, a name for `agent` and `person`.
+    /// The project id for `project`, the repository id for `repository`, a
+    /// name for `agent` and `person`.
     pub scope_ref: String,
     pub kind: String,
     pub title: String,

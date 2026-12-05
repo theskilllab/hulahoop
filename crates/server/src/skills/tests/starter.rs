@@ -118,7 +118,7 @@ async fn a_workspace_starts_with_house_rules_every_agent_reads() {
 
     let prompt = world
         .engine
-        .compose_prompt(&reviewer, true, &[], "")
+        .compose_prompt(&reviewer, true, &[], "", "")
         .await
         .unwrap();
     assert!(prompt.starts_with("# Run contract"));
@@ -142,7 +142,7 @@ async fn an_agent_with_no_skills_still_reads_the_contract() {
     let agent = world.agent("Loner").await;
     let prompt = world
         .engine
-        .compose_prompt(&agent, true, &[], "")
+        .compose_prompt(&agent, true, &[], "", "")
         .await
         .unwrap();
     assert!(prompt.contains("record_verdict"));
@@ -283,4 +283,50 @@ async fn a_workspaces_own_house_rules_are_kept() {
     assert_eq!(world.rules().await.unwrap().id, own.id);
     assert_eq!(world.rules().await.unwrap().source, "Never on Fridays.");
     assert_eq!(world.carries(developer.id).await, vec!["run-contract"]);
+}
+
+/// The repository's onboarding note sits between the agent's own
+/// instructions and what it already knows; with none, the prompt has no
+/// such section.
+#[tokio::test]
+async fn the_onboarding_note_has_its_own_section_in_the_prompt() {
+    let world = world().await;
+    let agent = world.agent("Developer").await;
+    sqlx::query("update agents set agents_md = 'Write the tests first.' where id = ?")
+        .bind(agent.id)
+        .execute(&world.engine.db.pool)
+        .await
+        .unwrap();
+    let agent: Agent = sqlx::query_as("select * from agents where id = ?")
+        .bind(agent.id)
+        .fetch_one(&world.engine.db.pool)
+        .await
+        .unwrap();
+    let onboarding = "Run `just test`.\nOne test: `cargo test name`.";
+    let prompt = world
+        .engine
+        .compose_prompt(
+            &agent,
+            true,
+            &[],
+            "- a note\n",
+            &format!("\n{onboarding}\n\n"),
+        )
+        .await
+        .unwrap();
+    let how = prompt.find("# How you work").expect("the agent's section");
+    let section = format!("# How to work in this repository\n\n{onboarding}\n");
+    let here = prompt
+        .find(&section)
+        .unwrap_or_else(|| panic!("no onboarding section: {prompt}"));
+    let known = prompt.find("# What you already know").expect("the index");
+    assert!(how < here && here < known, "{prompt}");
+
+    let plain = world
+        .engine
+        .compose_prompt(&agent, true, &[], "- a note\n", "")
+        .await
+        .unwrap();
+    assert!(!plain.contains("# How to work in this repository"));
+    assert_eq!(plain, prompt.replacen(&format!("\n{section}"), "", 1));
 }

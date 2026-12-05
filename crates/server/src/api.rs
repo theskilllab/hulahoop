@@ -793,7 +793,7 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
     // from the path the prompt names.
     let skill_files = serde_json::to_value(&skills)?;
     let memory = MemoryService::new(&engine.db)
-        .index(&issue, &agent.name, MEMORY_INDEX_BUDGET_TOKENS)
+        .index(&issue, run.repo_id, &agent.name, MEMORY_INDEX_BUDGET_TOKENS)
         .await?;
     let siblings = project_repos(
         engine,
@@ -860,7 +860,13 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
     let prompt_path = FsPath::new(&run.artifact_dir).join("prompt.md");
     let choose_from = engine.open_repository_choice(&issue).await?;
     let prompt = engine
-        .compose_prompt(&agent, repo.is_some(), &choose_from, &memory.index)
+        .compose_prompt(
+            &agent,
+            repo.is_some(),
+            &choose_from,
+            &memory.index,
+            &memory.onboarding,
+        )
         .await?;
     fs::write(&prompt_path, &prompt)?;
 

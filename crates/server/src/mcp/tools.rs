@@ -132,10 +132,10 @@ static TOOLS: &[Tool] = &[
         when: When::Always,
         about: "Save a note to the workspace's memory. At most 3 per run.",
         params: &[
-            required("scope", Type::Text, "workspace, project, agent, agent:<name> or person:<name>."),
-            required("kind", Type::OneOf(&KINDS), "decision, convention, preference, fact or gotcha."),
+            required("scope", Type::Text, "workspace, project, repository, agent, agent:<name> or person:<name>."),
+            required("kind", Type::OneOf(&KINDS), "decision, convention, preference, fact, gotcha, or onboarding (repository only: how to work there; replaces the repository's onboarding note)."),
             required("title", Type::Text, "At most 120 characters."),
-            required("body", Type::Text, "At most 600 characters."),
+            required("body", Type::Text, "At most 600 characters; 4000 for an onboarding note, which keeps its line breaks."),
         ],
     },
     Tool {
@@ -270,7 +270,7 @@ static TOOLS: &[Tool] = &[
         about: "List a workspace's notes, newest change first.",
         params: &[
             WORKSPACE,
-            optional("scope", Type::Text, "workspace, project, agent or person."),
+            optional("scope", Type::Text, "workspace, project, repository, agent or person."),
             optional("query", Type::Text, "Words to match."),
             optional("include_archived", Type::Flag, "Include archived and replaced notes; false by default."),
         ],

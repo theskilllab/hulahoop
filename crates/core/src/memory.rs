@@ -22,9 +22,48 @@ pub const MEMORY_STALE_RUNS: i64 = 40;
 pub const MEMORY_ARCHIVE_RUNS: i64 = 200;
 
 /// The kinds a memory can have.
-pub const KINDS: [&str; 5] = ["decision", "convention", "preference", "fact", "gotcha"];
+pub const KINDS: [&str; 6] = [
+    "decision",
+    "convention",
+    "preference",
+    "fact",
+    "gotcha",
+    "onboarding",
+];
 /// Whose a memory can be.
-pub const SCOPES: [&str; 4] = ["workspace", "project", "person", "agent"];
+pub const SCOPES: [&str; 5] = ["workspace", "project", "person", "agent", "repository"];
+
+/// The kind of a repository's one note on how to work there. Every run in the
+/// repository is given it whole, outside the index budget.
+pub const ONBOARDING: &str = "onboarding";
+/// An onboarding note holds testing, linting and quirks, so it may be longer
+/// than other notes and keeps its line breaks.
+pub const ONBOARDING_BODY_MAX: usize = 4000;
+/// The file a run finds its repository's onboarding note in.
+pub const ONBOARDING_FILE: &str = "onboarding.md";
+
+/// The longest body a note of `kind` may have.
+pub fn body_max(kind: &str) -> usize {
+    if kind == ONBOARDING {
+        ONBOARDING_BODY_MAX
+    } else {
+        MEMORY_BODY_MAX
+    }
+}
+
+/// A body as it is stored for a note of `kind`: one line for every kind but
+/// onboarding, which keeps its lines with their trailing whitespace trimmed.
+pub fn clean_body(kind: &str, text: &str) -> String {
+    if kind != ONBOARDING {
+        return one_line(text);
+    }
+    let kept: String = text
+        .chars()
+        .filter(|c| *c == '\n' || !c.is_control())
+        .collect();
+    let lines: Vec<&str> = kept.lines().map(str::trim_end).collect();
+    lines.join("\n").trim().to_owned()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemoryLine {

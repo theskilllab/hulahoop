@@ -25,6 +25,9 @@ pub struct MemoryIndex {
     pub used: Vec<Uuid>,
     /// Notes idle for so long they are due for archiving at the claim.
     pub expired: Vec<Uuid>,
+    /// The body of the run's repository's onboarding note, for its own prompt
+    /// section; empty when there is none.
+    pub onboarding: String,
 }
 
 /// How many full-text matches count as "relevant to the task".
@@ -34,13 +37,16 @@ pub(super) const MATCH_LIMIT: i64 = 100;
 type Reachable = (i64, Uuid, String, String, String, String, i64, String, i64);
 
 impl MemoryService<'_> {
-    /// The memory index for a run on `issue` by `agent_name`, within `budget`
-    /// tokens. A run reaches the workspace's notes, its project's, its own
-    /// agent's and the people's; another project's never. This only reads:
-    /// `record_use` applies the index's effects when a run is claimed.
+    /// The memory index for a run on `issue` in `repo_id` by `agent_name`,
+    /// within `budget` tokens. A run reaches the workspace's notes, its
+    /// project's, its repository's, its own agent's and the people's; another
+    /// project's or repository's never. The repository's onboarding note is
+    /// given apart from the budget. This only reads: `record_use` applies the
+    /// index's effects when a run is claimed.
     pub async fn index(
         &self,
         issue: &Issue,
+        repo_id: Option<Uuid>,
         agent_name: &str,
         budget: usize,
     ) -> Result<MemoryIndex> {
@@ -48,6 +54,9 @@ impl MemoryService<'_> {
             .project_id
             .map(|id| id.to_string())
             .unwrap_or_default();
+        // No repository note has an empty ref, so a run with no repository
+        // reaches none.
+        let repo_ref = repo_id.map(|id| id.to_string()).unwrap_or_default();
         let rows: Vec<Reachable> = sqlx::query_as(
             "select m.rowid, m.id, m.scope, m.kind, m.title, m.body, m.use_count, m.updated_at,
                 (select count(*) from runs r join issues i on i.id = r.issue_id
@@ -57,10 +66,12 @@ impl MemoryService<'_> {
              where m.workspace_id = ? and m.replaced_by is null and m.archived_at is null
                and (m.scope in ('workspace', 'person')
                     or (m.scope = 'project' and m.scope_ref = ?)
+                    or (m.scope = 'repository' and m.scope_ref = ? and m.kind <> 'onboarding')
                     or (m.scope = 'agent' and m.scope_ref = ?))",
         )
         .bind(issue.workspace_id)
         .bind(&project_ref)
+        .bind(&repo_ref)
         .bind(agent_name)
         .fetch_all(&self.db.pool)
         .await?;
@@ -100,12 +111,15 @@ impl MemoryService<'_> {
                 body: text,
             });
         }
-        Ok(MemoryIndex {
+        let mut index = MemoryIndex {
             index: render_index(&chosen),
             notes: listed,
             used,
             expired,
-        })
+            onboarding: String::new(),
+        };
+        self.give_onboarding(repo_id, &mut index).await?;
+        Ok(index)
     }
 
     /// Applies what an index implies once its run is claimed: every note listed

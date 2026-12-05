@@ -13,8 +13,8 @@ use crate::github::{GithubInstallation, GithubRepo, TokenScope, PROVIDER};
 use crate::model::Issue;
 use crate::model::*;
 use crate::services::{
-    IssueService, MemberService, MilestoneService, ProjectService, RepoService, RunService,
-    RunnerJobService, WorkspaceService,
+    IssueService, MemberService, MemoryService, MilestoneService, ProjectService, RepoService,
+    RunService, RunnerJobService, WorkspaceService,
 };
 use anyhow::{anyhow, bail, Result};
 use uuid::Uuid;
@@ -140,6 +140,7 @@ impl Engine {
         }
         let mut tx = self.db.pool.begin().await?;
         IssueService::leave_repo_in(&mut tx, repo_id).await?;
+        MemoryService::forget_repository_in(&mut tx, repo_id).await?;
         RepoService::delete_in(&mut tx, repo_id).await?;
         tx.commit().await?;
         // A project left with one repository keeps no reference copy: a fetch

@@ -849,6 +849,140 @@ async fn a_saved_note_is_stored() {
     assert_eq!(kept, 3);
 }
 
+// --- Run token: repository notes --------------------------------------------
+
+/// A project with repositories `alpha` and `beta`, and the Developer's live
+/// run on a task in `alpha`: (alpha, beta, run).
+async fn repository_run(f: &Fixture) -> (Uuid, Uuid, Uuid) {
+    let (project, alpha, beta, issue, run) = (
+        Uuid::now_v7(),
+        Uuid::now_v7(),
+        Uuid::now_v7(),
+        Uuid::now_v7(),
+        Uuid::now_v7(),
+    );
+    let then = Utc::now() - Duration::seconds(20);
+    let pool = &f.engine.db.pool;
+    sqlx::query("insert into projects (id, workspace_id, name, created_at) values (?,?,'Two',?)")
+        .bind(project)
+        .bind(f.workspace)
+        .bind(then)
+        .execute(pool)
+        .await
+        .unwrap();
+    for (id, name) in [(alpha, "alpha"), (beta, "beta")] {
+        sqlx::query("insert into repos (id, project_id, name, remote_url, contract_version, created_at) values (?,?,?,'/tmp/repo','1',?)")
+            .bind(id).bind(project).bind(name).bind(then).execute(pool).await.unwrap();
+    }
+    sqlx::query("insert into issues (id, workspace_id, project_id, repo_id, issue_key, number, title, body, status, created_at, updated_at) values (?,?,?,?,'TWO-1',1,'In alpha','The body.','in_progress',?,?)")
+        .bind(issue).bind(f.workspace).bind(project).bind(alpha).bind(then).bind(then)
+        .execute(pool).await.unwrap();
+    let developer: Uuid = sqlx::query_scalar("select id from agents where name = 'Developer'")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, created_at) values (?,?,?,?,1,'main','prompt',?,'running','opencode-go/model-x',?)")
+        .bind(run).bind(issue).bind(alpha).bind(developer)
+        .bind(f.dir.join("runs/alpha").to_string_lossy().to_string()).bind(then)
+        .execute(pool).await.unwrap();
+    (alpha, beta, run)
+}
+
+#[tokio::test]
+async fn a_repository_note_belongs_to_the_runs_repository() {
+    let f = fixture().await;
+    let (alpha, _, run) = repository_run(&f).await;
+    let token = f.run_token(run).await;
+    let saved = f
+        .ok(
+            &token,
+            "save_note",
+            json!({"scope": "repository", "kind": "gotcha", "title": "alpha needs a socket", "body": "Start the daemon first."}),
+        )
+        .await;
+    assert_eq!(saved["saved"], "added", "{saved}");
+    let scope: (String, String) = sqlx::query_as(
+        "select scope, scope_ref from memories where title = 'alpha needs a socket'",
+    )
+    .fetch_one(&f.engine.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(scope, ("repository".into(), alpha.to_string()));
+
+    let none = f.run_token(f.run).await;
+    let refused = f
+        .refused(
+            &none,
+            "save_note",
+            json!({"scope": "repository", "kind": "fact", "title": "t", "body": "b"}),
+        )
+        .await;
+    assert!(refused.contains("this run has no repository"), "{refused}");
+}
+
+#[tokio::test]
+async fn an_onboarding_note_is_long_and_only_a_repositorys() {
+    let f = fixture().await;
+    let (alpha, _, run) = repository_run(&f).await;
+    let token = f.run_token(run).await;
+    let body = format!(
+        "## Testing\n\nRun `just test`.\n\n## Conventions\n\n{}",
+        "Keep it short. ".repeat(50)
+    );
+    assert!(body.chars().count() > 600);
+    let saved = f
+        .ok(
+            &token,
+            "save_note",
+            json!({"scope": "repository", "kind": "onboarding", "title": "Working in alpha", "body": body}),
+        )
+        .await;
+    assert_eq!(saved["saved"], "added", "{saved}");
+    let stored: (String, String) =
+        sqlx::query_as("select scope_ref, body from memories where kind = 'onboarding'")
+            .fetch_one(&f.engine.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, (alpha.to_string(), body.trim().to_string()));
+    f.refused(
+        &token,
+        "save_note",
+        json!({"scope": "project", "kind": "onboarding", "title": "Working here", "body": "Run the tests."}),
+    )
+    .await;
+    let too_long = "x".repeat(4001);
+    f.refused(
+        &token,
+        "save_note",
+        json!({"scope": "repository", "kind": "onboarding", "title": "Working in alpha", "body": too_long}),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn search_finds_the_projects_other_repositories_notes_by_name() {
+    let f = fixture().await;
+    let (_, beta, run) = repository_run(&f).await;
+    let now = Utc::now().to_rfc3339();
+    sqlx::query("insert into memories (id, workspace_id, scope, scope_ref, kind, title, body, created_at, updated_at) values (?,?,'repository',?,'gotcha','beta needs a socket','Start the daemon first.',?,?)")
+        .bind(Uuid::now_v7()).bind(f.workspace).bind(beta.to_string()).bind(&now).bind(&now)
+        .execute(&f.engine.db.pool).await.unwrap();
+    let token = f.run_token(run).await;
+    let found = f
+        .ok(&token, "search_notes", json!({"query": "socket"}))
+        .await;
+    let notes = found["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 1, "{found}");
+    assert_eq!(notes[0]["title"], "beta needs a socket");
+    assert_eq!(notes[0]["repository"], "beta", "{found}");
+
+    let none = f.run_token(f.run).await;
+    let found = f
+        .ok(&none, "search_notes", json!({"query": "socket"}))
+        .await;
+    assert!(found["notes"].as_array().unwrap().is_empty(), "{found}");
+}
+
 // --- Run token: reading and scope -------------------------------------------
 
 #[tokio::test]

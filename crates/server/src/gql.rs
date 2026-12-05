@@ -1152,8 +1152,9 @@ impl Mutation {
         Ok(SkillService::new(&engine(ctx).db).delete(id).await?)
     }
 
-    /// Write a memory by hand. `scope_ref` is the project id for `project`, a
-    /// name for `agent` and `person`, and empty for `workspace`.
+    /// Write a memory by hand. `scope_ref` is the project id for `project`, the
+    /// repository id for `repository`, a name for `agent` and `person`, and
+    /// empty for `workspace`.
     #[allow(clippy::too_many_arguments)]
     async fn create_memory(
         &self,

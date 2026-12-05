@@ -8,8 +8,10 @@ use crate::services::{AgentService, ProjectService};
 use anyhow::{anyhow, bail, Result};
 use hulahoop_core::memory::{
     fts_query, normalize_tokens, one_line, similarity, MemoryLine, KINDS, MEMORY_BODY_MAX,
-    MEMORY_DEDUPE_MIN, MEMORY_TITLE_MAX, SCOPES,
+    MEMORY_DEDUPE_MIN, MEMORY_TITLE_MAX, ONBOARDING, SCOPES,
 };
+use repository::checked_body;
+use sqlx::SqliteConnection;
 use uuid::Uuid;
 
 /// A memory to save, with whose it is and where it came from.
@@ -17,7 +19,8 @@ use uuid::Uuid;
 pub struct NewMemory {
     pub workspace_id: Uuid,
     pub scope: String,
-    /// The project id for `project`, the name for `agent` and `person`.
+    /// The project id for `project`, the repository id for `repository`, the
+    /// name for `agent` and `person`.
     pub scope_ref: String,
     pub kind: String,
     pub title: String,
@@ -169,6 +172,9 @@ impl<'a> MemoryService<'a> {
                 bail!("Project not found");
             }
         }
+        if scope == "repository" {
+            self.check_repository(workspace_id, scope_ref).await?;
+        }
         let saved = self
             .save(&NewMemory {
                 workspace_id,
@@ -176,7 +182,7 @@ impl<'a> MemoryService<'a> {
                 scope_ref: scope_ref.into(),
                 kind: kind.into(),
                 title: checked(title, "title", MEMORY_TITLE_MAX)?,
-                body: checked(body, "body", MEMORY_BODY_MAX)?,
+                body: checked_body(kind, body)?,
                 source_issue_id: None,
                 source_run_id: None,
                 source_comment_id: None,
@@ -202,8 +208,11 @@ impl<'a> MemoryService<'a> {
         let old = self.get(id).await?;
         let kind = kind.unwrap_or(&old.kind);
         check_kind(kind)?;
+        if (kind == ONBOARDING) != (old.kind == ONBOARDING) {
+            bail!("an onboarding note stays one");
+        }
         let title = checked(title.unwrap_or(&old.title), "title", MEMORY_TITLE_MAX)?;
-        let body = checked(body.unwrap_or(&old.body), "body", MEMORY_BODY_MAX)?;
+        let body = checked_body(kind, body.unwrap_or(&old.body))?;
         sqlx::query(
             "update memories set kind = ?, title = ?, body = ?, author = 'human', updated_at = ?
              where id = ?",
@@ -278,6 +287,10 @@ impl<'a> MemoryService<'a> {
         };
         let scope_ref = match (base, named) {
             ("workspace", _) => String::new(),
+            ("repository", _) => run
+                .repo_id
+                .map(|id| id.to_string())
+                .ok_or_else(|| anyhow!("this run has no repository"))?,
             ("project", _) => issue
                 .project_id
                 .map(|id| id.to_string())
@@ -302,11 +315,18 @@ impl<'a> MemoryService<'a> {
 
     /// Saves one memory. A note that nearly repeats a live one in the same
     /// scope updates it; a changed `decision` on the same subject replaces it, and
-    /// only another `decision` may do so.
+    /// only another `decision` may do so. A repository's onboarding note is
+    /// never matched against: it is replaced only by another onboarding note.
     pub async fn save(&self, new: &NewMemory) -> Result<Saved> {
+        if new.kind == ONBOARDING {
+            if new.scope != "repository" {
+                bail!("only a repository has an onboarding note");
+            }
+            return self.save_onboarding(new).await;
+        }
         let live: Vec<Existing> = sqlx::query_as(
             "select id, kind, title, body from memories
-             where workspace_id = ? and scope = ? and scope_ref = ?
+             where workspace_id = ? and scope = ? and scope_ref = ? and kind <> 'onboarding'
                and replaced_by is null and archived_at is null
              order by updated_at desc",
         )
@@ -348,6 +368,12 @@ impl<'a> MemoryService<'a> {
     }
 
     async fn insert(&self, new: &NewMemory) -> Result<Uuid> {
+        let mut connection = self.db.pool.acquire().await?;
+        Self::insert_in(&mut connection, new).await
+    }
+
+    /// Inserts a note inside the caller's connection or transaction.
+    async fn insert_in(connection: &mut SqliteConnection, new: &NewMemory) -> Result<Uuid> {
         let id = Uuid::now_v7();
         let now = now_rfc3339();
         sqlx::query(
@@ -368,7 +394,7 @@ impl<'a> MemoryService<'a> {
         .bind(&new.author)
         .bind(&now)
         .bind(&now)
-        .execute(&self.db.pool)
+        .execute(&mut *connection)
         .await?;
         Ok(id)
     }
@@ -400,6 +426,7 @@ fn clip(text: &str, max: usize) -> String {
 }
 
 mod index;
+mod repository;
 
 pub use index::MemoryIndex;
 

@@ -1,6 +1,7 @@
 //! Backend acceptance tests for the Projects page revamp: a colour stored per
 //! project, and a way to unlink a repository that never destroys run history.
 
+use chrono::Utc;
 use hulahoop_server::auth::CurrentUser;
 use hulahoop_server::db::Db;
 use hulahoop_server::engine::Engine;
@@ -239,6 +240,44 @@ async fn unlinking_removes_the_repo_and_keeps_finished_tasks() {
         .await
         .expect("the finished task survives the unlink");
     assert_eq!(row.0, None);
+}
+
+/// A repository's notes go with it; other notes stay.
+#[tokio::test]
+async fn unlinking_forgets_the_repositorys_notes() {
+    let f = fixture("pj-unlink-notes").await;
+    let (project, repo) = one_repo(&f).await;
+    let now = Utc::now().to_rfc3339();
+    for (scope, scope_ref, kind, title) in [
+        (
+            "repository",
+            repo.to_string(),
+            "onboarding",
+            "Working in app",
+        ),
+        (
+            "repository",
+            repo.to_string(),
+            "gotcha",
+            "app needs a socket",
+        ),
+        ("project", project.to_string(), "fact", "alpha ships weekly"),
+    ] {
+        sqlx::query("insert into memories (id, workspace_id, scope, scope_ref, kind, title, body, created_at, updated_at) values (?,?,?,?,?,?,'body',?,?)")
+            .bind(Uuid::now_v7()).bind(f.workspace).bind(scope).bind(scope_ref).bind(kind).bind(title)
+            .bind(&now).bind(&now).execute(&f.engine.db.pool).await.unwrap();
+    }
+    run(
+        &f,
+        format!(r#"mutation {{ unlinkRepo(id: "{repo}") {{ id }} }}"#),
+    )
+    .await
+    .unwrap();
+    let left: Vec<String> = sqlx::query_scalar("select title from memories order by title")
+        .fetch_all(&f.engine.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, ["alpha ships weekly"]);
 }
 
 #[tokio::test]
