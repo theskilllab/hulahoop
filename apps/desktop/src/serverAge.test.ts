@@ -6,6 +6,7 @@ import {
   reportOutdated,
   unknownToServer,
   useOutdated,
+  useOutdatedScreens,
 } from "./serverAge";
 
 afterEach(() => {
@@ -87,5 +88,49 @@ describe("the outdated flag", () => {
 
     act(() => clearOutdated());
     expect(result.current).toBe(false);
+  });
+});
+
+describe("the screens a missing field affects", () => {
+  it("are none to start with", () => {
+    const { result } = renderHook(() => useOutdatedScreens());
+    expect(result.current).toEqual([]);
+  });
+
+  it("are stored with the flag, and a report without screens keeps them", () => {
+    const flag = renderHook(() => useOutdated());
+    const screens = renderHook(() => useOutdatedScreens());
+    act(() => reportOutdated(["Agents", "Tasks"]));
+    expect(flag.result.current).toBe(true);
+    expect(screens.result.current).toEqual(["Agents", "Tasks"]);
+
+    act(() => reportOutdated());
+    expect(screens.result.current).toEqual(["Agents", "Tasks"]);
+  });
+
+  it("are replaced by a later report, even while the flag is already up", () => {
+    const screens = renderHook(() => useOutdatedScreens());
+    act(() => reportOutdated());
+    expect(screens.result.current).toEqual([]);
+    act(() => reportOutdated(["Cost"]));
+    expect(screens.result.current).toEqual(["Cost"]);
+    act(() => reportOutdated(["Inbox", "Tasks"]));
+    expect(screens.result.current).toEqual(["Inbox", "Tasks"]);
+  });
+
+  it("are emptied when the flag is cleared", () => {
+    const screens = renderHook(() => useOutdatedScreens());
+    act(() => reportOutdated(["Tasks"]));
+    act(() => clearOutdated());
+    expect(screens.result.current).toEqual([]);
+  });
+
+  it("keep the same array between renders while nothing changed", () => {
+    const { result, rerender } = renderHook(() => useOutdatedScreens());
+    act(() => reportOutdated(["Tasks"]));
+    const first = result.current;
+    rerender();
+    act(() => reportOutdated());
+    expect(result.current).toBe(first);
   });
 });
