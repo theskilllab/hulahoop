@@ -8,13 +8,15 @@
 
 mod flake;
 mod host;
+mod tools;
 
 use crate::sandbox::Confinement;
 use anyhow::{bail, Result};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub use flake::Flake;
 pub use host::Host;
+pub use tools::{Machine, ToolFolder, Tools};
 
 /// How a run gets a repository's tools.
 pub trait Environment: Send + Sync {
@@ -23,6 +25,10 @@ pub trait Environment: Send + Sync {
 
     /// Whether the tree at `dir` uses this environment.
     fn used_by(&self, dir: &Path) -> bool;
+
+    /// This environment for a repository that records `tools`, or why no
+    /// run of it may start on this `machine`.
+    fn with_tools(&self, tools: &Tools, machine: &Machine) -> Result<Box<dyn Environment>>;
 
     /// Makes a fresh checkout enterable.
     fn enter(&self, checkout: &Path) -> Result<()>;
@@ -64,7 +70,7 @@ pub struct Requirement {
 }
 
 /// Where an environment keeps things on the machine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Footprint {
     /// Directories under the data directory no agent may reach.
     pub data_dirs: &'static [&'static str],
@@ -74,6 +80,11 @@ pub struct Footprint {
     pub pass_through: &'static [&'static str],
     /// Its own programs, made readable in every sandbox.
     pub programs: &'static [&'static str],
+    /// Folders a repository's runs may read, canonical.
+    pub read_dirs: Vec<PathBuf>,
+    /// Variables each set to a folder of their own in the repository's
+    /// cache.
+    pub cache_variables: Vec<String>,
 }
 
 static FLAKE: Flake = Flake;
@@ -104,18 +115,25 @@ pub fn detect(dir: &Path) -> &'static dyn Environment {
 }
 
 /// The environment a run uses: the recorded one, or the one detected at
-/// `dir` when none is recorded yet. A recorded name this runner does not
-/// have is an error rather than a guess.
-pub fn of(recorded: Option<&str>, dir: &Path) -> Result<&'static dyn Environment> {
-    match recorded {
-        None => Ok(detect(dir)),
+/// `dir` when none is recorded yet, given the repository's `tools`. A
+/// recorded name this runner does not have is an error rather than a guess,
+/// and so is a tool folder no run may read.
+pub fn of(
+    recorded: Option<&str>,
+    dir: &Path,
+    tools: &Tools,
+    machine: &Machine,
+) -> Result<Box<dyn Environment>> {
+    let env = match recorded {
+        None => detect(dir),
         Some(name) => match named(name) {
-            Some(env) => Ok(env),
+            Some(env) => env,
             None => bail!(
                 "this repository records the environment `{name}`, which this runner does not have"
             ),
         },
-    }
+    };
+    env.with_tools(tools, machine)
 }
 
 /// The variables of every environment, for a process outside the sandbox.

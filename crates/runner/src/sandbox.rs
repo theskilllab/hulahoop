@@ -6,6 +6,8 @@
 //! decides what the sandbox is. It fails closed: a missing or unusable tool is
 //! an error the run reports, never a run without the sandbox.
 
+mod cache;
+
 use crate::environment;
 use anyhow::{bail, Context, Result};
 use nix::unistd;
@@ -543,6 +545,8 @@ pub struct Confinement {
     raw_path: String,
     home: PathBuf,
     cache: Option<PathBuf>,
+    /// The repository's recorded cache variables and their folders.
+    recorded_caches: Vec<(String, PathBuf)>,
 }
 
 impl Confinement {
@@ -560,6 +564,7 @@ impl Confinement {
             raw_path,
             home: home.to_path_buf(),
             cache: cache.map(Path::to_path_buf),
+            recorded_caches: Vec::new(),
         }
     }
 
@@ -596,6 +601,7 @@ impl Confinement {
     /// Sets the variables that keep a run inside what it may write, over
     /// whatever `env` already holds.
     pub fn apply(&self, env: &mut Vec<(String, String)>) {
+        self.apply_recorded_caches(env);
         let mut set = |key: &str, value: String| {
             env.retain(|(k, _)| k != key);
             env.push((key.to_string(), value));

@@ -1,8 +1,18 @@
 //! Which environment a tree uses, and how each runs a command.
 
-use crate::environment::{self, detect, named, of};
-use std::path::PathBuf;
+use crate::environment::{self, detect, named, Environment, Machine, Tools};
+use anyhow::Result;
+use std::path::{Path, PathBuf};
 use std::{env, fs};
+
+/// The environment of a repository that records no tools.
+fn of(recorded: Option<&str>, dir: &Path) -> Result<Box<dyn Environment>> {
+    let machine = Machine {
+        home: None,
+        data_dir: dir,
+    };
+    environment::of(recorded, dir, &Tools::default(), &machine)
+}
 
 /// An empty directory of its own, removed when dropped.
 struct Tree(PathBuf);

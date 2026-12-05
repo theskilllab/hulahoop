@@ -8,18 +8,23 @@ pub struct EnvironmentKind {
     pub name: &'static str,
     /// How the environment is shown to a person.
     pub label: &'static str,
+    /// Whether a repository in this environment records tool folders and
+    /// cache variables for its runs. The one place that says which does.
+    pub records_tools: bool,
 }
 
 /// A repository whose tools come from its nix flake.
 pub const FLAKE: EnvironmentKind = EnvironmentKind {
     name: "flake",
     label: "nix flake",
+    records_tools: false,
 };
 
 /// The tools already on the machine.
 pub const HOST: EnvironmentKind = EnvironmentKind {
     name: "host",
     label: "host tools",
+    records_tools: true,
 };
 
 const KINDS: [EnvironmentKind; 2] = [FLAKE, HOST];

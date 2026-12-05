@@ -1596,13 +1596,39 @@ impl Mutation {
         environment: Option<String>,
         setup_command: Option<String>,
         format_command: Option<String>,
+        cache_variables: Option<String>,
     ) -> async_graphql::Result<Repo> {
         let edit = Edit {
             environment,
             setup: setup_command,
             format: format_command,
+            cache_variables,
         };
         repository::set_settings(ctx, id, edit).await
+    }
+
+    async fn add_tool_folder(
+        &self,
+        ctx: &Context<'_>,
+        repo_id: Uuid,
+        path: String,
+        on_path: Vec<String>,
+        why: Option<String>,
+    ) -> async_graphql::Result<Repo> {
+        tool_folders::add(ctx, repo_id, path, on_path, why).await
+    }
+
+    async fn decide_tool_folder(
+        &self,
+        ctx: &Context<'_>,
+        id: Uuid,
+        approve: bool,
+    ) -> async_graphql::Result<Repo> {
+        tool_folders::decide(ctx, id, approve).await
+    }
+
+    async fn remove_tool_folder(&self, ctx: &Context<'_>, id: Uuid) -> async_graphql::Result<Repo> {
+        tool_folders::remove(ctx, id).await
     }
 
     async fn fetch_repo(&self, ctx: &Context<'_>, id: Uuid) -> async_graphql::Result<Repo> {
@@ -2518,6 +2544,7 @@ async fn set_issue_project(
 }
 
 mod repository;
+mod tool_folders;
 
 #[cfg(test)]
 mod tests;

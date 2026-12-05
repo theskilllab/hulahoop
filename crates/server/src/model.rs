@@ -102,6 +102,9 @@ pub struct Repo {
     /// is not the same as recorded empty.
     #[graphql(skip)]
     pub commands_recorded_at: Option<DateTime<Utc>>,
+    /// Names of variables a run of a `host` repository gets, each pointing
+    /// at a folder of its own in the repository's cache; one per line.
+    pub cache_variables: String,
 }
 
 impl Repo {

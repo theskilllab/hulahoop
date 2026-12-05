@@ -1,6 +1,6 @@
 //! A nix flake, entered through direnv.
 
-use super::{Environment, Footprint, Requirement};
+use super::{Environment, Footprint, Machine, Requirement, Tools};
 use crate::sandbox::Confinement;
 use anyhow::Result;
 use hulahoop_core::environment::FLAKE;
@@ -35,6 +35,12 @@ impl Environment for Flake {
 
     fn used_by(&self, dir: &Path) -> bool {
         dir.join("flake.nix").is_file()
+    }
+
+    /// A flake's tools come from the flake alone: what a repository records
+    /// for the host is not read.
+    fn with_tools(&self, _tools: &Tools, _machine: &Machine) -> Result<Box<dyn Environment>> {
+        Ok(Box::new(Flake))
     }
 
     fn enter(&self, checkout: &Path) -> Result<()> {
@@ -103,6 +109,7 @@ impl Environment for Flake {
             home_config: &[".config/direnv"],
             pass_through: &["DIRENV_CONFIG"],
             programs: &["direnv"],
+            ..Footprint::default()
         }
     }
 

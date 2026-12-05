@@ -105,6 +105,23 @@ task `split_from` the task, and every task of the split is `after` the one
 before it in the order. Moving a task to another project takes it out: the
 chain is joined around it, then its links are deleted.
 
+## A repository's tools
+
+A repository in the `host` environment records what its runs need from the
+runner's machine; a `flake` repository records none of it, and the server
+refuses it (`EnvironmentKind::records_tools` in `hulahoop-core`).
+
+- **Tool folders** are `repo_tool_folders`: a folder (`path`, unique per
+  repository), the sub-folders of it on a run's PATH (`on_path`, one per
+  line), `why`, and `state` `pending`, `approved` or `refused`. A run's ask
+  (`ask_for_folder`) stores one as `pending` with `asked_by_run` and
+  `asked_in_issue`; a person's entry is `approved` at once. `decided_by` and
+  `decided_at` name who decided it. Only approved folders go in a run's
+  envelope (`repository.tool_folders`).
+- **Cache variables** are `repos.cache_variables`, names one per line, sent as
+  `repository.cache_variables`. Like the environment and the two commands,
+  who set them is a `repo_recordings` row with `field` `cache_variables`.
+
 ## Workspaces
 
 A workspace is the root of the tree: projects, milestones, artifacts and issues all

@@ -4,6 +4,8 @@ import type { Repo } from "../api";
 import type { EnvironmentChoice, Recording } from "../repoSettings";
 import RepoSettings from "./RepoSettings";
 
+vi.mock("../toolFolders", () => ({ addToolFolder: vi.fn(), decideToolFolder: vi.fn(), removeToolFolder: vi.fn() }));
+
 const environments: EnvironmentChoice[] = [
   { name: "flake", label: "nix flake" },
   { name: "host", label: "host tools" },
@@ -106,5 +108,66 @@ describe("RepoSettings, open", () => {
     const { container } = show(recorded, true);
     expect(screen.queryByLabelText(/test/i)).toBeNull();
     expect(container.textContent).not.toMatch(/test/i);
+  });
+});
+
+describe("RepoSettings, tool folders and cache variables", () => {
+  const choices: EnvironmentChoice[] = [
+    { name: "flake", label: "nix flake", recordsTools: false },
+    { name: "host", label: "host tools", recordsTools: true },
+  ];
+  const asked = {
+    id: "f1",
+    path: "/home/reza/.local/share/mise/installs/go/1.23",
+    onPath: ["bin"],
+    why: "the setup command runs go",
+    state: "pending",
+    askedBy: "Developer",
+    issueKey: "HUL-12",
+    decidedBy: null,
+    createdAt: "2026-12-05T12:00:00Z",
+    decidedAt: null,
+  };
+  const host: Repo = {
+    ...recorded,
+    environment: "host",
+    cacheVariables: "GOMODCACHE",
+    toolFolders: [asked],
+  };
+  const flake: Repo = { ...host, environment: "flake" };
+
+  function showWith(repo: Repo, editing: boolean, onChange = vi.fn()) {
+    const draft = { ...draftOf(repo), cacheVariables: repo.cacheVariables };
+    return render(<RepoSettings repo={repo} draft={draft} environments={choices} editing={editing} onChange={onChange} />);
+  }
+
+  it("shows a host repository's tool folders, closed and open", () => {
+    const { unmount } = showWith(host, false);
+    expect(screen.getByText(asked.path)).toBeTruthy();
+    expect(screen.getByText("Waiting for approval")).toBeTruthy();
+    unmount();
+    showWith(host, true);
+    expect(screen.getByText(asked.path)).toBeTruthy();
+  });
+
+  it("edits a host repository's cache variables, one name per line", () => {
+    const onChange = vi.fn();
+    showWith(host, true, onChange);
+    const field = screen.getByLabelText("Cache variables") as HTMLTextAreaElement;
+    expect(field.tagName).toBe("TEXTAREA");
+    expect(field.value).toBe("GOMODCACHE");
+    expect(screen.getByText(/One name per line\. Each points at a folder of its own in this repository's cache\./)).toBeTruthy();
+    fireEvent.change(field, { target: { value: "GOMODCACHE\nGRADLE_USER_HOME" } });
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ cacheVariables: "GOMODCACHE\nGRADLE_USER_HOME" }));
+  });
+
+  it("shows nothing of either for an environment that records no tools", () => {
+    const { unmount } = showWith(flake, false);
+    expect(screen.queryByText(asked.path)).toBeNull();
+    expect(screen.queryByText("Waiting for approval")).toBeNull();
+    unmount();
+    showWith(flake, true);
+    expect(screen.queryByText(asked.path)).toBeNull();
+    expect(screen.queryByLabelText("Cache variables")).toBeNull();
   });
 });

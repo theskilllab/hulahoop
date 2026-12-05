@@ -8,7 +8,9 @@ use crate::environment::Environment;
 /// said in the log on every run. A missing or unusable tool is an error, so a
 /// run never quietly goes without the sandbox it was promised. The
 /// environment trusts the tree from outside, into the run's own data home or,
-/// with no sandbox, the shared one, and gives its tools' PATH from inside.
+/// with no sandbox, the shared one, shows the folders its tools are in,
+/// points its cache variables into the repository's cache, and gives its
+/// tools' PATH from inside.
 /// The program each of the repository's commands starts with is shown
 /// wherever it lives.
 pub(super) fn confinement(
@@ -23,6 +25,11 @@ pub(super) fn confinement(
         return Ok(None);
     };
     env.trust(paths.workdir, Some(&confine));
+    let footprint = env.footprint();
+    for dir in &footprint.read_dirs {
+        confine.read_also(dir);
+    }
+    confine.cache_also(&footprint.cache_variables);
     if let Some(tools) = env.tool_path(paths.workdir, Some(&confine)) {
         confine.use_dev_shell_path(&tools);
     }

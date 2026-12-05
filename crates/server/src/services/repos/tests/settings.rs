@@ -26,6 +26,7 @@ fn edit(environment: Option<&str>, setup: Option<&str>, format: Option<&str>) ->
         environment: environment.map(str::to_string),
         setup: setup.map(str::to_string),
         format: format.map(str::to_string),
+        ..Edit::default()
     }
 }
 

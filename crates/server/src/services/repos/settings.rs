@@ -1,7 +1,7 @@
 //! Who set a repository's environment and each of its two commands, and the
 //! edit through which a person corrects them.
 
-use super::RepoService;
+use super::{cache_variables, RepoService};
 use crate::db::now_rfc3339;
 use anyhow::{bail, Result};
 use async_graphql::SimpleObject;
@@ -19,7 +19,7 @@ pub const COMMAND_LIMIT: usize = 4096;
 /// [`Recording::by_person`] is never written by a run, however often it runs.
 #[derive(Debug, Clone, PartialEq, Eq, SimpleObject, sqlx::FromRow)]
 pub struct Recording {
-    /// `environment`, `setup` or `format`.
+    /// `environment`, `setup`, `format` or `cache_variables`.
     pub field: String,
     /// `person`, `run`, or `upgrade` for a value recorded before anyone kept
     /// track of who recorded it.
@@ -48,6 +48,8 @@ pub struct Edit {
     pub environment: Option<String>,
     pub setup: Option<String>,
     pub format: Option<String>,
+    /// Cache variable names, one per line.
+    pub cache_variables: Option<String>,
 }
 
 /// A field a recording is kept for, and the column of `repos` holding its value.
@@ -56,6 +58,7 @@ pub(super) enum Field {
     Environment,
     Setup,
     Format,
+    CacheVariables,
 }
 
 impl Field {
@@ -64,6 +67,7 @@ impl Field {
             Field::Environment => "environment",
             Field::Setup => "setup",
             Field::Format => "format",
+            Field::CacheVariables => "cache_variables",
         }
     }
 
@@ -72,6 +76,7 @@ impl Field {
             Field::Environment => "environment",
             Field::Setup => "setup_command",
             Field::Format => "format_command",
+            Field::CacheVariables => "cache_variables",
         }
     }
 }
@@ -89,7 +94,8 @@ impl RepoService<'_> {
              left join agents a on a.id = r.agent_id
              left join issues i on i.id = r.issue_id
              where rr.repo_id = ?
-             order by case rr.field when 'environment' then 0 when 'setup' then 1 else 2 end",
+             order by case rr.field when 'environment' then 0 when 'setup' then 1
+                                    when 'format' then 2 else 3 end",
         )
         .bind(repo_id)
         .fetch_all(&self.db.pool)
@@ -171,6 +177,9 @@ fn checked(edit: Edit) -> Result<Vec<(Field, String)>> {
         if let Some(command) = command {
             changes.push((field, cleaned_command(field, &command)?));
         }
+    }
+    if let Some(names) = edit.cache_variables {
+        changes.push((Field::CacheVariables, cache_variables::cleaned(&names)?));
     }
     Ok(changes)
 }

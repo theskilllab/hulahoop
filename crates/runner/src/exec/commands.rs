@@ -3,7 +3,7 @@
 //! running them in the checkout through the repository's environment.
 
 use super::*;
-use crate::environment::Environment;
+use crate::environment::{Environment, Tools};
 use serde_json::Map;
 use std::fs;
 use std::path::Component;
@@ -18,6 +18,8 @@ pub(super) struct Recorded {
     pub setup: String,
     pub format: String,
     pub fill_from: Vec<String>,
+    /// The tool folders and cache variables it records.
+    pub tools: Tools,
 }
 
 impl Recorded {
@@ -34,6 +36,7 @@ impl Recorded {
                 .flatten()
                 .filter_map(|path| path.as_str().map(str::to_string))
                 .collect(),
+            tools: Tools::from_section(section),
         }
     }
 
@@ -43,12 +46,22 @@ impl Recorded {
     pub fn programs(&self) -> Vec<String> {
         [&self.setup, &self.format]
             .into_iter()
-            .flat_map(|command| command.lines())
-            .filter_map(|line| line.split_whitespace().next())
-            .filter(|word| !word.starts_with('#') && !word.contains('/') && !word.contains('='))
+            .flat_map(|command| program_words(command))
             .map(str::to_string)
             .collect()
     }
+}
+
+/// The exit code of a shell that did not find a command.
+const NOT_FOUND: i64 = 127;
+
+/// The first word of each line of `command` that names a program to look up
+/// on the PATH: not a comment, a path, or a variable set for the line.
+fn program_words(command: &str) -> impl Iterator<Item = &str> {
+    command
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .filter(|word| !word.starts_with('#') && !word.contains('/') && !word.contains('='))
 }
 
 /// Fills in what the repository records nothing of yet: sends the server the
@@ -75,6 +88,7 @@ pub(super) async fn fill(
         setup: text("setup_command"),
         format: text("format_command"),
         fill_from: Vec::new(),
+        tools: recorded.tools,
     })
 }
 
@@ -128,6 +142,16 @@ impl InTree<'_> {
         if outcome.exit_code == Some(0) {
             return Ok(None);
         }
+        if outcome.exit_code == Some(NOT_FOUND) {
+            let missing = self.missing_programs(command);
+            if !missing.is_empty() {
+                return Ok(Some(format!(
+                    "The repository's setup command needs {}, which is not on this run's PATH. Install it on this machine, or record the folder it is in for this repository.\n{}",
+                    missing.join(", "),
+                    log_tail(&log, 20)
+                )));
+            }
+        }
         let exit = outcome
             .exit_code
             .map_or_else(|| "no code".to_string(), |code| code.to_string());
@@ -135,6 +159,30 @@ impl InTree<'_> {
             "The repository's setup command failed (exit {exit}): `{command}`. This is a problem of the repository's setup, not of the task.\n{}",
             log_tail(&log, 20)
         )))
+    }
+
+    /// The programs `command`'s lines start with that the run cannot find,
+    /// each in backquotes. The shell is asked, in the same sandbox and
+    /// environment, rather than its error text read.
+    fn missing_programs(&self, command: &str) -> Vec<String> {
+        let mut missing: Vec<String> = Vec::new();
+        for word in program_words(command) {
+            let quoted = format!("`{word}`");
+            if !missing.contains(&quoted) && !self.finds(word) {
+                missing.push(quoted);
+            }
+        }
+        missing
+    }
+
+    /// Whether the run's shell finds `program`.
+    fn finds(&self, program: &str) -> bool {
+        let argv = self
+            .env
+            .argv(&["sh", "-c", "command -v \"$1\" >/dev/null", "sh", program]);
+        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+        run_command(self.checkout, &argv, 1, None, None, self.confine)
+            .is_ok_and(|outcome| outcome.exit_code == Some(0))
     }
 
     /// Runs the format command on the tree the agent left. A failure leaves

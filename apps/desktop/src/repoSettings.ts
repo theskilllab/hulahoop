@@ -17,6 +17,8 @@ export interface Recording {
 export interface EnvironmentChoice {
   name: string;
   label: string;
+  /** Whether runs in it read recorded tool folders and get recorded cache variables. */
+  recordsTools?: boolean;
 }
 
 /** A repository's settings as the dialog edits them. `null`: no environment chosen. */
@@ -24,22 +26,35 @@ export interface RepoSettingsDraft {
   environment: string | null;
   setupCommand: string;
   formatCommand: string;
+  /** One name per line; absent where the repository's environment records no tools. */
+  cacheVariables?: string;
 }
 
 /** What `setRepoSettings` sends: only the fields that change. */
-export type RepoSettingsChanges = Partial<{ environment: string; setupCommand: string; formatCommand: string }>;
+export type RepoSettingsChanges = Partial<{
+  environment: string;
+  setupCommand: string;
+  formatCommand: string;
+  cacheVariables: string;
+}>;
 
 /** The environments the server knows, to choose a repository's from. */
 export async function loadEnvironments(): Promise<EnvironmentChoice[]> {
-  const data = await gql<{ environments: EnvironmentChoice[] }>(`{ environments { name label } }`);
+  const data = await gql<{ environments: EnvironmentChoice[] }>(`{ environments { name label recordsTools } }`);
   return data.environments;
 }
 
 /** Stores a person's settings; the server keeps them over anything a run finds later. */
 export async function saveRepoSettings(id: string, changes: RepoSettingsChanges): Promise<void> {
   await gql(
-    `mutation ($id: UUID!, $environment: String, $setupCommand: String, $formatCommand: String) {
-       setRepoSettings(id: $id, environment: $environment, setupCommand: $setupCommand, formatCommand: $formatCommand) { id }
+    `mutation ($id: UUID!, $environment: String, $setupCommand: String, $formatCommand: String, $cacheVariables: String) {
+       setRepoSettings(
+         id: $id
+         environment: $environment
+         setupCommand: $setupCommand
+         formatCommand: $formatCommand
+         cacheVariables: $cacheVariables
+       ) { id }
      }`,
     { id, ...changes },
   );
@@ -61,11 +76,20 @@ export function whoSet(recording: Recording, now: Date): string {
   return `Recorded${by}${task}, ${when}`;
 }
 
+/** What the dialog edits of a saved repository, as it stores it now. */
+export function settingsDraft(repo: Repo): RepoSettingsDraft {
+  const { environment, setupCommand, formatCommand, cacheVariables } = repo;
+  return { environment, setupCommand, formatCommand, cacheVariables };
+}
+
 /** The fields of `draft` that differ from what `before` stores. */
 export function changed(before: Repo, draft: RepoSettingsDraft): RepoSettingsChanges {
   const changes: RepoSettingsChanges = {};
   if (draft.environment !== null && draft.environment !== before.environment) changes.environment = draft.environment;
   if (draft.setupCommand !== before.setupCommand) changes.setupCommand = draft.setupCommand;
   if (draft.formatCommand !== before.formatCommand) changes.formatCommand = draft.formatCommand;
+  if (draft.cacheVariables !== undefined && draft.cacheVariables !== (before.cacheVariables ?? "")) {
+    changes.cacheVariables = draft.cacheVariables;
+  }
   return changes;
 }

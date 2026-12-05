@@ -3,9 +3,11 @@
 //! yet.
 
 use super::{authorize, fail, ApiResult, ApiState};
+use crate::db::Db;
 use crate::model::Repo;
 use crate::services::repos::fill;
 use crate::services::{RepoService, RunService};
+use anyhow::Result;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
@@ -32,6 +34,32 @@ pub(super) fn section(repo: Option<&Repo>) -> Value {
         section["fill_from"] = json!(fill::FILL_FROM);
     }
     section
+}
+
+/// [`section`] with what the repository records for its runs' tools: the
+/// approved folders (`tool_folders`, each `{path, on_path}`) and the cache
+/// variable names (`cache_variables`). Each is left out while it is empty,
+/// which the runner reads as none.
+pub(super) async fn section_for_run(db: &Db, repo: Option<&Repo>) -> Result<Value> {
+    let mut section = section(repo);
+    let Some(repo) = repo else {
+        return Ok(section);
+    };
+    let folders: Vec<Value> = RepoService::new(db)
+        .tool_folders(repo.id)
+        .await?
+        .into_iter()
+        .filter(|folder| folder.state == "approved")
+        .map(|folder| json!({ "path": folder.path, "on_path": folder.on_path }))
+        .collect();
+    if !folders.is_empty() {
+        section["tool_folders"] = json!(folders);
+    }
+    let names: Vec<&str> = repo.cache_variables.lines().collect();
+    if !names.is_empty() {
+        section["cache_variables"] = json!(names);
+    }
+    Ok(section)
 }
 
 /// What a run found at its checkout: the environment it detected, and the

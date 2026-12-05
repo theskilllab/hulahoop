@@ -2,7 +2,7 @@
 //! cleanup, landing and reference copies.
 
 use super::*;
-use crate::environment;
+use crate::environment::{self, Machine, Tools};
 use std::{env, fs};
 use tokio::runtime::Handle;
 use tokio::task;
@@ -338,7 +338,7 @@ impl Executor {
         // environment gives, because a CLI that only exists on the host PATH
         // proves nothing.
         let argv = contract::probe_command(adapter, &model);
-        let path = job_tool_path(span, repo_path, adapter)?;
+        let path = job_tool_path(span, repo_path, &self.data_dir, adapter)?;
         // The probe needs a home and that PATH, and nothing else from the
         // runner. The home is its own, so seeding it never clears the home of
         // a run that is going.
@@ -416,13 +416,28 @@ impl Executor {
 /// gives, else the runner's. The environment is asked from outside the
 /// sandbox and never entered: the mirror is the merged tree an agent cannot
 /// write, and nothing is written into it. The scripted adapter needs nothing
-/// of a repository.
-pub(super) fn job_tool_path(span: &Value, repo_path: &Path, adapter: Adapter) -> Result<String> {
+/// of a repository. A job runs a harness, not the repository's commands, so
+/// it is given none of the repository's recorded tools.
+pub(super) fn job_tool_path(
+    span: &Value,
+    repo_path: &Path,
+    data_dir: &Path,
+    adapter: Adapter,
+) -> Result<String> {
     let own = env::var("PATH").unwrap_or_default();
     if adapter == Adapter::Fake {
         return Ok(own);
     }
-    let tree_env = environment::of(span["environment"].as_str(), repo_path)?;
+    let machine = Machine {
+        home: None,
+        data_dir,
+    };
+    let tree_env = environment::of(
+        span["environment"].as_str(),
+        repo_path,
+        &Tools::default(),
+        &machine,
+    )?;
     tree_env.trust(repo_path, None);
     Ok(tree_env.tool_path(repo_path, None).unwrap_or(own))
 }

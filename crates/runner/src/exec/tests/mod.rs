@@ -19,5 +19,6 @@ mod scratch;
 mod second_try;
 #[cfg(unix)]
 mod stop;
+mod tool_folders;
 mod write_memories;
 mod write_skills;

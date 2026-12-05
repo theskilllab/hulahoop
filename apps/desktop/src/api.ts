@@ -1,6 +1,7 @@
 /* eslint-disable max-lines -- longer than the limit when it was set; split it */
 import { outdatedMessage, reportOutdated, unknownToServer } from "./serverAge";
 import type { Recording } from "./repoSettings";
+import type { ToolFolder } from "./toolFolders";
 
 /** The six columns of the board, plus the states a task can leave it through. */
 export type IssueStatus =
@@ -265,6 +266,10 @@ export interface Repo {
   formatCommand: string;
   /** Who set the environment and each command. A field with none was never recorded. */
   recordings: Recording[];
+  /** Folders on the runner's machine its runs may read, once approved; absent where not loaded. */
+  toolFolders?: ToolFolder[];
+  /** Variable names, one per line, each pointing at a folder in the repository's cache. */
+  cacheVariables?: string;
 }
 
 export interface Agent {
@@ -1185,7 +1190,7 @@ export async function loadWorkspace(workspaceId?: string | null): Promise<Worksp
     data.workspaces.find((entry) => entry.id === workspaceId) ?? data.workspaces[0];
   if (!workspace) throw new Error("the server has no workspace yet");
   const projects = await gql<{ projects: Project[] }>(
-    `query ($id: UUID!) { projects(workspaceId: $id) { id name prefix color repos { id name remoteUrl vcs baseBookmark contractVersion fetchedAt description environment setupCommand formatCommand recordings { field setBy person agent issueKey runId setAt } } } }`,
+    `query ($id: UUID!) { projects(workspaceId: $id) { id name prefix color repos { id name remoteUrl vcs baseBookmark contractVersion fetchedAt description environment setupCommand formatCommand cacheVariables recordings { field setBy person agent issueKey runId setAt } toolFolders { id path onPath why state askedBy issueKey decidedBy createdAt decidedAt } } } }`,
     { id: workspace.id },
   );
   const agents = await gql<{ agents: Agent[] }>(

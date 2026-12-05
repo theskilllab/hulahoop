@@ -7,6 +7,7 @@ use crate::db::{now_rfc3339, Db};
 use crate::engine::Engine;
 use crate::model::Run;
 use crate::services::repos::settings::Edit;
+use crate::services::repos::tool_folders::Asked;
 use crate::services::RepoService;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
@@ -213,6 +214,7 @@ async fn an_owners_edit_is_what_the_next_run_uses() {
                 environment: Some("host".into()),
                 setup: Some("npm ci\nnpm run build".into()),
                 format: Some("npm run fmt".into()),
+                ..Edit::default()
             },
         )
         .await
@@ -239,6 +241,75 @@ async fn an_owners_edit_is_what_the_next_run_uses() {
     assert_eq!(
         spec(&fixture, fixture.with_repo).await["repository"],
         corrected
+    );
+    let _ = fs::remove_dir_all(&fixture.directory);
+}
+
+/// Only a folder a person approved reaches a run, with the sub-folders that go
+/// on its PATH; the cache variables are sent as a list of names.
+#[tokio::test]
+async fn the_section_carries_approved_tool_folders_only_and_the_cache_variables() {
+    let fixture = fixture().await;
+    let db = &fixture.state.engine.db;
+    let owner = Uuid::now_v7();
+    sqlx::query("insert into users (id, name, email, created_at) values (?, 'Reza', null, ?)")
+        .bind(owner)
+        .bind(now_rfc3339())
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let repos = RepoService::new(db);
+    repos
+        .set_by_person(
+            fixture.repo,
+            owner,
+            Edit {
+                environment: Some("host".into()),
+                cache_variables: Some("GOMODCACHE\nE2E_CACHE".into()),
+                ..Edit::default()
+            },
+        )
+        .await
+        .unwrap();
+    repos
+        .add_tool_folder(
+            fixture.repo,
+            owner,
+            "/opt/go",
+            &["bin".to_string(), ".".to_string()],
+            "",
+        )
+        .await
+        .unwrap();
+    let issue: Uuid = sqlx::query_scalar("select issue_id from runs where id = ?")
+        .bind(fixture.with_repo)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    repos
+        .ask_for_folder(
+            fixture.repo,
+            Asked {
+                path: "/opt/pending".into(),
+                on_path: vec!["bin".into()],
+                why: "not decided yet".into(),
+                run_id: fixture.with_repo,
+                issue_id: issue,
+            },
+        )
+        .await
+        .unwrap();
+
+    let section = &spec(&fixture, fixture.with_repo).await["repository"];
+    assert_eq!(
+        section["tool_folders"],
+        json!([{ "path": "/opt/go", "on_path": ["bin", "."] }]),
+        "{section}"
+    );
+    assert_eq!(
+        section["cache_variables"],
+        json!(["GOMODCACHE", "E2E_CACHE"]),
+        "{section}"
     );
     let _ = fs::remove_dir_all(&fixture.directory);
 }
