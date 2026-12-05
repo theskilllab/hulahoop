@@ -4,7 +4,7 @@
 //! both numbers.
 //!
 //! The binary is run for real against a temporary data directory. Prerequisite
-//! probes (nix, jj, ...) may fail on a bare machine, so the passing case asserts
+//! probes (jj, pi, ...) may fail on a bare machine, so the passing case asserts
 //! on the output, never on the exit code.
 
 use hulahoop_server::db::Db;
@@ -90,8 +90,9 @@ async fn doctor_prints_the_applied_count_and_the_newest_known_migration() {
         "newest known {newest} missing:\n{out}"
     );
     assert!(out.contains("migration"), "no schema line:\n{out}");
-    // The existing lines survive.
-    assert!(out.contains("nix"), "prerequisite lines are gone:\n{out}");
+    // The existing lines survive. `jj` is asked of every install; `nix` is
+    // only asked when a repository uses the flake, and this one has none.
+    assert!(out.contains("jj"), "prerequisite lines are gone:\n{out}");
 }
 
 /// Criteria 2 and 3.

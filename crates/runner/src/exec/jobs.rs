@@ -2,6 +2,7 @@
 //! cleanup, landing and reference copies.
 
 use super::*;
+use crate::environment;
 use std::{env, fs};
 use tokio::runtime::Handle;
 use tokio::task;
@@ -195,7 +196,7 @@ impl Executor {
         let result = match kind.as_str() {
             "cleanup" => {
                 // A run still finishing in the checkout (one the server has
-                // just cancelled) keeps it until it is done. Forgetting the
+                // cancelled a moment ago) keeps it until it is done. Forgetting the
                 // workspace is an operation in the mirror, which a live run of
                 // another task may be changing too.
                 let mirror = spec["repo_path"].as_str().unwrap_or_default().trim();
@@ -333,65 +334,32 @@ impl Executor {
             .ok_or_else(|| anyhow!("unknown adapter"))?;
         let model = payload["model"].as_str().unwrap_or_default().to_string();
 
-        // The probe runs where the agent will run: inside the repo's dev shell,
-        // because a CLI that only exists on the host PATH proves nothing. direnv
-        // refuses an unauthorised `.envrc`, and the user's own tree is the one
-        // place the runner may not approve silently, so approval is per repo and
-        // idempotent.
-        let has_envrc = repo_path.join(".envrc").exists();
-        let direnv_home = self.data_dir.join("direnv");
-        if has_envrc {
-            // `direnv allow` has to write into the same XDG home the probe will
-            // read, so both get the same environment.
-            fs::create_dir_all(&direnv_home).ok();
-            let _ = Command::new("direnv")
-                .arg("allow")
-                .arg(repo_path)
-                .env("XDG_DATA_HOME", &direnv_home)
-                .env("NO_COLOR", "1")
-                .output();
-        }
-        let command = contract::probe_command(adapter, &model);
-        let argv: Vec<String> = if has_envrc {
-            command
-        } else {
-            // Without a dev shell the probe still tells us whether the CLI exists.
-            vec![
-                command.last().cloned().unwrap_or_default(),
-                "--version".into(),
-            ]
-        };
-        // The probe needs a home and a PATH the dev shell agrees with, and
-        // nothing else from the runner. The home is its own, so seeding it
-        // never clears the home of a run that is going.
+        // The probe runs where the agent will run: on the PATH the repository's
+        // environment gives, because a CLI that only exists on the host PATH
+        // proves nothing.
+        let argv = contract::probe_command(adapter, &model);
+        let path = job_tool_path(span, repo_path, adapter)?;
+        // The probe needs a home and that PATH, and nothing else from the
+        // runner. The home is its own, so seeding it never clears the home of
+        // a run that is going.
         let id = uuid::Uuid::parse_str(job_id).context("invalid preflight job id")?;
         let home = self.data_dir.join("home/preflight").join(id.to_string());
         fs::create_dir_all(&home)?;
         seed_home(&home);
-        let path = if adapter == Adapter::Fake {
-            env::var("PATH").unwrap_or_default()
-        } else {
-            dev_shell_path(repo_path, None).unwrap_or_else(|| env::var("PATH").unwrap_or_default())
-        };
         let mut env: Vec<(String, String)> = vec![
             ("PATH".into(), path.clone()),
             ("HOME".into(), home.to_string_lossy().to_string()),
-            (
-                "XDG_DATA_HOME".into(),
-                direnv_home.to_string_lossy().to_string(),
-            ),
             ("NO_COLOR".into(), "1".into()),
         ];
+        env.extend(environment::machine_variables(&self.data_dir));
         // The probe runs the repository's CLI: it may read the repository and
-        // write only its own home. Inside the sandbox the dev shell has already
-        // been asked, so the CLI runs on the PATH it gave.
+        // write only its own home. Inside the sandbox the environment has
+        // already been asked, so the CLI runs on the PATH it gave.
         let output = match job_confinement(span, &self.data_dir, &home, &home, &path) {
             Ok(Some(mut confine)) => {
                 confine.read_also(repo_path);
                 confine.apply(&mut env);
-                let direct = argv.strip_prefix(&["direnv".into(), "exec".into(), ".".into()]);
-                let direct = direct.unwrap_or(&argv);
-                let tool: Vec<&str> = direct.iter().map(String::as_str).collect();
+                let tool: Vec<&str> = argv.iter().map(String::as_str).collect();
                 confine
                     .command(repo_path, tool[0], &tool[1..])
                     .and_then(|mut command| Ok(command.env_clear().envs(env).output()?))
@@ -441,4 +409,20 @@ impl Executor {
         let resolved = vcs.set_bookmark(name, revision)?;
         Ok(json!({ "revision": resolved }))
     }
+}
+
+/// The PATH a job that runs a repository's CLI uses: the one the
+/// environment the repository records (or the one found at the mirror)
+/// gives, else the runner's. The environment is asked from outside the
+/// sandbox and never entered: the mirror is the merged tree an agent cannot
+/// write, and nothing is written into it. The scripted adapter needs nothing
+/// of a repository.
+pub(super) fn job_tool_path(span: &Value, repo_path: &Path, adapter: Adapter) -> Result<String> {
+    let own = env::var("PATH").unwrap_or_default();
+    if adapter == Adapter::Fake {
+        return Ok(own);
+    }
+    let tree_env = environment::of(span["environment"].as_str(), repo_path)?;
+    tree_env.trust(repo_path, None);
+    Ok(tree_env.tool_path(repo_path, None).unwrap_or(own))
 }

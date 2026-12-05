@@ -1,8 +1,8 @@
 # The agent sandbox
 
 Every command that runs code from a task runs inside one per-run sandbox: the
-agent harness, `just setup` and `just fmt`, the dev-shell evaluation of the
-checkout's `.envrc`, the runner's own jj and git calls in a checkout, the live
+agent harness, the repository's setup and format commands, the evaluation of
+the checkout's environment (a flake's `.envrc`), the runner's own jj and git calls in a checkout, the live
 diff, Lumi, and the preflight probe. The runner builds the profile
 (`crates/runner/src/sandbox.rs`) and wraps the command:
 
@@ -71,15 +71,17 @@ or its directory. `HULAHOOP_FAKE_SCRIPT` is shown when set.
 `/nix/store/…/bin`); entries the sandbox cannot see are dropped.
 
 **Denied** is everything else, explicitly `secrets/`, `hulahoop.sqlite*`,
-`connection.json`, `signin/`, `backups/`, `direnv/`, other tasks' `checkouts/`,
+`connection.json`, `signin/`, `backups/`, what an environment keeps there
+(the flake's `direnv/`), other tasks' `checkouts/`,
 `runs/`, `home/` and `jobs/`, `cache/<other repo>`, `mirrors/<other repo>`, the
 mirror's own working tree (turns), `/run/user`, and the person's home.
 
 ## The environment
 
 `env_clear`, then: `PATH`, `HOME` (the run home), `TMPDIR` (`<run home>/tmp`),
-`XDG_DATA_HOME` (`<run home>/.local/share`, where `direnv allow` is recorded,
-by the runner, before the first command), the per-repo cache variables
+`XDG_DATA_HOME` (`<run home>/.local/share`, where the environment records the
+trees it trusts, such as a flake's `direnv allow`, by the runner, before the
+first command), the per-repo cache variables
 (`CARGO_HOME`, `XDG_CACHE_HOME`, `npm_config_cache`, `npm_config_store_dir`
 and `pnpm_config_store_dir`, which is the one pnpm reads, all under
 `cache/<repo id>/`), and when set on the runner: `NIX_REMOTE`,

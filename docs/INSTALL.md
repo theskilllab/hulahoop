@@ -1,9 +1,9 @@
 # Installing and running
 
 Hulahoop runs as two processes on one host, the server and the runner, and a
-desktop app that connects to them. The host needs `nix`, `direnv`, `just`, `jj`
-and at least one agent CLI (`pi` or `claude`); `hulahoop doctor` checks for
-them. The desktop app needs none of these.
+desktop app that connects to them. The host needs `jj` and at least one agent CLI
+(`pi` or `claude`), plus `nix` and `direnv` when a repository uses a nix flake
+for its tools; `hulahoop doctor` checks for them. The desktop app needs none of these.
 
 ## One host, and an app that connects to it
 
@@ -122,8 +122,9 @@ repository's dev shell), and keeps its data in `dataDir`, owned by the service u
 across restarts and rebuilds. Connectors, agents, skills and `WORKFLOWS.md` live in the
 database and are edited in the app; they are not declarative. `harnesses` are on the
 runner's `PATH`, but inside a repository's dev shell that shell's `PATH` comes first,
-so a CLI the dev shell also provides wins. Add `pkgs.just` to `harnesses` if your
-repositories do not provide it. The module enables `programs.direnv` with `nix-direnv` and
+so a CLI the dev shell also provides wins. Add to `harnesses` any program your
+repositories' setup and format commands name and do not provide themselves (such as
+`pkgs.just`). The module enables `programs.direnv` with `nix-direnv` and
 points the service at it (`DIRENV_CONFIG=/etc/direnv`) so dev shells are cached; the bare
 package cannot wire nix-direnv, so this holds only through the module. The flake follows
 `nixos-unstable`, so a rebuild can move nixpkgs under you. `dataDir` is mode `0700`; whoever holds the service user's

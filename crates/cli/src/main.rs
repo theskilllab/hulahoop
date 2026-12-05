@@ -20,6 +20,8 @@ use tokio::signal::unix;
 use tokio::signal::unix::SignalKind;
 use tokio::{signal, time};
 
+mod requirements;
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -338,16 +340,9 @@ fn platform_data_dir() -> Result<PathBuf> {
 async fn doctor() -> Result<()> {
     let mut ok = true;
     let mut installed = Vec::new();
-    let probes: [(&str, &[&str]); 6] = [
-        ("nix", &["--version"]),
-        ("direnv", &["version"]),
-        ("just", &["--version"]),
-        ("jj", &["--version"]),
-        ("pi", &["--version"]),
-        ("claude", &["--version"]),
-    ];
-    for (name, args) in probes {
-        match Command::new(name).args(args).output() {
+    for probe in requirements::probes(&platform_data_dir()?).await? {
+        let name = probe.program;
+        match Command::new(name).args(probe.version_args).output() {
             Ok(output) if output.status.success() => {
                 let text = String::from_utf8_lossy(&output.stdout)
                     .lines()
@@ -363,15 +358,7 @@ async fn doctor() -> Result<()> {
             }
             Err(_) => {
                 ok = false;
-                println!(
-                    "fail  {name:<8} missing — {}",
-                    match name {
-                        "nix" | "direnv" | "just" =>
-                            "every repo contract needs nix, direnv and just",
-                        "jj" => "Hulahoop runs work in jj workspaces",
-                        _ => "an agent adapter needs its CLI",
-                    }
-                );
+                println!("fail  {name:<8} missing — {}", probe.why);
             }
         }
     }

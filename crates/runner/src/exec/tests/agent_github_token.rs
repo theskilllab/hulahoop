@@ -1,4 +1,5 @@
 use super::{agent_env, seed_home_from};
+use crate::environment;
 use serde_json::{json, Value};
 use std::path;
 use std::path::PathBuf;
@@ -16,7 +17,7 @@ fn env_for(spec: &Value) -> Vec<(String, String)> {
     let root = temp("ghenv");
     let home = root.join("home");
     fs::create_dir_all(&home).unwrap();
-    let env = agent_env(spec, &root, &root, &home, None).unwrap();
+    let env = agent_env(spec, &root, &root, &home, None, environment::host()).unwrap();
     let _ = fs::remove_dir_all(root);
     env
 }

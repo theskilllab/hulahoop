@@ -239,7 +239,7 @@ mod tests {
     /// ignoring what it builds the way its ecosystem does.
     fn polyglot(root: &Path) {
         run(root, "git", &["init", "-q", "-b", "main"]);
-        write(root, ".gitignore", "/target/\n.env\n.env.*\n.direnv/\n");
+        write(root, ".gitignore", "/target/\n.env\n.env.*\n.tox/\n");
         write(root, "Cargo.toml", "[package]\nname = \"a\"\n");
         write(root, "src/main.rs", "fn main() {}\n");
         write(root, "web/.gitignore", "node_modules/\ndist/\n");
@@ -269,7 +269,7 @@ mod tests {
         write(root, "py/.venv/bin/python", "x");
         write(root, "py/app/__pycache__/__init__.cpython-312.pyc", "x");
         write(root, "py/a.egg-info/PKG-INFO", "x");
-        write(root, ".direnv/flake-profile", "x");
+        write(root, ".tox/py312", "x");
         // Ignored, and not rebuildable.
         write(root, ".env", "SECRET=1\n");
         write(root, ".env.local/keys", "SECRET=2\n");
@@ -291,7 +291,7 @@ mod tests {
         assert_eq!(
             sorted(reclaimable(root)),
             vec![
-                ".direnv",
+                ".tox",
                 "py/.venv",
                 "py/a.egg-info",
                 "py/app/__pycache__",
@@ -316,7 +316,7 @@ mod tests {
 
         assert_eq!(reclaimed.paths.len(), 7);
         assert!(reclaimed.freed >= 4096 + 1024 + 2048);
-        for gone in ["target", "web/node_modules", "py/.venv", ".direnv"] {
+        for gone in ["target", "web/node_modules", "py/.venv", ".tox"] {
             assert!(!root.join(gone).exists(), "{gone} was removed");
         }
         for kept in [
@@ -389,7 +389,7 @@ mod tests {
         assert_eq!(
             gone,
             vec![
-                ".direnv",
+                ".tox",
                 "py/.venv",
                 "py/a.egg-info",
                 "py/app/__pycache__",

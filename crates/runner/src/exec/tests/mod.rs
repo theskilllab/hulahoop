@@ -13,6 +13,7 @@ mod lumi_auth;
 mod lumi_reply;
 mod plan_file;
 mod reclaim;
+mod recorded_commands;
 mod remote;
 mod scratch;
 mod second_try;

@@ -98,17 +98,21 @@ Claude Code and Maki are in
 
 **The host**
 
-- Linux or macOS, with `nix`, `direnv`, `just` and `jj`.
+- Linux or macOS, with `jj`.
 - At least one agent CLI: `pi` or `claude`.
 - On Linux, unprivileged user namespaces, which the sandbox needs.
+- `nix` and `direnv`, when a repository uses a nix flake for its tools.
+  `hulahoop doctor` asks for them only then.
 
 **Each repository Hulahoop works on**
 
-- A `flake.nix` that provides its dev shell.
-- A `justfile` with `setup` and `test` recipes.
-
-These two are Hulahoop's requirements, and they are the main obstacle to using
-it on a project that does not use nix. Removing them is the goal of v0.2.0.
+A repository records two things: its **environment**, how a run gets its
+tools (a nix flake, entered through direnv, or the host's own tools), and two
+**commands**, a setup command the runner runs before the agent starts and a
+format command it runs after. Either command can be empty. A repository with a
+`flake.nix` and a `justfile` is one kind among others: until repositories are
+onboarded, one whose justfile has `setup` or `fmt` recipes gets those recorded
+on its first run.
 
 **The desktop app**
 

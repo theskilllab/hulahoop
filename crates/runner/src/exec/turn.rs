@@ -1,7 +1,9 @@
 //! One turn of an agent: preparing the checkout, running the harness, streaming
 //! what it says, and the reminder when a turn owes a tool call.
 
+use super::commands::{self, InTree, Recorded};
 use super::*;
+use crate::environment;
 use crate::live;
 use crate::live::LiveDiffSource;
 use std::fs;
@@ -71,7 +73,7 @@ impl Executor {
         let run_id = run["id"].as_str().context("run has no id")?.to_string();
         // The agent heartbeats while it works. Before it starts the run still
         // has to look alive: it may be fetching, waiting its turn at a mirror
-        // another run is changing, or in `just setup`, and the server reaps a
+        // another run is changing, or in the setup command, and the server reaps a
         // run that stays silent for half a minute. The reply says when the
         // server has stopped the run, cancelled or declared dead, and then
         // whatever works for it is killed.
@@ -175,6 +177,9 @@ impl Executor {
         // The run has a home of its own, gone with the run; its login files
         // go however this function ends, after the hand-back has read them.
         let home = run_home(&self.data_dir, run_id)?;
+        // With no repository there is nothing to set up or format, and the
+        // tools are the host's.
+        let tree_env = environment::host();
         let confine = confinement(
             spec,
             &TurnPaths {
@@ -185,9 +190,18 @@ impl Executor {
                 cache: None,
             },
             &self.data_dir,
+            tree_env,
+            &Recorded::default(),
         )?;
         let login = LoginFiles::new(spec, &home);
-        let env = agent_env(spec, &scratch, &self.data_dir, &home, confine.as_ref())?;
+        let env = agent_env(
+            spec,
+            &scratch,
+            &self.data_dir,
+            &home,
+            confine.as_ref(),
+            tree_env,
+        )?;
         let host_login = HostLogin::take(
             spec,
             &home,
@@ -310,7 +324,7 @@ impl Executor {
             &spec["issue_id"],
         )?;
         // One run at a time in a task's checkout. The server allows one live
-        // run per task, but a run it has just cancelled or declared dead may
+        // run per task, but a run it has a moment ago cancelled or declared dead may
         // still be finishing here, and a cleanup must not delete the checkout
         // under a run; both wait for this.
         let checkout_lock = checkout_lock(&checkout);
@@ -460,8 +474,11 @@ impl Executor {
                 .ok();
         }
         // After the carry: the working copy it builds starts from the base's tree,
-        // which would drop a generated `.envrc` written before it.
-        ensure_envrc(&checkout)?;
+        // which would drop what entering the environment writes before it.
+        let recorded = Recorded::from_spec(spec);
+        let tree_env = environment::of(recorded.environment.as_deref(), &checkout)?;
+        tree_env.enter(&checkout)?;
+        let recorded = commands::fill(&self.client, run_id, &checkout, tree_env, recorded).await?;
 
         self.client
             .event(
@@ -486,11 +503,18 @@ impl Executor {
                 cache: cache.as_deref(),
             },
             &self.data_dir,
+            tree_env,
+            &recorded,
         )?;
         let vcs = vcs.confined(confine.clone());
-        let setup = self
-            .run_setup(&checkout, &artifact_dir, watch, confine.as_ref())
-            .await?;
+        let setup = InTree {
+            checkout: &checkout,
+            artifact_dir: &artifact_dir,
+            watch,
+            confine: confine.as_ref(),
+            env: tree_env,
+        }
+        .setup(&recorded.setup)?;
         watch.go_on()?;
         if let Some(failure) = setup {
             if let Some(merge) = scaffold.take() {
@@ -508,7 +532,14 @@ impl Executor {
         // Its login files go however this function ends, after the hand-back has
         // read them.
         let login = LoginFiles::new(spec, &home);
-        let env = agent_env(spec, &checkout, &self.data_dir, &home, confine.as_ref())?;
+        let env = agent_env(
+            spec,
+            &checkout,
+            &self.data_dir,
+            &home,
+            confine.as_ref(),
+            tree_env,
+        )?;
         let host_login = HostLogin::take(
             spec,
             &home,
@@ -707,9 +738,16 @@ impl Executor {
                 .with_context(|| "describing the commit")?;
         }
         drop(turn);
-        // A head that fails `fmt-check` in CI is a head nobody can merge, so the
-        // loop formats the tree before it records the diff.
-        self.format_tree(&checkout, &artifact_dir, watch, confine.as_ref());
+        // A head that fails a format check in CI is a head nobody can merge,
+        // so the loop formats the tree before it records the diff.
+        InTree {
+            checkout: &checkout,
+            artifact_dir: &artifact_dir,
+            watch,
+            confine: confine.as_ref(),
+            env: tree_env,
+        }
+        .format(&recorded.format);
         watch.go_on()?;
         meter.disk_after(dir_size(&checkout));
         let turn = mirror_turn.lock().await;
@@ -772,80 +810,11 @@ impl Executor {
                 "commit_email": commit_email,
                 "transcript": transcript_tail(&outcome),
                 "sandbox": sandbox_report(confine.as_ref()),
+                "environment_files": tree_env.defining_files(),
             })),
         )
         .await?;
         Ok(())
-    }
-
-    /// `just setup` is the only recipe allowed to need the network, and it is
-    /// idempotent, so a failure here is a repo problem, not a flake.
-    pub(super) async fn run_setup(
-        &self,
-        checkout: &Path,
-        artifact_dir: &Path,
-        watch: &RunWatch,
-        confine: Option<&Confinement>,
-    ) -> Result<Option<String>> {
-        let log = artifact_dir.join("setup.log");
-        let outcome = run_command(
-            checkout,
-            &["direnv", "exec", ".", "just", "setup"],
-            hulahoop_core::SETUP_WALL_CLOCK_MINUTES,
-            Some(&log),
-            Some(watch),
-            confine,
-        )?;
-        if outcome.timed_out {
-            return Ok(Some(format!(
-                "`just setup` did not finish within {} minutes",
-                hulahoop_core::SETUP_WALL_CLOCK_MINUTES
-            )));
-        }
-        if outcome.exit_code != Some(0) {
-            let tail = fs::read_to_string(&log).unwrap_or_default();
-            let tail: String = tail.lines().rev().take(20).collect::<Vec<_>>().join("\n");
-            return Ok(Some(format!(
-                "`just setup` failed (exit {:?}). Hulahoop runs it in a clean shell, so this is usually a missing toolchain or a certificate problem.\n{}",
-                outcome.exit_code, tail
-            )));
-        }
-        Ok(None)
-    }
-
-    pub(super) fn format_tree(
-        &self,
-        checkout: &Path,
-        artifact_dir: &Path,
-        watch: &RunWatch,
-        confine: Option<&Confinement>,
-    ) {
-        if fs::create_dir_all(artifact_dir).is_err() {
-            return;
-        }
-        let summary = match run_command(
-            checkout,
-            &["direnv", "exec", ".", "just", "--summary"],
-            hulahoop_core::SETUP_WALL_CLOCK_MINUTES,
-            None,
-            Some(watch),
-            confine,
-        ) {
-            Ok(outcome) => outcome.final_text,
-            Err(_) => return,
-        };
-        if !summary.split_whitespace().any(|recipe| recipe == "fmt") {
-            return;
-        }
-        let log = artifact_dir.join("just-fmt.log");
-        let _ = run_command(
-            checkout,
-            &["direnv", "exec", ".", "just", "fmt"],
-            hulahoop_core::SETUP_WALL_CLOCK_MINUTES,
-            Some(&log),
-            Some(watch),
-            confine,
-        );
     }
 
     /// One heartbeat for the agent `pid`; a reply that says the server has
@@ -875,9 +844,8 @@ impl Executor {
         }
     }
 
-    /// The recipes a repository declares beyond the suite, run at the same revision
-    /// the suite ran at. The pull request's checks run `just ci`, so a head that
-    /// passes the suite and fails `fmt-check` is a head that was never finished.
+    /// Runs the harness in `checkout` and streams what it says into the run's
+    /// transcript, until it ends, is stopped or runs out of time.
     #[allow(clippy::too_many_arguments)]
     #[expect(
         clippy::too_many_lines,

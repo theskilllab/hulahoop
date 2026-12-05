@@ -64,7 +64,7 @@ fn the_contract_defines_blocking_findings_and_later_rounds() {
         .expect("a Reviewing section");
     for phrase in [
         "Done when",
-        "house check",
+        "the house rules or the repository's own instructions",
         "defect in the changed code",
         "Follow-ups",
         "never changes the verdict",

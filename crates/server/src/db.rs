@@ -10,6 +10,8 @@ use std::str::FromStr;
 use std::time::Duration;
 use std::{fs, thread};
 
+mod read_only;
+
 /// Copies kept beside the data, so a migration that rebuilds a parent table
 /// cannot cost a workspace.
 const DB_BACKUPS_KEPT: usize = 5;

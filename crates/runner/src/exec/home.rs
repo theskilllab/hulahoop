@@ -2,6 +2,7 @@
 //! host, what the server supplies, and what is handed back.
 
 use super::*;
+use crate::environment::{self, Environment};
 use nix::libc::{O_NOFOLLOW, O_NONBLOCK};
 use std::env;
 use std::ffi::OsStr;
@@ -20,18 +21,19 @@ pub(super) fn agent_env(
     data_dir: &Path,
     home: &Path,
     confine: Option<&Confinement>,
+    tree_env: &dyn Environment,
 ) -> Result<Vec<(String, String)>> {
     seed_home(home);
     let checkout = fs::canonicalize(checkout).unwrap_or_else(|_| checkout.to_path_buf());
     let checkout = checkout.as_path();
 
-    // Inside the sandbox the confinement has already asked the dev shell, and
-    // `apply` below puts the PATH it can see in place of this one.
+    // Inside the sandbox the confinement has already asked the environment,
+    // and `apply` below puts the PATH it can see in place of this one.
     let path = match confine {
         Some(_) => String::new(),
-        None => {
-            dev_shell_path(checkout, None).unwrap_or_else(|| env::var("PATH").unwrap_or_default())
-        }
+        None => tree_env
+            .tool_path(checkout, None)
+            .unwrap_or_else(|| env::var("PATH").unwrap_or_default()),
     };
     let mut env: Vec<(String, String)> = vec![
         ("PATH".into(), path),
@@ -65,13 +67,10 @@ pub(super) fn agent_env(
             "HULAHOOP_ARTIFACT_DIR".into(),
             spec["artifact_dir"].as_str().unwrap_or_default().into(),
         ),
-        // Same allow-list as the runner, so `direnv exec` inside the checkout is
-        // authorised even though HOME points at the scratch home.
-        (
-            "XDG_DATA_HOME".into(),
-            data_dir.join("direnv").to_string_lossy().to_string(),
-        ),
     ];
+    // What every environment shares with the runner, so what the runner set
+    // up for the checkout holds for the agent though HOME is the run's own.
+    env.extend(environment::machine_variables(data_dir));
     // The fake adapter is a script the developer points at; passing its path
     // through the allowlist keeps `env_clear` honest for real adapters.
     if let Ok(script) = env::var("HULAHOOP_FAKE_SCRIPT") {
@@ -605,17 +604,14 @@ pub(super) fn seed_home_from(home: &Path, real_home: Option<&Path>) {
     if pi_src.exists() && fs::create_dir_all(&pi_dst).is_ok() {
         refresh_login(&pi_src, &pi_dst.join("models-store.json"), home);
     }
-    // `nix-direnv` lives in the user's direnv config; without it the agent's fresh
-    // home re-evaluates every flake and hammers the GitHub API instead of reusing the
-    // cached dev shell.
-    let direnv_src = real_home.join(".config/direnv");
-    let direnv_dst = home.join(".config/direnv");
-    if direnv_src.exists() && !direnv_dst.exists() {
-        let _ = Command::new("cp")
-            .arg("-r")
-            .arg(&direnv_src)
-            .arg(&direnv_dst)
-            .output();
+    // An environment's configuration in the person's home can be what keeps
+    // it from starting from nothing in a run's fresh home.
+    let configs = environment::footprints().flat_map(|footprint| footprint.home_config.iter());
+    for config in configs {
+        let (src, dst) = (real_home.join(config), home.join(config));
+        if src.exists() && !dst.exists() {
+            let _ = Command::new("cp").arg("-r").arg(&src).arg(&dst).output();
+        }
     }
     let claude_src = real_home.join(".claude");
     if claude_src.exists() {

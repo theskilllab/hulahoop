@@ -7,11 +7,10 @@ description: Read at the start of every turn. What has to be true before a turn 
 
 These are this workspace's rules. A person can change them in the app.
 
-- A turn that changed files runs the whole suite before it finishes:
-  `direnv exec . just test` must pass, and so must the checks the repository
-  declares (`just fmt-check`, `just lint`). Run the whole suite rather than a
-  subset; a passing subset says little. Quote the final result in your closing
-  message.
+- A turn that changed files runs the repository's whole test suite before it
+  finishes, and the checks the repository's own instructions declare: all must
+  pass. Run the whole suite rather than a subset; a passing subset says little.
+  Quote the final result in your closing message.
 - A turn that only judges work, such as a review, does not run the whole suite
   again. The turn before it reported its result (see `parent` in the input) and
   the pull request's checks run it once more. Read those. Run a test yourself
@@ -19,5 +18,5 @@ These are this workspace's rules. A person can change them in the app.
   result was reported, or the reported one cannot be right, say so in the
   review and run it.
 - `done` with a failing suite is a lie that costs a whole review cycle.
-- Do not edit `flake.nix`, `flake.lock`, `justfile` or `.envrc`. Those are the
-  contract with the machine; a change there is a change to the loop itself.
+- Do not edit the files that define the repository's environment or its setup
+  and format commands; a run that changes one is flagged.

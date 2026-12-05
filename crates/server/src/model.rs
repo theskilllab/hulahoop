@@ -81,6 +81,41 @@ pub struct Repo {
     /// One line that tells agents what the repository is for. `None` until a
     /// fetch seeds it or a person writes one.
     pub description: Option<String>,
+    /// How a run gets the repository's tools, by the name of the runner's
+    /// environment (`flake`, `host`). `None` until the first run records the
+    /// one it found at the checkout.
+    #[graphql(skip)]
+    pub environment: Option<String>,
+    /// The shell text a run executes before the agent starts, inside the
+    /// environment. Empty: there is none.
+    #[graphql(skip)]
+    pub setup_command: String,
+    /// The shell text a run executes on the tree after the agent ends, inside
+    /// the environment. Empty: there is none.
+    #[graphql(skip)]
+    pub format_command: String,
+    /// The repository-relative files the two commands depend on, one per
+    /// line, as whoever recorded the commands named them. Hulahoop does not
+    /// read the commands to guess them.
+    #[graphql(skip)]
+    pub command_files: String,
+    /// When the commands were recorded; `None` while they never were, which
+    /// is not the same as recorded empty.
+    #[graphql(skip)]
+    pub commands_recorded_at: Option<DateTime<Utc>>,
+}
+
+impl Repo {
+    /// The files the recorded commands depend on: a run that changes one is
+    /// flagged for the person approving it.
+    pub fn gated_files(&self) -> Vec<String> {
+        self.command_files
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(String::from)
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]

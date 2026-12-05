@@ -6,30 +6,16 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Files whose modification means the run changed the toolchain or the test
-/// command itself, so a human has to acknowledge it before approving.
-pub const GATED_FILES: [&str; 4] = ["flake.nix", "flake.lock", "justfile", ".envrc"];
-
-/// Preflight for one adapter inside a repo's dev shell.
+/// Preflight for one adapter: the bare command line that shows its CLI can
+/// be started. The caller runs it on the PATH the repository's environment
+/// gives, so the probe itself names no environment.
 pub fn probe_command(adapter: crate::Adapter, model: &str) -> Vec<String> {
     use crate::Adapter;
     match adapter {
-        Adapter::Pi => vec![
-            "direnv".into(),
-            "exec".into(),
-            ".".into(),
-            "pi".into(),
-            "--version".into(),
-        ],
-        Adapter::ClaudeCode => vec![
-            "direnv".into(),
-            "exec".into(),
-            ".".into(),
-            "claude".into(),
-            "--version".into(),
-        ],
-        // The scripted adapter has no CLI, so there is nothing to resolve through
-        // a dev shell: the probe is the shell itself.
+        Adapter::Pi => vec!["pi".into(), "--version".into()],
+        Adapter::ClaudeCode => vec!["claude".into(), "--version".into()],
+        // The scripted adapter has no CLI, so there is nothing to look up on a
+        // PATH: the probe is the shell itself.
         // The model is an argument, never part of the script: it is text a
         // person typed, and the shell must not read it as commands.
         Adapter::Fake => vec![
@@ -74,10 +60,16 @@ pub enum PathVerdict {
     Gated(RunFlag),
 }
 
-/// Classify one changed path against the contract.
-pub fn classify_path(path: &str) -> PathVerdict {
+/// Classify one changed path against the files a run's approval has to
+/// acknowledge: the ones that define the repository's environment and the ones
+/// its setup and format commands name. They change the toolchain or the
+/// checks themselves.
+pub fn classify_path(path: &str, gated: &[String]) -> PathVerdict {
     let normalized = path.trim_start_matches("./");
-    if GATED_FILES.contains(&normalized) {
+    if gated
+        .iter()
+        .any(|file| file.trim_start_matches("./") == normalized)
+    {
         return PathVerdict::Gated(RunFlag::TouchedContract);
     }
     PathVerdict::Allowed
@@ -348,12 +340,32 @@ mod tests {
     }
 
     #[test]
-    fn contract_files_are_gated() {
+    fn the_files_named_as_gated_are_gated() {
+        let gated = vec!["Makefile".to_string(), "flake.nix".to_string()];
         assert_eq!(
-            classify_path("./justfile"),
+            classify_path("./Makefile", &gated),
             PathVerdict::Gated(RunFlag::TouchedContract)
         );
-        assert_eq!(classify_path("calc.py"), PathVerdict::Allowed);
+        assert_eq!(classify_path("calc.py", &gated), PathVerdict::Allowed);
+    }
+
+    /// No file is gated by its name alone: a justfile nothing names is code.
+    #[test]
+    fn a_file_nothing_names_is_allowed() {
+        assert_eq!(classify_path("justfile", &[]), PathVerdict::Allowed);
+        assert_eq!(classify_path("flake.nix", &[]), PathVerdict::Allowed);
+    }
+
+    #[test]
+    fn the_probe_is_the_bare_cli() {
+        assert_eq!(
+            probe_command(crate::Adapter::Pi, "m"),
+            vec!["pi", "--version"]
+        );
+        assert_eq!(
+            probe_command(crate::Adapter::ClaudeCode, "m"),
+            vec!["claude", "--version"]
+        );
     }
 
     #[test]

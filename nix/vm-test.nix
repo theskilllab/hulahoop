@@ -56,10 +56,13 @@ pkgs.testers.runNixOSTest {
     assert "DIRENV_CONFIG=/etc/direnv" in machine.succeed(f"tr '\\0' '\\n' < /proc/{pid}/environ")
     for tool in ["jujutsu", "git", "direnv", "unzip"]:
         assert tool in service_path, f"{tool} missing from the service PATH: {service_path}"
-    # pi, claude and just are absent here, so doctor exits non-zero; read its lines.
+    # pi and claude are absent here, so doctor exits non-zero; read its lines.
     doctor = machine.succeed("${nodes.machine.services.hulahoop.package}/bin/hulahoop doctor || true")
-    for tool in ["jj", "direnv", "nix"]:
-        assert f"ok    {tool}" in doctor, doctor
+    assert "ok    jj" in doctor, doctor
+    # No repository uses the flake environment, so doctor does not ask for its tools.
+    probed = [line.split()[1] for line in doctor.splitlines() if line.strip()]
+    for tool in ["direnv", "nix"]:
+        assert tool not in probed, doctor
 
     # A restart keeps the data, and with it the same token.
     machine.succeed("systemctl restart hulahoop.service")

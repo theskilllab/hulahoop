@@ -6,6 +6,9 @@ use crate::tenancy::PROJECT_COLORS;
 use std::time::Duration;
 use tokio::time;
 
+mod environment_backfill;
+mod recording;
+
 /// An empty database with one project to attach repositories to.
 async fn project() -> (TestDb, Uuid) {
     let (db, workspace_id) = TestDb::new("repos").await;
