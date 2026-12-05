@@ -16,6 +16,8 @@ pub struct NewComment<'a> {
     pub pinned: bool,
     /// The run that wrote it, when one did.
     pub run_id: Option<Uuid>,
+    /// The comment this one answers, when it resumes a blocked task.
+    pub answers: Option<Uuid>,
 }
 
 /// A comment as it is handed to an agent or an MCP client. `created_at` is
@@ -181,7 +183,7 @@ impl<'a> CommentService<'a> {
     /// or dropped together with the caller's other writes.
     pub async fn add_in(connection: &mut SqliteConnection, new: NewComment<'_>) -> Result<Uuid> {
         let id = Uuid::now_v7();
-        sqlx::query("insert into comments (id, issue_id, author_type, author_id, body, pinned, run_id, created_at) values (?, ?, ?, ?, ?, ?, ?, ?)")
+        sqlx::query("insert into comments (id, issue_id, author_type, author_id, body, pinned, run_id, answers_comment_id, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)")
         .bind(id)
         .bind(new.issue_id)
         .bind(new.author_type)
@@ -189,6 +191,7 @@ impl<'a> CommentService<'a> {
         .bind(new.body)
         .bind(new.pinned)
         .bind(new.run_id)
+        .bind(new.answers)
         .bind(now_rfc3339())
         .execute(connection)
         .await?;

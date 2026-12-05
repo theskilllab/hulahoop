@@ -683,6 +683,7 @@ impl Engine {
                 body,
                 pinned,
                 run_id,
+                answers: None,
             })
             .await?;
         if pinned {

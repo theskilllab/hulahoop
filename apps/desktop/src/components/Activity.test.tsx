@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { gql, type Agent, type Comment, type Issue, type Run } from "../api";
 
@@ -234,12 +234,94 @@ describe("a blocked task", () => {
 
   it("still asks for an answer to an agent's question", async () => {
     render(<BlockedQuestion issue={blocked} question={pinned("agent", "Which database?")} onChanged={() => {}} onError={() => {}} />);
-    expect(screen.getByText("Developer asks")).toBeTruthy();
+    expect(screen.getByText("Question from Developer")).toBeTruthy();
     const button = screen.getByRole("button", { name: "Answer and resume" }) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
     fireEvent.change(screen.getByRole("textbox", { name: "Your answer" }), { target: { value: " Postgres " } });
     fireEvent.click(button);
     await vi.waitFor(() => expect(vi.mocked(gql)).toHaveBeenCalled());
     expect(vi.mocked(gql).mock.calls[0][1]).toEqual({ id: "i1", answer: "Postgres" });
+  });
+});
+
+describe("a question and its answer in the thread", () => {
+  const ask = comment({ id: "q1", author: "Developer", authorType: "agent", body: "Should the export be CSV or JSON?", pinned: true, createdAt: "2026-02-01T10:00:00Z" });
+  const stop = comment({ id: "s1", author: "server", authorType: "server", body: "The host ran out of disk.", pinned: true, createdAt: "2026-02-01T10:00:00Z" });
+  const reply = comment({
+    id: "a1",
+    author: "you",
+    authorType: "human",
+    body: 'Answer to "Should the export be CSV or JSON?":\n\nJSON, please.',
+    createdAt: "2026-02-01T11:00:00Z",
+    answersCommentId: "q1",
+  });
+  const after = comment({ id: "c9", author: "you", authorType: "human", body: "Also add a header row.", createdAt: "2026-02-01T12:00:00Z" });
+  const task = (comments: Comment[], over: Partial<Issue> = {}) =>
+    ({ id: "i1", status: "in_progress", runs: [], comments, pinnedCommentId: null, blockedBy: null, ...over }) as unknown as Issue;
+  const show = (issue: Issue) =>
+    render(<Activity issue={issue} agents={[]} draft="" onDraft={vi.fn()} onOpenTranscript={vi.fn()} onChanged={vi.fn()} onError={vi.fn()} />);
+  const item = (id: string) => document.getElementById(`comment-${id}`) as HTMLElement;
+
+  beforeEach(() => {
+    cleanup();
+    Element.prototype.scrollIntoView = vi.fn();
+  });
+
+  it("styles an agent's question and names who asked", () => {
+    show(task([reply, ask]));
+    expect(item("q1").classList.contains("qa-question")).toBe(true);
+    expect(item("q1").textContent).toContain("Question from Developer");
+  });
+
+  it("styles a server's blocked reason apart from a question", () => {
+    show(task([stop]));
+    const li = document.querySelector("li.qa-reason") as HTMLElement;
+    expect(li).toBeTruthy();
+    expect(li.classList.contains("qa-question")).toBe(false);
+    expect(li.textContent).toContain("The host ran out of disk.");
+  });
+
+  it("styles the answer, shows only the person's words and jumps to its question", () => {
+    show(task([after, reply, ask]));
+    const li = item("a1");
+    expect(li.classList.contains("qa-answer")).toBe(true);
+    expect(li.classList.contains("qa-question")).toBe(false);
+    expect(li.textContent).toContain("Answer");
+    expect(li.textContent).toContain("JSON, please.");
+    expect(li.textContent).not.toContain("Should the export be CSV or JSON?");
+    fireEvent.click(within(li).getByRole("button", { name: /Developer's question/ }));
+    expect(document.activeElement?.id).toBe("comment-q1");
+  });
+
+  it("draws a later comment by the same person as an ordinary comment", () => {
+    show(task([after, reply, ask]));
+    const li = item("c9");
+    expect(li).toBeTruthy();
+    expect(li.classList.contains("qa")).toBe(false);
+    expect(li.className).not.toMatch(/qa-/);
+  });
+
+  it("says an open question waits for an answer, and an answered one is answered and still a question", () => {
+    show(task([ask], { status: "blocked", pinnedCommentId: "q1" }));
+    expect(item("q1").textContent).toContain("Waiting for an answer");
+    cleanup();
+    show(task([after, reply, ask], { pinnedCommentId: "q1" }));
+    expect(item("q1").classList.contains("qa-question")).toBe(true);
+    expect(item("q1").textContent).toContain("Answered");
+    expect(item("q1").textContent).not.toContain("Waiting for an answer");
+  });
+
+  it("an answered question jumps to its answer", () => {
+    show(task([after, reply, ask]));
+    fireEvent.click(within(item("q1")).getByRole("button", { name: /Answered/ }));
+    expect(document.activeElement?.id).toBe("comment-a1");
+  });
+
+  it("the blocked box uses the question and reason styles", () => {
+    render(<BlockedQuestion issue={{ id: "i1", blockedBy: null }} question={ask} onChanged={() => {}} onError={() => {}} />);
+    expect((screen.getByRole("region", { name: "Question from the agent" }) as HTMLElement).classList.contains("qa-question")).toBe(true);
+    cleanup();
+    render(<BlockedQuestion issue={{ id: "i1", blockedBy: null }} question={stop} onChanged={() => {}} onError={() => {}} />);
+    expect((screen.getByRole("region", { name: "Why the task is blocked" }) as HTMLElement).classList.contains("qa-reason")).toBe(true);
   });
 });

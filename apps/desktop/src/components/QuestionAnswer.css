@@ -1,0 +1,42 @@
+/* A question, a blocked reason and an answer: each a tinted box with an
+   accent rule on its left, so the pair stands out from ordinary comments.
+   `.act.qa` outranks `.act`'s full-width padding and hairline whatever order
+   the stylesheets load in. */
+.qa {
+  border-radius: var(--r-md);
+  border-left: 3px solid;
+}
+
+.act.qa {
+  padding: var(--s3);
+  border-bottom: 0;
+  margin-block: var(--s2);
+}
+
+.qa:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.qa-question {
+  background: var(--warn-soft);
+  border-left-color: var(--warn);
+}
+
+.qa-reason {
+  background: var(--bad-soft);
+  border-left-color: var(--bad);
+}
+
+.qa-answer {
+  background: var(--accent-soft);
+  border-left-color: var(--accent);
+}
+
+.qa-head strong {
+  font-weight: 600;
+}
+
+.qa-question .qa-head svg { color: var(--warn); }
+.qa-reason .qa-head svg { color: var(--bad); }
+.qa-answer .qa-head svg { color: var(--accent); }

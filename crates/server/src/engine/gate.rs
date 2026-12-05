@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::db;
+use crate::services::comments::NewComment;
 use crate::services::{CommentService, IssueService, MemoryService, RunService};
 
 impl Engine {
@@ -20,13 +21,13 @@ impl Engine {
         if issue.status_enum() != IssueStatus::Blocked {
             bail!("the issue is {}, not blocked", issue.status_enum());
         }
-        let pinned: Option<(String, String, Option<Uuid>)> = match issue.pinned_comment_id {
-            Some(id) => CommentService::new(&self.db)
-                .find(id)
-                .await?
-                .map(|comment| (comment.body, comment.author_type, comment.run_id)),
+        let pinned_comment = match issue.pinned_comment_id {
+            Some(id) => CommentService::new(&self.db).find(id).await?,
             None => None,
         };
+        let answers = pinned_comment.as_ref().map(|comment| comment.id);
+        let pinned: Option<(String, String, Option<Uuid>)> =
+            pinned_comment.map(|comment| (comment.body, comment.author_type, comment.run_id));
         // Only an agent asks a question. What the server pins is its reason for
         // stopping the task, and a person can block a task with no word at all:
         // neither has anything to answer, so resuming needs no answer either.
@@ -78,19 +79,8 @@ impl Engine {
             // would be handed the server's reason beside some older comment.
             IssueService::new(&self.db).unpin_comment(issue_id).await?;
         } else {
-            let body = if question.is_empty() {
-                format!("Answer: {answer}")
-            } else {
-                format!("Answer to \"{question}\":\n\n{answer}")
-            };
             let comment = self
-                .comment(
-                    issue_id,
-                    hulahoop_core::AuthorType::Human,
-                    actor.map(|id| id.to_string()).as_deref(),
-                    &body,
-                    false,
-                )
+                .write_answer(issue_id, &question, answer, actor, answers)
                 .await?;
             if asked {
                 // Saving a memory never blocks the answer: the task must move.
@@ -133,6 +123,35 @@ impl Engine {
                 .await;
         }
         IssueService::new(&self.db).get(issue_id).await
+    }
+
+    /// The person's answer as a comment that names the comment it answers, so
+    /// the pair survives later comments.
+    async fn write_answer(
+        &self,
+        issue_id: Uuid,
+        question: &str,
+        answer: &str,
+        actor: Option<Uuid>,
+        answers: Option<Uuid>,
+    ) -> Result<Uuid> {
+        let body = if question.is_empty() {
+            format!("Answer: {answer}")
+        } else {
+            format!("Answer to \"{question}\":\n\n{answer}")
+        };
+        let author_id = actor.map(|id| id.to_string());
+        CommentService::new(&self.db)
+            .add(NewComment {
+                issue_id,
+                author_type: hulahoop_core::AuthorType::Human.as_str(),
+                author_id: author_id.as_deref(),
+                body: &body,
+                pinned: false,
+                run_id: None,
+                answers,
+            })
+            .await
     }
 
     /// Set up the turns of the status an answered task returns to.

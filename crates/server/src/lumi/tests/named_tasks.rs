@@ -151,6 +151,7 @@ async fn a_mention_on_a_task_does_not_send_that_task_twice() {
             body: "Is this the same as HUL-93?",
             pinned: false,
             run_id: None,
+            answers: None,
         })
         .await
         .unwrap();
