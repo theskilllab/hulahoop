@@ -38,7 +38,9 @@ Where the binaries come from:
 - **A release asset.** Each release publishes three tarballs, each holding one
   `hulahoop` binary: `hulahoop-aarch64-apple-darwin.tar.gz`,
   `hulahoop-x86_64-unknown-linux-gnu.tar.gz`, and
-  `hulahoop-aarch64-unknown-linux-gnu.tar.gz`. Unpack the one that matches the host and
+  `hulahoop-aarch64-unknown-linux-gnu.tar.gz`, and their checksums in `SHA256SUMS`.
+  The two Linux tarballs also carry `jj` in `tools/jj`, which the binary puts first
+  on its own PATH. Unpack the one that matches the host and
   run `./hulahoop up`; no checkout, no nix. The Linux builds come from plain `cargo`
   on Ubuntu runners rather than the nix shell, because the nix linker records
   `/nix/store` paths for glibc — the same trap the macOS bundle had. The glibc floor
@@ -75,17 +77,9 @@ translocated path such as `~/Downloads`, or a VPN is handling the traffic first.
 
 ## Ubuntu without nix
 
-A host needs no nix when none of its repositories uses a flake. What it needs is
-what the `without-nix` CI job installs, and that job checks it on every pull
-request: the loop with the sandbox on, then `hulahoop doctor`.
-
-- `bubblewrap`, for the sandbox, and the user-namespace step in
-  [SANDBOX.md](SANDBOX.md#known-limits);
-- `jj`, somewhere under `/usr` (`/usr/local/bin` will do): a run's sandbox shows
-  `/usr` and hides the home directory, so a `jj` in `~/.cargo/bin` or
-  `~/.local/bin` is not found by a run;
-- the release tarball, `hulahoop-x86_64-unknown-linux-gnu.tar.gz`, unpacked
-  anywhere on the PATH.
+A host needs no nix when none of its repositories uses a flake, and on Ubuntu
+one command installs Hulahoop as a service that runs as you. [UBUNTU.md](UBUNTU.md)
+says what it needs first, what it puts where, and how to remove it again.
 
 ## Installing with Nix
 

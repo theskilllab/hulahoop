@@ -73,13 +73,12 @@ jobs:
           path: .hulahoop/junit.xml
           if-no-files-found: ignore
 
-  # Hulahoop on a machine with no nix: the binary a release ships, a repository
-  # with no flake, the sandbox on. No nix, direnv, just or pnpm is installed.
+  # Hulahoop on a machine with no nix: the binary a release ships, installed as a
+  # service the way docs/UBUNTU.md says, a repository with no flake, the sandbox
+  # on. No nix, direnv, just or pnpm is installed, and jj comes in the tarball.
   without-nix:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    env:
-      JJ_VERSION: 0.47.1
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@v1
@@ -91,21 +90,25 @@ jobs:
         run: |
           sudo apt-get install -y bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      # Under /usr: the sandbox shows /usr to a run and hides the home directory.
-      - name: jj
-        run: |
-          curl -sfL "https://github.com/jj-vcs/jj/releases/download/v$JJ_VERSION/jj-v$JJ_VERSION-x86_64-unknown-linux-musl.tar.gz" \
-            | sudo tar -xz -C /usr/local/bin ./jj
-          jj --version
-      # Built as release.yml's headless job builds it.
+      # Built as release.yml's headless job builds it, with the SHA256SUMS a
+      # release publishes, so the download script can take it as a release.
       - name: the binary a release ships
         run: |
           bash scripts/headless.sh
           mkdir -p /tmp/pack
           tar -xzf dist/hulahoop-x86_64-unknown-linux-gnu.tar.gz -C /tmp/pack
           ! ldd /tmp/pack/hulahoop | grep -q '/nix/store/'
+          /tmp/pack/tools/jj --version
+          (cd dist && sha256sum *.tar.gz > SHA256SUMS)
+      - name: install as a service, finish a task, install again, remove
+        run: bash tests/e2e/installed.sh "$PWD/dist"
+      # Under /usr: the sandbox shows /usr to a run and hides /tmp and the home
+      # directory, so the loop's jj has to be there.
       - name: the loop on a repository with no flake, then doctor
-        run: HULAHOOP_BIN=/tmp/pack/hulahoop bash tests/e2e/environments.sh host
+        run: |
+          sudo mkdir -p /usr/local/libexec/hulahoop-ci
+          sudo tar -xzf dist/hulahoop-x86_64-unknown-linux-gnu.tar.gz -C /usr/local/libexec/hulahoop-ci
+          PATH="/usr/local/libexec/hulahoop-ci/tools:$PATH" HULAHOOP_BIN=/usr/local/libexec/hulahoop-ci/hulahoop bash tests/e2e/environments.sh host
 
   # Nothing else builds the nix package for aarch64-linux.
   nix-build-arm64:
