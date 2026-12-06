@@ -1,0 +1,6 @@
+/* The update line takes the connection banner's place and shape in a calmer
+   colour. Two classes, so the order the sheets are bundled in cannot undo it. */
+.conn-banner.update-banner {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
