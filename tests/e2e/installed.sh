@@ -119,6 +119,12 @@ Next: In progress
 
 Users: bram
 Next: In review - when the work is ready to read
+Next: Blocked - when the agent needs a decision it cannot make itself
+
+## Blocked
+
+Users: human
+Next: In progress - when the question is answered
 
 ## In review
 
@@ -161,7 +167,7 @@ make_repo() {
 # Done when 4: the service adds a repository with no flake and finishes a
 # task in it with the fake agent, every run in the sandbox.
 finish_a_task() {
-  local workspace id ids=() repo runs row
+  local workspace id ids=() repo reply runs row
   workspace="$(gql 'mutation { createWorkspace(name: "installed") { id } }' '{}' | jq -r '.data.createWorkspace.id')"
   PROJECT="$(gql 'mutation ($w: UUID!) { createProject(workspaceId: $w, name: "Installed") { id } }' "{\"w\":\"$workspace\"}" \
     | jq -r '.data.createProject.id')"
@@ -170,17 +176,18 @@ finish_a_task() {
       "{\"w\":\"$workspace\",\"n\":\"$name\"}" | jq -r '.data.createAgent.id')"
     ids+=("$id")
   done
-  repo="$(gql 'mutation ($p: UUID!, $n: String!, $url: String!) { addRepo(projectId: $p, name: "host", remoteUrl: $url) { id } }' \
-    "$(jq -cn --arg p "$PROJECT" --arg url "$(make_repo)" '{p:$p,url:$url}')" | jq -r '.data.addRepo.id')"
-  [ -n "$repo" ] && [ "$repo" != null ] || fail "the repository was not added"
+  reply="$(gql 'mutation ($p: UUID!, $n: String!, $url: String!) { addRepo(projectId: $p, name: $n, remoteUrl: $url) { id } }' \
+    "$(jq -cn --arg p "$PROJECT" --arg url "$(make_repo)" '{p:$p,n:"host",url:$url}')")"
+  repo="$(jq -r '.data.addRepo.id' <<<"$reply")"
+  [ -n "$repo" ] && [ "$repo" != null ] || fail "the repository was not added: $reply"
   wait_for 600 onboarded || fail "the repository was never onboarded: $(repo_row)"
   for id in "${ids[@]}"; do
     gql 'mutation ($a: UUID!, $r: UUID!) { runPreflight(agentId: $a, repoId: $r) }' "{\"a\":\"$id\",\"r\":\"$repo\"}" >/dev/null
     wait_for 600 preflight_ok "$id" || fail "preflight for agent $id did not pass"
   done
-  gql 'mutation ($w: UUID!, $s: String!) { setWorkflow(workspaceId: $w, source: $s) { errors } }' \
-    "$(jq -cn --arg w "$workspace" --arg s "$WORKFLOW" '{w:$w,s:$s}')" \
-    | jq -e '.data.setWorkflow.errors == []' >/dev/null || fail "the workflow was refused"
+  reply="$(gql 'mutation ($w: UUID!, $s: String!) { setWorkflow(workspaceId: $w, source: $s) { errors } }' \
+    "$(jq -cn --arg w "$workspace" --arg s "$WORKFLOW" '{w:$w,s:$s}')")"
+  jq -e '.data.setWorkflow.errors == []' <<<"$reply" >/dev/null || fail "the workflow was refused: $reply"
   ISSUE="$(gql 'mutation ($w: UUID!, $p: UUID!, $r: UUID!) { createIssue(workspaceId: $w, projectId: $p, repoId: $r, title: "subtract two numbers", body: "add subtract") { id } }' \
     "$(jq -cn --arg w "$workspace" --arg p "$PROJECT" --arg r "$repo" '{w:$w,p:$p,r:$r}')" | jq -r '.data.createIssue.id')"
   gql 'mutation ($id: UUID!) { planIssue(issueId: $id, planned: true) { status } }' "{\"id\":\"$ISSUE\"}" >/dev/null
