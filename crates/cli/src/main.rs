@@ -20,10 +20,13 @@ use tokio::signal::unix;
 use tokio::signal::unix::SignalKind;
 use tokio::{signal, time};
 
+mod bundled;
+mod install;
 mod requirements;
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    bundled::put_tools_first();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -39,6 +42,7 @@ async fn main() -> Result<()> {
         Some("up") => up(&args[1..]).await,
         Some("doctor") => doctor().await,
         Some("seed") => seed(&args[1..]).await,
+        Some("install") => install::run(&args[1..]),
         Some("help") | Some("--help") | Some("-h") | None => {
             println!(
                 "hulahoop — the acceptance loop that keeps coding agents honest\n\
@@ -53,7 +57,8 @@ async fn main() -> Result<()> {
                  hulahoop runner [--server URL]                            just the runner\n  \
                  \x20                (token: HULAHOOP_TOKEN; --token T shows in ps)\n  \
                  hulahoop seed --repo URL|PATH [--name NAME]               register a repo\n  \
-                 hulahoop doctor                                           check this machine"
+                 hulahoop doctor                                           check this machine\n  \
+                 hulahoop install [--listen ADDR] [--port N] [--refresh-path]  a service (Linux)"
             );
             Ok(())
         }
