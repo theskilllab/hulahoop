@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+#[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 use std::{env, fs, process};
 
@@ -53,6 +54,7 @@ fn measure(dir: &Path, fuse_kib: Option<u64>, label: &str, command: &[&str]) -> 
     cmd.output().unwrap()
 }
 
+#[cfg(target_os = "linux")]
 /// The columns the plan fixes for one line of `results.tsv`.
 #[derive(Debug)]
 struct Measured {
@@ -66,6 +68,7 @@ struct Measured {
     target_kib: u64,
 }
 
+#[cfg(target_os = "linux")]
 fn parse_result(line: &str) -> Measured {
     let cols: Vec<&str> = line.trim_end().split('\t').collect();
     assert_eq!(
@@ -90,6 +93,7 @@ fn parse_result(line: &str) -> Measured {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn results(dir: &Path) -> Vec<Measured> {
     let text = fs::read_to_string(dir.join(".hulahoop/measure/results.tsv"))
         .expect(".hulahoop/measure/results.tsv is written in the working directory");
@@ -99,6 +103,7 @@ fn results(dir: &Path) -> Vec<Measured> {
         .collect()
 }
 
+#[cfg(target_os = "linux")]
 fn mem_available_kib() -> u64 {
     let meminfo = fs::read_to_string("/proc/meminfo").unwrap();
     let line = meminfo
