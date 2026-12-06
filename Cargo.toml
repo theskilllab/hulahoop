@@ -17,6 +17,17 @@ edition = "2021"
 license = "MIT"
 repository = "https://github.com/theskilllab/hulahoop"
 
+# Full debug information made a clean `just test` need more memory than a 16 GB
+# host running other services has free, mostly while linking the test programs.
+# Line tables keep file and line in a backtrace through our code; a panic
+# message carries its file and line whatever this setting. Dependencies keep
+# none. The test profile inherits this; the release build is untouched.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 # Lints clippy leaves off unless asked. Every crate takes these with
 # `[lints] workspace = true`, so `cargo clippy` alone enforces them, in an
 # editor as much as in `just lint`. The numbers they measure by are in
