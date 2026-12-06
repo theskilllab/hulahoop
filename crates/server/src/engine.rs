@@ -23,6 +23,7 @@ mod gate;
 mod housekeeping;
 mod issues;
 mod next_agent;
+mod onboarding;
 mod pi_key;
 mod runner_api;
 mod runs;

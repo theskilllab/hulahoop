@@ -38,6 +38,7 @@ fn repo(remote: Option<&str>) -> Repo {
         command_files: String::new(),
         commands_recorded_at: None,
         cache_variables: String::new(),
+        onboarded_at: None,
     }
 }
 

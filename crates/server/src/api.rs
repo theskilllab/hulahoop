@@ -129,7 +129,6 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/internal/runs/{id}/heartbeat", post(heartbeat))
         .route("/internal/runs/{id}/turn-result", routing::get(turn_result))
         .route("/internal/runs/{id}/events", post(append_event))
-        .route("/internal/runs/{id}/repository", post(repository::record))
         // A live diff is capped by the runner at a byte limit; the body limit is
         // said here so the two cannot drift apart into a silent 413.
         .route(
@@ -866,6 +865,7 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
             &choose_from,
             &memory.index,
             &memory.onboarding,
+            repo.as_ref().filter(|_| issue.onboards_repo_id.is_some()),
         )
         .await?;
     fs::write(&prompt_path, &prompt)?;
@@ -917,7 +917,12 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
         // The bookmark the task lands on. A rework starts from the previous head,
         // and the runner moves that work onto the newest base before the turn.
         "repo_base_bookmark": repo.as_ref().map(|repo| repo.base_bookmark.clone()),
-        "repository": repository::section_for_run(&engine.db, repo.as_ref()).await?,
+        "repository": repository::section_for_run(
+            &engine.db,
+            repo.as_ref(),
+            issue.onboards_repo_id.is_some(),
+        )
+        .await?,
         "github_token": github_token,
         "sandbox": engine.sandbox_mode(),
         // What this adapter authenticates with: a key in the environment or the

@@ -13,12 +13,10 @@ fn the_section_is_read_as_sent() {
         "environment": "host",
         "setup_command": "make deps",
         "format_command": "",
-        "fill_from": ["Makefile"],
     }}));
     assert_eq!(recorded.environment.as_deref(), Some("host"));
     assert_eq!(recorded.setup, "make deps");
     assert_eq!(recorded.format, "");
-    assert_eq!(recorded.fill_from, ["Makefile"]);
 }
 
 #[test]
@@ -29,14 +27,6 @@ fn the_programs_are_the_first_word_of_each_line() {
         ..Recorded::default()
     };
     assert_eq!(recorded.programs(), ["make", "npm", "cargo"]);
-}
-
-#[test]
-fn a_file_outside_the_tree_is_never_read() {
-    assert!(inside_tree("Makefile"));
-    assert!(inside_tree("./scripts/setup.sh"));
-    assert!(!inside_tree("../secret"));
-    assert!(!inside_tree("/etc/passwd"));
 }
 
 #[test]

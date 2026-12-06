@@ -2,8 +2,9 @@
 //! that a run never replaces what a person set.
 
 use super::{attach, person, project, run_in};
+use crate::services::repos::onboarding::Found;
 use crate::services::repos::settings::{Edit, Recording};
-use crate::services::repos::{Commands, RepoService};
+use crate::services::repos::RepoService;
 
 /// The recording of `field`, which the test expects to exist.
 fn of<'a>(recordings: &'a [Recording], field: &str) -> &'a Recording {
@@ -13,8 +14,9 @@ fn of<'a>(recordings: &'a [Recording], field: &str) -> &'a Recording {
         .unwrap_or_else(|| panic!("no recording of {field}"))
 }
 
-fn commands(setup: &str, format: &str) -> Commands {
-    Commands {
+fn found(environment: &str, setup: &str, format: &str) -> Found {
+    Found {
+        environment: environment.into(),
         setup: setup.into(),
         format: format.into(),
         files: vec!["justfile".into()],
@@ -48,11 +50,7 @@ async fn a_runs_record_names_its_agent_and_task() {
     let run = run_in(&db, repo.id, 12).await;
     let repos = RepoService::new(&db);
     repos
-        .record_environment(repo.id, "flake", run)
-        .await
-        .unwrap();
-    repos
-        .record_commands(repo.id, &commands("just setup", ""), run)
+        .record_found(repo.id, &found("flake", "just setup", ""), run)
         .await
         .unwrap();
 
@@ -77,11 +75,7 @@ async fn a_run_after_a_persons_edit_keeps_the_persons_command() {
     let repos = RepoService::new(&db);
     let first = run_in(&db, repo.id, 1).await;
     repos
-        .record_environment(repo.id, "flake", first)
-        .await
-        .unwrap();
-    repos
-        .record_commands(repo.id, &commands("just setup", "just fmt"), first)
+        .record_found(repo.id, &found("flake", "just setup", "just fmt"), first)
         .await
         .unwrap();
 
@@ -99,24 +93,20 @@ async fn a_run_after_a_persons_edit_keeps_the_persons_command() {
 
     let later = run_in(&db, repo.id, 2).await;
     repos
-        .record_environment(repo.id, "host", later)
-        .await
-        .unwrap();
-    repos
-        .record_commands(repo.id, &commands("make deps", "make fmt"), later)
+        .record_found(repo.id, &found("host", "make deps", "make fmt"), later)
         .await
         .unwrap();
 
     let recorded = repos.get(repo.id).await.unwrap();
     assert_eq!(recorded.setup_command, "npm ci");
-    assert_eq!(recorded.format_command, "just fmt");
-    assert_eq!(recorded.environment.as_deref(), Some("flake"));
+    assert_eq!(recorded.format_command, "make fmt");
+    assert_eq!(recorded.environment.as_deref(), Some("host"));
     let after = repos.recordings(repo.id).await.unwrap();
     let kept = of(&after, "setup");
     assert_eq!(kept.set_by, "person");
     assert_eq!(kept.person.as_deref(), Some("Reza"));
     assert_eq!(kept.set_at, setup.set_at);
-    assert_eq!(of(&after, "format").run_id, Some(first));
+    assert_eq!(of(&after, "format").run_id, Some(later));
 }
 
 /// Done when 3, before any run: the first run keeps the person's command
@@ -134,11 +124,7 @@ async fn the_first_run_keeps_a_command_a_person_set_before_it() {
 
     let run = run_in(&db, repo.id, 1).await;
     repos
-        .record_environment(repo.id, "flake", run)
-        .await
-        .unwrap();
-    repos
-        .record_commands(repo.id, &commands("just setup", "just fmt"), run)
+        .record_found(repo.id, &found("flake", "just setup", "just fmt"), run)
         .await
         .unwrap();
 
@@ -161,7 +147,7 @@ async fn an_unchanged_value_leaves_its_recording_alone() {
     let repos = RepoService::new(&db);
     let run = run_in(&db, repo.id, 1).await;
     repos
-        .record_commands(repo.id, &commands("just setup", "just fmt"), run)
+        .record_found(repo.id, &found("host", "just setup", "just fmt"), run)
         .await
         .unwrap();
     let reza = person(&db, "Reza").await;
@@ -195,7 +181,7 @@ async fn an_empty_command_on_an_unrecorded_field_is_a_persons_none() {
 
     let run = run_in(&db, repo.id, 1).await;
     repos
-        .record_commands(repo.id, &commands("just setup", ""), run)
+        .record_found(repo.id, &found("host", "just setup", ""), run)
         .await
         .unwrap();
     assert_eq!(repos.get(repo.id).await.unwrap().setup_command, "");

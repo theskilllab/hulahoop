@@ -3,7 +3,10 @@
 # line: `host` (tests/e2e/host-repo, no flake, no justfile) and `flake`
 # (fixtures/repo). `environments.sh host` proves Hulahoop works on a machine
 # without nix; `environments.sh flake host` runs both side by side, so a change
-# for one environment cannot quietly alter the other. Then `hulahoop doctor`.
+# for one environment cannot quietly alter the other. Every run also onboards
+# three repositories of its own: a Makefile one, a justfile one whose setup
+# recipe is `bootstrap`, and one whose setup needs a person. Then `hulahoop
+# doctor`.
 #
 # Without `flake` the script removes nix, direnv, just, pi and claude from PATH
 # itself, so it fails on any machine, a nix one included, when one becomes a
@@ -189,16 +192,95 @@ wait_review() {
   fail "task $issue stayed at $seen"
 }
 
-# How the host repository's commands and cache variable get recorded: today
-# through the owner's correction, the one call that records commands for a
-# repository without a justfile. When agents gain their own call for it, only
-# this function changes.
+# The host repository's commands and cache variable are the owner's: they name
+# this run's own files, which no onboarding could work out, and the onboarding
+# run keeps what a person set.
 record_commands() {
   local repo="$1" reply
   reply="$(gql 'mutation ($id: UUID!, $s: String!, $f: String!, $c: String!) { setRepoSettings(id: $id, setupCommand: $s, formatCommand: $f, cacheVariables: $c) { id cacheVariables } }' \
     "$(jq -cn --arg id "$repo" --arg s "sh tools/prepare.sh $CONN $TOOLS" --arg f "sh tools/tidy.sh $CONN" --arg c "E2E_CACHE" '{id:$id,s:$s,f:$f,c:$c}')" || true)"
   jq -e '.data.setRepoSettings.cacheVariables == "E2E_CACHE"' <<<"$reply" >/dev/null \
     || fail "recording the host repository's commands and cache variable: $reply"
+}
+
+# Waits until the repository `name` is onboarded, failing when its onboarding
+# stops for a person.
+wait_onboarded() {
+  local name="$1" row=""
+  for _ in $(seq 1 "${SLOW_WAIT:-600}"); do
+    row="$(onboarding_row "$name")"
+    jq -e '.onboardedAt != null' <<<"$row" >/dev/null 2>&1 && return 0
+    jq -e '.onboarding.status == "blocked"' <<<"$row" >/dev/null 2>&1 && fail "$name: the onboarding stopped: $row"
+    sleep 1
+  done
+  fail "$name was never onboarded: $row"
+}
+
+onboarding_row() {
+  gql 'query ($p: UUID!) { repos(projectId: $p) { name onboardedAt environment setupCommand formatCommand recordings { field setBy } onboarding { issueId issueKey status } } }' \
+    "{\"p\":\"$PROJECT\"}" | jq -c --arg n "$1" '.data.repos[] | select(.name == $n)'
+}
+
+# Adds the repository `name` made from the files in `from`.
+add_repo() {
+  local name="$1" from="$2"
+  make_repo "$from" "$WORK/$name"
+  gql 'mutation ($p: UUID!, $n: String!, $url: String!) { addRepo(projectId: $p, name: $n, remoteUrl: $url) { id } }' \
+    "$(jq -cn --arg p "$PROJECT" --arg n "$name" --arg url "$WORK/$name" '{p:$p,n:$n,url:$url}')" | jq -r '.data.addRepo.id'
+}
+
+# A fixture directory holding `file` with `text`, and a README.
+fixture() {
+  local dir="$WORK/fixtures/$1"
+  mkdir -p "$dir"
+  printf '# %s\n' "$1" >"$dir/README.md"
+  printf '%b' "$3" >"$dir/$2"
+  echo "$dir"
+}
+
+# Done when 1 and 4: a Makefile repository with no flake is recorded as the
+# host with `make setup`, and a justfile whose recipe is `bootstrap` gets
+# `just bootstrap`, each by its onboarding run with nobody asked.
+assert_onboarded_unaided() {
+  local row
+  wait_onboarded make
+  row="$(onboarding_row make)"
+  echo "make: $row"
+  jq -e '.environment == "host" and .setupCommand == "make setup" and .formatCommand == ""' <<<"$row" >/dev/null \
+    || fail "make: recorded wrongly: $row"
+  jq -e '[.recordings[] | .setBy] | all(. == "run")' <<<"$row" >/dev/null || fail "make: a person was involved: $row"
+  wait_onboarded bootstrap
+  row="$(onboarding_row bootstrap)"
+  echo "bootstrap: $row"
+  jq -e '.setupCommand == "just bootstrap"' <<<"$row" >/dev/null || fail "bootstrap: recorded wrongly: $row"
+}
+
+# Done when 2: the onboarding asks, its task waits in the Inbox, a second task
+# in the repository has no run until the answer lets the onboarding finish.
+assert_onboarding_asks() {
+  local workspace="$1" row onboarding feature runs
+  for _ in $(seq 1 "${SLOW_WAIT:-600}"); do
+    row="$(onboarding_row needs)"
+    jq -e '.onboarding.status == "blocked"' <<<"$row" >/dev/null 2>&1 && break
+    sleep 1
+  done
+  jq -e '.onboarding.status == "blocked" and .onboardedAt == null' <<<"$row" >/dev/null || fail "needs: never asked: $row"
+  onboarding="$(jq -r .onboarding.issueId <<<"$row")"
+  feature="$(gql 'mutation ($w: UUID!, $p: UUID!, $r: UUID!) { createIssue(workspaceId: $w, projectId: $p, repoId: $r, title: "a feature while onboarding", body: "wait") { id } }' \
+    "$(jq -cn --arg w "$workspace" --arg p "$PROJECT" --arg r "${REPOS[needs]}" '{w:$w,p:$p,r:$r}')" | jq -r '.data.createIssue.id')"
+  gql 'mutation ($id: UUID!) { planIssue(issueId: $id, planned: true) { status } }' "{\"id\":\"$feature\"}" >/dev/null
+  sleep 5
+  runs="$(gql 'query ($id: UUID!) { issue(id: $id) { runs { status } } }' "{\"id\":\"$feature\"}" | jq -c '.data.issue.runs')"
+  [ "$runs" = "[]" ] || fail "needs: a task started before the onboarding was answered: $runs"
+  gql 'mutation ($id: UUID!, $a: String!) { resumeIssue(issueId: $id, answer: $a) { status } }' \
+    "$(jq -cn --arg id "$onboarding" '{id:$id,a:"it is installed now"}')" >/dev/null
+  wait_onboarded needs
+  for _ in $(seq 1 "${SLOW_WAIT:-600}"); do
+    runs="$(gql 'query ($id: UUID!) { issue(id: $id) { runs { status } } }' "{\"id\":\"$feature\"}" | jq -c '.data.issue.runs')"
+    [ "$runs" != "[]" ] && return 0
+    sleep 1
+  done
+  fail "needs: the waiting task never started after the onboarding"
 }
 
 repo_row() {
@@ -361,6 +443,16 @@ main() {
     | jq -r '.data.createProject.id')"
 
   declare -gA REPOS ISSUES
+  # The agents come first: adding a repository starts its onboarding at once,
+  # and with no agent in the workspace that task would stop for a person.
+  local name ids=()
+  for name in ada bram; do
+    id="$(gql 'mutation ($w: UUID!, $n: String!) { createAgent(workspaceId: $w, name: $n, adapter: "fake", model: "fake") { id } }' \
+      "{\"w\":\"$workspace\",\"n\":\"$name\"}" | jq -r '.data.createAgent.id')"
+    if [ "$name" = ada ]; then ADA="$id"; fi
+    ids+=("$id")
+  done
+
   for kind in "${KINDS[@]}"; do
     case "$kind" in
       host) make_repo "$ROOT/tests/e2e/host-repo" "$WORK/$kind" ;;
@@ -372,12 +464,12 @@ main() {
     REPOS[$kind]="$(jq -r .id <<<"${REPOS[$kind]}")"
     if [ "$kind" = host ]; then record_commands "${REPOS[$kind]}"; fi
   done
+  REPOS[make]="$(add_repo make "$(fixture make Makefile 'setup:\n\t@echo set up\ntest:\n\t@echo tested\n')")"
+  REPOS[bootstrap]="$(add_repo bootstrap "$(fixture bootstrap justfile 'bootstrap:\n    @echo set up\n')")"
+  REPOS[needs]="$(add_repo needs "$(fixture needs NEEDS-A-PERSON 'the setup needs e2e-missing-tool\n')")"
+  for kind in "${KINDS[@]}"; do wait_onboarded "$kind"; done
 
-  local name
-  for name in ada bram; do
-    id="$(gql 'mutation ($w: UUID!, $n: String!) { createAgent(workspaceId: $w, name: $n, adapter: "fake", model: "fake") { id } }' \
-      "{\"w\":\"$workspace\",\"n\":\"$name\"}" | jq -r '.data.createAgent.id')"
-    if [ "$name" = ada ]; then ADA="$id"; fi
+  for id in "${ids[@]}"; do
     for kind in "${KINDS[@]}"; do
       gql 'mutation ($a: UUID!, $r: UUID!) { runPreflight(agentId: $a, repoId: $r) }' \
         "{\"a\":\"$id\",\"r\":\"${REPOS[$kind]}\"}" >/dev/null
@@ -400,6 +492,8 @@ main() {
       | jq -r '.data.createIssue.id')"
     gql 'mutation ($id: UUID!) { planIssue(issueId: $id, planned: true) { status } }' "{\"id\":\"${ISSUES[$kind]}\"}" >/dev/null
   done
+  assert_onboarded_unaided
+  assert_onboarding_asks "$workspace"
   if [ -n "${ISSUES[host]:-}" ]; then asked_for_folder; fi
   for kind in "${KINDS[@]}"; do wait_review "${ISSUES[$kind]}"; done
 

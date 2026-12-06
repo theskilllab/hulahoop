@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::db::Db;
-use crate::services::repos::Commands;
+use crate::services::repos::onboarding::Found;
 use crate::services::RepoService;
 use chrono::Utc;
 use hulahoop_core::diff;
@@ -34,13 +34,14 @@ async fn engine(command_files: &[&str]) -> (Engine, Uuid, PathBuf) {
         .bind(repo).bind(project).bind(now)
         .execute(&db.pool).await.unwrap();
     let run = run_in(&db, workspace, project, repo).await;
-    let commands = Commands {
+    let found = Found {
+        environment: "host".into(),
         setup: "make deps".into(),
         format: String::new(),
         files: command_files.iter().map(|file| file.to_string()).collect(),
     };
     RepoService::new(&db)
-        .record_commands(repo, &commands, run)
+        .record_found(repo, &found, run)
         .await
         .unwrap();
     (Engine::new(db), repo, directory)

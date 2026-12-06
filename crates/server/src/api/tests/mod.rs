@@ -6,6 +6,7 @@ mod claim_spec;
 mod completion_size;
 mod hand_back;
 mod onboarding;
+mod onboarding_run;
 mod project_repos;
 mod repository;
 mod task_files;

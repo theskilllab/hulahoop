@@ -92,7 +92,7 @@ async fn fixture() -> Fixture {
         (1, web, shop, "web", "trunk", "The storefront."),
         (2, solo, solo_project, "solo", "main", "The only one."),
     ] {
-        sqlx::query("insert into repos (id, project_id, name, remote_url, base_bookmark, contract_version, description, created_at) values (?,?,?,?,?,'1',?,?)")
+        sqlx::query("insert into repos (id, project_id, name, remote_url, base_bookmark, contract_version, description, created_at, onboarded_at) values (?,?,?,?,?,'1',?,?, '2026-01-01T00:00:00Z')")
             .bind(id).bind(project).bind(name).bind(format!("/srv/{name}"))
             .bind(base).bind(description).bind(then + Duration::minutes(minute))
             .execute(&db.pool).await.unwrap();

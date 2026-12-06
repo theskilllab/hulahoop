@@ -171,6 +171,25 @@ would pass 4096 bytes. The server checks only the form; the runner refuses the
 home folder, Hulahoop's data and credential folders when a run starts
 (`docs/SANDBOX.md`).
 
+### `record_repository`
+
+| Argument | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `environment` | string | yes | the runner environment the repository's tools come from, by name (`flake`, `host`) |
+| `setup` | string | yes | the exact shell text run before an agent starts; empty when there is none; at most 4096 bytes |
+| `format` | string | yes | the exact shell text run on the tree after an agent ends; empty when there is none; at most 4096 bytes |
+| `files` | string | no | repository files the commands depend on, one per line, at most 20; a run that changes one is flagged |
+
+Records how the run's repository is set up, at once; every later run of the
+repository is prepared with it. All three values are given every time. A value
+a person set is never replaced: it is kept and named in `kept`. Result:
+`{"recorded": {"environment", "setup_command", "format_command"}, "kept": [{"field", "value", "why": "a person set it"}]}`,
+where `recorded` is what the repository holds after the call. The run of a
+repository's onboarding task calls it before `save_note` (kind `onboarding`);
+its `done` counts only with both. Refused when the run has no repository, the
+environment is not one the runner knows, a command is too long, or a file is
+absolute or leaves the repository.
+
 ### `name_commit`
 
 | Argument | Type | Required | Meaning |

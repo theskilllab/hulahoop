@@ -2,7 +2,7 @@
 //! call record. Contract version 1: tools and optional arguments may be added;
 //! names, required arguments and result fields are never renamed or removed.
 
-use super::{branch_tools, checklist_tools, folder_tools, proposal_tools};
+use super::{branch_tools, checklist_tools, folder_tools, proposal_tools, repository_tools};
 use anyhow::{anyhow, Result};
 use hulahoop_core::memory::KINDS;
 use serde_json::{json, Map, Value};
@@ -343,6 +343,7 @@ fn offered(kind: Kind, choosing: bool) -> impl Iterator<Item = &'static Tool> {
         .chain(checklist_tools::TOOLS)
         .chain(branch_tools::TOOLS)
         .chain(folder_tools::TOOLS)
+        .chain(repository_tools::TOOLS)
         .filter(move |tool| tool.kind == kind && (tool.when == When::Always || choosing))
 }
 

@@ -6,10 +6,18 @@ use super::{engine, owner_only, signed_in};
 use crate::model::Repo;
 use crate::services::repos::settings::{Edit, Recording};
 use crate::services::repos::tool_folders::ToolFolder;
-use crate::services::RepoService;
+use crate::services::{IssueService, RepoService};
 use async_graphql::{ComplexObject, Context, SimpleObject};
 use hulahoop_core::environment;
 use uuid::Uuid;
+
+/// The task that onboards a repository, as its row shows it.
+#[derive(SimpleObject)]
+pub struct RepoOnboarding {
+    pub issue_id: Uuid,
+    pub issue_key: String,
+    pub status: String,
+}
 
 /// An environment a repository can use, as the server knows it.
 #[derive(SimpleObject)]
@@ -30,6 +38,19 @@ impl Repo {
         Ok(RepoService::new(&engine(ctx).db)
             .recordings(self.id)
             .await?)
+    }
+
+    /// The task that onboards it, newest first; `None` until its first fetch
+    /// files one.
+    async fn onboarding(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<RepoOnboarding>> {
+        let task = IssueService::new(&engine(ctx).db)
+            .onboarding_of(self.id)
+            .await?;
+        Ok(task.map(|task| RepoOnboarding {
+            issue_id: task.id,
+            issue_key: task.issue_key,
+            status: task.status,
+        }))
     }
 
     /// The folders on the runner's machine its runs may read, whatever their

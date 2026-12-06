@@ -4,7 +4,11 @@ import type { Repo } from "../api";
 import type { EnvironmentChoice, Recording } from "../repoSettings";
 import RepoSettings from "./RepoSettings";
 
-vi.mock("../toolFolders", () => ({ addToolFolder: vi.fn(), decideToolFolder: vi.fn(), removeToolFolder: vi.fn() }));
+vi.mock("../toolFolders", () => ({
+  addToolFolder: vi.fn(),
+  decideToolFolder: vi.fn(),
+  removeToolFolder: vi.fn(),
+}));
 
 const environments: EnvironmentChoice[] = [
   { name: "flake", label: "nix flake" },
@@ -36,6 +40,8 @@ const recorded: Repo = {
   setupCommand: "npm ci\nnpm run build",
   formatCommand: "",
   recordings: [byRun("environment"), byRun("setup"), byRun("format")],
+  onboardedAt: "2026-12-04T12:00:00Z",
+  onboarding: { issueId: "i40", issueKey: "HUL-40", status: "done" },
 };
 
 const unrecorded: Repo = {
@@ -47,12 +53,22 @@ const unrecorded: Repo = {
 };
 
 function draftOf(repo: Repo) {
-  return { environment: repo.environment, setupCommand: repo.setupCommand, formatCommand: repo.formatCommand };
+  return {
+    environment: repo.environment,
+    setupCommand: repo.setupCommand,
+    formatCommand: repo.formatCommand,
+  };
 }
 
 function show(repo: Repo, editing = false, onChange = vi.fn()) {
   return render(
-    <RepoSettings repo={repo} draft={draftOf(repo)} environments={environments} editing={editing} onChange={onChange} />,
+    <RepoSettings
+      repo={repo}
+      draft={draftOf(repo)}
+      environments={environments}
+      editing={editing}
+      onChange={onChange}
+    />,
   );
 }
 
@@ -61,13 +77,42 @@ function exactly(text: string) {
   return screen.queryAllByText((_, element) => element?.textContent === text);
 }
 
+describe("RepoSettings, onboarding", () => {
+  it("says the repository is being onboarded, and in which task", () => {
+    show({
+      ...unrecorded,
+      onboardedAt: null,
+      onboarding: { issueId: "i40", issueKey: "HUL-40", status: "in_progress" },
+    });
+    expect(
+      screen.getByText(
+        "Being onboarded in HUL-40; tasks here start when it is done.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("says it waits for its first fetch while there is no onboarding task", () => {
+    show({ ...unrecorded, onboardedAt: null, onboarding: null });
+    expect(screen.getByText("Waiting for its first fetch.")).toBeTruthy();
+    expect(screen.queryByText(/Being onboarded/)).toBeNull();
+  });
+
+  it("says nothing about onboarding once the repository is onboarded", () => {
+    show(recorded);
+    expect(screen.queryByText(/Being onboarded/)).toBeNull();
+    expect(screen.queryByText(/Waiting for its first fetch/)).toBeNull();
+  });
+});
+
 describe("RepoSettings, closed", () => {
   it("shows what a run recorded, and who recorded it", () => {
     show(recorded);
     expect(screen.getByText("nix flake")).toBeTruthy();
     expect(exactly("npm ci\nnpm run build").length).toBeGreaterThan(0);
     expect(screen.getByText("none")).toBeTruthy();
-    expect(screen.getAllByText(/Recorded by Developer in HUL-12/)).toHaveLength(3);
+    expect(screen.getAllByText(/Recorded by Developer in HUL-12/)).toHaveLength(
+      3,
+    );
   });
 
   it("says a field is not recorded yet when nothing recorded it", () => {
@@ -83,7 +128,9 @@ describe("RepoSettings, closed", () => {
 
   it("names the environment, setup and format, and no test command", () => {
     const { container } = show(recorded);
-    const labels = Array.from(container.querySelectorAll("dt")).map((term) => term.textContent ?? "");
+    const labels = Array.from(container.querySelectorAll("dt")).map(
+      (term) => term.textContent ?? "",
+    );
     expect(labels).toEqual(["Environment", "Setup", "Format"]);
     expect(container.textContent).not.toMatch(/test/i);
   });
@@ -94,14 +141,20 @@ describe("RepoSettings, open", () => {
     const onChange = vi.fn();
     show(recorded, true, onChange);
     const setup = screen.getByLabelText("Setup command") as HTMLTextAreaElement;
-    const format = screen.getByLabelText("Format command") as HTMLTextAreaElement;
+    const format = screen.getByLabelText(
+      "Format command",
+    ) as HTMLTextAreaElement;
     expect(setup.tagName).toBe("TEXTAREA");
     expect(setup.value).toBe("npm ci\nnpm run build");
     expect(format.value).toBe("");
-    expect(screen.getAllByText("Leave empty for none. One step per line.").length).toBeGreaterThan(0);
+    expect(
+      screen.getAllByText("Leave empty for none. One step per line.").length,
+    ).toBeGreaterThan(0);
 
     fireEvent.change(setup, { target: { value: "npm ci" } });
-    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ setupCommand: "npm ci" }));
+    expect(onChange).toHaveBeenCalledWith(
+      expect.objectContaining({ setupCommand: "npm ci" }),
+    );
   });
 
   it("shows no test command while editing either", () => {
@@ -138,7 +191,15 @@ describe("RepoSettings, tool folders and cache variables", () => {
 
   function showWith(repo: Repo, editing: boolean, onChange = vi.fn()) {
     const draft = { ...draftOf(repo), cacheVariables: repo.cacheVariables };
-    return render(<RepoSettings repo={repo} draft={draft} environments={choices} editing={editing} onChange={onChange} />);
+    return render(
+      <RepoSettings
+        repo={repo}
+        draft={draft}
+        environments={choices}
+        editing={editing}
+        onChange={onChange}
+      />,
+    );
   }
 
   it("shows a host repository's tool folders, closed and open", () => {
@@ -153,12 +214,24 @@ describe("RepoSettings, tool folders and cache variables", () => {
   it("edits a host repository's cache variables, one name per line", () => {
     const onChange = vi.fn();
     showWith(host, true, onChange);
-    const field = screen.getByLabelText("Cache variables") as HTMLTextAreaElement;
+    const field = screen.getByLabelText(
+      "Cache variables",
+    ) as HTMLTextAreaElement;
     expect(field.tagName).toBe("TEXTAREA");
     expect(field.value).toBe("GOMODCACHE");
-    expect(screen.getByText(/One name per line\. Each points at a folder of its own in this repository's cache\./)).toBeTruthy();
-    fireEvent.change(field, { target: { value: "GOMODCACHE\nGRADLE_USER_HOME" } });
-    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ cacheVariables: "GOMODCACHE\nGRADLE_USER_HOME" }));
+    expect(
+      screen.getByText(
+        /One name per line\. Each points at a folder of its own in this repository's cache\./,
+      ),
+    ).toBeTruthy();
+    fireEvent.change(field, {
+      target: { value: "GOMODCACHE\nGRADLE_USER_HOME" },
+    });
+    expect(onChange).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cacheVariables: "GOMODCACHE\nGRADLE_USER_HOME",
+      }),
+    );
   });
 
   it("shows nothing of either for an environment that records no tools", () => {
