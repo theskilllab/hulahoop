@@ -310,7 +310,7 @@ async fn world(tag: &str) -> World {
         .execute(&db.pool)
         .await
         .unwrap();
-    sqlx::query("insert into repos (id, project_id, name, remote_url, contract_version, created_at) values (?,?,'repo','/tmp/repo','1',?)")
+    sqlx::query("insert into repos (id, project_id, name, remote_url, contract_version, created_at, onboarded_at) values (?,?,'repo','/tmp/repo','1',?, '2026-01-01T00:00:00Z')")
             .bind(repo).bind(project).bind(now).execute(&db.pool).await.unwrap();
     for (agent, name) in [(developer, "Developer"), (tester, "Tester")] {
         sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?,?,'pi','model-x',?,?)")

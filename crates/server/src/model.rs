@@ -105,6 +105,9 @@ pub struct Repo {
     /// Names of variables a run of a `host` repository gets, each pointing
     /// at a folder of its own in the repository's cache; one per line.
     pub cache_variables: String,
+    /// When the repository's onboarding run finished. While `None`, only its
+    /// onboarding task starts runs in it.
+    pub onboarded_at: Option<DateTime<Utc>>,
 }
 
 impl Repo {
@@ -256,6 +259,10 @@ pub struct Issue {
     pub assignee_id: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// The repository this task onboards; `None` for every other task. Such a
+    /// task is run outside the workflow document.
+    #[graphql(skip)]
+    pub onboards_repo_id: Option<Uuid>,
 }
 
 impl Issue {

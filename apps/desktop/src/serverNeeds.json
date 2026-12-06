@@ -2285,6 +2285,14 @@
             "formatCommand": {},
             "id": {},
             "name": {},
+            "onboardedAt": {},
+            "onboarding": {
+              "fields": {
+                "issueId": {},
+                "issueKey": {},
+                "status": {}
+              }
+            },
             "recordings": {
               "fields": {
                 "agent": {},

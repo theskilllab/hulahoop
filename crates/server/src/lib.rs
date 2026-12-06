@@ -168,6 +168,11 @@ pub async fn serve(args: Vec<String>) -> anyhow::Result<()> {
             .seed_house_rules(id, None)
             .await?;
     }
+    // Nothing fetches at startup, so a repository fetched before onboarding
+    // existed gets its onboarding task here, once.
+    if let Err(error) = engine.onboard_fetched().await {
+        tracing::warn!("onboarding the repositories fetched before: {error:#}");
+    }
     let token = match stored_token(&engine).await? {
         Some(token) => token,
         None => {

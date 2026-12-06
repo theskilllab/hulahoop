@@ -37,6 +37,7 @@ impl Engine {
             Some(repo_id) => Some(RepoService::new(&self.db).get(repo_id).await?),
             None => None,
         };
+        let probe = self.may_start_in(&issue, repo.as_ref()).await?;
 
         // The workflow decides who works a status. When it names an agent, that
         // agent runs; `any` means whichever agent in the workspace has waited
@@ -76,12 +77,12 @@ impl Engine {
         // be a bet on an unknown binary. Probes run inside a checkout, so a
         // repo-less task has nothing to probe against and skips the gate.
         let preflight: Option<(i64, Option<String>)> = match issue.repo_id {
-            Some(repo_id) => {
+            Some(repo_id) if probe => {
                 AgentService::new(&self.db)
                     .preflight(agent_id, repo_id)
                     .await?
             }
-            None => Some((1, None)),
+            _ => Some((1, None)),
         };
         match (preflight, issue.repo_id) {
             (None, Some(repo_id)) => {

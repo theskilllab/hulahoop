@@ -1,7 +1,7 @@
 //! One turn of an agent: preparing the checkout, running the harness, streaming
 //! what it says, and the reminder when a turn owes a tool call.
 
-use super::commands::{self, InTree, Recorded};
+use super::commands::{InTree, Recorded};
 use super::*;
 use crate::environment::{self, Machine};
 use crate::live;
@@ -489,7 +489,6 @@ impl Executor {
         )?;
         let tree_env = tree_env.as_ref();
         tree_env.enter(&checkout)?;
-        let recorded = commands::fill(&self.client, run_id, &checkout, tree_env, recorded).await?;
 
         self.client
             .event(

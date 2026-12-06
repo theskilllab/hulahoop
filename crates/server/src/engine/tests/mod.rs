@@ -12,6 +12,8 @@ mod failed_turn;
 mod gated_files;
 mod lumi_claim;
 mod next_agent;
+mod onboarding;
+mod onboarding_upgrade;
 mod pull_request_comment;
 mod repo_description;
 mod repo_less;

@@ -55,6 +55,38 @@ if [ "${HULAHOOP_TURN_PASS:-}" = reminder ]; then
   exit 0
 fi
 
+# A repository's onboarding run, whoever is given it: read the checkout, ask a
+# person when the fixture says the setup cannot work, otherwise record what was
+# found and the onboarding note. `NEEDS-A-PERSON` stands for a tool that is not
+# on the machine; the answer lets the next turn go on.
+if titled '^Onboard repository'; then
+  if [ -e NEEDS-A-PERSON ] &&
+    jq -e '.blocked_answer == null' "$HULAHOOP_INPUT" >/dev/null 2>&1; then
+    echo '{"type":"message","text":"The setup needs a tool this machine does not have."}'
+    tool ask_question '{"question":"the setup needs e2e-missing-tool, which is not installed; where is it?"}'
+    exit 0
+  fi
+  environment=host
+  if [ -e flake.nix ]; then environment=flake; fi
+  setup="" format=""
+  if [ -e justfile ]; then
+    if grep -q '^bootstrap:' justfile; then setup="just bootstrap";
+    elif grep -q '^setup:' justfile; then setup="just setup"; fi
+    if grep -q '^fmt:' justfile; then format="just fmt"; fi
+  elif [ -e Makefile ] && grep -q '^setup:' Makefile; then
+    setup="make setup"
+  fi
+  echo "{\"type\":\"message\",\"text\":\"Onboarded: $environment, setup '$setup', format '$format'.\"}"
+  tool record_repository "$(jq -cn --arg e "$environment" --arg s "$setup" --arg f "$format" \
+    '{environment:$e, setup:$s, format:$f}')"
+  tool save_note "$(jq -cn --arg s "${setup:-none}" --arg f "${format:-none}" \
+    '{scope:"repository", kind:"onboarding", title:"Working in this repository",
+      body:("Setup: " + $s + ". Format: " + $f + ". Test: run the tests in tests/.")}')"
+  tool record_verdict '{"verdict":"done"}'
+  echo "{\"type\":\"agent_settled\",\"aborted\":false}"
+  exit 0
+fi
+
 # The document names the team: `ada` works and `bram` reviews. The script reads the
 # agent's name because that is what the server hands it; there is no role to read.
 case "$AGENT" in

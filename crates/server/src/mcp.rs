@@ -9,6 +9,7 @@ mod checklist_tools;
 mod folder_tools;
 mod person_tools;
 mod proposal_tools;
+mod repository_tools;
 mod run_tools;
 mod tools;
 

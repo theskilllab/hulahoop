@@ -5,7 +5,7 @@ import Select, { type SelectOption } from "./Select";
 import ToolFolders from "./ToolFolders";
 import "./RepoSettings.css";
 
-const NOT_RECORDED = "Not recorded yet. The first run in this repository records it.";
+const NOT_RECORDED = "Not recorded yet. Its onboarding run records it.";
 const COMMAND_HINT = "Leave empty for none. One step per line.";
 const CACHE_HINT = "One name per line. Each points at a folder of its own in this repository's cache.";
 
@@ -36,9 +36,11 @@ export default function RepoSettings({
   // One element in the same place open and closed, so the folders an owner
   // changed are still shown after the form closes.
   const folders = recordsTools ? <ToolFolders repoId={repo.id} folders={repo.toolFolders ?? []} editing={editing} /> : null;
+  const onboarding = <OnboardingLine repo={repo} />;
   if (editing) {
     return (
       <>
+        {onboarding}
         <SettingsForm
           draft={draft}
           environments={environments}
@@ -58,6 +60,7 @@ export default function RepoSettings({
   ];
   return (
     <>
+      {onboarding}
       <dl className="repo-settings">
         {rows.map((row) => (
           <Fragment key={row.field}>
@@ -71,6 +74,15 @@ export default function RepoSettings({
       {folders}
     </>
   );
+}
+
+/** While the repository is not onboarded yet, the task that onboards it, or that none is filed before its first fetch. */
+function OnboardingLine({ repo }: { repo: Repo }) {
+  if (repo.onboardedAt !== null) return null;
+  const text = repo.onboarding
+    ? `Being onboarded in ${repo.onboarding.issueKey}; tasks here start when it is done.`
+    : "Waiting for its first fetch.";
+  return <p className="pj-hint">{text}</p>;
 }
 
 /** One recorded value and who set it, or that nothing recorded it yet. */

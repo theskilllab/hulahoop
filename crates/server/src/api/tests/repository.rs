@@ -1,17 +1,13 @@
-//! The envelope's `repository` section, and the endpoint through which a run
-//! records what it found where the repository records nothing yet.
+//! The envelope's `repository` section: what the repository records, and
+//! never a list of files for the runner to fill it from.
 
 use super::{build_run_spec, ApiState};
-use crate::api::repository::{record, section, Found};
 use crate::db::{now_rfc3339, Db};
 use crate::engine::Engine;
 use crate::model::Run;
 use crate::services::repos::settings::Edit;
 use crate::services::repos::tool_folders::Asked;
 use crate::services::RepoService;
-use axum::extract::{Path, State};
-use axum::http::HeaderMap;
-use axum::Json;
 use chrono::{Duration, Utc};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -75,12 +71,6 @@ async fn fixture() -> Fixture {
     }
 }
 
-fn headers() -> HeaderMap {
-    let mut headers = HeaderMap::new();
-    headers.insert("authorization", "Bearer runner-token".parse().unwrap());
-    headers
-}
-
 async fn spec(fixture: &Fixture, run: Uuid) -> Value {
     let run: Run = sqlx::query_as("select * from runs where id = ?")
         .bind(run)
@@ -90,114 +80,37 @@ async fn spec(fixture: &Fixture, run: Uuid) -> Value {
     build_run_spec(&fixture.state.engine, &run).await.unwrap()
 }
 
-async fn post(fixture: &Fixture, run: Uuid, body: Value) -> Result<Value, String> {
-    let body: Found = serde_json::from_value(body).unwrap();
-    record(
-        State(fixture.state.clone()),
-        headers(),
-        Path(run),
-        Json(body),
-    )
-    .await
-    .map(|Json(reply)| reply)
-    .map_err(|(status, _)| status.to_string())
-}
-
+/// Nothing in the envelope asks the runner to work the commands out: a
+/// repository that records nothing is sent nothing, and its onboarding run
+/// records what it found.
 #[tokio::test]
-async fn an_unrecorded_repository_asks_for_its_files_until_a_run_records_them() {
+async fn an_unrecorded_repository_is_sent_no_files_to_fill_from() {
     let fixture = fixture().await;
-    let before = spec(&fixture, fixture.with_repo).await;
     assert_eq!(
-        before["repository"],
+        spec(&fixture, fixture.with_repo).await["repository"],
         json!({
             "environment": null,
             "setup_command": "",
             "format_command": "",
-            "fill_from": ["justfile"],
         })
     );
-
-    let justfile = "setup:\n    npm ci\nfmt:\n    npm run fmt\n";
-    let reply = post(
-        &fixture,
-        fixture.with_repo,
-        json!({ "environment": "flake", "files": { "justfile": justfile } }),
-    )
-    .await
-    .unwrap();
-    let recorded = json!({
-        "environment": "flake",
-        "setup_command": "just setup",
-        "format_command": "just fmt",
-    });
-    assert_eq!(reply, recorded);
-    assert_eq!(
-        spec(&fixture, fixture.with_repo).await["repository"],
-        recorded
-    );
-    let repo = RepoService::new(&fixture.state.engine.db)
-        .get(fixture.repo)
-        .await
-        .unwrap();
-    assert_eq!(repo.gated_files(), ["justfile"]);
     let _ = fs::remove_dir_all(&fixture.directory);
 }
 
 #[tokio::test]
-async fn a_second_post_changes_nothing_and_answers_the_first_record() {
-    let fixture = fixture().await;
-    post(
-        &fixture,
-        fixture.with_repo,
-        json!({ "environment": "host", "files": {} }),
-    )
-    .await
-    .unwrap();
-    let again = post(
-        &fixture,
-        fixture.with_repo,
-        json!({ "environment": "flake", "files": { "justfile": "setup:\n    x\n" } }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        again,
-        json!({ "environment": "host", "setup_command": "", "format_command": "" })
-    );
-    let _ = fs::remove_dir_all(&fixture.directory);
-}
-
-#[tokio::test]
-async fn a_run_with_no_repository_has_no_section_and_cannot_record() {
+async fn a_run_with_no_repository_has_no_section() {
     let fixture = fixture().await;
     assert_eq!(
         spec(&fixture, fixture.without_repo).await["repository"],
         Value::Null
     );
-    assert_eq!(section(None), Value::Null);
-    let refused = post(
-        &fixture,
-        fixture.without_repo,
-        json!({ "environment": "host", "files": {} }),
-    )
-    .await;
-    assert_eq!(refused.unwrap_err(), "400 Bad Request");
     let _ = fs::remove_dir_all(&fixture.directory);
 }
 
-/// Done when 2: what an owner set is what the next run is told, and a run's
-/// post after it changes none of it.
+/// What an owner set is what the next run is told.
 #[tokio::test]
 async fn an_owners_edit_is_what_the_next_run_uses() {
     let fixture = fixture().await;
-    post(
-        &fixture,
-        fixture.with_repo,
-        json!({ "environment": "flake", "files": { "justfile": "setup:\n    x\nfmt:\n    y\n" } }),
-    )
-    .await
-    .unwrap();
-
     let db = &fixture.state.engine.db;
     let owner = Uuid::now_v7();
     sqlx::query("insert into users (id, name, email, created_at) values (?, 'Reza', null, ?)")
@@ -230,18 +143,6 @@ async fn an_owners_edit_is_what_the_next_run_uses() {
         corrected
     );
 
-    let reply = post(
-        &fixture,
-        fixture.with_repo,
-        json!({ "environment": "flake", "files": { "justfile": "setup:\n    z\n" } }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(reply, corrected);
-    assert_eq!(
-        spec(&fixture, fixture.with_repo).await["repository"],
-        corrected
-    );
     let _ = fs::remove_dir_all(&fixture.directory);
 }
 

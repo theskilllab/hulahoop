@@ -6,7 +6,7 @@ use crate::db;
 use crate::engine::Engine;
 use crate::model::{Agent, Repo};
 use crate::repo_choice;
-use crate::services::SkillService;
+use crate::services::{RepoService, SkillService};
 use hulahoop_core::runspec::SkillInput;
 
 /// The contract every turn has to read: what the server hands over, the
@@ -76,7 +76,66 @@ list the others in `others`, each with its part of the plan and whether it merge
 person starts it. A task never changes two repositories, and there is no text \
 marker for this.";
 
+/// Told to the run of a repository's onboarding task, after the contract. The
+/// lines saying what the repository records now follow it.
+pub const ONBOARD_REPOSITORY: &str = "# This turn onboards the repository
+
+This task exists to onboard its repository: work out how it is set up, try \
+that, and record it, so every later run in it is prepared the same way. Other \
+tasks in the repository wait until you are done. Change no tracked file, \
+commit nothing, and do not call `name_commit`.
+
+1. Read first: any skill you carry that names this repository's commands, then \
+the README, contributing notes, CI configuration, task-runner files (justfile, \
+Makefile, package scripts) and package files.
+2. A skill that names the setup or format command wins: record it exactly as \
+written, and do not work out another.
+3. Work out the environment (`flake` when the repository's `flake.nix` gives \
+its tools, else `host`), the setup command (run before an agent starts) and the \
+format command (run on the tree after an agent ends), in their exact form, such \
+as `just bootstrap` or `make deps`. Either command may be none.
+4. Try the setup in the checkout and check that it worked, for example by \
+running the tests. Try the format command.
+5. Call `record_repository` with the three values (an empty command for none), \
+then `save_note` with scope `repository` and kind `onboarding`: how to test, \
+lint and run one test, what is unusual, and \"none\" for a command there is none \
+of. On a repository that was recorded before, say what changed.
+6. When the setup cannot be made to work and no skill says how (a tool that is \
+not on the machine), call `ask_question`, or `ask_for_folder` when the tool is \
+installed in a folder runs cannot read. Do not record a setup that failed.
+7. End with `record_verdict` `done`. The turn counts only once the recording \
+and the onboarding note are there.";
+
 impl Engine {
+    /// [`ONBOARD_REPOSITORY`] and what `repo` records now, each value marked
+    /// where a person set it, since `record_repository` keeps that one.
+    pub async fn onboarding_section(&self, repo: &Repo) -> anyhow::Result<String> {
+        let recordings = RepoService::new(&self.db).recordings(repo.id).await?;
+        let recorded = |field: &str| recordings.iter().find(|r| r.field == field);
+        let describe = |field: &str, value: Option<&str>| {
+            let Some(recording) = recorded(field) else {
+                return format!("{field} not recorded");
+            };
+            let value = match value {
+                Some("") | None => "none".to_string(),
+                Some(text) if field == "environment" => text.to_string(),
+                Some(text) => format!("`{text}`"),
+            };
+            let kept = if recording.by_person() {
+                " (set by a person: kept)"
+            } else {
+                ""
+            };
+            format!("{field} {value}{kept}")
+        };
+        Ok(format!(
+            "{ONBOARD_REPOSITORY}\n\nRecorded now: {}, {}, {}\n\n",
+            describe("environment", repo.environment.as_deref()),
+            describe("setup", Some(&repo.setup_command)),
+            describe("format", Some(&repo.format_command)),
+        ))
+    }
+
     /// The skills that have to be written into a checkout before a run.
     pub async fn skill_inputs(&self, agent_id: Uuid) -> anyhow::Result<Vec<SkillInput>> {
         Ok(SkillService::new(&self.db)
@@ -108,6 +167,7 @@ impl Engine {
     /// it is told so instead. `memory_index` is the rendered memory index,
     /// empty when there is none. `onboarding` is the run's repository's
     /// onboarding note, given in its own section; empty when there is none.
+    /// `onboards` is the repository the task onboards, when it does.
     pub async fn compose_prompt(
         &self,
         agent: &Agent,
@@ -115,11 +175,15 @@ impl Engine {
         choose_from: &[Repo],
         memory_index: &str,
         onboarding: &str,
+        onboards: Option<&Repo>,
     ) -> anyhow::Result<String> {
         let skills = SkillService::new(&self.db).of_agent(agent.id).await?;
         let mut prompt = String::new();
         prompt.push_str(CONTRACT.trim());
         prompt.push_str("\n\n");
+        if let Some(repo) = onboards {
+            prompt.push_str(&self.onboarding_section(repo).await?);
+        }
         if !choose_from.is_empty() {
             prompt.push_str(&format!(
                 "{CHOOSE_REPOSITORY}\n\n{}\n\n{CHOOSE_REPOSITORY_HOW}\n\n",

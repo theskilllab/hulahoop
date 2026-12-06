@@ -298,7 +298,10 @@ impl Engine {
         let judged = matches!(
             payload.verdict.as_deref(),
             Some("approved") | Some("changes_requested")
-        ) && self.run_under_review(&issue, Some(run.id)).await.is_ok();
+        ) && issue.onboards_repo_id.is_none()
+            && self.run_under_review(&issue, Some(run.id)).await.is_ok();
+        // An onboarding run publishes nothing, whatever its setup wrote.
+        let publishes = issue.onboards_repo_id.is_none();
 
         // An agent that worked and said nothing leaves the next turn guessing. Its
         // closing message is the handover, so it is shown where a person reads the
@@ -371,7 +374,7 @@ impl Engine {
             // A turn can change the work and still ask something. What it changed
             // is the newest head all the same: the reviewer judges it, the pull
             // request shows it, whatever the person answers.
-            if !judged && final_status == RunStatus::Succeeded {
+            if !judged && final_status == RunStatus::Succeeded && publishes {
                 self.publish_head(&issue, &run, payload.commit.as_deref())
                     .await?;
             }
@@ -382,8 +385,10 @@ impl Engine {
         if parked && final_status == RunStatus::Succeeded {
             // The closing message is already on the task, just above this note.
             // What a turn changed is the newest head all the same.
-            self.publish_head(&issue, &run, payload.commit.as_deref())
-                .await?;
+            if publishes {
+                self.publish_head(&issue, &run, payload.commit.as_deref())
+                    .await?;
+            }
             let agent = self
                 .author_name("agent", Some(&run.agent_id.to_string()))
                 .await?;
@@ -427,6 +432,9 @@ impl Engine {
             }
         } else {
             match final_status {
+                RunStatus::Succeeded if !publishes => {
+                    self.finish_onboarding(&issue, &run).await?;
+                }
                 RunStatus::Succeeded => {
                     self.publish_head(&issue, &run, payload.commit.as_deref())
                         .await?;
@@ -858,6 +866,9 @@ impl Engine {
                         .await?;
                     let readme = payload.get("readme_line").and_then(|v| v.as_str());
                     self.seed_description(job_repo, readme).await?;
+                    if let Err(error) = self.ensure_onboarding(job_repo).await {
+                        tracing::warn!(repo = %job_repo, "onboarding the repository: {error:#}");
+                    }
                 }
             }
             "land" => self.landed(&job, &payload, error.as_deref()).await?,

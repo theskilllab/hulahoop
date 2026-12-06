@@ -36,7 +36,7 @@ const WORKFLOW: &str = "# Workflows\n\nTurns: 6\n\n## Backlog\n\nUsers: human\n\
 /// A change to either list breaks the contract `docs/MCP.md` publishes and the
 /// settings in `hulahoop-extensions` depend on: tools may be added, never
 /// renamed or removed.
-const RUN_TOOLS: [&str; 15] = [
+const RUN_TOOLS: [&str; 16] = [
     "ask_for_folder",
     "ask_question",
     "check_item",
@@ -49,6 +49,7 @@ const RUN_TOOLS: [&str; 15] = [
     "read_comments",
     "read_pull_request",
     "read_task",
+    "record_repository",
     "record_verdict",
     "save_note",
     "search_notes",
@@ -872,7 +873,7 @@ async fn repository_run(f: &Fixture) -> (Uuid, Uuid, Uuid) {
         .await
         .unwrap();
     for (id, name) in [(alpha, "alpha"), (beta, "beta")] {
-        sqlx::query("insert into repos (id, project_id, name, remote_url, contract_version, created_at) values (?,?,?,'/tmp/repo','1',?)")
+        sqlx::query("insert into repos (id, project_id, name, remote_url, contract_version, created_at, onboarded_at) values (?,?,?,'/tmp/repo','1',?, '2026-01-01T00:00:00Z')")
             .bind(id).bind(project).bind(name).bind(then).execute(pool).await.unwrap();
     }
     sqlx::query("insert into issues (id, workspace_id, project_id, repo_id, issue_key, number, title, body, status, created_at, updated_at) values (?,?,?,?,'TWO-1',1,'In alpha','The body.','in_progress',?,?)")
@@ -1149,6 +1150,184 @@ async fn an_onboarding_note_is_long_and_only_a_repositorys() {
         json!({"scope": "repository", "kind": "onboarding", "title": "Working in alpha", "body": too_long}),
     )
     .await;
+}
+
+// --- Run token: recording a repository ------------------------------------
+
+/// The repository's environment, two commands and command files as stored.
+async fn recorded(f: &Fixture, repo: Uuid) -> (Option<String>, String, String, String) {
+    sqlx::query_as(
+        "select environment, setup_command, format_command, command_files from repos where id = ?",
+    )
+    .bind(repo)
+    .fetch_one(&f.engine.db.pool)
+    .await
+    .unwrap()
+}
+
+/// Who set each recorded field of `repo`, and the run that did, by field.
+async fn recordings(f: &Fixture, repo: Uuid) -> Vec<(String, String, Option<Uuid>)> {
+    sqlx::query_as(
+        "select field, set_by, run_id from repo_recordings where repo_id = ? and field in ('environment', 'setup', 'format') order by field",
+    )
+    .bind(repo)
+    .fetch_all(&f.engine.db.pool)
+    .await
+    .unwrap()
+}
+
+/// Done when 1, the tool's half: a Makefile repository with no flake records
+/// `host`, its setup and no format, and the reply says what the repository
+/// now holds.
+#[tokio::test]
+async fn record_repository_records_the_environment_and_both_commands() {
+    let f = fixture().await;
+    let (alpha, _, run) = repository_run(&f).await;
+    let token = f.run_token(run).await;
+    let reply = f
+        .ok(
+            &token,
+            "record_repository",
+            json!({"environment": "host", "setup": "make setup", "format": "", "files": "Makefile"}),
+        )
+        .await;
+    assert_eq!(
+        reply["recorded"],
+        json!({"environment": "host", "setup_command": "make setup", "format_command": ""}),
+        "{reply}"
+    );
+    assert_eq!(reply["kept"], json!([]), "{reply}");
+    assert_eq!(
+        recorded(&f, alpha).await,
+        (
+            Some("host".into()),
+            "make setup".into(),
+            String::new(),
+            "Makefile".into()
+        )
+    );
+    assert_eq!(
+        recordings(&f, alpha).await,
+        [
+            ("environment".into(), "run".into(), Some(run)),
+            ("format".into(), "run".into(), Some(run)),
+            ("setup".into(), "run".into(), Some(run)),
+        ]
+    );
+    let at: Option<String> =
+        sqlx::query_scalar("select commands_recorded_at from repos where id = ?")
+            .bind(alpha)
+            .fetch_one(&f.engine.db.pool)
+            .await
+            .unwrap();
+    assert!(at.is_some(), "an empty format is recorded as none");
+}
+
+/// Done when 4, the tool's half: the recipe a justfile names is recorded
+/// exactly as given, and a later run's recording replaces an earlier run's.
+#[tokio::test]
+async fn record_repository_keeps_the_exact_command_and_replaces_a_runs_recording() {
+    let f = fixture().await;
+    let (alpha, _, run) = repository_run(&f).await;
+    let token = f.run_token(run).await;
+    f.ok(
+        &token,
+        "record_repository",
+        json!({"environment": "host", "setup": "just setup", "format": "just fmt"}),
+    )
+    .await;
+    let reply = f
+        .ok(
+            &token,
+            "record_repository",
+            json!({"environment": "flake", "setup": "just bootstrap", "format": "just fmt"}),
+        )
+        .await;
+    assert_eq!(
+        reply["recorded"]["setup_command"], "just bootstrap",
+        "{reply}"
+    );
+    let (environment, setup, format, _) = recorded(&f, alpha).await;
+    assert_eq!(
+        (environment.as_deref(), setup.as_str(), format.as_str()),
+        (Some("flake"), "just bootstrap", "just fmt")
+    );
+}
+
+/// A value a person set is never replaced by a run, and the reply says so.
+#[tokio::test]
+async fn record_repository_keeps_what_a_person_set_and_says_so() {
+    let f = fixture().await;
+    let (alpha, _, run) = repository_run(&f).await;
+    let pool = &f.engine.db.pool;
+    sqlx::query("update repos set setup_command = 'make deps' where id = ?")
+        .bind(alpha)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("insert into repo_recordings (repo_id, field, set_by, user_id, set_at) values (?, 'setup', 'person', ?, ?)")
+        .bind(alpha).bind(f.owner).bind(Utc::now().to_rfc3339())
+        .execute(pool).await.unwrap();
+    let token = f.run_token(run).await;
+    let reply = f
+        .ok(
+            &token,
+            "record_repository",
+            json!({"environment": "host", "setup": "make setup", "format": "make fmt"}),
+        )
+        .await;
+    assert_eq!(
+        reply["recorded"],
+        json!({"environment": "host", "setup_command": "make deps", "format_command": "make fmt"}),
+        "{reply}"
+    );
+    assert_eq!(
+        reply["kept"],
+        json!([{"field": "setup", "value": "make deps", "why": "a person set it"}]),
+        "{reply}"
+    );
+    let (_, setup, format, _) = recorded(&f, alpha).await;
+    assert_eq!((setup.as_str(), format.as_str()), ("make deps", "make fmt"));
+    let setup_by: String = sqlx::query_scalar(
+        "select set_by from repo_recordings where repo_id = ? and field = 'setup'",
+    )
+    .bind(alpha)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(setup_by, "person");
+}
+
+/// Refused, and nothing written: an environment the runner does not know, a
+/// file outside the tree, and a run with no repository.
+#[tokio::test]
+async fn record_repository_refuses_what_it_cannot_record() {
+    let f = fixture().await;
+    let (alpha, _, run) = repository_run(&f).await;
+    let token = f.run_token(run).await;
+    for arguments in [
+        json!({"environment": "docker", "setup": "make setup", "format": ""}),
+        json!({"environment": "host", "setup": "make setup", "format": "", "files": "../secrets"}),
+        json!({"environment": "host", "setup": "make setup", "format": "", "files": "/etc/passwd"}),
+        json!({"environment": "host", "setup": "x".repeat(5000), "format": ""}),
+    ] {
+        f.refused(&token, "record_repository", arguments).await;
+    }
+    assert_eq!(
+        recorded(&f, alpha).await,
+        (None, String::new(), String::new(), String::new())
+    );
+    assert!(recordings(&f, alpha).await.is_empty());
+
+    let none = f.run_token(f.run).await;
+    let refused = f
+        .refused(
+            &none,
+            "record_repository",
+            json!({"environment": "host", "setup": "", "format": ""}),
+        )
+        .await;
+    assert!(refused.contains("this run has no repository"), "{refused}");
 }
 
 #[tokio::test]

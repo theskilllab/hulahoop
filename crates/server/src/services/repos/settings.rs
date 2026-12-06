@@ -62,7 +62,7 @@ pub(super) enum Field {
 }
 
 impl Field {
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Field::Environment => "environment",
             Field::Setup => "setup",
@@ -131,19 +131,21 @@ impl RepoService<'_> {
     }
 }
 
-/// Record `field` as set by `run_id` when nothing recorded it yet, and write
-/// its value then. Whether it was written.
-pub(super) async fn record_by_run(
+/// Write `field` as `run_id` found it and record it as that run's, unless a
+/// person set it. The value a person set, when one did and it was kept.
+pub(super) async fn replace_by_run(
     connection: &mut SqliteConnection,
     repo_id: Uuid,
     field: Field,
     value: &str,
     run_id: Uuid,
-) -> Result<bool> {
+) -> Result<Option<String>> {
     let claimed = sqlx::query(
         "insert into repo_recordings (repo_id, field, set_by, user_id, run_id, set_at)
          values (?, ?, 'run', null, ?, ?)
-         on conflict(repo_id, field) do nothing",
+         on conflict(repo_id, field) do update set set_by = 'run', user_id = null,
+           run_id = excluded.run_id, set_at = excluded.set_at
+         where repo_recordings.set_by != 'person'",
     )
     .bind(repo_id)
     .bind(field.name())
@@ -155,8 +157,16 @@ pub(super) async fn record_by_run(
         == 1;
     if claimed {
         write_value(connection, repo_id, field, value).await?;
+        return Ok(None);
     }
-    Ok(claimed)
+    let kept: Option<String> = sqlx::query_scalar(&format!(
+        "select {} from repos where id = ?",
+        field.column()
+    ))
+    .bind(repo_id)
+    .fetch_one(&mut *connection)
+    .await?;
+    Ok(Some(kept.unwrap_or_default()))
 }
 
 /// The fields of `edit` a person named, cleaned, or an error naming what is
@@ -185,7 +195,7 @@ fn checked(edit: Edit) -> Result<Vec<(Field, String)>> {
 }
 
 /// A command as it is stored: Unix line ends, no trailing whitespace.
-fn cleaned_command(field: Field, command: &str) -> Result<String> {
+pub(super) fn cleaned_command(field: Field, command: &str) -> Result<String> {
     let cleaned = command.replace("\r\n", "\n").trim_end().to_string();
     if cleaned.len() > COMMAND_LIMIT {
         bail!(

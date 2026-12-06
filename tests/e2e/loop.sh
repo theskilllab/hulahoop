@@ -71,6 +71,27 @@ wait_status() {
   return 1
 }
 
+# Waits until the project's repository `name` is onboarded: its first fetch
+# filed the onboarding task, and an agent's run recorded it and its note.
+wait_onboarded() {
+  local project="$1" name="$2" row=""
+  for _ in $(seq 1 180); do
+    row="$(gql 'query ($p: UUID!) { repos(projectId: $p) { name onboardedAt environment setupCommand formatCommand onboarding { issueKey status } } }' \
+      "{\"p\":\"$project\"}" | jq -c --arg n "$name" '.data.repos[] | select(.name == $n)')"
+    if jq -e '.onboardedAt != null' <<<"$row" >/dev/null 2>&1; then
+      echo "onboarded $name: $row"
+      return 0
+    fi
+    if jq -e '.onboarding.status == "blocked"' <<<"$row" >/dev/null 2>&1; then
+      echo "the onboarding of $name stopped: $row" >&2
+      return 1
+    fi
+    sleep 1
+  done
+  echo "$name was never onboarded: $row" >&2
+  return 1
+}
+
 cleanup() {
   local code=$?
   [ -n "${RUNNER_PID:-}" ] && kill "$RUNNER_PID" 2>/dev/null || true
@@ -105,27 +126,33 @@ main() {
   workspace="$(gql 'mutation { createWorkspace(name: "e2e") { id } }' '{}' | jq -r '.data.createWorkspace.id')"
   project="$(gql 'mutation ($w: UUID!) { createProject(workspaceId: $w, name: "Bali") { id } }' "{\"w\":\"$workspace\"}" \
     | jq -r '.data.createProject.id')"
+  # The agents come first: adding a repository starts its onboarding at once,
+  # and with no agent in the workspace that task would stop for a person.
+  local agents="" name id ids=()
+  for name in ada bram; do
+    id="$(gql 'mutation ($w: UUID!, $n: String!) { createAgent(workspaceId: $w, name: $n, adapter: "fake", model: "fake") { id } }' "{\"w\":\"$workspace\",\"n\":\"$name\"}" \
+      | jq -r '.data.createAgent.id')"
+    ids+=("$id")
+    echo "agent $name -> $id"
+  done
   # The fixture is attached by its url, as every repository is: the server clones
   # it into its own mirror under $DATA and never works inside $REPO.
   repo="$(gql 'mutation ($p: UUID!, $url: String!) { addRepo(projectId: $p, name: "repo", remoteUrl: $url) { id } }' \
     "{\"p\":\"$project\",\"url\":\"$REPO\"}" | jq -r '.data.addRepo.id')"
+  wait_onboarded "$project" repo
 
-  local agents="" name id
-  for name in ada bram; do
-    id="$(gql 'mutation ($w: UUID!, $n: String!) { createAgent(workspaceId: $w, name: $n, adapter: "fake", model: "fake") { id } }' "{\"w\":\"$workspace\",\"n\":\"$name\"}" \
-      | jq -r '.data.createAgent.id')"
+  for id in "${ids[@]}"; do
     echo "probe: $(gql 'mutation ($a: UUID!, $r: UUID!) { runPreflight(agentId: $a, repoId: $r) }' \
       "{\"a\":\"$id\",\"r\":\"$repo\"}" | jq -c '.data.runPreflight // .errors')"
     for _ in $(seq 1 600); do
       ok="$(gql 'query ($p: UUID!) { preflight(projectId: $p) { agentId ok detail } }' "{\"p\":\"$project\"}" \
         | jq -r --arg a "$id" '(.data.preflight // [])[] | select(.agentId == $a) | .ok' | head -1)"
       [ "$ok" = "true" ] && break
-      [ "$ok" = "false" ] && { echo "preflight for $name failed" >&2; return 1; }
+      [ "$ok" = "false" ] && { echo "preflight for $id failed" >&2; return 1; }
       sleep 1
     done
-    [ "$ok" = "true" ] || { echo "preflight for $name never finished" >&2; return 1; }
+    [ "$ok" = "true" ] || { echo "preflight for $id never finished" >&2; return 1; }
     echo "$id" >>"$WORK/agents"
-    echo "agent $name -> $id"
   done
   # The document names the team: a status that names an agent has nobody to
   # fall back to now, because there is no second place that maps jobs to people.

@@ -6,25 +6,13 @@ use crate::model::Repo;
 use anyhow::{anyhow, Result};
 use hulahoop_core::contract::one_line;
 use hulahoop_core::CONTRACT_VERSION;
-use settings::Field;
 use sqlx::SqliteConnection;
 use uuid::Uuid;
 
 mod cache_variables;
-pub mod fill;
+pub mod onboarding;
 pub mod settings;
 pub mod tool_folders;
-
-/// The commands a run executes in a repository, and the files they depend on.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Commands {
-    /// Shell text run before the agent starts; empty for none.
-    pub setup: String,
-    /// Shell text run on the tree after the agent ends; empty for none.
-    pub format: String,
-    /// Repository-relative files the commands depend on.
-    pub files: Vec<String>,
-}
 
 /// A repository to attach to a project.
 pub struct NewRepo<'a> {
@@ -288,41 +276,6 @@ impl<'a> RepoService<'a> {
             .bind(id)
             .execute(&self.db.pool)
             .await?;
-        Ok(())
-    }
-
-    /// Record the environment run `run_id` found the repository using, unless
-    /// one is recorded already: by a person, or by a run that got there first.
-    pub async fn record_environment(
-        &self,
-        id: Uuid,
-        environment: &str,
-        run_id: Uuid,
-    ) -> Result<()> {
-        let mut tx = self.db.pool.begin().await?;
-        settings::record_by_run(&mut tx, id, Field::Environment, environment, run_id).await?;
-        tx.commit().await?;
-        Ok(())
-    }
-
-    /// Record the repository's commands as run `run_id` found them. Each
-    /// command is written only while nothing recorded it, so a command a
-    /// person set, or one an earlier run found (even an empty one), is kept.
-    /// The files they depend on are recorded with the first commands.
-    pub async fn record_commands(&self, id: Uuid, commands: &Commands, run_id: Uuid) -> Result<()> {
-        let mut tx = self.db.pool.begin().await?;
-        settings::record_by_run(&mut tx, id, Field::Setup, &commands.setup, run_id).await?;
-        settings::record_by_run(&mut tx, id, Field::Format, &commands.format, run_id).await?;
-        sqlx::query(
-            "update repos set command_files = ?, commands_recorded_at = ?
-             where id = ? and commands_recorded_at is null",
-        )
-        .bind(commands.files.join("\n"))
-        .bind(now_rfc3339())
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
         Ok(())
     }
 

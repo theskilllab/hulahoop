@@ -3,7 +3,7 @@
 use anyhow::{Context, Result};
 use hulahoop_core::contract;
 use serde::Deserialize;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::Duration;
 use std::{fs, path};
@@ -218,22 +218,6 @@ impl Client {
         )
         .await?;
         Ok(())
-    }
-
-    /// Tells the server what a run found at its repository's checkout where
-    /// the repository records nothing yet: the environment it detected and
-    /// the `files` the envelope asked for. The reply is what is recorded now.
-    pub async fn record_repository(
-        &self,
-        run_id: &str,
-        environment: &str,
-        files: &Map<String, Value>,
-    ) -> Result<Value> {
-        self.post(
-            &format!("/internal/runs/{run_id}/repository"),
-            json!({ "environment": environment, "files": files }),
-        )
-        .await
     }
 
     pub async fn complete_run(&self, run_id: &str, completion: &Value) -> Result<CompletionSent> {

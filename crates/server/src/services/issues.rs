@@ -41,6 +41,7 @@ impl<'a> IssueService<'a> {
 }
 
 mod fields;
+mod onboarding;
 mod reads;
 mod repo_choice;
 mod workflow;

@@ -367,6 +367,9 @@ impl Engine {
         if status == IssueStatus::Blocked || status.is_terminal() {
             return Ok(());
         }
+        if issue.onboards_repo_id.is_some() {
+            return self.dispatch_onboarding(issue).await;
+        }
         let workspace = issue.workspace_id;
         if self.workflow_owner(workspace, issue.status_enum()).await? != Owner::Agent {
             return Ok(());

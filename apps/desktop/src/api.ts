@@ -270,6 +270,17 @@ export interface Repo {
   toolFolders?: ToolFolder[];
   /** Variable names, one per line, each pointing at a folder in the repository's cache. */
   cacheVariables?: string;
+  /** When its onboarding finished; null while other tasks in it wait for that; absent where not loaded. */
+  onboardedAt?: string | null;
+  /** The task that onboards it; null before its first fetch files one. */
+  onboarding?: RepoOnboarding | null;
+}
+
+/** The task that onboards a repository. */
+export interface RepoOnboarding {
+  issueId: string;
+  issueKey: string;
+  status: string;
 }
 
 export interface Agent {
@@ -1190,7 +1201,7 @@ export async function loadWorkspace(workspaceId?: string | null): Promise<Worksp
     data.workspaces.find((entry) => entry.id === workspaceId) ?? data.workspaces[0];
   if (!workspace) throw new Error("the server has no workspace yet");
   const projects = await gql<{ projects: Project[] }>(
-    `query ($id: UUID!) { projects(workspaceId: $id) { id name prefix color repos { id name remoteUrl vcs baseBookmark contractVersion fetchedAt description environment setupCommand formatCommand cacheVariables recordings { field setBy person agent issueKey runId setAt } toolFolders { id path onPath why state askedBy issueKey decidedBy createdAt decidedAt } } } }`,
+    `query ($id: UUID!) { projects(workspaceId: $id) { id name prefix color repos { id name remoteUrl vcs baseBookmark contractVersion fetchedAt description environment setupCommand formatCommand cacheVariables onboardedAt onboarding { issueId issueKey status } recordings { field setBy person agent issueKey runId setAt } toolFolders { id path onPath why state askedBy issueKey decidedBy createdAt decidedAt } } } }`,
     { id: workspace.id },
   );
   const agents = await gql<{ agents: Agent[] }>(

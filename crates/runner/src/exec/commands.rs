@@ -1,23 +1,19 @@
 //! A repository's recorded setup and format commands: what the envelope says
-//! about them, filling them in where the repository records nothing yet, and
-//! running them in the checkout through the repository's environment.
+//! about them, and running them in the checkout through the repository's
+//! environment.
 
 use super::*;
 use crate::environment::{Environment, Tools};
-use serde_json::Map;
 use std::fs;
-use std::path::Component;
 
 /// What the envelope's `repository` section says: the environment the
-/// repository records, its two commands, and the files the server wants to
-/// see while something is not recorded yet. All empty for a run with no
+/// repository records and its two commands. All empty for a run with no
 /// repository.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(super) struct Recorded {
     pub environment: Option<String>,
     pub setup: String,
     pub format: String,
-    pub fill_from: Vec<String>,
     /// The tool folders and cache variables it records.
     pub tools: Tools,
 }
@@ -30,12 +26,6 @@ impl Recorded {
             environment: section["environment"].as_str().map(str::to_string),
             setup: text("setup_command"),
             format: text("format_command"),
-            fill_from: section["fill_from"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|path| path.as_str().map(str::to_string))
-                .collect(),
             tools: Tools::from_section(section),
         }
     }
@@ -62,54 +52,6 @@ fn program_words(command: &str) -> impl Iterator<Item = &str> {
         .lines()
         .filter_map(|line| line.split_whitespace().next())
         .filter(|word| !word.starts_with('#') && !word.contains('/') && !word.contains('='))
-}
-
-/// Fills in what the repository records nothing of yet: sends the server the
-/// environment found at `checkout` and the files it asked for, and returns
-/// the commands it recorded. Nothing to fill: `recorded` as it is.
-pub(super) async fn fill(
-    client: &Client,
-    run_id: &str,
-    checkout: &Path,
-    env: &dyn Environment,
-    recorded: Recorded,
-) -> Result<Recorded> {
-    if recorded.fill_from.is_empty() {
-        return Ok(recorded);
-    }
-    let files = read_files(checkout, &recorded.fill_from);
-    let reply = client
-        .record_repository(run_id, env.name(), &files)
-        .await
-        .context("could not record the repository's environment and commands")?;
-    let text = |key: &str| reply[key].as_str().unwrap_or_default().to_string();
-    Ok(Recorded {
-        environment: Some(env.name().to_string()),
-        setup: text("setup_command"),
-        format: text("format_command"),
-        fill_from: Vec::new(),
-        tools: recorded.tools,
-    })
-}
-
-/// The text of each of `paths` in `checkout`, by path. A path that is not
-/// a readable file inside the checkout is left out.
-fn read_files(checkout: &Path, paths: &[String]) -> Map<String, Value> {
-    paths
-        .iter()
-        .filter(|path| inside_tree(path))
-        .filter_map(|path| {
-            let text = fs::read_to_string(checkout.join(path)).ok()?;
-            Some((path.clone(), Value::String(text)))
-        })
-        .collect()
-}
-
-/// Whether `path` stays inside the tree it is joined to.
-fn inside_tree(path: &str) -> bool {
-    Path::new(path)
-        .components()
-        .all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
 }
 
 /// Where the repository's commands run: its checkout, inside its environment

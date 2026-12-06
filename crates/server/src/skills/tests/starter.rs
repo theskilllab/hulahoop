@@ -118,7 +118,7 @@ async fn a_workspace_starts_with_house_rules_every_agent_reads() {
 
     let prompt = world
         .engine
-        .compose_prompt(&reviewer, true, &[], "", "")
+        .compose_prompt(&reviewer, true, &[], "", "", None)
         .await
         .unwrap();
     assert!(prompt.starts_with("# Run contract"));
@@ -142,7 +142,7 @@ async fn an_agent_with_no_skills_still_reads_the_contract() {
     let agent = world.agent("Loner").await;
     let prompt = world
         .engine
-        .compose_prompt(&agent, true, &[], "", "")
+        .compose_prompt(&agent, true, &[], "", "", None)
         .await
         .unwrap();
     assert!(prompt.contains("record_verdict"));
@@ -311,6 +311,7 @@ async fn the_onboarding_note_has_its_own_section_in_the_prompt() {
             &[],
             "- a note\n",
             &format!("\n{onboarding}\n\n"),
+            None,
         )
         .await
         .unwrap();
@@ -324,7 +325,7 @@ async fn the_onboarding_note_has_its_own_section_in_the_prompt() {
 
     let plain = world
         .engine
-        .compose_prompt(&agent, true, &[], "- a note\n", "")
+        .compose_prompt(&agent, true, &[], "- a note\n", "", None)
         .await
         .unwrap();
     assert!(!plain.contains("# How to work in this repository"));
