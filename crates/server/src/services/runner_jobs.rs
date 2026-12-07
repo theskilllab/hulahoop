@@ -17,6 +17,14 @@ pub struct IssuedLogin {
     pub credential_refresh: Option<String>,
 }
 
+/// What a task's pull request was last pushed with.
+pub struct Pushed {
+    /// The run whose head was pushed.
+    pub run_id: Option<String>,
+    /// The pin of the text an agent gave; `None` when it gave none.
+    pub text: Option<String>,
+}
+
 /// Every read and write of a runner job. It holds the database; what it
 /// returns is plain data.
 pub struct RunnerJobService<'a> {
@@ -187,18 +195,19 @@ impl<'a> RunnerJobService<'a> {
         Ok(pending > 0)
     }
 
-    /// The run whose head the task's newest successful push published, as the
-    /// text the job's payload holds.
-    pub async fn last_pushed_run(&self, issue_id: Uuid) -> Result<Option<String>> {
-        Ok(sqlx::query_scalar(
-            "select json_extract(payload, '$.run_id') from runner_jobs
+    /// What the task's newest successful push published: the run whose head
+    /// it carried and the pin of the text an agent gave (`None`: no text), as
+    /// the job's payload holds them.
+    pub async fn last_push(&self, issue_id: Uuid) -> Result<Option<Pushed>> {
+        Ok(sqlx::query_as(
+            "select json_extract(payload, '$.run_id'), json_extract(payload, '$.text') from runner_jobs
               where issue_id = ? and kind = 'open_pr' and status = 'succeeded'
               order by created_at desc limit 1",
         )
         .bind(issue_id)
         .fetch_optional(&self.db.pool)
         .await?
-        .flatten())
+        .map(|(run_id, text)| Pushed { run_id, text }))
     }
 
     /// How many cleanups were queued for the task after `since`.

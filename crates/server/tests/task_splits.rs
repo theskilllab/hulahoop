@@ -17,7 +17,7 @@
 //!   is a sub-task of linked_id"). Nothing about it is specific to repositories.
 //! - The order is read back through GraphQL (`mergeOrder`, `siblings`,
 //!   `mergeAfter`, `mergeBefore`), `read_task` (`merge_order`, `siblings`) and
-//!   the pull request description (a note before the task's description).
+//!   the pull request description (a note before the run's summary).
 
 use chrono::{Duration, Utc};
 use hulahoop_core::IssueStatus;
@@ -1102,9 +1102,9 @@ async fn each_task_is_told_about_the_split() {
 
 // --- The pull request ---------------------------------------------------------------
 
-/// The later task's pull request description starts with the merge order and
-/// still carries the task's description; the sibling's line shows its pull
-/// request URL.
+/// The later task's pull request description starts with the merge order,
+/// then a rule, then the run's summary (not the task's description); the
+/// sibling's line shows its pull request URL.
 #[tokio::test]
 async fn the_later_pull_request_names_what_merges_first() {
     let f = fixture().await;
@@ -1121,11 +1121,15 @@ async fn the_later_pull_request_names_what_merges_first() {
         .as_str()
         .unwrap_or_else(|| panic!("no body: {spec}"));
     assert!(body.starts_with("**Merge order.**"), "{body}");
+    let (note, rest) = body
+        .split_once("\n---\n\n")
+        .unwrap_or_else(|| panic!("a rule follows the note: {body}"));
+    assert!(note.starts_with("**Merge order.**"), "{note}");
     assert!(
-        body.ends_with(description),
-        "the description follows the note: {body}"
+        rest.starts_with("Built it."),
+        "the run's summary follows the rule: {body}"
     );
-    assert!(body.contains("\n---\n\n"), "{body}");
+    assert!(!body.contains(description), "no copy of the task: {body}");
     let first = body
         .lines()
         .position(|line| line.starts_with("1. ") && line.contains(&follow_key))
@@ -1179,10 +1183,10 @@ async fn the_note_says_how_each_sibling_stands() {
     }
 }
 
-/// A task that is not split opens its pull request with its description,
-/// byte for byte.
+/// A task that is not split opens its pull request with the run's summary
+/// alone: no merge-order note, no rule, no copy of the task's description.
 #[tokio::test]
-async fn an_unsplit_pull_request_body_is_unchanged() {
+async fn an_unsplit_pull_requests_description_is_the_runs_summary() {
     let f = fixture().await;
     let description = "Emails with a plus sign are refused.\n\n- keep `+`\n";
     let task = f.file("Accept plus signs", description).await;
@@ -1191,7 +1195,13 @@ async fn an_unsplit_pull_request_body_is_unchanged() {
     f.verdict(run, "done").await;
     f.finish_planning(run).await;
     let spec = f.open_pr_spec(task).await;
-    assert_eq!(spec["pull_request"]["body"], description, "{spec}");
+    let body = spec["pull_request"]["body"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no body: {spec}"));
+    assert_eq!(body.trim_end(), "Built it.", "{spec}");
+    assert!(!body.contains("Merge order"), "{body}");
+    assert!(!body.contains("\n---\n"), "{body}");
+    assert!(!body.contains(description), "{body}");
 }
 
 // --- The links are general ------------------------------------------------------------

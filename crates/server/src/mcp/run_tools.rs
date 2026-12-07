@@ -4,7 +4,8 @@
 use super::change_tools::{assignee_json, milestone_json};
 use super::tools::{Args, VERDICTS};
 use super::{
-    branch_tools, checklist_tools, folder_tools, link_tools, proposal_tools, repository_tools,
+    branch_tools, checklist_tools, folder_tools, link_tools, proposal_tools, pull_request_tools,
+    repository_tools,
 };
 use crate::api;
 use crate::engine::Engine;
@@ -51,6 +52,7 @@ pub(super) async fn call(
         "record_repository" => repository_tools::record(engine, run, args).await,
         "name_commit" => name_commit(engine, run, args.given("title")).await,
         "name_branch" => branch_tools::name(engine, issue, args).await,
+        "describe_pull_request" => pull_request_tools::describe(engine, issue, args).await,
         "save_note" => save_note(engine, run, issue, args).await,
         "search_notes" => search_notes(engine, run, issue, args).await,
         "read_task" => task_json(engine, &IssueService::new(&engine.db).get(issue.id).await?).await,

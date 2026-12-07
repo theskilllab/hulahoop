@@ -29,6 +29,7 @@ mod jobs;
 mod lumi;
 mod memory_stop;
 mod process;
+mod pull_text;
 mod transcript;
 mod turn;
 

@@ -247,6 +247,13 @@ pub struct Issue {
     /// The branch an agent named for the pull request, before it is opened.
     #[graphql(skip)]
     pub branch_name: Option<String>,
+    /// The pull request's title an agent gave; `None` means the task's title.
+    #[graphql(skip)]
+    pub pr_title: Option<String>,
+    /// The pull request's description an agent gave; `None` means the
+    /// run's summary followed by the reviewer's verdict.
+    #[graphql(skip)]
+    pub pr_description: Option<String>,
     pub abandon_reason: Option<String>,
     /// A calendar day, `YYYY-MM-DD`. Informational: nothing is scheduled on it.
     pub due_date: Option<String>,
