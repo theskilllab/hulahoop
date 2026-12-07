@@ -1,9 +1,18 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { IssueSummary, Project, Workspace } from "../api";
+import type { GithubRepo, IssueSummary, Project, Repo, Workspace } from "../api";
 
-const api = vi.hoisted(() => ({ gql: vi.fn() }));
+const api = vi.hoisted(() => ({
+  gql: vi.fn(),
+  addRepo: vi.fn(),
+  unlinkRepo: vi.fn(),
+  setBaseBookmark: vi.fn(),
+  updateProject: vi.fn(),
+  setProjectPrefix: vi.fn(),
+  loadGithubRepos: vi.fn(),
+  fetchRepo: vi.fn(),
+}));
 
 vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), ...api }));
 
@@ -28,55 +37,80 @@ const workspace: Workspace = {
   lumiModel: null,
 };
 
-/** What a run of Developer in BIL-1 recorded for one field. */
-function byRun(field: string) {
-  return {
-    field,
-    setBy: "run",
-    person: null,
-    agent: "Developer",
-    issueKey: "BIL-1",
-    runId: "run-1",
-    setAt: "2026-12-04T12:00:00Z",
-  };
-}
+const HISTORY = "This repository has run history, which unlinking would delete.";
+
+const apiRepo: Repo = {
+  id: "r1",
+  name: "api",
+  remoteUrl: "https://github.com/acme/api.git",
+  vcs: "jj",
+  baseBookmark: "main",
+  contractVersion: "1",
+  fetchedAt: null,
+  description: "The billing API.",
+  unlinkRefusal: null,
+};
+
+const webRepo: Repo = {
+  id: "r2",
+  name: "web",
+  remoteUrl: "https://github.com/acme/web.git",
+  vcs: "jj",
+  baseBookmark: "main",
+  contractVersion: "1",
+  fetchedAt: null,
+  description: null,
+  unlinkRefusal: null,
+};
 
 const project: Project = {
   id: "p1",
   name: "Billing",
   prefix: "BIL",
   color: "#2f7ad8",
-  repos: [
+  repos: [apiRepo, webRepo],
+};
+
+/**
+ * A repository with everything the server records about it, as an older
+ * query would still return it: none of it belongs in the row.
+ */
+const recorded = {
+  ...apiRepo,
+  environment: "flake",
+  setupCommand: "just setup",
+  formatCommand: "just fmt",
+  cacheVariables: "CARGO_HOME",
+  onboardedAt: null,
+  onboarding: { issueId: "i1", issueKey: "BIL-1", status: "in_progress" },
+  recordings: [
+    { field: "setup", setBy: "run", person: null, agent: "Developer", issueKey: "BIL-1", runId: "run-1", setAt: "2026-12-04T12:00:00Z" },
+  ],
+  toolFolders: [
     {
-      id: "r1",
-      name: "api",
-      remoteUrl: "https://github.com/acme/api.git",
-      vcs: "jj",
-      baseBookmark: "main",
-      contractVersion: "1",
-      fetchedAt: null,
-      description: "The billing API.",
-      environment: "flake",
-      setupCommand: "just setup",
-      formatCommand: "just fmt",
-      recordings: [byRun("environment"), byRun("setup"), byRun("format")],
-    },
-    {
-      id: "r2",
-      name: "web",
-      remoteUrl: "https://github.com/acme/web.git",
-      vcs: "jj",
-      baseBookmark: "main",
-      contractVersion: "1",
-      fetchedAt: null,
-      description: null,
-      environment: null,
-      setupCommand: "",
-      formatCommand: "",
-      recordings: [],
+      id: "f1",
+      path: "/opt/go",
+      onPath: ["bin"],
+      why: "the setup command runs go",
+      state: "pending",
+      askedBy: "Developer",
+      issueKey: "BIL-1",
+      decidedBy: null,
+      createdAt: "2026-12-05T12:00:00Z",
+      decidedAt: null,
     },
   ],
-};
+} as unknown as Repo;
+
+const githubApi: GithubRepo = {
+  fullName: "acme/api",
+  name: "api",
+  owner: "acme",
+  private: false,
+  archived: false,
+  defaultBranch: "main",
+  cloneUrl: apiRepo.remoteUrl!,
+} as GithubRepo;
 
 function setup(shown: Project | null = project) {
   const reload = vi.fn().mockResolvedValue(undefined);
@@ -105,25 +139,27 @@ function descriptionCalls() {
   );
 }
 
-/** Every `gql` call that saves a repository's environment or commands. */
-function settingsCalls() {
-  return api.gql.mock.calls.filter(([query]) => String(query).includes("setRepoSettings"));
+/** Every `gql` call that would change a repository on the server, by any route. */
+function repoWrites() {
+  const viaGql = api.gql.mock.calls.filter(([query]) => /unlinkRepo|addRepo|updateRepo|setRepo\w*Settings/.test(String(query)));
+  return [...viaGql, ...api.unlinkRepo.mock.calls, ...api.addRepo.mock.calls, ...api.setBaseBookmark.mock.calls];
+}
+
+async function saveAndClose(onClose: ReturnType<typeof vi.fn>) {
+  await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  await waitFor(() => expect(onClose).toHaveBeenCalled());
 }
 
 beforeEach(() => {
-  api.gql.mockReset();
-  api.gql.mockImplementation(async (query: string) => {
-    if (query.includes("environments")) {
-      return {
-        environments: [
-          { name: "flake", label: "nix flake" },
-          { name: "host", label: "host tools" },
-        ],
-      };
-    }
-    if (query.includes("setRepoSettings")) return { setRepoSettings: { id: "r1" } };
-    return { updateRepo: { id: "r1" } };
-  });
+  for (const mock of Object.values(api)) mock.mockReset();
+  api.gql.mockResolvedValue({ updateRepo: { id: "r1" } });
+  api.addRepo.mockResolvedValue("r-new");
+  api.unlinkRepo.mockResolvedValue(undefined);
+  api.setBaseBookmark.mockResolvedValue(undefined);
+  api.updateProject.mockResolvedValue(undefined);
+  api.setProjectPrefix.mockResolvedValue(undefined);
+  api.fetchRepo.mockResolvedValue(undefined);
+  api.loadGithubRepos.mockResolvedValue([githubApi]);
 });
 
 describe("ProjectDialog repository description", () => {
@@ -166,54 +202,166 @@ describe("ProjectDialog repository description", () => {
   });
 });
 
-describe("ProjectDialog repository environment and commands", () => {
-  it("shows what was recorded under a saved repository's name", async () => {
+describe("ProjectDialog repository rows, as in v0.1.0 (Done when 1)", () => {
+  const absent = [/Environment/i, /Setup/i, /Format/i, /Tool folders/i, /Cache variables/i, /onboard/i, /just setup/, /Recorded by/];
+
+  function expectNoneOfTheBlock() {
+    const list = screen.getByRole("list", { name: "Linked repositories" });
+    for (const text of absent) expect(within(list).queryByText(text)).toBeNull();
+    expect(screen.queryByLabelText(/Setup command/i)).toBeNull();
+    expect(screen.queryByLabelText(/Format command/i)).toBeNull();
+    expect(screen.queryByRole("button", { name: /approve/i })).toBeNull();
+  }
+
+  it("shows none of the recorded setup on a closed row", async () => {
+    setup({ ...project, repos: [recorded] });
+    await waitFor(() => expect(screen.getByRole("button", { name: "api" })).toBeTruthy());
+    expectNoneOfTheBlock();
+  });
+
+  it("shows only the url, description, base bookmark and fetch on an open row", async () => {
+    setup({ ...project, repos: [recorded] });
+    await userEvent.click(screen.getByRole("button", { name: "api" }));
+    expect(screen.getByText(apiRepo.remoteUrl!)).toBeTruthy();
+    expect(screen.getByLabelText("Description")).toBeTruthy();
+    expect(screen.getByLabelText("Base bookmark")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Fetch base" })).toBeTruthy();
+    expectNoneOfTheBlock();
+  });
+
+  it("asks the server for no environments", async () => {
+    const { onClose } = setup({ ...project, repos: [recorded] });
+    await userEvent.click(screen.getByRole("button", { name: "api" }));
+    await saveAndClose(onClose);
+    expect(api.gql.mock.calls.filter(([query]) => /environments|setRepo\w*Settings/.test(String(query)))).toHaveLength(0);
+  });
+
+  it("still saves an edited base bookmark", async () => {
+    const { onClose } = setup();
+    await userEvent.click(screen.getByRole("button", { name: "api" }));
+    fireEvent.change(screen.getByLabelText("Base bookmark"), { target: { value: "trunk" } });
+    await saveAndClose(onClose);
+    expect(api.setBaseBookmark).toHaveBeenCalledWith("r1", "trunk");
+  });
+});
+
+describe("ProjectDialog unlink a repository the server refuses (Done when 6)", () => {
+  const refused: Project = { ...project, repos: [{ ...apiRepo, unlinkRefusal: HISTORY }, webRepo] };
+
+  it("disables the unlink icon with the server's reason", async () => {
+    setup(refused);
+    const button = await screen.findByRole("button", { name: `Cannot unlink api: ${HISTORY}` });
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    expect(button.getAttribute("title")).toBe(HISTORY);
+  });
+
+  it("keeps the row and unlinks nothing when the disabled icon is clicked", async () => {
+    const { onClose } = setup(refused);
+    await userEvent.click(await screen.findByRole("button", { name: `Cannot unlink api: ${HISTORY}` }));
+    expect(screen.getByRole("button", { name: "api" })).toBeTruthy();
+    expect(screen.queryByText("Unlinked when you save")).toBeNull();
+    await saveAndClose(onClose);
+    expect(api.unlinkRepo).not.toHaveBeenCalled();
+  });
+
+  it("leaves a repository without a reason unlinkable", () => {
+    setup(refused);
+    const button = screen.getByRole("button", { name: "Unlink web" });
+    expect(button.getAttribute("aria-disabled")).not.toBe("true");
+  });
+});
+
+describe("ProjectDialog unlink is safe to try (Done when 7)", () => {
+  it("keeps an unlinked row, shown as removed with Undo, and counts one fewer", async () => {
     setup();
-    expect(await screen.findByText("nix flake")).toBeTruthy();
-    expect(screen.getByText("just setup")).toBeTruthy();
-    expect(screen.getByText("just fmt")).toBeTruthy();
-    expect(screen.getAllByText(/Recorded by Developer in BIL-1/).length).toBeGreaterThan(0);
+    expect(screen.getByText("2 linked")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Unlink api" }));
+    const list = screen.getByRole("list", { name: "Linked repositories" });
+    expect(within(list).getByText("api")).toBeTruthy();
+    expect(within(list).getByText("Unlinked when you save")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Undo unlinking api" })).toBeTruthy();
+    expect(screen.getByText("1 linked")).toBeTruthy();
   });
 
-  it("saves an edited setup command alone with setRepoSettings", async () => {
+  it("closes the open row it unlinks", async () => {
+    setup();
+    await userEvent.click(screen.getByRole("button", { name: "api" }));
+    expect(screen.getByLabelText("Base bookmark")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Unlink api" }));
+    expect(screen.queryByLabelText("Base bookmark")).toBeNull();
+  });
+
+  it("changes nothing on the server after Unlink, Undo and Save", async () => {
+    const { onClose } = setup();
+    await userEvent.click(screen.getByRole("button", { name: "Unlink api" }));
+    await userEvent.click(screen.getByRole("button", { name: "Undo unlinking api" }));
+    expect(screen.getByText("2 linked")).toBeTruthy();
+    expect(screen.queryByText("Unlinked when you save")).toBeNull();
+    await saveAndClose(onClose);
+    expect(repoWrites()).toEqual([]);
+  });
+
+  it("unlinks exactly that repository on Save", async () => {
+    const { onClose } = setup();
+    await userEvent.click(screen.getByRole("button", { name: "Unlink api" }));
+    await saveAndClose(onClose);
+    expect(api.unlinkRepo.mock.calls).toEqual([["r1"]]);
+    expect(api.addRepo).not.toHaveBeenCalled();
+    expect(descriptionCalls()).toHaveLength(0);
+  });
+
+  it("removes a repository linked in this dialog at once", async () => {
+    setup();
+    await userEvent.click(screen.getByRole("button", { name: /Link a repository/ }));
+    const local = await screen.findByLabelText("Add a local repository");
+    fireEvent.change(local, { target: { value: "/srv/tools" } });
+    await userEvent.click(screen.getByRole("button", { name: "Add" }));
+    expect(screen.getByText("3 linked")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Unlink tools" }));
+    expect(screen.queryByText("tools")).toBeNull();
+    expect(screen.queryByText("Unlinked when you save")).toBeNull();
+    expect(screen.getByText("2 linked")).toBeTruthy();
+  });
+});
+
+describe("ProjectDialog picking an unlinked repository again (Done when 8)", () => {
+  it("puts back the same one when it is picked from the results", async () => {
+    const { onClose } = setup();
+    await userEvent.click(screen.getByRole("button", { name: "Unlink api" }));
+    await userEvent.click(screen.getByRole("button", { name: /Link a repository/ }));
+    const results = await screen.findByText("acme/api");
+    await userEvent.click(within(results.closest("li")!).getByRole("button", { name: "Link" }));
+    expect(screen.queryByText("Unlinked when you save")).toBeNull();
+    expect(screen.getByText("2 linked")).toBeTruthy();
+    await saveAndClose(onClose);
+    expect(api.unlinkRepo).not.toHaveBeenCalled();
+    expect(api.addRepo).not.toHaveBeenCalled();
+    expect(repoWrites()).toEqual([]);
+  });
+
+  it("puts back the same one when its url is added as a local repository", async () => {
+    const { onClose } = setup();
+    await userEvent.click(screen.getByRole("button", { name: "Unlink api" }));
+    await userEvent.click(screen.getByRole("button", { name: /Link a repository/ }));
+    const local = await screen.findByLabelText("Add a local repository");
+    fireEvent.change(local, { target: { value: apiRepo.remoteUrl } });
+    const add = screen.getByRole("button", { name: "Add" }) as HTMLButtonElement;
+    expect(add.disabled).toBe(false);
+    await userEvent.click(add);
+    expect(screen.queryByText("Unlinked when you save")).toBeNull();
+    await saveAndClose(onClose);
+    expect(api.unlinkRepo).not.toHaveBeenCalled();
+    expect(api.addRepo).not.toHaveBeenCalled();
+  });
+
+  it("keeps an edited base bookmark of the repository it puts back", async () => {
     const { onClose } = setup();
     await userEvent.click(screen.getByRole("button", { name: "api" }));
-    const field = (await screen.findByLabelText("Setup command")) as HTMLTextAreaElement;
-    expect(field.value).toBe("just setup");
-    fireEvent.change(field, { target: { value: "npm ci\nnpm run build" } });
-    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
-    await waitFor(() => expect(onClose).toHaveBeenCalled());
-
-    const calls = settingsCalls();
-    expect(calls).toHaveLength(1);
-    const variables = calls[0][1] as Record<string, unknown>;
-    expect(variables).toMatchObject({ id: "r1", setupCommand: "npm ci\nnpm run build" });
-    expect(variables).not.toHaveProperty("formatCommand");
-    expect(variables).not.toHaveProperty("environment");
-  });
-
-  it("sends no settings when none was touched", async () => {
-    const { onClose } = setup();
-    await userEvent.click(screen.getByRole("button", { name: "api" }));
-    await screen.findByLabelText("Setup command");
-    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
-    await waitFor(() => expect(onClose).toHaveBeenCalled());
-    expect(settingsCalls()).toHaveLength(0);
-  });
-
-  it("shows nothing of it for a project with no repository", async () => {
-    setup({ ...project, repos: [] });
-    await waitFor(() => expect(screen.getByRole("button", { name: "Save changes" })).toBeTruthy());
-    expect(screen.queryByText(/Not recorded yet/)).toBeNull();
-    expect(screen.queryByText("Environment")).toBeNull();
-    expect(screen.queryByLabelText("Setup command")).toBeNull();
-  });
-
-  it("shows nothing of it in a new project", async () => {
-    setup(null);
-    await waitFor(() => expect(screen.getByLabelText("Linked repositories")).toBeTruthy());
-    expect(screen.queryByText(/Not recorded yet/)).toBeNull();
-    expect(screen.queryByText("Environment")).toBeNull();
-    expect(screen.queryByLabelText("Setup command")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Base bookmark"), { target: { value: "trunk" } });
+    await userEvent.click(screen.getByRole("button", { name: "Unlink api" }));
+    await userEvent.click(screen.getByRole("button", { name: "Undo unlinking api" }));
+    await saveAndClose(onClose);
+    expect(api.setBaseBookmark.mock.calls).toEqual([["r1", "trunk"]]);
+    expect(api.unlinkRepo).not.toHaveBeenCalled();
   });
 });

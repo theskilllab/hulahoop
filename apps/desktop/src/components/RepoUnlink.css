@@ -1,0 +1,14 @@
+.repo-unlink-name {
+  flex: 1;
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  text-decoration: line-through;
+}
+
+.icon-btn.repo-unlink[aria-disabled="true"],
+.icon-btn.repo-unlink[aria-disabled="true"]:hover {
+  cursor: default;
+  background: none;
+  color: var(--muted);
+}

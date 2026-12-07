@@ -117,12 +117,10 @@ impl Engine {
         workspaces.get(id).await
     }
 
-    /// Unlink a repository from its project. Open tasks still work in it, and
-    /// a repository with runs carries their history (deleting it would cascade
-    /// to those runs), so either blocks the unlink. Finished tasks without
-    /// runs just lose the link.
-    pub async fn unlink_repo(&self, repo_id: Uuid) -> Result<Project> {
-        let project_id = RepoService::new(&self.db).get(repo_id).await?.project_id;
+    /// Why `unlink_repo` would refuse this repository, in the words it would
+    /// refuse with; `None` when it would unlink it. Open tasks are named
+    /// before run history.
+    pub async fn unlink_refusal(&self, repo_id: Uuid) -> Result<Option<String>> {
         let open = IssueService::new(&self.db)
             .unfinished_in_repo(repo_id)
             .await?;
@@ -132,11 +130,27 @@ impl Engine {
             } else {
                 ("tasks", "use")
             };
-            bail!("{open} open {noun} still {verb} this repository. Finish or move them first.");
+            return Ok(Some(format!(
+                "{open} open {noun} still {verb} this repository. Finish or move them first."
+            )));
         }
         let runs = RunService::new(&self.db).count_in_repo(repo_id).await?;
         if runs > 0 {
-            bail!("This repository has run history, which unlinking would delete.");
+            return Ok(Some(
+                "This repository has run history, which unlinking would delete.".to_string(),
+            ));
+        }
+        Ok(None)
+    }
+
+    /// Unlink a repository from its project. Open tasks still work in it, and
+    /// a repository with runs carries their history (deleting it would cascade
+    /// to those runs), so either blocks the unlink. Finished tasks without
+    /// runs just lose the link.
+    pub async fn unlink_repo(&self, repo_id: Uuid) -> Result<Project> {
+        let project_id = RepoService::new(&self.db).get(repo_id).await?.project_id;
+        if let Some(refusal) = self.unlink_refusal(repo_id).await? {
+            bail!(refusal);
         }
         let mut tx = self.db.pool.begin().await?;
         IssueService::leave_repo_in(&mut tx, repo_id).await?;

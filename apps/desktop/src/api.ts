@@ -1,6 +1,5 @@
 /* eslint-disable max-lines -- longer than the limit when it was set; split it */
 import { outdatedMessage, reportOutdated, unknownToServer } from "./serverAge";
-import type { Recording } from "./repoSettings";
 import type { ToolFolder } from "./toolFolders";
 
 /** The six columns of the board, plus the states a task can leave it through. */
@@ -258,29 +257,10 @@ export interface Repo {
   fetchedAt: string | null;
   /** One line that tells agents what the repository is for; null until seeded or written. */
   description: string | null;
-  /** The environment's name, such as `flake`; null until recorded. */
-  environment: string | null;
-  /** Run before the agent starts; "" for none. */
-  setupCommand: string;
-  /** Run after the agent ends; "" for none. */
-  formatCommand: string;
-  /** Who set the environment and each command. A field with none was never recorded. */
-  recordings: Recording[];
   /** Folders on the runner's machine its runs may read, once approved; absent where not loaded. */
   toolFolders?: ToolFolder[];
-  /** Variable names, one per line, each pointing at a folder in the repository's cache. */
-  cacheVariables?: string;
-  /** When its onboarding finished; null while other tasks in it wait for that; absent where not loaded. */
-  onboardedAt?: string | null;
-  /** The task that onboards it; null before its first fetch files one. */
-  onboarding?: RepoOnboarding | null;
-}
-
-/** The task that onboards a repository. */
-export interface RepoOnboarding {
-  issueId: string;
-  issueKey: string;
-  status: string;
+  /** Why the server would refuse to unlink it, in its own words; null when it would not; absent where not loaded. */
+  unlinkRefusal?: string | null;
 }
 
 export interface Agent {
@@ -1201,7 +1181,7 @@ export async function loadWorkspace(workspaceId?: string | null): Promise<Worksp
     data.workspaces.find((entry) => entry.id === workspaceId) ?? data.workspaces[0];
   if (!workspace) throw new Error("the server has no workspace yet");
   const projects = await gql<{ projects: Project[] }>(
-    `query ($id: UUID!) { projects(workspaceId: $id) { id name prefix color repos { id name remoteUrl vcs baseBookmark contractVersion fetchedAt description environment setupCommand formatCommand cacheVariables onboardedAt onboarding { issueId issueKey status } recordings { field setBy person agent issueKey runId setAt } toolFolders { id path onPath why state askedBy issueKey decidedBy createdAt decidedAt } } } }`,
+    `query ($id: UUID!) { projects(workspaceId: $id) { id name prefix color repos { id name remoteUrl vcs baseBookmark contractVersion fetchedAt description unlinkRefusal toolFolders { id path onPath why state askedBy issueKey decidedBy createdAt decidedAt } } } }`,
     { id: workspace.id },
   );
   const agents = await gql<{ agents: Agent[] }>(

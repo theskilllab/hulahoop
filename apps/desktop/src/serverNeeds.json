@@ -129,7 +129,7 @@
         }
       },
       "screens": [
-        "Misc"
+        "Inbox"
       ],
       "types": [
         "String",
@@ -535,7 +535,7 @@
         }
       },
       "screens": [
-        "Misc"
+        "Inbox"
       ],
       "types": [
         "Boolean",
@@ -924,7 +924,7 @@
         }
       },
       "screens": [
-        "Misc"
+        "Inbox"
       ],
       "types": [
         "UUID"
@@ -1375,25 +1375,6 @@
       ],
       "types": [
         "String"
-      ]
-    },
-    "setRepoSettings": {
-      "args": {
-        "cacheVariables": {},
-        "environment": {},
-        "formatCommand": {},
-        "id": {},
-        "setupCommand": {}
-      },
-      "fields": {
-        "id": {}
-      },
-      "screens": [
-        "Misc"
-      ],
-      "types": [
-        "String",
-        "UUID"
       ]
     },
     "setWorkflow": {
@@ -1847,17 +1828,6 @@
         "UUID"
       ]
     },
-    "environments": {
-      "fields": {
-        "label": {},
-        "name": {},
-        "recordsTools": {}
-      },
-      "screens": [
-        "Misc"
-      ],
-      "types": []
-    },
     "githubAccount": {
       "fields": {
         "avatarUrl": {},
@@ -2277,35 +2247,12 @@
         "repos": {
           "fields": {
             "baseBookmark": {},
-            "cacheVariables": {},
             "contractVersion": {},
             "description": {},
-            "environment": {},
             "fetchedAt": {},
-            "formatCommand": {},
             "id": {},
             "name": {},
-            "onboardedAt": {},
-            "onboarding": {
-              "fields": {
-                "issueId": {},
-                "issueKey": {},
-                "status": {}
-              }
-            },
-            "recordings": {
-              "fields": {
-                "agent": {},
-                "field": {},
-                "issueKey": {},
-                "person": {},
-                "runId": {},
-                "setAt": {},
-                "setBy": {}
-              }
-            },
             "remoteUrl": {},
-            "setupCommand": {},
             "toolFolders": {
               "fields": {
                 "askedBy": {},
@@ -2320,6 +2267,7 @@
                 "why": {}
               }
             },
+            "unlinkRefusal": {},
             "vcs": {}
           }
         }
