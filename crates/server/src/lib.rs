@@ -29,6 +29,7 @@ pub mod services;
 pub mod signin;
 pub mod skills;
 pub mod splits;
+pub mod sub_tasks;
 pub mod tasks;
 pub mod tenancy;
 pub mod transcript;

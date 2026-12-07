@@ -39,7 +39,7 @@ absolute_paths = "deny"
 [workspace.dependencies]
 anyhow = "1"
 base64 = "0.22"
-async-graphql = { version = "7", features = ["chrono", "uuid"] }
+async-graphql = { version = "7", features = ["chrono", "uuid", "dataloader"] }
 async-graphql-axum = "7"
 axum = "0.8"
 chrono = { version = "0.4", features = ["serde"] }

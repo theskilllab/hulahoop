@@ -3,7 +3,9 @@
 
 use super::change_tools::{assignee_json, milestone_json};
 use super::tools::{Args, VERDICTS};
-use super::{branch_tools, checklist_tools, folder_tools, proposal_tools, repository_tools};
+use super::{
+    branch_tools, checklist_tools, folder_tools, link_tools, proposal_tools, repository_tools,
+};
 use crate::api;
 use crate::engine::Engine;
 use crate::model::{Issue, Run};
@@ -274,7 +276,7 @@ pub(super) async fn task_json(engine: &Engine, issue: &Issue) -> Result<Value> {
         }
         None => Value::Null,
     };
-    Ok(json!({
+    let mut task = json!({
         "id": issue.id,
         "key": issue.issue_key,
         "title": issue.title,
@@ -290,7 +292,11 @@ pub(super) async fn task_json(engine: &Engine, issue: &Issue) -> Result<Value> {
                                          "updated_at": plan.updated_at, "content": plan.content })),
         "merge_order": merge_order,
         "siblings": siblings,
-    }))
+    });
+    if let Some(fields) = task.as_object_mut() {
+        fields.extend(link_tools::link_fields(engine, issue).await?);
+    }
+    Ok(task)
 }
 
 /// `read_comments`' answer, for either token kind: every comment on the task,

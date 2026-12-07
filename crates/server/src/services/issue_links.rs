@@ -1,10 +1,13 @@
-//! Links between tasks. Two kinds exist: `split_from` ties a task to the one
-//! it was split off from, and `after` says a task merges after another.
+//! Links between tasks. Two kinds exist: `part_of` makes a task a sub-task of
+//! another, in a position among its siblings, and `after` says a task starts
+//! and merges after another.
 //!
-//! What a split is, when one is made and what its merge order means is
-//! decided in `splits.rs`. This holds the table.
+//! What a split is and what its merge order means is decided in `splits.rs`,
+//! the rules for sub-tasks in `sub_tasks.rs`. This holds the table; the
+//! `part_of` side is in `issue_links/sub_tasks.rs`.
 
 use crate::db::{now_rfc3339, Db};
+use crate::model::Issue;
 use anyhow::Result;
 use async_graphql::SimpleObject;
 use sqlx::FromRow;
@@ -64,18 +67,48 @@ impl<'a> IssueLinkService<'a> {
         Self { db }
     }
 
-    /// Link a task to another. Linking twice changes nothing.
-    pub async fn link(&self, issue_id: Uuid, linked_id: Uuid, kind: &str, at: &str) -> Result<()> {
+    /// `issue_id` comes after `linked_id`. Adding it twice changes nothing.
+    pub async fn add_after(&self, issue_id: Uuid, linked_id: Uuid, at: &str) -> Result<()> {
         sqlx::query(
-            "insert or ignore into issue_links (issue_id, linked_id, kind, created_at) values (?, ?, ?, ?)",
+            "insert or ignore into issue_links (issue_id, linked_id, kind, created_at) values (?, ?, 'after', ?)",
         )
         .bind(issue_id)
         .bind(linked_id)
-        .bind(kind)
         .bind(at)
         .execute(&self.db.pool)
         .await?;
         Ok(())
+    }
+
+    /// Remove the link that `issue_id` comes after `linked_id`; whether there
+    /// was one.
+    pub async fn remove_after(&self, issue_id: Uuid, linked_id: Uuid) -> Result<bool> {
+        let done = sqlx::query(
+            "delete from issue_links where issue_id = ? and linked_id = ? and kind = 'after'",
+        )
+        .bind(issue_id)
+        .bind(linked_id)
+        .execute(&self.db.pool)
+        .await?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    /// The tasks this one has a direct `after` link to (`before`), or those
+    /// with one to it, oldest link first, settled tasks included.
+    pub async fn direct(&self, issue_id: Uuid, before: bool) -> Result<Vec<Issue>> {
+        let (own, other) = if before {
+            ("issue_id", "linked_id")
+        } else {
+            ("linked_id", "issue_id")
+        };
+        Ok(sqlx::query_as::<_, Issue>(&format!(
+            "select i.* from issue_links l join issues i on i.id = l.{other}
+              where l.{own} = ? and l.kind = 'after'
+              order by l.created_at, i.id"
+        ))
+        .bind(issue_id)
+        .fetch_all(&self.db.pool)
+        .await?)
     }
 
     /// Take a task out of every link. The `after` chain is bridged around it
@@ -100,26 +133,6 @@ impl<'a> IssueLinkService<'a> {
         Ok(())
     }
 
-    /// The task this one was split off from.
-    pub async fn split_from(&self, issue_id: Uuid) -> Result<Option<Uuid>> {
-        Ok(sqlx::query_scalar(
-            "select linked_id from issue_links where issue_id = ? and kind = 'split_from' limit 1",
-        )
-        .bind(issue_id)
-        .fetch_optional(&self.db.pool)
-        .await?)
-    }
-
-    /// Whether any task was split off from this one.
-    pub async fn has_splits(&self, issue_id: Uuid) -> Result<bool> {
-        Ok(sqlx::query_scalar(
-            "select exists(select 1 from issue_links where linked_id = ? and kind = 'split_from')",
-        )
-        .bind(issue_id)
-        .fetch_one(&self.db.pool)
-        .await?)
-    }
-
     /// The task split off from `origin` for a repository, with its key.
     pub async fn split_for_repo(
         &self,
@@ -128,7 +141,7 @@ impl<'a> IssueLinkService<'a> {
     ) -> Result<Option<(Uuid, String)>> {
         Ok(sqlx::query_as(
             "select i.id, i.issue_key from issue_links l join issues i on i.id = l.issue_id
-              where l.linked_id = ? and l.kind = 'split_from' and i.repo_id = ? limit 1",
+              where l.linked_id = ? and l.kind = 'part_of' and i.repo_id = ? limit 1",
         )
         .bind(origin)
         .bind(repo_id)
@@ -143,7 +156,7 @@ impl<'a> IssueLinkService<'a> {
                     i.pr_number, i.pr_url, {SETTLED} as settled, i.created_at
                from issues i left join repos r on r.id = i.repo_id
               where i.id = ?1
-                 or i.id in (select issue_id from issue_links where linked_id = ?1 and kind = 'split_from')"
+                 or i.id in (select issue_id from issue_links where linked_id = ?1 and kind = 'part_of')"
         ))
         .bind(root)
         .fetch_all(&self.db.pool)
@@ -176,6 +189,8 @@ impl<'a> IssueLinkService<'a> {
         .await?)
     }
 }
+
+mod sub_tasks;
 
 #[cfg(test)]
 mod tests;

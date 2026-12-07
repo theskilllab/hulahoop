@@ -74,13 +74,15 @@ impl IssueService<'_> {
 
     /// A workspace's tasks, newest first, optionally within one project and
     /// one status. Finished tasks are left out unless asked for: a board that
-    /// keeps every finished task for ever buries the work in flight.
+    /// keeps every finished task for ever buries the work in flight. With
+    /// `top_level`, sub-tasks are left out too.
     pub async fn list(
         &self,
         workspace_id: Uuid,
         project_id: Option<Uuid>,
         status: Option<&str>,
         include_done: bool,
+        top_level: bool,
     ) -> Result<Vec<Issue>> {
         Ok(sqlx::query_as::<_, Issue>(
             "select * from issues
@@ -88,6 +90,7 @@ impl IssueService<'_> {
                 and (? is null or project_id = ?)
                 and (? is null or status = ?)
                 and (? or status not in (?, ?))
+                and (not ? or id not in (select issue_id from issue_links where kind = 'part_of'))
               order by created_at desc",
         )
         .bind(workspace_id)
@@ -98,6 +101,7 @@ impl IssueService<'_> {
         .bind(include_done)
         .bind(FINISHED[0].as_str())
         .bind(FINISHED[1].as_str())
+        .bind(top_level)
         .fetch_all(&self.db.pool)
         .await?)
     }

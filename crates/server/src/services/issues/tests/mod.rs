@@ -4,7 +4,7 @@ use crate::services::comments::NewComment;
 use crate::services::projects::NewProject;
 use crate::services::repos::NewRepo;
 use crate::services::testing::TestDb;
-use crate::services::{CommentService, ProjectService, RepoService};
+use crate::services::{CommentService, IssueLinkService, ProjectService, RepoService};
 use crate::tenancy::PROJECT_COLORS;
 
 /// An empty database with one repository.
@@ -260,7 +260,7 @@ async fn the_list_hides_finished_tasks_unless_asked_and_counts_them() {
         .unwrap();
 
     let active: Vec<Uuid> = issues
-        .list(workspace, None, None, false)
+        .list(workspace, None, None, false, false)
         .await
         .unwrap()
         .iter()
@@ -269,7 +269,7 @@ async fn the_list_hides_finished_tasks_unless_asked_and_counts_them() {
     assert_eq!(active, [open]);
     assert_eq!(
         issues
-            .list(workspace, None, None, true)
+            .list(workspace, None, None, true, false)
             .await
             .unwrap()
             .len(),
@@ -277,7 +277,7 @@ async fn the_list_hides_finished_tasks_unless_asked_and_counts_them() {
     );
     assert_eq!(
         issues
-            .list(workspace, None, Some("done"), true)
+            .list(workspace, None, Some("done"), true, false)
             .await
             .unwrap()
             .len(),
@@ -612,4 +612,35 @@ async fn a_workspace_reports_its_moves_and_what_waits_on_a_person() {
     let ready = issues.ready_for_review(workspace, 100).await.unwrap();
     assert_eq!(ready.len(), 1, "only the one with a pull request");
     assert_eq!((ready[0].1, ready[0].3), (reviewing, 7));
+}
+
+#[tokio::test]
+async fn the_top_level_list_leaves_out_sub_tasks() {
+    let (db, workspace, _) = repository().await;
+    let issues = IssueService::new(&db);
+    let parent = file(&db, workspace, None, 1, "Parent").await;
+    let child = file(&db, workspace, None, 2, "Child").await;
+    let loose = file(&db, workspace, None, 3, "Loose").await;
+    IssueLinkService::new(&db)
+        .place_under(child, parent, &now_rfc3339())
+        .await
+        .unwrap();
+    let ids = |top: bool| {
+        let issues = &issues;
+        async move {
+            let mut ids: Vec<Uuid> = issues
+                .list(workspace, None, None, false, top)
+                .await
+                .unwrap()
+                .iter()
+                .map(|i| i.id)
+                .collect();
+            ids.sort();
+            ids
+        }
+    };
+    let mut top = vec![parent, loose];
+    top.sort();
+    assert_eq!(ids(true).await, top);
+    assert_eq!(ids(false).await.len(), 3);
 }

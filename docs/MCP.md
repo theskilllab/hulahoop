@@ -260,12 +260,14 @@ repository's name.
 | --- | --- | --- | --- |
 | `task` | string | no | the run's own task |
 
-Result: `{"id", "key", "title", "body", "status", "priority", "milestone": {"id", "title"} | null, "assignee": {"type", "id", "name"} | null, "project": {"id", "name"} | null, "repository": {"name", "chosen_by", "reason"} | null, "pull_request": {"number", "url"} | null, "plan": {"title", "author", "updated_at", "content"} | null, "merge_order": <int> | null, "siblings": [{"key", "title", "status", "repository", "merge_order", "pull_request": {"number", "url"} | null, "settled"}]}`.
+Result: `{"id", "key", "title", "body", "status", "priority", "milestone": {"id", "title"} | null, "assignee": {"type", "id", "name"} | null, "project": {"id", "name"} | null, "repository": {"name", "chosen_by", "reason"} | null, "pull_request": {"number", "url"} | null, "plan": {"title", "author", "updated_at", "content"} | null, "merge_order": <int> | null, "siblings": [{"key", "title", "status", "repository", "merge_order", "pull_request": {"number", "url"} | null, "settled"}], "part_of": <key> | null, "sub_tasks": [{"id", "key", "title", "status"}], "comes_after": [<key>], "followed_by": [<key>]}`.
 `merge_order` is the task's place in the merge order of its split, from 1, and
 `siblings` the other tasks of the split in that order; `null` and `[]` outside
-a split. `settled` is true once a sibling is merged or cancelled.
-`assignee.type` is `agent` (with the agent's id and name) or `human` (id `me`,
-the app's local person).
+a split or when no `after` link joins two of its tasks. `settled` is true once
+a sibling is merged or cancelled. `assignee.type` is `agent` (with the agent's
+id and name) or `human` (id `me`, the app's local person). `part_of` is the
+task's parent, `sub_tasks` its sub-tasks in their order, `comes_after` the
+tasks it has a direct `after` link to and `followed_by` those with one to it.
 
 ### `read_comments`
 
@@ -431,6 +433,12 @@ with a request for the id.
 | `list_proposals` | `state` (`open`, `accepted` or `dismissed`; default `open`), `workspace` | `{"proposals": [{"id", "title", "body", "reason", "state", "proposed_by", "from_task", "task", "created_at"}]}`, newest first. `proposed_by` is the agent's name, `from_task` the key of the task it was working on, `task` the key of the task an accepted proposal became |
 | `accept_proposal` | **`proposal`** (id), `priority` (`urgent`, `high`, `medium` or `low`; default `medium`) | `{"id", "state": "accepted", "task": {"id", "key", "status": "backlog"}}`; the task is filed in the project the proposal came from, and its description ends with who proposed it and why. Refused when the proposal is not open. A proposal in a workspace the caller is not a member of is "no such proposal" |
 | `dismiss_proposal` | **`proposal`** (id) | `{"id", "state": "dismissed"}`; kept, so the same title is not proposed again. Refused when the proposal is not open |
+| `create_sub_task` | **`task`** (the parent), **`title`** | `{"id", "key", "status", "part_of"}`; the sub-task takes the parent's project, priority and milestone and goes last in its order |
+| `link_sub_task` | **`task`** (the parent), **`sub_task`** | `{"key", "part_of", "moved_from"}`; the task goes last in the parent's order. A task under another parent moves, and `moved_from` names that parent's key (null otherwise) |
+| `detach_sub_task` | **`task`** | `{"key", "was_part_of"}`; refused when the task is not a sub-task |
+| `reorder_sub_tasks` | **`task`** (the parent), **`sub_tasks`** (list of `{"task"}`) | `{"key", "sub_tasks": [<key>]}` in the new order; refused unless the list names each sub-task of the parent exactly once |
+| `add_after` | **`task`**, **`after`** | `{"key", "comes_after": [<key>]}`; the task comes after the other. Adding a link that is there changes nothing; one that would close a circle is refused |
+| `remove_after` | **`task`**, **`after`** | `{"key", "comes_after": [<key>]}`; refused when there is no such link |
 | `updates` | **`since`** (RFC 3339), `workspace` | below |
 | `update_task` | **`task`**, `title`, `body` (at least one) | `{"key", "title", "body"}`, read back. As editing the task panel: runs of whitespace in `title` become one space and a blank title is refused ("a task needs a title"); `body` is stored as given |
 | `set_milestone` | **`task`**, **`milestone`** (a milestone id, or `none` to clear) | `{"key", "milestone": {"id", "title"} \| null}`; a milestone of another workspace is refused |
@@ -541,6 +549,11 @@ mcpCalls(issueId: UUID, runId: UUID, limit: Int = 100): [McpCall!]!
 ```
 
 Newest first; at least one of `issueId` and `runId` is required.
+
+Sub-tasks are one level deep: a sub-task cannot have sub-tasks, and a task with
+sub-tasks cannot become one. A task is never part of itself or of a task in
+another workspace, and an `after` link never joins two workspaces. A run token
+has none of the six link tools; it reads the links through `read_task`.
 
 ## What a person token may change
 
