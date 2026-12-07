@@ -18,6 +18,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 mod connectors;
+mod diff_size;
 mod failed_turn;
 mod gate;
 mod housekeeping;
@@ -694,6 +695,12 @@ pub struct RunCompletion {
     /// environment names them. A diff that changes one is flagged.
     #[serde(default)]
     pub environment_files: Vec<String>,
+    /// The lines the uncut diff adds and removes, as the runner counted them.
+    /// Absent from an older runner.
+    #[serde(default)]
+    pub additions: Option<i64>,
+    #[serde(default)]
+    pub deletions: Option<i64>,
 }
 
 /// Twelve characters of a revision, which is what a human reads in a comment.

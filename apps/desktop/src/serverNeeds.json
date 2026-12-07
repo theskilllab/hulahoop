@@ -2028,6 +2028,7 @@
           "fields": {
             "actualModel": {},
             "adapter": {},
+            "additions": {},
             "agentId": {},
             "apiEquivalentUsd": {},
             "attempt": {},
@@ -2046,6 +2047,7 @@
                 "used": {}
               }
             },
+            "deletions": {},
             "diffSha": {},
             "diskGrowthBytes": {},
             "error": {},

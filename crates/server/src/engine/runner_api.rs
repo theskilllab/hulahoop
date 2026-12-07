@@ -1,9 +1,10 @@
 //! What the runner reports and asks for: jobs, heartbeats, events and a run's
 //! completion, and what a completed turn sets off.
 
+use super::diff_size::diff_size;
 use super::*;
 use crate::services::reviews::NewReview;
-use crate::services::runs::Finished;
+use crate::services::runs::{DiffSize, Finished};
 use crate::services::{
     AgentService, ArtifactService, CommentService, IssueService, RepoService, ReviewService,
     RunService, RunnerJobService, SettingService,
@@ -171,6 +172,7 @@ impl Engine {
             .gated_files(run.repo_id, &payload.environment_files)
             .await?;
         let verdict = diff::classify(&payload.diff, &gated);
+        let size = diff_size(&payload, &verdict.summary);
         let diff_sha = sha256_hex(payload.diff.as_bytes());
         let artifact_dir = Path::new(&run.artifact_dir);
         fs::create_dir_all(artifact_dir)?;
@@ -375,7 +377,7 @@ impl Engine {
             // is the newest head all the same: the reviewer judges it, the pull
             // request shows it, whatever the person answers.
             if !judged && final_status == RunStatus::Succeeded && publishes {
-                self.publish_head(&issue, &run, payload.commit.as_deref())
+                self.publish_head(&issue, &run, payload.commit.as_deref(), size)
                     .await?;
             }
             self.transition(run.issue_id, IssueEvent::Blocked).await?;
@@ -386,7 +388,7 @@ impl Engine {
             // The closing message is already on the task, just above this note.
             // What a turn changed is the newest head all the same.
             if publishes {
-                self.publish_head(&issue, &run, payload.commit.as_deref())
+                self.publish_head(&issue, &run, payload.commit.as_deref(), size)
                     .await?;
             }
             let agent = self
@@ -436,7 +438,7 @@ impl Engine {
                     self.finish_onboarding(&issue, &run).await?;
                 }
                 RunStatus::Succeeded => {
-                    self.publish_head(&issue, &run, payload.commit.as_deref())
+                    self.publish_head(&issue, &run, payload.commit.as_deref(), size)
                         .await?;
                     // Where the work goes next is the document's decision, not a
                     // constant in here: take the status's first move. A move into
@@ -561,7 +563,13 @@ impl Engine {
     /// task goes to a person with the reason. The usual case: a rework that
     /// changed nothing, handing the reviewer the head it already judged.
     /// Records the work a turn published as the task's newest head.
-    async fn publish_head(&self, issue: &Issue, run: &Run, commit: Option<&str>) -> Result<()> {
+    async fn publish_head(
+        &self,
+        issue: &Issue,
+        run: &Run,
+        commit: Option<&str>,
+        size: Option<DiffSize>,
+    ) -> Result<()> {
         if commit.is_some() {
             let bookmark = format!("issue/{}/head/{}", issue.id, run.attempt);
             // The revision is what the reviewer and the pull request point at, so
@@ -571,6 +579,11 @@ impl Engine {
             RunService::new(&self.db)
                 .set_head(run.id, &bookmark, commit)
                 .await?;
+            if let Some(size) = size {
+                RunService::new(&self.db)
+                    .set_diff_size(run.id, size)
+                    .await?;
+            }
             // An open pull request follows the work: a rework that publishes a new
             // head pushes it there, so what a person reads and merges is never an
             // older version.

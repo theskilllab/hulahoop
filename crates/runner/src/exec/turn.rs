@@ -6,6 +6,7 @@ use super::*;
 use crate::environment::{self, Machine};
 use crate::live;
 use crate::live::LiveDiffSource;
+use hulahoop_core::diff;
 use std::fs;
 use std::fs::OpenOptions;
 use std::io::BufWriter;
@@ -764,6 +765,7 @@ impl Executor {
         let (commit_name, commit_email) = vcs.working_copy_author(&checkout).unwrap_or_default();
 
         let diff = vcs.diff_from(&checkout, &base).unwrap_or_default();
+        let size = diff::summarize(&diff);
         let changed_paths = vcs.changed_paths(&checkout, &base).unwrap_or_default();
         let commit = vcs.working_copy_revision(&checkout).unwrap_or_default();
 
@@ -821,6 +823,8 @@ impl Executor {
                 "transcript": transcript_tail(&outcome),
                 "sandbox": sandbox_report(confine.as_ref()),
                 "environment_files": tree_env.defining_files(),
+                "additions": size.added,
+                "deletions": size.removed,
             })),
         )
         .await?;

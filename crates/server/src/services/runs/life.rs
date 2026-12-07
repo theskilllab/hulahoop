@@ -52,6 +52,13 @@ pub struct Finished<'a> {
     pub finished_at: &'a str,
 }
 
+/// The lines a run's published head adds and removes against the task's base.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiffSize {
+    pub additions: i64,
+    pub deletions: i64,
+}
+
 /// What a run used and cost, worked out when it ends.
 pub struct RunMetrics<'a> {
     pub tokens_in: i64,
@@ -270,6 +277,17 @@ impl RunService<'_> {
         .bind(id)
         .execute(&self.db.pool)
         .await?;
+        Ok(())
+    }
+
+    /// Records the size of the head a run published.
+    pub async fn set_diff_size(&self, id: Uuid, size: DiffSize) -> Result<()> {
+        sqlx::query("update runs set additions = ?, deletions = ? where id = ?")
+            .bind(size.additions)
+            .bind(size.deletions)
+            .bind(id)
+            .execute(&self.db.pool)
+            .await?;
         Ok(())
     }
 

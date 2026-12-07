@@ -26,6 +26,8 @@ fn completion(transcript: &str) -> RunCompletion {
         cpu_cores: None,
         disk_growth_bytes: None,
         environment_files: Vec::new(),
+        additions: None,
+        deletions: None,
     }
 }
 

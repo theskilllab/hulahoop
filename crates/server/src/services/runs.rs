@@ -198,7 +198,7 @@ mod queue;
 mod reports;
 mod turn;
 
-pub use life::{Finished, NewRun, RunMetrics};
+pub use life::{DiffSize, Finished, NewRun, RunMetrics};
 pub use queue::{Measured, QueuedTask, Resources};
 pub use reports::{Ended, Listed, RunEvent, Sums};
 pub use turn::TurnResult;
