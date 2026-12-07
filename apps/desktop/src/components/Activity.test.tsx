@@ -74,6 +74,40 @@ describe("RunCard", () => {
     expect(screen.queryByText(/Read by/)).toBeNull();
   });
 
+  it("starts its meta line with the lines its head adds and removes", () => {
+    render(<RunCard run={run({ additions: 43, deletions: 1 } as Partial<Run>)} agentName="Builder" onOpenTranscript={vi.fn()} />);
+    const meta = document.querySelector(".run-meta") as HTMLElement;
+    const stat = meta.querySelector(".diff-stat") as HTMLElement;
+    expect(stat, "the meta line has a diff stat").toBeTruthy();
+    expect(meta.firstElementChild, "the stat comes first").toBe(stat);
+    expect(stat.getAttribute("aria-label")).toBe("43 added, 1 removed");
+    expect((stat.querySelector(".diff-plus") as HTMLElement).textContent).toBe("+43");
+    expect((stat.querySelector(".diff-minus") as HTMLElement).textContent).toBe("−1");
+    expect(meta.textContent).toMatch(/^\+43 −1 · anthropic\/claude-sonnet-4/);
+  });
+
+  it("shows +0 −0 for a head that changed no counted line", () => {
+    render(<RunCard run={run({ additions: 0, deletions: 0 } as Partial<Run>)} agentName="Builder" onOpenTranscript={vi.fn()} />);
+    const stat = document.querySelector(".run-meta .diff-stat") as HTMLElement;
+    expect(stat, "zero is a count").toBeTruthy();
+    expect(stat.textContent).toBe("+0 −0");
+  });
+
+  it("shows no diff size for a run that published no head", () => {
+    render(<RunCard run={run({ additions: null, deletions: null } as Partial<Run>)} agentName="Builder" onOpenTranscript={vi.fn()} />);
+    expect(document.querySelector(".diff-stat")).toBeNull();
+    expect((document.querySelector(".run-meta") as HTMLElement).textContent).toMatch(/^anthropic\/claude-sonnet-4/);
+  });
+
+  it("shows a diff size even when the run has no other meta", () => {
+    render(
+      <RunCard run={run({ model: null, startedAt: null, finishedAt: null, additions: 5, deletions: 2 } as Partial<Run>)} agentName="Builder" onOpenTranscript={vi.fn()} />,
+    );
+    const meta = document.querySelector(".run-meta") as HTMLElement;
+    expect(meta, "the meta line is drawn for the counts alone").toBeTruthy();
+    expect(meta.textContent?.trim()).toBe("+5 −2");
+  });
+
   it("names the host login too", () => {
     render(<RunCard run={run({ credentialSource: "host login" })} agentName="Builder" onOpenTranscript={vi.fn()} />);
     expect(screen.getByText(/Credential: host login/)).toBeTruthy();

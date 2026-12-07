@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::runs::{Finished, NewRun, RunMetrics};
+use crate::services::runs::{DiffSize, Finished, NewRun, RunMetrics};
 use chrono::{Duration, Utc};
 
 /// Queue a run on the task through the service.
@@ -135,6 +135,27 @@ async fn a_report_ends_the_run_and_keeps_a_head_it_does_not_name() {
         runs.get(id).await.unwrap().head_revision.as_deref(),
         Some("bbb")
     );
+}
+
+#[tokio::test]
+async fn a_runs_diff_size_is_read_back_and_a_new_run_has_none() {
+    let (db, issue, agent) = task().await;
+    let runs = RunService::new(&db);
+    let id = queue(&db, issue, agent).await;
+    let fresh = runs.get(id).await.unwrap();
+    assert_eq!((fresh.additions, fresh.deletions), (None, None));
+
+    runs.set_diff_size(
+        id,
+        DiffSize {
+            additions: 43,
+            deletions: 1,
+        },
+    )
+    .await
+    .unwrap();
+    let sized = runs.get(id).await.unwrap();
+    assert_eq!((sized.additions, sized.deletions), (Some(43), Some(1)));
 }
 
 #[tokio::test]

@@ -952,6 +952,43 @@ async fn a_refused_completion_is_retried_minimal_with_its_reminder() {
     drop(root);
 }
 
+/// The runner's counts survive both the trim and the minimal completion:
+/// they were counted from the uncut diff, which neither of them keeps.
+#[tokio::test]
+async fn the_diff_counts_survive_a_trimmed_and_a_minimal_completion() {
+    let (base, seen) = fake_server_with_status(|path, body| {
+        if path.ends_with("/complete") && body["plan"].is_string() {
+            (413, json!({}))
+        } else {
+            (200, json!({}))
+        }
+    })
+    .await;
+    let root = temp_root("refused-counts");
+    let client = Client::new(&Connection::remote(&base, "token", root.clone())).unwrap();
+    let executor = Executor::new(client, root.clone());
+    let full = json!({
+        "status": "succeeded",
+        "diff": "diff --git a/x b/x\n+x\n",
+        "changed_paths": ["x"],
+        "commit": "abc123",
+        "body": "Done.",
+        "plan": "a plan",
+        "additions": 43,
+        "deletions": 1,
+    });
+    executor.post_completion("run-1", full).await.unwrap();
+
+    let posts = posted_to(&seen, "/internal/runs/run-1/complete");
+    assert_eq!(posts.len(), 2, "refused once, then posted again");
+    for post in &posts {
+        assert_eq!(post["additions"], 43, "{post}");
+        assert_eq!(post["deletions"], 1, "{post}");
+    }
+    assert_eq!(posts[1]["diff"], "", "the minimal one has no diff to count");
+    drop(root);
+}
+
 /// A minimal completion that is refused too is an error, not a success.
 #[tokio::test]
 async fn a_refused_minimal_completion_is_an_error() {
@@ -1515,6 +1552,30 @@ async fn without_a_named_title_the_task_title_describes_the_commit() {
     )
     .await;
     assert_eq!(title, "Tidy");
+}
+
+/// The completion of a turn that changed a file carries the lines the
+/// change adds and removes, counted by the runner: the fake agent turns
+/// `one` into `two` in `a.txt`. The `.hulahoop/` files the runner writes do
+/// not count.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_completion_carries_the_counts_of_its_diff() {
+    let turn = checkout_turn(
+        "diff-size",
+        "Changed it.",
+        Arc::new(|_| {
+            (
+                200,
+                json!({"verdict": "done", "question": null, "commit_title": "Change a"}),
+            )
+        }),
+        None,
+    )
+    .await;
+    let completion = &turn.completion;
+    assert!(completion["commit"].is_string(), "{completion}");
+    assert_eq!(completion["additions"], 1, "{completion}");
+    assert_eq!(completion["deletions"], 1, "{completion}");
 }
 
 /// A checkout turn that changed files, recorded its verdict and named no
