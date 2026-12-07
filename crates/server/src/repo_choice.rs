@@ -54,11 +54,15 @@ fn one_line_reason(reason: &str) -> Option<String> {
 
 impl Engine {
     /// The repositories a turn of `issue` chooses from: empty unless the task
-    /// has no repository and its project has two or more, oldest first.
+    /// has no repository, is no parent, and its project has two or more,
+    /// oldest first.
     pub(crate) async fn open_repository_choice(&self, issue: &Issue) -> Result<Vec<Repo>> {
         let (None, Some(project)) = (issue.repo_id, issue.project_id) else {
             return Ok(vec![]);
         };
+        if self.is_parent(issue.id).await? {
+            return Ok(vec![]);
+        }
         let repos = RepoService::new(&self.db).of_project(project).await?;
         Ok(if repos.len() >= 2 { repos } else { vec![] })
     }
@@ -127,9 +131,9 @@ impl Engine {
                 let repo = result
                     .repo_id
                     .filter(|id| repos.iter().any(|known| known.id == *id))?;
-                Some((repo, result.repo_reason.unwrap_or_default()))
+                Some((repo, result.repo_reason.unwrap_or_default(), result.split))
             });
-        let Some((repo_id, reason)) = choice else {
+        let Some((repo_id, reason, split)) = choice else {
             let agent = self
                 .author_name("agent", Some(&run.agent_id.to_string()))
                 .await?;
@@ -148,6 +152,12 @@ impl Engine {
             self.transition(issue.id, IssueEvent::Blocked).await?;
             return Ok(false);
         };
+        // A split makes the task a parent, which works in no repository: each
+        // sub-task has its own.
+        if split.is_some() {
+            self.apply_split(issue.id, run).await?;
+            return Ok(true);
+        }
         let now = db::now_rfc3339();
         let mut tx = self.db.pool.begin().await?;
         IssueService::set_repo_in(&mut tx, issue.id, Some(repo_id), &now).await?;
@@ -165,7 +175,6 @@ impl Engine {
         )
         .await?;
         tx.commit().await?;
-        self.apply_split(issue.id, run).await?;
         Ok(true)
     }
 

@@ -1,6 +1,7 @@
 use super::*;
 use crate::services::testing::TestDb;
 
+mod holds;
 mod table;
 
 /// A database and a way to file bare tasks in its workspace.
@@ -41,8 +42,8 @@ async fn a_split_knows_its_origin_and_its_members() {
     keys.sort();
     assert_eq!(
         keys,
-        ["TSK-1", "TSK-2"],
-        "the origin and what was split off, once each"
+        ["TSK-2"],
+        "what was split off, once; the origin is their parent"
     );
     assert_eq!(
         links.split_for_repo(origin, Uuid::now_v7()).await.unwrap(),

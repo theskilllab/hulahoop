@@ -9,6 +9,7 @@ use crate::services::{
     AgentService, CommentService, IssueService, RepoService, ReviewService, RunService,
     RunnerJobService,
 };
+use crate::waits::Asked;
 use hulahoop_core::workflow::Owner;
 use std::path::PathBuf;
 
@@ -53,6 +54,7 @@ impl Engine {
         }
         let issue = IssueService::new(&self.db).get(issue_id).await?;
         self.retire_checkout_when_finished(&issue, from).await;
+        self.after_finish(&issue, from).await;
         // A run that failed or was cancelled leaves the task where it is, for a
         // person to decide: starting the next attempt here retried at once, and a
         // broken host (a full disk) burned a run every second.
@@ -324,9 +326,11 @@ impl Engine {
         let issue = IssueService::new(&self.db).get(issue_id).await?;
         self.retire_checkout_when_finished(&issue, issue_before.status_enum())
             .await;
+        self.after_finish(&issue, issue_before.status_enum()).await;
         // In review is where a person reads the work, and they read it on the
         // pull request, whoever made the move: an agent's handover or a person.
-        if target == IssueStatus::InReview {
+        // A parent has no pull request: its sub-tasks have one each.
+        if target == IssueStatus::InReview && !self.is_parent(issue_id).await? {
             if let Err(error) = self.ensure_pull_request(&issue).await {
                 let _ = self
                     .comment(
@@ -369,6 +373,13 @@ impl Engine {
         }
         if issue.onboards_repo_id.is_some() {
             return self.dispatch_onboarding(issue).await;
+        }
+        if self.is_parent(issue.id).await? {
+            return Ok(());
+        }
+        if let Some(other) = self.held_by(issue).await? {
+            tracing::info!(issue = %issue.issue_key, waits_for = %other, "held: not started");
+            return Ok(());
         }
         let workspace = issue.workspace_id;
         if self.workflow_owner(workspace, issue.status_enum()).await? != Owner::Agent {
@@ -433,7 +444,7 @@ impl Engine {
         // The turn is spent with the run that takes it, in one write: a start
         // the server refused (no preflight yet, the run cap) costs the task
         // nothing, and a run that fails at once refunds a turn already spent.
-        self.start_run_spending(issue.id, agent, parent, true)
+        self.start_run_spending(issue.id, agent, parent, true, Asked::Server)
             .await?;
         Ok(())
     }

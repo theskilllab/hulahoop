@@ -194,7 +194,7 @@ static TOOLS: &[Tool] = &[
         params: &[
             required("repository", Type::Text, "The repository's name, as listed in your instructions."),
             required("reason", Type::Text, "One line: why the work belongs there."),
-            optional("others", Type::Objects(OTHER_REPOSITORY), "When the work needs changes in other repositories too: one entry per repository, at most 8. Hulahoop files a backlog task for each when the turn ends with a verdict."),
+            optional("others", Type::Objects(OTHER_REPOSITORY), "When the work needs changes in other repositories too: one entry per repository, at most 8. When the turn ends with a verdict, the task becomes the parent and Hulahoop files a sub-task per repository, this one included."),
             OWN_TASK,
         ],
     },

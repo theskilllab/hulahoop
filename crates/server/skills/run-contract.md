@@ -40,6 +40,10 @@ second message, no waiting for an answer.
   version. A person may also correct it in a comment instead: a comment is newer
   than the plan it disagrees with, and a turn that acts on it writes the
   corrected decision back into `plan.md`.
+- `part_of`, when present, means this task is a sub-task. It holds the parent's
+  `key`, `title`, `body` (the goal of the whole) and `plan`. The task's own
+  description covers only its part; where the two disagree about this part,
+  the task's own description and plan win.
 - `pull_request`, when present, is what GitHub says is wrong with the task's
   pull request: its number and head commit, each check that is not passing
   (name, conclusion, summary, and annotations such as a code scanning rule and

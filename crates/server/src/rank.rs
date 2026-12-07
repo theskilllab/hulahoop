@@ -5,6 +5,8 @@
 
 use chrono::{DateTime, NaiveDate, Utc};
 use hulahoop_core::IssueStatus;
+use std::collections::HashMap;
+use uuid::Uuid;
 
 /// Where a task stands, as far as the ranking looks.
 #[derive(Debug, Clone, PartialEq)]
@@ -19,6 +21,8 @@ pub struct Standing {
     /// The task's key, for wait reasons.
     pub key: String,
     pub status: IssueStatus,
+    /// The parent the task is a sub-task of, and its position there.
+    pub part_of: Option<(Uuid, i64)>,
 }
 
 impl Standing {
@@ -49,6 +53,7 @@ impl Standing {
             created_at,
             key,
             status,
+            part_of: None,
         }
     }
 
@@ -107,6 +112,31 @@ pub fn order<T>(
         }
     });
     items
+}
+
+/// `items`, ranked, with the sub-tasks of each parent put in the parent's
+/// order: they keep the slots the ranking gave them and fill them by
+/// position. The order only means something among siblings, so every other
+/// item stays where it is.
+pub fn in_parent_order<T>(items: Vec<(Standing, T)>) -> Vec<(Standing, T)> {
+    let mut slots: HashMap<Uuid, Vec<usize>> = HashMap::new();
+    for (index, (standing, _)) in items.iter().enumerate() {
+        if let Some((parent, _)) = standing.part_of {
+            slots.entry(parent).or_default().push(index);
+        }
+    }
+    let mut placed: Vec<Option<(Standing, T)>> = items.into_iter().map(Some).collect();
+    for indexes in slots.into_values() {
+        let mut siblings: Vec<(Standing, T)> = indexes
+            .iter()
+            .filter_map(|&index| placed[index].take())
+            .collect();
+        siblings.sort_by_key(|(standing, _)| standing.part_of.map(|(_, position)| position));
+        for (index, sibling) in indexes.into_iter().zip(siblings) {
+            placed[index] = Some(sibling);
+        }
+    }
+    placed.into_iter().flatten().collect()
 }
 
 #[cfg(test)]

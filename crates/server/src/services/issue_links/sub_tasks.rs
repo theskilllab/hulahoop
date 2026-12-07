@@ -17,7 +17,7 @@ struct LinkedIssue {
 }
 
 /// The order of a parent's sub-tasks. Positions can have gaps after a detach.
-const ORDER: &str = "l.position, l.created_at, l.issue_id";
+pub(super) const ORDER: &str = "l.position, l.created_at, l.issue_id";
 
 impl IssueLinkService<'_> {
     /// The task this one is a sub-task of.

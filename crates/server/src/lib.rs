@@ -35,6 +35,7 @@ pub mod tenancy;
 pub mod transcript;
 pub mod user_cmd;
 pub mod vault;
+pub mod waits;
 pub mod workflows;
 
 use crate::services::{SettingService, SkillService, WorkspaceService};

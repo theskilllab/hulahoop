@@ -49,6 +49,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 mod missing_key;
+mod part_of;
 mod repository;
 
 pub struct ApiState {
@@ -840,6 +841,7 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
                 own: Some(sibling.id) == run.repo_id,
             })
             .collect(),
+        part_of: part_of::run_part_of(engine, issue.id).await?,
     }
     .truncate_text();
     // The run's own directory is already the run's to read; the artifact

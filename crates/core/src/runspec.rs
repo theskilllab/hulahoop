@@ -82,6 +82,22 @@ pub struct RunSpec {
     /// copy at its base. Empty when the project has fewer than two.
     #[serde(default)]
     pub project_repos: Vec<ProjectRepoInput>,
+    /// Set when the task is a sub-task: the parent's goal and plan, which
+    /// the task's own description does not repeat. Never cut by
+    /// `truncate_text`, for the same reason as `plan`.
+    #[serde(default)]
+    pub part_of: Option<PartOfInput>,
+}
+
+/// The parent of a sub-task, as its run reads it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PartOfInput {
+    pub key: String,
+    pub title: String,
+    /// The parent's description: the goal of the whole.
+    pub body: String,
+    /// The parent's plan, whole; `None` when it has none.
+    pub plan: Option<String>,
 }
 
 /// One repository of the run's project, shown as a reference copy.
@@ -381,6 +397,7 @@ mod tests {
             plan: None,
             pull_request: None,
             project_repos: vec![],
+            part_of: None,
         }
     }
 
