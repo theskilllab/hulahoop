@@ -30,6 +30,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 use std::{thread, time};
 
+mod run_memory;
+
+pub use run_memory::{is_memory_stop, LONE_STOP_OPENS, QUEUED_STOP_OPENS};
+
 const GIB: u64 = 1 << 30;
 
 /// Where a run ranked when the server claimed it for this runner; lower is
@@ -452,6 +456,8 @@ struct Usage {
     group: Option<RunGroup>,
     /// Since when the run's builds are paused for memory.
     paused: Option<Instant>,
+    /// The largest process of the last sample, as (pid, memory held).
+    largest: Option<(i64, u64)>,
 }
 
 /// One live run's need and what it has used so far, shared between the run
@@ -510,18 +516,15 @@ impl Meter {
 
     /// Samples everything the run started and folds it into the totals.
     ///
-    /// The same pass keeps the run where it was put: the process leading the
-    /// work joins the run's control group, every process is confined to the
-    /// run's share of cores, and while the run is paused whatever it started
-    /// since is paused too.
+    /// The same pass keeps the run where it was put: any of its processes
+    /// outside the run's control group joins it, every process is confined
+    /// to the run's share of cores, and while the run is paused whatever it
+    /// started since is paused too.
     pub fn sample(&self, pgid: i64) {
         self.lead.store(pgid, Ordering::Relaxed);
         let all = all_processes();
         let (mut known, in_group) = {
             let usage = self.usage();
-            if let Some(group) = usage.group.as_ref().filter(|_| pgid > 0) {
-                group.add(pgid);
-            }
             let in_group: HashSet<i64> = usage
                 .group
                 .as_ref()
@@ -537,6 +540,7 @@ impl Meter {
                 .map(|process| (process.pid, process.start)),
         );
         let processes = tree_of(&all, pgid, &known);
+        self.gather_strays(&processes, &in_group);
         self.observe(&processes, Instant::now());
         self.hold(&processes);
     }
@@ -655,7 +659,11 @@ impl Meter {
         if rss > usage.peak_rss {
             usage.cores_at_peak = usage.cores.len();
         }
-        let largest = processes.iter().map(|p| p.rss_bytes).max().unwrap_or(0);
+        usage.largest = processes
+            .iter()
+            .max_by_key(|p| p.rss_bytes)
+            .map(|p| (p.pid, p.rss_bytes));
+        let largest = usage.largest.map_or(0, |(_, rss)| rss);
         usage.peak_process = usage.peak_process.max(largest);
         usage.known = processes.iter().map(|p| (p.pid, p.start)).collect();
         let mut groups: Vec<i64> = processes.iter().map(|p| p.pgrp).collect();
@@ -746,7 +754,9 @@ impl Meter {
     ///
     /// A failed run whose processes the kernel killed at the run's memory
     /// limit says so first: that is why it failed, whatever the agent made
-    /// of a build that died under it.
+    /// of a build that died under it. A run the memory guard stopped keeps
+    /// that reason first instead, since the server reads the first line to
+    /// tell whether to queue the run again.
     pub fn attach(&self, mut body: Value) -> Value {
         let killed = self.oom_kills();
         if let (Some(body), Value::Object(report)) = (body.as_object_mut(), self.report()) {
@@ -757,10 +767,12 @@ impl Meter {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_string();
-                body.insert(
-                    "error".into(),
-                    json!(format!("{}\n{was}", out_of_memory(killed)).trim_end()),
-                );
+                let error = if is_memory_stop(&was) {
+                    format!("{was}\n{}", out_of_memory(killed))
+                } else {
+                    format!("{}\n{was}", out_of_memory(killed))
+                };
+                body.insert("error".into(), json!(error.trim_end()));
             }
         }
         body
@@ -904,6 +916,10 @@ pub fn dir_size(path: &Path) -> u64 {
     }
     total
 }
+
+#[cfg(test)]
+#[path = "resources/tests/memory.rs"]
+mod memory_tests;
 
 #[cfg(test)]
 mod tests {

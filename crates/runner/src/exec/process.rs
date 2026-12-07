@@ -70,6 +70,9 @@ pub(super) fn run_command(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Some(watch) = watch {
+        watch.meter.enter_group(&mut command);
+    }
     let mut child = command
         .spawn()
         .with_context(|| format!("running {argv:?}"))?;

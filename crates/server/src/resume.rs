@@ -29,7 +29,9 @@ const SETTLE_SECS: i64 = 60;
 /// this way was cut short by the host, not judged by its agent.
 const LOST_RUN: &str = "the runner stopped heartbeating%";
 /// What a run reports when the runner stopped it because the host was nearly
-/// out of memory. The host cut that one short too.
+/// out of memory. The host cut that one short too. A lone run's stop opens
+/// differently on purpose: restarting it would meet the same wall, so it
+/// goes to a person.
 const OUT_OF_MEMORY: &str = "the host ran out of memory%";
 /// What a run reports when the runner could not reach Hulahoop's tools: the
 /// opening of `hulahoop_runner::tools::unreachable_error`. A failure of the

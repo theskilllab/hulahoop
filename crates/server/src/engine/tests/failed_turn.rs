@@ -1,7 +1,9 @@
 use super::repo_less::{fixture, task};
 use super::{Engine, RunCompletion};
 use crate::engine::failed_turn::failure_note;
+use crate::resume::host_lost;
 use crate::services::{IssueService, RunService};
+use chrono::{Duration, Utc};
 use std::fs;
 use uuid::Uuid;
 
@@ -144,4 +146,70 @@ async fn the_note_says_what_to_do_about_a_refused_login() {
     assert!(plain.starts_with("Developer's run failed:"), "{plain}");
 
     let _ = fs::remove_dir_all(directory);
+}
+
+/// What the runner reports when it stopped the only run on a host out of
+/// memory. Restarting it would meet the same wall, so it opens differently
+/// from the stop that is queued again.
+const LONE_MEMORY_STOP: &str = "this run was stopped because the host ran out of memory and it was the only run, so it is not started again by itself. The host had 498 MB available of 15934 MB (stalled 31% of the time); the run held 8120 MB, 5210 MB of it in rustc. Free memory on the host or give the build fewer jobs, then resume.";
+
+/// Done when 5: a lone run the memory guard stopped is not queued again.
+/// The task is blocked with the runner's line pinned for a person, the run
+/// counts as the runner's failure, and the sweep leaves it alone.
+#[tokio::test]
+async fn a_lone_run_stopped_for_memory_goes_to_a_person() {
+    let (directory, engine, workspace, developer) = fixture("failed-lone-memory").await;
+    let issue = task(&engine, workspace, 1).await;
+    let run = engine
+        .start_run(issue, Some(developer), None)
+        .await
+        .unwrap();
+    fail(
+        &engine,
+        run.id,
+        serde_json::json!({ "status": "failed", "error": LONE_MEMORY_STOP }),
+    )
+    .await;
+
+    let task_now = IssueService::new(&engine.db).get(issue).await.unwrap();
+    assert_eq!(task_now.status, "blocked");
+    let (note, author, tied) = pinned(&engine, issue).await.expect("the reason is pinned");
+    assert_eq!(author, "server");
+    assert_eq!(tied, Some(run.id));
+    assert!(note.contains(LONE_MEMORY_STOP), "{note}");
+    let finished = RunService::new(&engine.db).get(run.id).await.unwrap();
+    assert_eq!(finished.failure_category.as_deref(), Some("runner"));
+
+    // Long enough ago for the sweep to look at it.
+    let then = Utc::now() - Duration::minutes(5);
+    sqlx::query("update issues set updated_at = ? where id = ?")
+        .bind(then)
+        .bind(issue)
+        .execute(&engine.db.pool)
+        .await
+        .unwrap();
+    sqlx::query("update runs set finished_at = ? where id = ?")
+        .bind(then)
+        .bind(run.id)
+        .execute(&engine.db.pool)
+        .await
+        .unwrap();
+    assert!(!engine.resume_owed_turns().await.unwrap().contains(&issue));
+    assert!(RunService::new(&engine.db)
+        .live_on(issue)
+        .await
+        .unwrap()
+        .is_none());
+
+    let _ = fs::remove_dir_all(directory);
+}
+
+/// The opening words are the contract between runner and server: the stop
+/// that is queued again is the host's loss, the lone one is not.
+#[test]
+fn only_the_stop_that_is_queued_again_reads_as_the_hosts_loss() {
+    assert!(host_lost(
+        "the host ran out of memory, so this run was stopped: it was the lowest-ranked one running. It is queued again and starts by itself when there is room. The host had 498 MB available (stalled 31% of the time)."
+    ));
+    assert!(!host_lost(LONE_MEMORY_STOP));
 }

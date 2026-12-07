@@ -1964,7 +1964,7 @@ fn stopping_a_sandboxed_agent_leaves_no_process_behind() {
         env: Vec::new(),
     };
     let env = confine.env();
-    let mut child = adapter::spawn(&invocation, &workdir, &env, Some(&confine)).unwrap();
+    let mut child = adapter::spawn(&invocation, &workdir, &env, Some(&confine), None).unwrap();
     let sleeper = || -> Option<u32> {
         fs::read_dir("/proc").ok()?.flatten().find_map(|entry| {
             let pid: u32 = entry.file_name().to_str()?.parse().ok()?;

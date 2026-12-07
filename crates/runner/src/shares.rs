@@ -9,9 +9,11 @@
 //! any of those tools.
 //!
 //! Memory cannot be taken back from a build that holds it unless the host has
-//! swap, so it is guarded instead: when the host gets short the lowest-ranked run's
-//! builds are paused so the better-ranked ones can finish, and when it is
-//! nearly out the lowest-ranked run is stopped and queued again. Where the service was given
+//! swap, so it is guarded instead: when the host gets short the lowest-ranked
+//! run's builds are paused so the better-ranked ones can finish, and when it
+//! is out the lowest-ranked run is stopped and queued again. A run alone on
+//! the host is stopped only when the host is nearly out, and then it goes to
+//! a person instead of being queued again. Where the service was given
 //! control groups of its own, each run also gets a hard limit that only its
 //! own processes pay for, and a soft one when there is swap to squeeze into.
 //!
@@ -22,6 +24,8 @@ use crate::resources::Rank;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{env, fs, io, thread};
+
+mod run_memory;
 
 /// The indices of `ranks`, best ranked first. Runs of equal rank keep the
 /// order they were given in, which is oldest first. Every ordering of live
@@ -168,9 +172,13 @@ pub fn has_swap() -> bool {
 }
 
 /// Stalled this much of the time, the host is short of memory whatever it
-/// says is available; stalled this much, it is nearly out.
+/// says is available; stalled this much with little available, it is out.
 const STALLED_SHORT: f64 = 20.0;
-const STALLED_OUT: f64 = 50.0;
+/// Under this much available memory a run is stopped whatever the stall
+/// figure says: the kernel's own killer is close, and it does not rank.
+pub const VERY_LOW: u64 = 512 << 20;
+/// What a run's ceiling leaves the host of what it has available now.
+pub const CEILING_KEEPS: u64 = 1 << 30;
 /// A paused run that the host still has no room for after this long is
 /// stopped and queued again: its agent cannot wait on a build for ever.
 pub const PAUSED_AT_MOST: Duration = Duration::from_secs(10 * 60);
@@ -194,19 +202,26 @@ pub enum MemoryGuard {
     Resume(usize),
     /// Stop the run at this index; it is queued again.
     Stop(usize),
+    /// Stop the run at this index, the only one: restarting it would meet
+    /// the same wall, so it goes to a person.
+    StopLone(usize),
 }
 
 /// Decides what gives way. `available` and `reserve` are bytes of memory;
-/// `stalled` is [`memory_pressure`].
+/// `stalled` is [`memory_pressure`], and counts as nothing when unknown.
 ///
-/// Nearly out (half the reserve left, or stalled most of the time): the
-/// last run (the lowest-ranked) is stopped, a paused one first, since a paused build still
-/// holds what it took. Short (inside the reserve, or stalled a fifth of the
-/// time): the last run that is still going is paused, as long as another
-/// one is left to finish. Room again (half as much again as the reserve):
-/// the first paused run goes on. A run paused longer than
-/// [`PAUSED_AT_MOST`] is stopped. One step at a time; the caller waits
-/// between steps for the host to show what the last one did.
+/// Under [`VERY_LOW`] the last run (the lowest-ranked) is stopped, a paused
+/// one first, since a paused build still holds what it took; so it is when
+/// under half the reserve and stalled a fifth of the time. Low memory with
+/// nothing stalled is not trouble yet. A lone run is stopped only under the
+/// floor: above it, its own ceiling ends a process inside it, which costs
+/// less than its turn, and a paused one goes on, nobody being left to wait
+/// for. With company, short (inside the reserve, or stalled a fifth of the
+/// time) pauses the last run still going while another is left to finish;
+/// room again (half as much again as the reserve) lets the first paused run
+/// go on, and a run paused longer than [`PAUSED_AT_MOST`] is stopped. One
+/// step at a time; the caller waits between steps for the host to show what
+/// the last one did.
 pub fn memory_guard(
     available: u64,
     reserve: u64,
@@ -214,28 +229,62 @@ pub fn memory_guard(
     runs: &[Guarded],
 ) -> MemoryGuard {
     let stalled = stalled.unwrap_or(0.0);
-    let out = available < reserve / 2 || stalled >= STALLED_OUT;
-    let short = out || available < reserve || stalled >= STALLED_SHORT;
-    let live = |run: &Guarded| !run.stopping;
-    if out {
-        let newest = |paused: bool| {
-            runs.iter()
-                .rposition(|run| live(run) && run.paused.is_some() == paused)
-        };
-        return match newest(true).or_else(|| newest(false)) {
-            Some(index) => MemoryGuard::Stop(index),
-            None => MemoryGuard::Fine,
-        };
+    let very_low = available < VERY_LOW;
+    let live: Vec<usize> = (0..runs.len()).filter(|&i| !runs[i].stopping).collect();
+    match live.as_slice() {
+        [] => MemoryGuard::Fine,
+        [only] => lone_guard(very_low, *only, &runs[*only]),
+        _ if very_low || (available < reserve / 2 && stalled >= STALLED_SHORT) => {
+            stop_newest(runs, &live)
+        }
+        _ => share_guard(available, reserve, stalled, runs, &live),
     }
-    if let Some(index) = runs
+}
+
+/// The only live run: stopped under the floor, else left going.
+fn lone_guard(very_low: bool, index: usize, run: &Guarded) -> MemoryGuard {
+    if very_low {
+        MemoryGuard::StopLone(index)
+    } else if run.paused.is_some() {
+        MemoryGuard::Resume(index)
+    } else {
+        MemoryGuard::Fine
+    }
+}
+
+/// The last of the `live` runs is stopped, a paused one before one going.
+fn stop_newest(runs: &[Guarded], live: &[usize]) -> MemoryGuard {
+    let newest = |paused: bool| {
+        live.iter()
+            .rev()
+            .find(|&&i| runs[i].paused.is_some() == paused)
+    };
+    match newest(true).or_else(|| newest(false)) {
+        Some(&index) => MemoryGuard::Stop(index),
+        None => MemoryGuard::Fine,
+    }
+}
+
+/// Two or more live runs and the host not out: pause, resume, or stop one
+/// that has waited too long.
+fn share_guard(
+    available: u64,
+    reserve: u64,
+    stalled: f64,
+    runs: &[Guarded],
+    live: &[usize],
+) -> MemoryGuard {
+    if let Some(&index) = live
         .iter()
-        .position(|run| live(run) && run.paused.is_some_and(|for_| for_ >= PAUSED_AT_MOST))
+        .find(|&&i| runs[i].paused.is_some_and(|for_| for_ >= PAUSED_AT_MOST))
     {
         return MemoryGuard::Stop(index);
     }
-    if short {
-        let going: Vec<usize> = (0..runs.len())
-            .filter(|&index| live(&runs[index]) && runs[index].paused.is_none())
+    if available < reserve || stalled >= STALLED_SHORT {
+        let going: Vec<usize> = live
+            .iter()
+            .copied()
+            .filter(|&i| runs[i].paused.is_none())
             .collect();
         return match going.as_slice() {
             [_, .., newest] => MemoryGuard::Pause(*newest),
@@ -243,10 +292,7 @@ pub fn memory_guard(
         };
     }
     if available >= reserve + reserve / 2 {
-        if let Some(index) = runs
-            .iter()
-            .position(|run| live(run) && run.paused.is_some())
-        {
+        if let Some(&index) = live.iter().find(|&&i| runs[i].paused.is_some()) {
             return MemoryGuard::Resume(index);
         }
     }
@@ -254,14 +300,19 @@ pub fn memory_guard(
 }
 
 /// The most memory a run may hold before the kernel takes one of its own
-/// processes: what the host has for runs, less what the other runs hold now.
-/// Never less than what it holds already plus a little, so that setting the
-/// limit does not itself kill anything.
-pub fn hard_limit(memory_total: u64, reserve: u64, own: u64, others: u64) -> u64 {
-    let budget = memory_total.saturating_sub(reserve);
-    budget
+/// processes: what the host has for runs less what the other runs hold, and
+/// never more than it holds plus what the host has available, less
+/// [`CEILING_KEEPS`]. Other services count through `available`, which a
+/// figure from the total alone would miss. The first part is never less than
+/// what the run holds plus a little; when the host has nothing to spare the
+/// ceiling is what it holds, so its next allocation ends one of its own
+/// processes rather than the host's.
+pub fn hard_limit(memory_total: u64, reserve: u64, available: u64, own: u64, others: u64) -> u64 {
+    let budget = memory_total
+        .saturating_sub(reserve)
         .saturating_sub(others)
-        .max(own.saturating_add(256 << 20))
+        .max(own.saturating_add(256 << 20));
+    budget.min(own.saturating_add(available.saturating_sub(CEILING_KEEPS)))
 }
 
 /// The level above which a run is squeezed into swap: an even share of what
@@ -396,6 +447,10 @@ impl RunGroup {
         let _ = fs::remove_dir(&self.dir);
     }
 }
+
+#[cfg(test)]
+#[path = "shares/tests/memory.rs"]
+mod memory_tests;
 
 #[cfg(test)]
 mod tests {
@@ -540,26 +595,19 @@ mod tests {
         );
     }
 
-    /// Nearly out: pausing has not been enough, so the newest run is stopped,
-    /// a paused one before one still going.
+    /// Nearly out (low memory and stalled): pausing has not been enough, so
+    /// the newest run is stopped, a paused one before one still going.
     #[test]
     fn a_host_nearly_out_stops_the_newest_run_paused_ones_first() {
         let reserve = 2 * GIB;
         let out = reserve / 2 - 1;
+        let stalled = Some(25.0);
         assert_eq!(
-            memory_guard(out, reserve, None, &[GOING, paused(5), GOING]),
+            memory_guard(out, reserve, stalled, &[GOING, paused(5), GOING]),
             MemoryGuard::Stop(1)
         );
         assert_eq!(
-            memory_guard(out, reserve, None, &[GOING, GOING]),
-            MemoryGuard::Stop(1)
-        );
-        assert_eq!(
-            memory_guard(out, reserve, None, &[GOING]),
-            MemoryGuard::Stop(0)
-        );
-        assert_eq!(
-            memory_guard(8 * GIB, reserve, Some(60.0), &[GOING, GOING]),
+            memory_guard(out, reserve, stalled, &[GOING, GOING]),
             MemoryGuard::Stop(1)
         );
         // One already asked to stop is not asked again; the next one is.
@@ -568,8 +616,8 @@ mod tests {
             stopping: true,
         };
         assert_eq!(
-            memory_guard(out, reserve, None, &[GOING, stopping]),
-            MemoryGuard::Stop(0)
+            memory_guard(out, reserve, stalled, &[GOING, GOING, stopping]),
+            MemoryGuard::Stop(1)
         );
     }
 
@@ -594,11 +642,15 @@ mod tests {
     #[test]
     fn a_runs_limits_are_what_the_others_leave_and_an_even_share() {
         // 16 GiB, 2 kept for the host: alone a run may take the other 14.
-        assert_eq!(hard_limit(16 * GIB, 2 * GIB, GIB, 0), 14 * GIB);
-        assert_eq!(hard_limit(16 * GIB, 2 * GIB, GIB, 5 * GIB), 9 * GIB);
+        // With the host's memory to spare, as the old rule had it.
+        assert_eq!(hard_limit(16 * GIB, 2 * GIB, 16 * GIB, GIB, 0), 14 * GIB);
+        assert_eq!(
+            hard_limit(16 * GIB, 2 * GIB, 16 * GIB, GIB, 5 * GIB),
+            9 * GIB
+        );
         // Never under what it holds already.
         assert_eq!(
-            hard_limit(16 * GIB, 2 * GIB, 6 * GIB, 12 * GIB),
+            hard_limit(16 * GIB, 2 * GIB, 16 * GIB, 6 * GIB, 12 * GIB),
             6 * GIB + (256 << 20)
         );
         assert_eq!(soft_limit(16 * GIB, 2 * GIB, 1), 14 * GIB);
@@ -710,13 +762,18 @@ mod tests {
             "the To do run is paused, not the newer In review run"
         );
         assert_eq!(
-            live(memory_guard(reserve / 2 - 1, reserve, None, &guarded)),
+            live(memory_guard(reserve / 2 - 1, reserve, Some(25.0), &guarded)),
             MemoryGuard::Stop(0)
         );
         // Once the To do run is paused it is still the one stopped.
         let paused_first = [GOING, paused(5)];
         assert_eq!(
-            live(memory_guard(reserve / 2 - 1, reserve, None, &paused_first)),
+            live(memory_guard(
+                reserve / 2 - 1,
+                reserve,
+                Some(25.0),
+                &paused_first
+            )),
             MemoryGuard::Stop(0)
         );
         // Ranks swapped: the other run gives way.
