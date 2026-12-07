@@ -896,7 +896,7 @@ impl Executor {
             )
             .await;
 
-        let mut child = adapter::spawn(invocation, checkout, env, confine)?;
+        let mut child = adapter::spawn(invocation, checkout, env, confine, Some(meter))?;
         let pid = child.id() as i64;
         pid_slot.store(pid, Ordering::SeqCst);
         pgid_slot.store(pid, Ordering::SeqCst);
@@ -1011,9 +1011,9 @@ impl Executor {
                 kill_run(pid, meter);
                 break;
             }
-            if watch.is_out_of_memory() {
+            if let Some(stop) = watch.memory_stop() {
                 kill_run(pid, meter);
-                outcome.error = Some(HOST_OUT_OF_MEMORY.to_string());
+                outcome.error = Some(stop.to_string());
                 break;
             }
             if watch.is_out_of_disk() {

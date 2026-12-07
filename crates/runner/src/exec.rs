@@ -15,7 +15,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
@@ -27,6 +27,7 @@ mod github;
 mod home;
 mod jobs;
 mod lumi;
+mod memory_stop;
 mod process;
 mod transcript;
 mod turn;
@@ -38,6 +39,7 @@ use checkout::*;
 use confine::*;
 use github::*;
 pub use home::*;
+use memory_stop::*;
 use process::*;
 #[cfg(test)]
 use std::env;
@@ -90,8 +92,9 @@ pub struct RunWatch {
     /// Unlike `stopped`, the server does not know yet: the run reports it.
     disk_full: AtomicBool,
     /// The runner chose this run to stop because the host is nearly out of
-    /// memory. The run reports it, and the server queues it again.
-    memory_short: AtomicBool,
+    /// memory, and why, in the words the run reports: they tell the server
+    /// whether to queue it again or hand it to a person.
+    memory_stop: OnceLock<String>,
 }
 
 impl RunWatch {
@@ -101,7 +104,7 @@ impl RunWatch {
             group: AtomicI64::new(0),
             stopped: AtomicBool::new(false),
             disk_full: AtomicBool::new(false),
-            memory_short: AtomicBool::new(false),
+            memory_stop: OnceLock::new(),
         })
     }
 
@@ -115,15 +118,21 @@ impl RunWatch {
         self.disk_full.load(Ordering::SeqCst)
     }
 
-    /// Asks the run to end because the host is nearly out of memory. A paused
-    /// run is let go first, or it would never hear it.
-    fn stop_for_memory(&self) {
-        self.memory_short.store(true, Ordering::SeqCst);
+    /// Asks the run to end because the host is nearly out of memory, with
+    /// the `message` it ends with. A paused run is let go first, or it would
+    /// never hear it.
+    fn stop_for_memory(&self, message: String) {
+        let _ = self.memory_stop.set(message);
         self.meter.resume();
     }
 
     fn is_out_of_memory(&self) -> bool {
-        self.memory_short.load(Ordering::SeqCst)
+        self.memory_stop.get().is_some()
+    }
+
+    /// Why the memory guard stopped the run, when it did.
+    fn memory_stop(&self) -> Option<&str> {
+        self.memory_stop.get().map(String::as_str)
     }
 
     /// `pgid` now works for the run. A run already stopped stops it too.
@@ -284,7 +293,8 @@ impl Executor {
 
     /// Splits the host among the live runs, best ranked first: an even share
     /// of the cores each, the larger ones to the better ranked, and where runs have control groups, the memory limits
-    /// that go with what the others hold now. Redone on every tick, so a run
+    /// that go with what the others hold and what the host has available
+    /// now. Redone on every tick, so a run
     /// that ends gives its share back within a moment.
     fn share(&self, live: &[LiveRun], host: Option<&Host>) {
         let mut going: Vec<&LiveRun> = live.iter().filter(|run| !run.is_finished()).collect();
@@ -310,12 +320,18 @@ impl Executor {
             return;
         };
         let reserve = resources::memory_reserve(host);
-        let held: Vec<u64> = going.iter().map(|run| run.watch.meter.rss()).collect();
-        let total: u64 = held.iter().sum();
+        let rss: Vec<u64> = going.iter().map(|run| run.watch.meter.rss()).collect();
+        let total: u64 = rss.iter().sum();
         let soft =
             shares::has_swap().then(|| shares::soft_limit(host.memory_total, reserve, going.len()));
-        for (run, own) in going.iter().zip(&held) {
-            let hard = shares::hard_limit(host.memory_total, reserve, *own, total - own);
+        for (run, rss) in going.iter().zip(&rss) {
+            let hard = shares::hard_limit(
+                host.memory_total,
+                reserve,
+                host.memory_available,
+                run.watch.meter.held(),
+                total - rss,
+            );
             run.watch.meter.limit(hard, soft);
         }
     }

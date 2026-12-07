@@ -11,6 +11,7 @@ mod hand_back;
 mod handover;
 mod lumi_auth;
 mod lumi_reply;
+mod memory_guard;
 mod plan_file;
 mod reclaim;
 mod recorded_commands;

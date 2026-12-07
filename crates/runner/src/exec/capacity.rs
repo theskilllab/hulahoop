@@ -88,9 +88,20 @@ impl Drop for CloseGroupOnDrop {
 /// The memory guard takes one step in this long.
 pub(super) const MEMORY_STEP_EVERY: time::Duration = Duration::from_secs(10);
 
-/// Why a run the memory guard stopped ended. The server reads the opening
-/// words to know the host cut the run short, and queues it again.
-pub(super) const HOST_OUT_OF_MEMORY: &str = "the host ran out of memory, so this run was stopped: it was the newest one running. It starts again by itself when there is room.";
+/// The message of the only run, stopped for memory: what the host had, what
+/// the run held and its largest process.
+fn lone_stop_message(meter: &Meter, host: &Host, stalled: Option<f64>) -> String {
+    let largest = meter.largest();
+    memory_stop_lone(
+        host.memory_available >> 20,
+        host.memory_total >> 20,
+        stalled,
+        meter.held() >> 20,
+        largest
+            .as_ref()
+            .map(|(name, bytes)| (name.as_str(), bytes >> 20)),
+    )
+}
 
 /// The cores there are to share among runs: the ones the runner may use.
 pub(super) fn host_cores() -> &'static [usize] {
@@ -200,8 +211,9 @@ pub fn reclaim_idle(data_dir: &Path, want: u64, idle_for: time::Duration) -> Vec
 
 impl Executor {
     /// Short of memory, the lowest-ranked run's builds are paused so the
-    /// others can finish; nearly out, the lowest-ranked run is stopped and
-    /// queued again, whichever started first.
+    /// others can finish; out of it, the lowest-ranked run is stopped and
+    /// queued again, whichever started first, and the only run is stopped
+    /// and handed to a person (see [`shares::memory_guard`]).
     /// One step at a time, with a wait between steps: what a step frees
     /// takes a moment to show.
     pub(super) fn guard_memory(&self, live: &[LiveRun], host: Option<&Host>) {
@@ -221,17 +233,19 @@ impl Executor {
                     || run.watch.is_stopped(),
             })
             .collect();
+        let stalled = shares::memory_pressure();
         let step = shares::memory_guard(
             host.memory_available,
             resources::memory_reserve(host),
-            shares::memory_pressure(),
+            stalled,
             &runs,
         );
-        let step = match step {
+        let (index, step) = match step {
             MemoryGuard::Fine => return,
-            MemoryGuard::Pause(at) => MemoryGuard::Pause(order[at]),
-            MemoryGuard::Resume(at) => MemoryGuard::Resume(order[at]),
-            MemoryGuard::Stop(at) => MemoryGuard::Stop(order[at]),
+            MemoryGuard::Pause(at) => (order[at], MemoryGuard::Pause(order[at])),
+            MemoryGuard::Resume(at) => (order[at], MemoryGuard::Resume(order[at])),
+            MemoryGuard::Stop(at) => (order[at], MemoryGuard::Stop(order[at])),
+            MemoryGuard::StopLone(at) => (order[at], MemoryGuard::StopLone(order[at])),
         };
         let due = LAST_STEP
             .lock()
@@ -247,19 +261,18 @@ impl Executor {
             return;
         }
         let free_mb = host.memory_available >> 20;
+        let run = &live[index];
+        log_memory_step(step, &run.run_id, free_mb, stalled);
         match step {
             MemoryGuard::Fine => {}
-            MemoryGuard::Pause(index) => {
-                tracing::warn!(run_id = %live[index].run_id, free_mb, "the host is short of memory; pausing the lowest-ranked run's builds so the others can finish");
-                live[index].watch.meter.pause();
-            }
-            MemoryGuard::Resume(index) => {
-                tracing::info!(run_id = %live[index].run_id, free_mb, "there is memory again; the paused run goes on");
-                live[index].watch.meter.resume();
-            }
-            MemoryGuard::Stop(index) => {
-                tracing::warn!(run_id = %live[index].run_id, free_mb, "the host is nearly out of memory; stopping the lowest-ranked run, which is queued again");
-                live[index].watch.stop_for_memory();
+            MemoryGuard::Pause(_) => run.watch.meter.pause(),
+            MemoryGuard::Resume(_) => run.watch.meter.resume(),
+            MemoryGuard::Stop(_) => run
+                .watch
+                .stop_for_memory(memory_stop_queued(free_mb, stalled)),
+            MemoryGuard::StopLone(_) => {
+                run.watch
+                    .stop_for_memory(lone_stop_message(&run.watch.meter, host, stalled))
             }
         }
     }

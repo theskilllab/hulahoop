@@ -150,7 +150,7 @@ impl Executor {
         if let Some(confine) = &confine {
             confine.apply(&mut env);
         }
-        let mut child = adapter::spawn(&invocation, &workdir, &env, confine.as_ref())?;
+        let mut child = adapter::spawn(&invocation, &workdir, &env, confine.as_ref(), None)?;
         let pid = child.id() as i64;
         let stdout = child
             .stdout

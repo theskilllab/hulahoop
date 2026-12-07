@@ -1,6 +1,7 @@
 //! Turning one adapter into one process. The runner owns process groups and
 //! timeouts; the adapter layer owns nothing but argv.
 
+use crate::resources::Meter;
 use crate::sandbox::Confinement;
 use crate::tools::{RunTools, SERVER_NAME};
 use crate::{resources, sandbox};
@@ -330,12 +331,15 @@ pub fn write_system_prompt(dir: &Path, text: &str) -> Result<PathBuf> {
 /// Spawn the agent in its own process group so a cancel or a timeout can kill
 /// the whole tree, including a build the agent started. With a `sandbox` the
 /// command runs inside it, in a session of its own: the process group is still
-/// the agent's pid, and the runner's terminal is out of its reach.
+/// the agent's pid, and the runner's terminal is out of its reach. With a
+/// run's `meter` the agent starts inside the run's control group, so all it
+/// starts is the run's.
 pub fn spawn(
     invocation: &Invocation,
     cwd: &Path,
     env: &[(String, String)],
     sandbox: Option<&Confinement>,
+    meter: Option<&Meter>,
 ) -> Result<Child> {
     let mut argv = vec![invocation.program.clone()];
     argv.extend(invocation.args.iter().cloned());
@@ -360,6 +364,9 @@ pub fn spawn(
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
+    }
+    if let Some(meter) = meter {
+        meter.enter_group(&mut command);
     }
     let child = command
         .spawn()
