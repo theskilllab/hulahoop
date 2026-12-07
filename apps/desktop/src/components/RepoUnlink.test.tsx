@@ -2,6 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { RemovedRepo, UnlinkButton } from "./RepoUnlink";
+import css from "./RepoUnlink.css?raw";
 
 const HISTORY = "This repository has run history, which unlinking would delete.";
 
@@ -32,6 +33,17 @@ describe("UnlinkButton", () => {
     expect((button as HTMLButtonElement).disabled).toBe(false);
     await userEvent.click(button);
     expect(onUnlink).not.toHaveBeenCalled();
+  });
+});
+
+describe("the disabled unlink icon's style", () => {
+  // jsdom applies no CSS, so the stylesheet text is the only guard here.
+  const disabled = css.slice(css.indexOf('[aria-disabled="true"]'));
+  const rule = disabled.slice(0, disabled.indexOf("}"));
+
+  it("is dimmed in the muted text colour, not the divider colour", () => {
+    expect(rule).toContain("color: var(--muted)");
+    expect(rule).not.toContain("var(--line)");
   });
 });
 

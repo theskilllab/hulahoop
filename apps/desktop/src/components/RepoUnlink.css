@@ -10,5 +10,5 @@
 .icon-btn.repo-unlink[aria-disabled="true"]:hover {
   cursor: default;
   background: none;
-  color: var(--line);
+  color: var(--muted);
 }
