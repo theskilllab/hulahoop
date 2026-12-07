@@ -126,33 +126,15 @@ main() {
   workspace="$(gql 'mutation { createWorkspace(name: "e2e") { id } }' '{}' | jq -r '.data.createWorkspace.id')"
   project="$(gql 'mutation ($w: UUID!) { createProject(workspaceId: $w, name: "Bali") { id } }' "{\"w\":\"$workspace\"}" \
     | jq -r '.data.createProject.id')"
-  # The agents come first: adding a repository starts its onboarding at once,
-  # and with no agent in the workspace that task would stop for a person.
+  # The agents and the workflow come first: adding a repository starts its
+  # onboarding at once, on the agent the workflow names first, and with no
+  # such agent that task would stop for a person.
   local agents="" name id ids=()
   for name in ada bram; do
     id="$(gql 'mutation ($w: UUID!, $n: String!) { createAgent(workspaceId: $w, name: $n, adapter: "fake", model: "fake") { id } }' "{\"w\":\"$workspace\",\"n\":\"$name\"}" \
       | jq -r '.data.createAgent.id')"
     ids+=("$id")
     echo "agent $name -> $id"
-  done
-  # The fixture is attached by its url, as every repository is: the server clones
-  # it into its own mirror under $DATA and never works inside $REPO.
-  repo="$(gql 'mutation ($p: UUID!, $url: String!) { addRepo(projectId: $p, name: "repo", remoteUrl: $url) { id } }' \
-    "{\"p\":\"$project\",\"url\":\"$REPO\"}" | jq -r '.data.addRepo.id')"
-  wait_onboarded "$project" repo
-
-  for id in "${ids[@]}"; do
-    echo "probe: $(gql 'mutation ($a: UUID!, $r: UUID!) { runPreflight(agentId: $a, repoId: $r) }' \
-      "{\"a\":\"$id\",\"r\":\"$repo\"}" | jq -c '.data.runPreflight // .errors')"
-    for _ in $(seq 1 600); do
-      ok="$(gql 'query ($p: UUID!) { preflight(projectId: $p) { agentId ok detail } }' "{\"p\":\"$project\"}" \
-        | jq -r --arg a "$id" '(.data.preflight // [])[] | select(.agentId == $a) | .ok' | head -1)"
-      [ "$ok" = "true" ] && break
-      [ "$ok" = "false" ] && { echo "preflight for $id failed" >&2; return 1; }
-      sleep 1
-    done
-    [ "$ok" = "true" ] || { echo "preflight for $id never finished" >&2; return 1; }
-    echo "$id" >>"$WORK/agents"
   done
   # The document names the team: a status that names an agent has nobody to
   # fall back to now, because there is no second place that maps jobs to people.
@@ -208,6 +190,25 @@ DOC
 )
   echo "workflow: $(gql 'mutation ($w: UUID!, $s: String!) { setWorkflow(workspaceId: $w, source: $s) { errors } }' \
     "$(jq -cn --arg w "$workspace" --arg s "$doc" '{w:$w,s:$s}')" | jq -c '.data.setWorkflow // .errors')"
+  # The fixture is attached by its url, as every repository is: the server clones
+  # it into its own mirror under $DATA and never works inside $REPO.
+  repo="$(gql 'mutation ($p: UUID!, $url: String!) { addRepo(projectId: $p, name: "repo", remoteUrl: $url) { id } }' \
+    "{\"p\":\"$project\",\"url\":\"$REPO\"}" | jq -r '.data.addRepo.id')"
+  wait_onboarded "$project" repo
+
+  for id in "${ids[@]}"; do
+    echo "probe: $(gql 'mutation ($a: UUID!, $r: UUID!) { runPreflight(agentId: $a, repoId: $r) }' \
+      "{\"a\":\"$id\",\"r\":\"$repo\"}" | jq -c '.data.runPreflight // .errors')"
+    for _ in $(seq 1 600); do
+      ok="$(gql 'query ($p: UUID!) { preflight(projectId: $p) { agentId ok detail } }' "{\"p\":\"$project\"}" \
+        | jq -r --arg a "$id" '(.data.preflight // [])[] | select(.agentId == $a) | .ok' | head -1)"
+      [ "$ok" = "true" ] && break
+      [ "$ok" = "false" ] && { echo "preflight for $id failed" >&2; return 1; }
+      sleep 1
+    done
+    [ "$ok" = "true" ] || { echo "preflight for $id never finished" >&2; return 1; }
+    echo "$id" >>"$WORK/agents"
+  done
 
   # A question is the workflow's other exit: the agent asks, the task lands in
   # Blocked the way the document's `Next: Blocked` line says, and the answer puts

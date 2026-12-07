@@ -94,6 +94,22 @@ impl<'a> AgentService<'a> {
         Ok(row.map(|(id,)| id))
     }
 
+    /// The workspace's agents, the one whose last run is oldest (or that never
+    /// ran) first.
+    pub async fn by_longest_wait(&self, workspace_id: Uuid) -> Result<Vec<Uuid>> {
+        let rows: Vec<(Uuid,)> = sqlx::query_as(
+            "select a.id from agents a
+               left join (select agent_id, max(created_at) as ran_at from runs group by agent_id) r
+                 on r.agent_id = a.id
+              where a.workspace_id = ?
+              order by coalesce(r.ran_at, '') asc, a.name asc",
+        )
+        .bind(workspace_id)
+        .fetch_all(&self.db.pool)
+        .await?;
+        Ok(rows.into_iter().map(|(id,)| id).collect())
+    }
+
     pub async fn create(&self, new: NewAgent<'_>) -> Result<Agent> {
         let id = Uuid::now_v7();
         let now = now_rfc3339();

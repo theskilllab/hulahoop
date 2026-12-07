@@ -210,7 +210,11 @@ wait_onboarded() {
   for _ in $(seq 1 "${SLOW_WAIT:-600}"); do
     row="$(onboarding_row "$name")"
     jq -e '.onboardedAt != null' <<<"$row" >/dev/null 2>&1 && return 0
-    jq -e '.onboarding.status == "blocked"' <<<"$row" >/dev/null 2>&1 && fail "$name: the onboarding stopped: $row"
+    if jq -e '.onboarding.status == "blocked"' <<<"$row" >/dev/null 2>&1; then
+      gql 'query ($id: UUID!) { issue(id: $id) { runs { status error agentId } comments(newestFirst: false) { body } } }' \
+        "$(jq -c '{id: .onboarding.issueId}' <<<"$row")" >&2
+      fail "$name: the onboarding stopped: $row"
+    fi
     sleep 1
   done
   fail "$name was never onboarded: $row"
@@ -443,8 +447,9 @@ main() {
     | jq -r '.data.createProject.id')"
 
   declare -gA REPOS ISSUES
-  # The agents come first: adding a repository starts its onboarding at once,
-  # and with no agent in the workspace that task would stop for a person.
+  # The agents and the workflow come first: adding a repository starts its
+  # onboarding at once, on the agent the workflow names first, and with no
+  # such agent that task would stop for a person.
   local name ids=()
   for name in ada bram; do
     id="$(gql 'mutation ($w: UUID!, $n: String!) { createAgent(workspaceId: $w, name: $n, adapter: "fake", model: "fake") { id } }' \
@@ -452,6 +457,10 @@ main() {
     if [ "$name" = ada ]; then ADA="$id"; fi
     ids+=("$id")
   done
+
+  gql 'mutation ($w: UUID!, $s: String!) { setWorkflow(workspaceId: $w, source: $s) { errors } }' \
+    "$(jq -cn --arg w "$workspace" --arg s "$WORKFLOW" '{w:$w,s:$s}')" \
+    | jq -e '.data.setWorkflow.errors == []' >/dev/null || fail "the workflow was refused"
 
   for kind in "${KINDS[@]}"; do
     case "$kind" in
@@ -476,9 +485,6 @@ main() {
       wait_preflight "$PROJECT" "$id"
     done
   done
-  gql 'mutation ($w: UUID!, $s: String!) { setWorkflow(workspaceId: $w, source: $s) { errors } }' \
-    "$(jq -cn --arg w "$workspace" --arg s "$WORKFLOW" '{w:$w,s:$s}')" \
-    | jq -e '.data.setWorkflow.errors == []' >/dev/null || fail "the workflow was refused"
 
   local title body
   for kind in "${KINDS[@]}"; do

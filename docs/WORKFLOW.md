@@ -45,6 +45,14 @@ no `Next:` is final. The parser refuses a document that names an unknown status,
 omits a column, or leaves a `Next` pointing nowhere, because a board that silently
 drops a column lies about where work can go.
 
+A repository's onboarding run borrows the harness, model and login of the agent
+the document names first: the first turn of the first status that names an agent.
+When that turn says `any`, it is the longest-waiting of the agents the document
+names, never one it leaves out. The run carries the onboarding instructions only,
+not that agent's own, and the task says whose model it borrowed. When the document
+names no agent, or names one first that no agent answers to, the onboarding task
+stops for a person with a note saying why.
+
 An agent is its own knowledge: an instructions text, its `AGENTS.md`, and the
 skills attached to it. Skills are workspace knowledge — a convention, a checklist,
 a house rule with the story behind it — written once and carried by whichever

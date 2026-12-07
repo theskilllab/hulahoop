@@ -7,6 +7,10 @@
 
 use crate::IssueStatus;
 
+mod first_turn;
+
+pub use first_turn::FirstTurn;
+
 /// Who is responsible for a status while work sits in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Owner {
@@ -47,6 +51,9 @@ pub struct StatusSection {
     pub agents: Vec<String>,
     /// `Agent: any idle agent` — nobody specific, the project's binding decides.
     pub any_agent: bool,
+    /// The first agent token of the section's first `Users:` line, in the
+    /// line's own order, which `agents` and `any_agent` do not keep.
+    pub first_turn: Option<FirstTurn>,
     /// Every move out of this status, in the order the document lists them.
     pub transitions: Vec<Transition>,
     /// `Turns: 3` inside a section, when that status deserves different rope.
@@ -133,16 +140,17 @@ fn names_in(value: &str) -> Vec<String> {
         .split([',', ';'])
         .map(|token| token.trim().trim_start_matches('@').trim())
         .filter(|token| {
-            !token.is_empty()
-                && !token.eq_ignore_ascii_case("none")
-                && !token.eq_ignore_ascii_case("none.")
-                && !token.eq_ignore_ascii_case("any")
-                && !token.eq_ignore_ascii_case("noone")
-                && !token.eq_ignore_ascii_case("no one")
-                && !token.eq_ignore_ascii_case("nobody")
+            !token.is_empty() && !is_nobody(token) && !token.eq_ignore_ascii_case("any")
         })
         .map(|token| token.to_string())
         .collect()
+}
+
+/// The words that mean nobody works the status.
+fn is_nobody(token: &str) -> bool {
+    ["none", "none.", "noone", "no one", "nobody"]
+        .iter()
+        .any(|word| token.eq_ignore_ascii_case(word))
 }
 
 /// `any`, `any agent`, `any idle agent`: whoever the project binds to this column.
@@ -259,6 +267,7 @@ pub fn parse(source: &str) -> Workflow {
                         users: Vec::new(),
                         agents: Vec::new(),
                         any_agent: false,
+                        first_turn: None,
                         transitions: Vec::new(),
                         turns: None,
                         rounds: None,
@@ -327,6 +336,9 @@ pub fn parse(source: &str) -> Workflow {
             .strip_prefix("Users:")
             .or_else(|| line.strip_prefix("User:"))
         {
+            if section.first_turn.is_none() {
+                section.first_turn = first_turn::in_users_line(value);
+            }
             for token in names_in(value) {
                 section.users.push(token.clone());
                 if is_person(&token) {

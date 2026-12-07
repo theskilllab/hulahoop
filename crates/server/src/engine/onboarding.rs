@@ -1,10 +1,39 @@
-//! A repository's onboarding: the task its first fetch files, the one agent
-//! that works it outside the workflow document, the proof its `done` needs,
-//! and the gate that holds every other task in the repository until then.
+//! A repository's onboarding: the task its first fetch files, the agent
+//! whose harness, model and login it borrows, the proof its `done` needs, and
+//! the gate that holds every other task in the repository until then.
 
 use super::*;
 use crate::services::{AgentService, IssueService, MemoryService, RepoService};
+use hulahoop_core::workflow::{self, FirstTurn};
 use hulahoop_core::AuthorType;
+
+/// What the workflow document gives a first onboarding run.
+enum FirstAgent {
+    /// This agent's harness, model and login, and why the document chose it.
+    Borrowed { agent: Uuid, why: Why },
+    /// Nobody: the note that says why, for a person.
+    Nobody(String),
+}
+
+/// Why nobody onboards when the document gives no agent a turn.
+const NAMES_NO_AGENT: &str =
+    "the workflow names no agent. Name one on a `Users:` line of the workflow";
+
+/// Why the document chose the borrowed agent, with the status that says so.
+enum Why {
+    NamedFirst(String),
+    Any(String),
+}
+
+impl Why {
+    /// The reason, as the borrow note on the task gives it.
+    fn said(&self, agent: &str) -> String {
+        match self {
+            Why::NamedFirst(title) => format!("the workflow names that agent first (`{title}`)"),
+            Why::Any(title) => format!("the workflow's first turn says `any` (`{title}`), and of the agents it names {agent} has waited longest"),
+        }
+    }
+}
 
 impl Engine {
     /// File the repository's onboarding task when it has none, and start a
@@ -43,33 +72,106 @@ impl Engine {
 
     /// Start a run on an onboarding task unless one is live. The agent that
     /// worked it last goes on with it, so an answer reaches the agent that
-    /// asked; the first run goes to the agent that has waited longest. With
-    /// no agent in the workspace the task stops for a person.
+    /// asked. The first run borrows the agent the workflow names first: a
+    /// person chose that model for the thinking before work starts, which is
+    /// what onboarding is. When the document gives nobody the task stops for
+    /// a person.
     pub(super) async fn dispatch_onboarding(&self, issue: &Issue) -> Result<()> {
         if RunService::new(&self.db).live_on(issue.id).await?.is_some() {
             return Ok(());
         }
         let last = RunService::new(&self.db).newest_of_issue(issue.id).await?;
-        let agent = match last {
-            Some(run) => Some(run.agent_id),
-            None => {
-                AgentService::new(&self.db)
-                    .least_recently_run(issue.workspace_id)
-                    .await?
-            }
-        };
-        let Some(agent) = agent else {
-            let name = self.onboarded_name(issue).await?;
-            return self
-                .stop_onboarding(
-                    issue.id,
-                    &format!("No agent can onboard `{name}`: this workspace has no agent. Add one in Settings, then answer here to start."),
-                )
-                .await;
+        let (agent, why) = match last {
+            Some(run) => (run.agent_id, None),
+            None => match self.first_agent(issue).await? {
+                FirstAgent::Borrowed { agent, why } => (agent, Some(why)),
+                FirstAgent::Nobody(note) => return self.stop_onboarding(issue.id, &note).await,
+            },
         };
         let parent = self.last_handover_run(issue.id).await?;
-        self.start_run_spending(issue.id, Some(agent), parent, false)
+        let run = self
+            .start_run_spending(issue.id, Some(agent), parent, false)
             .await?;
+        if let Some(why) = why {
+            self.say_borrowed(issue.id, &run, &why).await?;
+        }
+        Ok(())
+    }
+
+    /// The agent the workflow document gives the first turn to. `any` takes
+    /// the longest waiting of the agents the document names, so an agent the
+    /// document leaves out is never borrowed.
+    async fn first_agent(&self, issue: &Issue) -> Result<FirstAgent> {
+        let name = self.onboarded_name(issue).await?;
+        let document = workflow::parse(&self.workflow(issue.workspace_id).await?.source);
+        let nobody = |reason: String| {
+            Ok(FirstAgent::Nobody(format!(
+                "No agent can onboard `{name}`: {reason}, then answer here to start."
+            )))
+        };
+        let Some((section, turn)) = document.first_turn() else {
+            return nobody(NAMES_NO_AGENT.to_string());
+        };
+        let title = &section.title;
+        match turn {
+            FirstTurn::Agent(named) => {
+                match self.agent_for_name(issue.workspace_id, Some(named)).await? {
+                    Some(agent) => Ok(FirstAgent::Borrowed {
+                        agent,
+                        why: Why::NamedFirst(title.clone()),
+                    }),
+                    None => nobody(format!("the workflow names {named} first (`{title}`), and no agent in this workspace answers to that name. Rename the agent or the name in the workflow")),
+                }
+            }
+            FirstTurn::Any => {
+                let names = document.named_agents();
+                if names.is_empty() {
+                    return nobody(NAMES_NO_AGENT.to_string());
+                }
+                match self.longest_waiting_of(issue.workspace_id, &names).await? {
+                    Some(agent) => Ok(FirstAgent::Borrowed {
+                        agent,
+                        why: Why::Any(title.clone()),
+                    }),
+                    None => nobody(format!("the workflow's first turn says `any` (`{title}`), and none of the agents it names exists in this workspace. Add one of them or name another in the workflow")),
+                }
+            }
+        }
+    }
+
+    /// Of the agents answering to `names`, the one whose last run is oldest.
+    async fn longest_waiting_of(&self, workspace_id: Uuid, names: &[&str]) -> Result<Option<Uuid>> {
+        let mut pool = Vec::new();
+        for name in names {
+            if let Some(agent) = self.agent_for_name(workspace_id, Some(name)).await? {
+                pool.push(agent);
+            }
+        }
+        let waiting = AgentService::new(&self.db)
+            .by_longest_wait(workspace_id)
+            .await?;
+        Ok(waiting.into_iter().find(|agent| pool.contains(agent)))
+    }
+
+    /// Say on the task whose model the first run borrowed and why, so a
+    /// person can see why that model ran. Not pinned: a pinned server comment
+    /// is how a blocked reason is known.
+    async fn say_borrowed(&self, issue_id: Uuid, run: &Run, why: &Why) -> Result<()> {
+        let agent = AgentService::new(&self.db).get(run.agent_id).await?.name;
+        let why = why.said(&agent);
+        let note = format!(
+            "This run borrows {agent}'s harness, model (`{model}`) and login: {why}. It carries the onboarding instructions only, not {agent}'s own.",
+            model = run.model
+        );
+        self.comment_on_run(
+            issue_id,
+            AuthorType::Server,
+            None,
+            &note,
+            false,
+            Some(run.id),
+        )
+        .await?;
         Ok(())
     }
 

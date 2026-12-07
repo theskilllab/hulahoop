@@ -109,6 +109,15 @@ jobs:
           sudo mkdir -p /usr/local/libexec/hulahoop-ci
           sudo tar -xzf dist/hulahoop-x86_64-unknown-linux-gnu.tar.gz -C /usr/local/libexec/hulahoop-ci
           PATH="/usr/local/libexec/hulahoop-ci/tools:$PATH" HULAHOOP_BIN=/usr/local/libexec/hulahoop-ci/hulahoop bash tests/e2e/environments.sh host
+      # A failed loop keeps its work directory; its server and runner logs say
+      # why a task stopped.
+      - name: the loop's logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: without-nix-logs
+          path: /tmp/hulahoop-env.*/*.log
+          if-no-files-found: ignore
 
   # Nothing else builds the nix package for aarch64-linux.
   nix-build-arm64:
