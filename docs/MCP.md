@@ -260,10 +260,12 @@ repository's name.
 | --- | --- | --- | --- |
 | `task` | string | no | the run's own task |
 
-Result: `{"id", "key", "title", "body", "status", "priority", "project": {"id", "name"} | null, "repository": {"name", "chosen_by", "reason"} | null, "pull_request": {"number", "url"} | null, "plan": {"title", "author", "updated_at", "content"} | null, "merge_order": <int> | null, "siblings": [{"key", "title", "status", "repository", "merge_order", "pull_request": {"number", "url"} | null, "settled"}]}`.
+Result: `{"id", "key", "title", "body", "status", "priority", "milestone": {"id", "title"} | null, "assignee": {"type", "id", "name"} | null, "project": {"id", "name"} | null, "repository": {"name", "chosen_by", "reason"} | null, "pull_request": {"number", "url"} | null, "plan": {"title", "author", "updated_at", "content"} | null, "merge_order": <int> | null, "siblings": [{"key", "title", "status", "repository", "merge_order", "pull_request": {"number", "url"} | null, "settled"}]}`.
 `merge_order` is the task's place in the merge order of its split, from 1, and
 `siblings` the other tasks of the split in that order; `null` and `[]` outside
 a split. `settled` is true once a sibling is merged or cancelled.
+`assignee.type` is `agent` (with the agent's id and name) or `human` (id `me`,
+the app's local person).
 
 ### `read_comments`
 
@@ -430,6 +432,14 @@ with a request for the id.
 | `accept_proposal` | **`proposal`** (id), `priority` (`urgent`, `high`, `medium` or `low`; default `medium`) | `{"id", "state": "accepted", "task": {"id", "key", "status": "backlog"}}`; the task is filed in the project the proposal came from, and its description ends with who proposed it and why. Refused when the proposal is not open. A proposal in a workspace the caller is not a member of is "no such proposal" |
 | `dismiss_proposal` | **`proposal`** (id) | `{"id", "state": "dismissed"}`; kept, so the same title is not proposed again. Refused when the proposal is not open |
 | `updates` | **`since`** (RFC 3339), `workspace` | below |
+| `update_task` | **`task`**, `title`, `body` (at least one) | `{"key", "title", "body"}`, read back. As editing the task panel: runs of whitespace in `title` become one space and a blank title is refused ("a task needs a title"); `body` is stored as given |
+| `set_milestone` | **`task`**, **`milestone`** (a milestone id, or `none` to clear) | `{"key", "milestone": {"id", "title"} \| null}`; a milestone of another workspace is refused |
+| `set_assignee` | **`task`**, **`assignee`** (an agent id, `me` or `none`) | `{"key", "assignee": {"type", "id", "name"} \| null}`; `me` is the app's local person, as in the app's picker, not necessarily the caller. An agent of another workspace, or anything that is not an agent id, is refused |
+| `abandon_task` | **`task`**, **`reason`** | `{"key", "status": "cancelled"}`; as the Abandon button: the trimmed reason is kept on the task and said in a comment from the caller, `Abandoned: <reason>`. A blank reason is refused ("say why the task is abandoned") |
+| `list_milestones` | `workspace` | `{"milestones": [{"id", "title", "status", "project", "target_date"}]}`, oldest first; `project` is a project id or null |
+| `list_agents` | `workspace` | `{"agents": [{"id", "name", "adapter", "model"}]}`, oldest first; never an agent's instructions or connector |
+| `read_costs` | **`period`** (`today`, `3d`, `7d`, `30d` or `mtd`), `workspace` | below |
+| `read_run` | **`run`** (id) | below; a run in a workspace the caller is not a member of is "no such run", as an unknown id |
 
 ### `updates`
 
@@ -453,6 +463,55 @@ with a request for the id.
 - `pull_requests_ready`: every task in review now with a pull request and no
   queued or running run; `since` is when it moved to review.
 - Each list holds at most 100 rows.
+
+### `read_costs`
+
+Cost control's report for the workspace and period, the same figures the app
+shows, split by project as well. A `spend` object is `{"runs", "succeeded",
+"failed", "cancelled", "tokens_in", "tokens_out", "cache_read", "cache_write",
+"cost_usd", "priced_runs", "unpriced_runs"}`; `failed` counts timed-out runs too.
+
+```json
+{
+  "period": "7d", "start": "<RFC 3339>", "end": "<RFC 3339>",
+  "basis": "api_rates",
+  "note": "<what every figure means>",
+  "total": {spend},
+  "days": [{"day": "2026-12-07", spend}],
+  "projects": [{"project": {"id", "name"} | null, spend}],
+  "project_days": [{"day", "project": {"id", "name"} | null, spend}]
+}
+```
+
+- Every `cost_usd` is an estimate: what the runs would cost at API rates,
+  whether or not a subscription paid for them (`basis: "api_rates"`). A run
+  without a price is counted in `runs` and `unpriced_runs` but adds nothing to
+  `cost_usd`.
+- Days are UTC, by when a run finished; only days with runs are listed.
+- `project` is null for tasks in no project. `projects` rows sum to `total`,
+  and a day's `project_days` rows sum to that day.
+
+### `read_run`
+
+```json
+{
+  "id", "task": "<key>", "agent": "<name> | null", "status", "attempt",
+  "started_at", "finished_at", "summary": "<closing message> | null",
+  "reason": {"category", "error"} | null,
+  "turns", "tool_calls",
+  "tokens": {"in", "out", "cache_read", "cache_write"},
+  "model": "<the model that answered, else the one asked for>",
+  "cost": {"api_equivalent_usd", "actual_usd", "source", "estimated"}
+}
+```
+
+- `reason` is set exactly when `status` is `failed`, `timed_out` or
+  `cancelled`: `category` is the failure category the server recorded (such
+  as `runner` or `auth`), or null, and `error` what the run or the person
+  stopping it said (`cancelled by a human`).
+- `cost.source` is how the cost was found. `estimated` is false for a cost a
+  harness `reported` (or `never_started`), true for any other source, and null
+  when the run has none.
 
 ## Turn results
 
@@ -485,7 +544,8 @@ Newest first; at least one of `issueId` and `runId` is required.
 
 ## What a person token may change
 
-`move_task`, `cancel_run`, `retry_run` and `set_priority` act only on a task in
+`move_task`, `cancel_run`, `retry_run`, `set_priority`, `update_task`,
+`set_milestone`, `set_assignee` and `abandon_task` act only on a task in
 a workspace the caller is a member of, the same rule as every other person
 tool: a task anywhere else is "no such task". A project has no members of its
 own; membership is of the workspace that holds it. A run token has none of
@@ -493,12 +553,15 @@ these tools, even for its own task: a run ends its turn through its verdict and
 cannot move its task, stop a run or start one.
 
 `move_task` cannot abandon a task (`cancelled` is not a status it accepts);
-that needs a reason and is done in the desktop.
+that needs a reason and is done with `abandon_task`, which calls the same code
+as the desktop's Abandon button.
 
 ## Versioning
 
 This is contract version 1. Later changes add tools or optional arguments
-(`move_task`, `cancel_run`, `retry_run` and `set_priority` were added this way);
+(`move_task`, `cancel_run`, `retry_run`, `set_priority` and the eight tools
+from `update_task` to `read_run` were added this way, as were `read_task`'s
+`milestone` and `assignee`);
 tool names, required arguments and result fields are not renamed or removed.
 
 ## Differences from the draft `CONTRACT.md`

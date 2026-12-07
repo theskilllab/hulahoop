@@ -1,6 +1,7 @@
 //! The tools a run token has. Every one acts on the token's own run and task.
 //! Turn results are recorded here and applied by `Engine::complete_run`.
 
+use super::change_tools::{assignee_json, milestone_json};
 use super::tools::{Args, VERDICTS};
 use super::{branch_tools, checklist_tools, folder_tools, proposal_tools, repository_tools};
 use crate::api;
@@ -280,6 +281,8 @@ pub(super) async fn task_json(engine: &Engine, issue: &Issue) -> Result<Value> {
         "body": issue.body,
         "status": issue.status,
         "priority": issue.priority,
+        "milestone": milestone_json(engine, issue).await?,
+        "assignee": assignee_json(engine, issue).await?,
         "project": project.map(|(id, name)| json!({ "id": id, "name": name })),
         "repository": repository,
         "pull_request": issue.pr_number.map(|number| json!({ "number": number, "url": issue.pr_url })),

@@ -54,7 +54,8 @@ const RUN_TOOLS: [&str; 16] = [
     "save_note",
     "search_notes",
 ];
-const PERSON_TOOLS: [&str; 19] = [
+const PERSON_TOOLS: [&str; 27] = [
+    "abandon_task",
     "accept_proposal",
     "answer_question",
     "archive_note",
@@ -62,6 +63,8 @@ const PERSON_TOOLS: [&str; 19] = [
     "comment",
     "create_task",
     "dismiss_proposal",
+    "list_agents",
+    "list_milestones",
     "list_notes",
     "list_projects",
     "list_proposals",
@@ -70,9 +73,14 @@ const PERSON_TOOLS: [&str; 19] = [
     "move_task",
     "read_checklist",
     "read_comments",
+    "read_costs",
+    "read_run",
     "read_task",
     "retry_run",
+    "set_assignee",
+    "set_milestone",
     "set_priority",
+    "update_task",
     "updates",
 ];
 
@@ -1703,7 +1711,25 @@ async fn a_non_member_is_refused() {
             json!({"task": task, "priority": "urgent"}),
         )
         .await;
+        // Nor renamed, planned, handed over or abandoned.
+        for (tool, args) in [
+            ("update_task", json!({"task": task, "title": "Mine"})),
+            ("set_milestone", json!({"task": task, "milestone": "none"})),
+            ("set_assignee", json!({"task": task, "assignee": "none"})),
+            ("abandon_task", json!({"task": task, "reason": "Mine."})),
+        ] {
+            f.refused(&token, tool, args).await;
+        }
     }
+    for tool in ["list_milestones", "list_agents"] {
+        f.refused(&token, tool, json!({"workspace": w})).await;
+    }
+    f.refused(
+        &token,
+        "read_costs",
+        json!({"period": "7d", "workspace": w}),
+    )
+    .await;
     let (status, priority): (String, String) =
         sqlx::query_as("select status, priority from issues where id = ?")
             .bind(hidden)

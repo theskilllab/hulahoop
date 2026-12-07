@@ -140,6 +140,21 @@ crates/server/src/gql/
 A resolver checks who is asking, calls a service, and shapes the answer. It
 contains no SQL and no business rule.
 
+### Person tools follow the app
+
+Lumi, and anyone working from their own Claude or Pi session, acts on
+Hulahoop only through the MCP person tools. An action the app has and the
+tools lack is an action they cannot take, and they fall behind the app without
+anyone noticing. So a change that lets a person do or read something new in
+the app adds its person tool in the same change: a row in the tool table, a
+handler under `crates/server/src/mcp/`, a section in `docs/MCP.md` and a test.
+
+The tool calls the same service or engine method as the GraphQL resolver, so
+it refuses what the app refuses and leaves the same record. When the logic is
+written inside a resolver, it moves into the engine or a service first and
+both callers use it: `Engine::abandon_issue_as` serves the Abandon button and
+`abandon_task`.
+
 ### Queries use sqlx for now
 
 SeaORM is planned. It comes after services exist, one service at a time,

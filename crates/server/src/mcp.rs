@@ -5,10 +5,12 @@
 //! leaves a row in `mcp_calls`. `docs/MCP.md` is the published contract.
 
 mod branch_tools;
+mod change_tools;
 mod checklist_tools;
 mod folder_tools;
 mod person_tools;
 mod proposal_tools;
+mod report_tools;
 mod repository_tools;
 mod run_tools;
 mod tools;

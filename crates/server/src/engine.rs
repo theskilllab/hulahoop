@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
+mod abandon;
 mod connectors;
 mod diff_size;
 mod failed_turn;
