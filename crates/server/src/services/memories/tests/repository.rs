@@ -405,3 +405,37 @@ async fn a_person_writes_an_onboarding_note_on_several_lines() {
         "an onboarding note stays one"
     );
 }
+
+/// Two repositories onboarded at the same moment both keep their note.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_onboarding_notes_saved_at_once_are_both_kept() {
+    let w = world("at-once").await;
+    for round in 0..20 {
+        let a = w.note(
+            "repository",
+            &w.a.to_string(),
+            "onboarding",
+            "Working in alpha",
+            &format!("alpha {round}"),
+        );
+        let b = w.note(
+            "repository",
+            &w.b.to_string(),
+            "onboarding",
+            "Working in beta",
+            &format!("beta {round}"),
+        );
+        let (service_a, service_b) = (
+            MemoryService::new(&w.engine.db),
+            MemoryService::new(&w.engine.db),
+        );
+        let (saved_a, saved_b) = tokio::join!(service_a.save(&a), service_b.save(&b));
+        saved_a.unwrap_or_else(|error| panic!("round {round}, alpha: {error:#}"));
+        saved_b.unwrap_or_else(|error| panic!("round {round}, beta: {error:#}"));
+    }
+    let service = MemoryService::new(&w.engine.db);
+    let alpha = service.onboarding(w.a).await.unwrap().map(|note| note.body);
+    let beta = service.onboarding(w.b).await.unwrap().map(|note| note.body);
+    assert_eq!(alpha.as_deref(), Some("alpha 19"));
+    assert_eq!(beta.as_deref(), Some("beta 19"));
+}
