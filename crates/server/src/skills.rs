@@ -167,7 +167,9 @@ impl Engine {
     /// it is told so instead. `memory_index` is the rendered memory index,
     /// empty when there is none. `onboarding` is the run's repository's
     /// onboarding note, given in its own section; empty when there is none.
-    /// `onboards` is the repository the task onboards, when it does.
+    /// `onboards` is the repository the task onboards, when it does. Such a
+    /// run only borrows the agent's harness, model and login, so it carries
+    /// the onboarding instructions in place of the agent's own.
     pub async fn compose_prompt(
         &self,
         agent: &Agent,
@@ -193,7 +195,7 @@ impl Engine {
             prompt.push_str(NO_REPOSITORY);
             prompt.push_str("\n\n");
         }
-        if !agent.agents_md.trim().is_empty() {
+        if onboards.is_none() && !agent.agents_md.trim().is_empty() {
             prompt.push_str("# How you work\n\n");
             prompt.push_str(agent.agents_md.trim());
             prompt.push('\n');

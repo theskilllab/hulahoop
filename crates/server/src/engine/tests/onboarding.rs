@@ -21,6 +21,9 @@ enum Agents {
     /// The Developer ran recently and the Reviewer never did, so the
     /// Reviewer is the least recently run.
     Both,
+    /// As `Both`, and an Outsider that never ran either and that no
+    /// workflow names; by name it would come before the Reviewer.
+    WithOutsider,
     /// The Reviewer alone, whom the workflow does not name.
     ReviewerOnly,
     None,
@@ -64,8 +67,14 @@ async fn world(tag: &str, agents: Agents) -> World {
         .unwrap();
     sqlx::query("insert into repos (id, project_id, name, remote_url, contract_version, created_at) values (?,?,'api','/srv/api','1',?)")
         .bind(repo).bind(project).bind(then).execute(&db.pool).await.unwrap();
+    let outsider = Uuid::now_v7();
     let roster: &[(Uuid, &str)] = match agents {
         Agents::Both => &[(developer, "Developer"), (reviewer, "Reviewer")],
+        Agents::WithOutsider => &[
+            (developer, "Developer"),
+            (reviewer, "Reviewer"),
+            (outsider, "Outsider"),
+        ],
         Agents::ReviewerOnly => &[(reviewer, "Reviewer")],
         Agents::None => &[],
     };
@@ -74,7 +83,7 @@ async fn world(tag: &str, agents: Agents) -> World {
                 .bind(id).bind(workspace).bind(name).bind(then).bind(then)
                 .execute(&db.pool).await.unwrap();
     }
-    if agents == Agents::Both {
+    if matches!(agents, Agents::Both | Agents::WithOutsider) {
         // The Developer's earlier run, on a task with no repository.
         let (old, run) = (Uuid::now_v7(), Uuid::now_v7());
         sqlx::query("insert into issues (id, workspace_id, project_id, repo_id, issue_key, number, title, status, created_at, updated_at) values (?,?,null,null,'OLD-1',1,'Old','done',?,?)")
@@ -228,11 +237,16 @@ impl World {
     }
 }
 
-/// A repository's first fetch files one onboarding task, in progress, and
-/// starts the least recently run agent on it, whom the workflow does not name
-/// and who needs no probe first.
+/// A document whose first agent status says `any`, and that names the
+/// Developer and the Reviewer later.
+const ANY_FIRST: &str = "# Workflows\n\n## Backlog\n\nUsers: human\n\nNext: To do\n\n## To do\n\nUsers: any\n\nNext: In progress\n\n## In progress\n\nUsers: @Developer, @Reviewer\n\nNext: Done\n\n## Blocked\n\nUsers: human\n\nNext: In progress\n\n## Done\n\nUsers: human\n\nNext: none\n";
+
+/// Done when 1 and 2: a repository's first fetch files one onboarding task,
+/// in progress, and starts the agent the workflow names first, who needs no
+/// probe first, though the Reviewer has waited longer and the workflow does
+/// not name the Reviewer.
 #[tokio::test]
-async fn a_first_fetch_files_one_onboarding_task_and_starts_the_least_recently_run_agent() {
+async fn a_first_fetch_files_one_onboarding_task_and_starts_the_workflows_first_agent() {
     let w = world("first-fetch", Agents::Both).await;
     w.fetched().await;
     let task = w.onboarding().await;
@@ -243,7 +257,10 @@ async fn a_first_fetch_files_one_onboarding_task_and_starts_the_least_recently_r
     assert_eq!(issue.title, "Onboard repository `api`");
     assert!(issue.body.contains("Inbox"), "{}", issue.body);
     let (_, agent) = w.live(task).await.expect("a run on the onboarding task");
-    assert_eq!(agent, w.reviewer);
+    assert_eq!(
+        agent, w.developer,
+        "the workflow's first agent, not the longest waiting"
+    );
     assert_eq!(w.count("select count(*) from agent_preflight").await, 0);
     assert_eq!(
         w.count("select count(*) from runner_jobs where kind = 'preflight'")
@@ -364,12 +381,12 @@ async fn a_recording_by_another_tasks_run_is_not_proof() {
     assert_eq!(w.onboarded_at().await, None);
 }
 
-/// Done when 2, the engine's half: a question blocks the onboarding task
-/// where the Inbox shows it, nothing else starts in the repository, and the
-/// answer starts the agent that asked, though the workflow names another.
+/// Done when 5: a question blocks the onboarding task where the Inbox shows
+/// it, nothing else starts in the repository, and the answer starts the agent
+/// that asked, though the workflow by then names another first.
 #[tokio::test]
 async fn a_question_blocks_onboarding_and_the_answer_resumes_the_same_agent() {
-    let w = world("question", Agents::ReviewerOnly).await;
+    let w = world("question", Agents::Both).await;
     w.fetched().await;
     let task = w.onboarding().await;
     let feature = w.ordinary_task(2).await;
@@ -395,6 +412,11 @@ async fn a_question_blocks_onboarding_and_the_answer_resumes_the_same_agent() {
         .await
         .is_err());
     assert_eq!(w.live(feature).await, None);
+    assert_eq!(agent, w.developer, "the workflow's first agent asked");
+    w.engine
+        .set_workflow(w.workspace, &DOC.replace("@Developer", "@Reviewer"))
+        .await
+        .unwrap();
 
     let answered = w
         .engine
@@ -455,4 +477,91 @@ async fn a_project_with_no_repository_gets_no_onboarding() {
         0,
         "nobody is asked anything"
     );
+}
+
+/// The borrowed agent is said once, in a server comment linked to the run,
+/// not pinned: a pinned server comment is how a blocked reason is known.
+#[tokio::test]
+async fn the_first_run_says_whose_model_it_borrows() {
+    let w = world("borrow", Agents::Both).await;
+    w.fetched().await;
+    let task = w.onboarding().await;
+    let (run, _) = w.live(task).await.unwrap();
+    let said: Vec<(String, bool, Option<Uuid>, String)> = sqlx::query_as(
+        "select author_type, pinned, run_id, body from comments where issue_id = ? and author_type = 'server'",
+    )
+    .bind(task)
+    .fetch_all(&w.engine.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(said.len(), 1, "one server comment: {said:?}");
+    let (_, pinned, linked, body) = &said[0];
+    assert!(!pinned, "{body}");
+    assert_eq!(*linked, Some(run), "{body}");
+    assert!(body.contains("Developer"), "{body}");
+    assert!(body.contains("model-x"), "{body}");
+    assert_eq!(w.pinned(task).await, None);
+    assert_eq!(w.status(task).await, "in_progress");
+}
+
+/// Done when 2, with `any`: the longest waiting of the agents the workflow
+/// names, never an agent it does not name, though that one waited as long.
+#[tokio::test]
+async fn any_first_picks_the_longest_waiting_named_agent() {
+    let w = world("any", Agents::WithOutsider).await;
+    w.engine.set_workflow(w.workspace, ANY_FIRST).await.unwrap();
+    w.fetched().await;
+    let task = w.onboarding().await;
+    let (_, agent) = w.live(task).await.expect("a run on the onboarding task");
+    assert_eq!(agent, w.reviewer);
+}
+
+/// `any` with names of which none exists stops for a person.
+#[tokio::test]
+async fn any_first_with_no_named_agent_in_the_workspace_is_blocked() {
+    let w = world("any-ghost", Agents::Both).await;
+    let doc = ANY_FIRST.replace("@Developer, @Reviewer", "@Ghost");
+    w.engine.set_workflow(w.workspace, &doc).await.unwrap();
+    w.fetched().await;
+    let task = w.onboarding().await;
+    assert_eq!(w.status(task).await, "blocked");
+    assert_eq!(w.live(task).await, None);
+    let (author, body) = w.pinned(task).await.expect("a pinned note");
+    assert_eq!(author, "server");
+    assert!(body.contains("No agent can onboard `api`"), "{body}");
+    assert!(
+        body.contains("none of the agents it names exists"),
+        "{body}"
+    );
+}
+
+/// Done when 4: a workflow that names no agent stops the task for a person,
+/// though the workspace has agents.
+#[tokio::test]
+async fn a_workflow_naming_no_agent_blocks_onboarding_with_a_note() {
+    let w = world("nobody-named", Agents::Both).await;
+    let doc = DOC.replace("@Developer", "human");
+    w.engine.set_workflow(w.workspace, &doc).await.unwrap();
+    w.fetched().await;
+    let task = w.onboarding().await;
+    assert_eq!(w.status(task).await, "blocked");
+    assert_eq!(w.live(task).await, None);
+    let (author, body) = w.pinned(task).await.expect("a pinned note");
+    assert_eq!(author, "server");
+    assert!(body.contains("No agent can onboard `api`"), "{body}");
+    assert!(body.contains("the workflow names no agent"), "{body}");
+}
+
+/// A name nobody answers to stops the task; another agent is not picked.
+#[tokio::test]
+async fn a_named_agent_that_does_not_exist_blocks_onboarding_with_a_note() {
+    let w = world("missing-name", Agents::ReviewerOnly).await;
+    w.fetched().await;
+    let task = w.onboarding().await;
+    assert_eq!(w.status(task).await, "blocked");
+    assert_eq!(w.live(task).await, None);
+    let (author, body) = w.pinned(task).await.expect("a pinned note");
+    assert_eq!(author, "server");
+    assert!(body.contains("No agent can onboard `api`"), "{body}");
+    assert!(body.contains("answers to that name"), "{body}");
 }

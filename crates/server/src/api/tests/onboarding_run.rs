@@ -11,6 +11,9 @@ use std::path::PathBuf;
 use std::{env, fs};
 use uuid::Uuid;
 
+/// The fixture agent's own instructions, in a frame onboarding must not take.
+const OWN_INSTRUCTIONS: &str = "Review the diff you are given and look no further.";
+
 struct World {
     directory: PathBuf,
     engine: Engine,
@@ -63,8 +66,8 @@ async fn world() -> World {
             .bind(repo).bind(field).bind(set_by).bind(user).bind(now)
             .execute(&db.pool).await.unwrap();
     }
-    sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?, 'builder','fake','fake',?,?)")
-        .bind(agent).bind(workspace).bind(now).bind(now).execute(&db.pool).await.unwrap();
+    sqlx::query("insert into agents (id, workspace_id, name, adapter, model, agents_md, created_at, updated_at) values (?,?, 'builder','fake','fake',?,?,?)")
+        .bind(agent).bind(workspace).bind(OWN_INSTRUCTIONS).bind(now).bind(now).execute(&db.pool).await.unwrap();
     World {
         directory,
         engine: Engine::new(db),
@@ -179,4 +182,26 @@ async fn an_ordinary_runs_prompt_has_no_onboarding_section() {
     let prompt = prompt(&spec);
     assert!(!prompt.contains("record_repository"), "{prompt}");
     assert!(!prompt.contains("Recorded now:"), "{prompt}");
+}
+
+/// Done when 3: an onboarding run borrows the agent's harness and model but
+/// carries the onboarding instructions only, not the agent's own.
+#[tokio::test]
+async fn an_onboarding_runs_prompt_leaves_out_the_agents_own_instructions() {
+    let w = world().await;
+    let spec = w.spec(1, true).await;
+    let prompt = prompt(&spec);
+    assert!(!prompt.contains(OWN_INSTRUCTIONS), "{prompt}");
+    assert!(!prompt.contains("# How you work"), "{prompt}");
+    assert!(prompt.contains("record_repository"), "{prompt}");
+}
+
+/// The same agent's ordinary run still carries its own instructions.
+#[tokio::test]
+async fn an_ordinary_runs_prompt_keeps_the_agents_own_instructions() {
+    let w = world().await;
+    let spec = w.spec(1, false).await;
+    let prompt = prompt(&spec);
+    assert!(prompt.contains("# How you work"), "{prompt}");
+    assert!(prompt.contains(OWN_INSTRUCTIONS), "{prompt}");
 }
