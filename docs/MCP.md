@@ -154,7 +154,7 @@ Clears an earlier `record_verdict`. Refused when blank or too long.
 
 For a repository in an environment that records tool folders (`host`). A
 folder widens the sandbox, so a run cannot record one: it asks, and an owner
-decides in the repository's row. Results:
+decides in the Inbox, on the task that asked. Results:
 
 - a new folder: `{"recorded": "question", "folder": {"path", "state": "pending"}, "takes_effect": "when the turn ends"}`.
   The folder is stored as pending and the turn's question, which replaces an

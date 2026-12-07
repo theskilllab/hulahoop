@@ -141,7 +141,7 @@ function descriptionCalls() {
 
 /** Every `gql` call that would change a repository on the server, by any route. */
 function repoWrites() {
-  const viaGql = api.gql.mock.calls.filter(([query]) => /unlinkRepo|addRepo|updateRepo|setRepoSettings/.test(String(query)));
+  const viaGql = api.gql.mock.calls.filter(([query]) => /unlinkRepo|addRepo|updateRepo|setRepo\w*Settings/.test(String(query)));
   return [...viaGql, ...api.unlinkRepo.mock.calls, ...api.addRepo.mock.calls, ...api.setBaseBookmark.mock.calls];
 }
 
@@ -233,7 +233,7 @@ describe("ProjectDialog repository rows, as in v0.1.0 (Done when 1)", () => {
     const { onClose } = setup({ ...project, repos: [recorded] });
     await userEvent.click(screen.getByRole("button", { name: "api" }));
     await saveAndClose(onClose);
-    expect(api.gql.mock.calls.filter(([query]) => /environments|setRepoSettings/.test(String(query)))).toHaveLength(0);
+    expect(api.gql.mock.calls.filter(([query]) => /environments|setRepo\w*Settings/.test(String(query)))).toHaveLength(0);
   });
 
   it("still saves an edited base bookmark", async () => {

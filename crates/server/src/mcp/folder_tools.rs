@@ -1,6 +1,6 @@
 //! The tool a run asks for a folder on the runner's machine with. A folder
 //! widens the sandbox, so a run cannot record one itself: the ask becomes the
-//! turn's question and a person decides it in the repository's row.
+//! turn's question and a person decides it in the Inbox.
 
 use super::run_tools::QUESTION_MAX_BYTES;
 use super::tools::{optional, required, Args, Kind, Tool, Type, When};
@@ -87,7 +87,7 @@ fn question(repo: &Repo, folders: &[ToolFolder]) -> String {
     let lines: Vec<String> = folders.iter().map(folder_line).collect();
     format!(
         "May runs in the repository `{}` read this folder on the runner's machine?\n\n{}\n\n\
-         An owner approves or refuses it in the repository's row, under Projects. \
+         An owner approves or refuses it on this task, in the Inbox. \
          The task resumes once every folder asked here is decided.",
         repo.name,
         lines.join("\n")

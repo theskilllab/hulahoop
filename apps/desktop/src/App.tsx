@@ -610,6 +610,7 @@ export default function App() {
         {view.name === "inbox" && (
           <Inbox
             issues={issues}
+            projects={projects}
             workflow={workflow}
             onOpenTask={(id) => setView({ name: "issue", id })}
             onOpenSettings={openPersonalSettings}

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { loadPullRequests, type IssueSummary, type PullRequest, type WorkflowDoc } from "../api";
+import { loadPullRequests, type IssueSummary, type Project, type PullRequest, type WorkflowDoc } from "../api";
 import Icon from "../Icon";
 import PageHeader from "../PageHeader";
 import InboxList from "../components/InboxList";
@@ -20,12 +20,15 @@ const reason = (cause: unknown) => String(cause instanceof Error ? cause.message
  */
 export default function Inbox({
   issues,
+  projects,
   workflow,
   onOpenTask,
   onOpenSettings,
   onChanged,
 }: {
   issues: IssueSummary[];
+  /** Where a task's pending tool folders are found. */
+  projects: Project[];
   workflow: WorkflowDoc | null;
   onOpenTask: (id: string) => void;
   /** Settings → Personal, where the GitHub token goes. */
@@ -73,6 +76,7 @@ export default function Inbox({
       <InboxTaskPane
         key={item.issue.id}
         item={item}
+        projects={projects}
         titleOf={titleOf}
         onOpenTask={onOpenTask}
         onChanged={() => changed()}

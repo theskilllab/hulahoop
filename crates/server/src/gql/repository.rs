@@ -53,6 +53,12 @@ impl Repo {
         }))
     }
 
+    /// Why unlinking it would be refused, in the words `unlinkRepo` would use;
+    /// `null` when it would not be.
+    async fn unlink_refusal(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<String>> {
+        Ok(engine(ctx).unlink_refusal(self.id).await?)
+    }
+
     /// The folders on the runner's machine its runs may read, whatever their
     /// state, oldest first.
     async fn tool_folders(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<ToolFolder>> {

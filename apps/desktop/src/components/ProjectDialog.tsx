@@ -11,22 +11,14 @@ import {
   updateProject,
   type GithubRepo,
   type IssueSummary,
-  type NewRepo,
   type Project,
   type Workspace,
 } from "../api";
 import Icon from "../Icon";
 import { deriveKey, firstUnusedColor, PROJECT_COLORS, validateKey } from "../projectStats";
-import { changed, loadEnvironments, saveRepoSettings, settingsDraft, type EnvironmentChoice, type RepoSettingsDraft } from "../repoSettings";
+import { isLinked, linkedCount, linkOrRestore, restoreAt, unlinkAt, type DraftRepo } from "../repoLinks";
 import { closeModal } from "../useModal";
-import RepoSettings from "./RepoSettings";
-
-/** A repository in the dialog: `id` is set once it exists on the server. */
-interface DraftRepo extends NewRepo {
-  id?: string;
-  /** The environment and commands, for a repository the server has. */
-  settings?: RepoSettingsDraft;
-}
+import { RemovedRepo, UnlinkButton } from "./RepoUnlink";
 
 /** Stores a person's one-line description of a repository; an empty one stays empty. */
 async function setRepoDescription(id: string, description: string): Promise<void> {
@@ -77,7 +69,6 @@ export default function ProjectDialog({
       remoteUrl: repo.remoteUrl ?? "",
       baseBookmark: repo.baseBookmark,
       description: repo.description ?? "",
-      settings: settingsDraft(repo),
     })) ?? [],
   );
   const [tried, setTried] = useState(false);
@@ -128,9 +119,11 @@ export default function ProjectDialog({
     if (title !== current.name || color !== current.color) await updateProject(current.id, title, color);
     if (!locked && key !== current.prefix) await setProjectPrefix(current.id, key);
     for (const repo of current.repos) {
-      if (!repos.some((entry) => entry.id === repo.id)) await unlinkRepo(repo.id);
+      const entry = repos.find((draft) => draft.id === repo.id);
+      if (!entry || entry.removed) await unlinkRepo(repo.id);
     }
     for (const repo of repos) {
+      if (repo.removed) continue;
       const before = current.repos.find((entry) => entry.id === repo.id);
       if (!before) {
         const id = await addRepo(current.id, repo);
@@ -140,8 +133,6 @@ export default function ProjectDialog({
       }
       if (before.baseBookmark !== repo.baseBookmark) await setBaseBookmark(before.id, repo.baseBookmark);
       if ((before.description ?? "") !== repo.description) await setRepoDescription(before.id, repo.description);
-      const settings = repo.settings ? changed(before, repo.settings) : {};
-      if (Object.keys(settings).length > 0) await saveRepoSettings(before.id, settings);
     }
   }
 
@@ -279,21 +270,6 @@ function RepoLinker({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [fetchState, setFetchState] = useState<string | null>(null);
-  const [environments, setEnvironments] = useState<EnvironmentChoice[]>([]);
-  const hasSaved = Boolean(self?.repos.length);
-
-  useEffect(() => {
-    if (!hasSaved) return;
-    let live = true;
-    // Without the list a recorded environment still shows, by its name.
-    loadEnvironments()
-      .then((found) => live && setEnvironments(found))
-      .catch(() => undefined);
-    return () => {
-      live = false;
-    };
-  }, [hasSaved]);
-
   useEffect(() => {
     if (!panel) return;
     let live = true;
@@ -305,14 +281,14 @@ function RepoLinker({
     };
   }, [panel]);
 
-  const linked = (url: string) => repos.some((repo) => repo.remoteUrl === url);
+  const linked = (url: string) => isLinked(repos, url);
   const usedBy = (url: string) =>
     projects.find((entry) => entry.id !== self?.id && entry.repos.some((repo) => repo.remoteUrl === url))?.name;
   const unlinked = available.filter((entry) => !linked(entry.cloneUrl));
   const matches = unlinked.filter((entry) => entry.fullName.toLowerCase().includes(query.trim().toLowerCase()));
 
   function link(repo: DraftRepo) {
-    onChange([...repos, repo]);
+    onChange(linkOrRestore(repos, repo));
     setPanel(false);
     setQuery("");
     setLocal("");
@@ -322,20 +298,13 @@ function RepoLinker({
     onChange(repos.map((repo, at) => (at === index ? { ...repo, ...change } : repo)));
   }
 
-  /** The recorded settings of a repository the server has; nothing for one linked in this session. */
-  function settingsOf(repo: DraftRepo, index: number) {
-    const saved = self?.repos.find((entry) => entry.id === repo.id);
-    if (!saved || !repo.settings) return null;
-    return (
-      <RepoSettings
-        repo={saved}
-        draft={repo.settings}
-        environments={environments}
-        editing={open === repo.remoteUrl}
-        onChange={(settings) => edit(index, { settings })}
-      />
-    );
+  function unlink(index: number) {
+    if (open === repos[index].remoteUrl) setOpen(null);
+    onChange(unlinkAt(repos, index));
   }
+
+  /** Why the server would refuse to unlink a saved repository; one linked in this dialog has none. */
+  const refusalOf = (repo: DraftRepo) => self?.repos.find((entry) => entry.id === repo.id)?.unlinkRefusal;
 
   async function fetchBase(id: string) {
     setFetchState("Fetching…");
@@ -351,32 +320,28 @@ function RepoLinker({
     <div className="field">
       <div className="pj-repos-head">
         <span className="field-label">Repositories</span>
-        <span className="pj-hint">{repos.length} linked</span>
+        <span className="pj-hint">{linkedCount(repos)} linked</span>
       </div>
       <ul className="pj-repolist" aria-label="Linked repositories">
         {repos.map((repo, index) => (
           <li key={repo.id ?? repo.remoteUrl} className="pj-repo">
-            <div className="pj-repo-row">
-              <Icon name="branch" size={13} />
-              <button
-                type="button"
-                className="pj-repo-name mono truncate"
-                aria-expanded={open === repo.remoteUrl}
-                onClick={() => setOpen(open === repo.remoteUrl ? null : repo.remoteUrl)}
-              >
-                {repo.name}
-              </button>
-              <button
-                type="button"
-                className="icon-btn"
-                aria-label={`Unlink ${repo.name}`}
-                onClick={() => onChange(repos.filter((_, at) => at !== index))}
-              >
-                <Icon name="close" size={12} />
-              </button>
-            </div>
-            {open === repo.remoteUrl ? null : settingsOf(repo, index)}
-            {open === repo.remoteUrl ? (
+            {repo.removed ? (
+              <RemovedRepo name={repo.name} onUndo={() => onChange(restoreAt(repos, index))} />
+            ) : (
+              <div className="pj-repo-row">
+                <Icon name="branch" size={13} />
+                <button
+                  type="button"
+                  className="pj-repo-name mono truncate"
+                  aria-expanded={open === repo.remoteUrl}
+                  onClick={() => setOpen(open === repo.remoteUrl ? null : repo.remoteUrl)}
+                >
+                  {repo.name}
+                </button>
+                <UnlinkButton name={repo.name} refusal={refusalOf(repo)} onUnlink={() => unlink(index)} />
+              </div>
+            )}
+            {open === repo.remoteUrl && !repo.removed ? (
               <div className="pj-repo-more">
                 <p className="pj-hint truncate">{repo.remoteUrl}</p>
                 {self ? (
@@ -416,7 +381,6 @@ function RepoLinker({
                   ) : null}
                 </div>
                 {fetchState ? <p className="pj-hint">{fetchState}</p> : null}
-                {settingsOf(repo, index)}
               </div>
             ) : null}
           </li>

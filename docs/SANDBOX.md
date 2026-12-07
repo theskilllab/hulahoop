@@ -103,7 +103,7 @@ A repository in the `host` environment can record **tool folders**: folders on
 the runner's machine its turns may read, each with the sub-folders of it that
 go on the PATH. Only a folder a person approved reaches a run (an agent asks
 with the MCP tool `ask_for_folder`; an owner approves, refuses or adds one in
-the repository's row). The runner shows each one read-only, canonical, and
+the Inbox, on the task that asked). The runner shows each one read-only, canonical, and
 puts its PATH entries, in recorded order, ahead of its own PATH. A flake
 repository is given none of it. Preflight and Lumi jobs are given none either:
 they run a harness, not the repository's commands.

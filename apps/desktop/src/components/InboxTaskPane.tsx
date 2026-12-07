@@ -1,21 +1,33 @@
 import { useState } from "react";
-import { moveIssue } from "../api";
+import { moveIssue, type IssueSummary, type Project, type Repo } from "../api";
 import type { InboxItem } from "../inbox";
 import { BlockedQuestion } from "./Activity";
+import ToolFolders from "./ToolFolders";
 import "./InboxTaskPane.css";
+
+/** The repository with a folder this task asked for that still waits for a person. */
+function askingRepo(projects: Project[], issue: IssueSummary): Repo | undefined {
+  return projects
+    .flatMap((project) => project.repos)
+    .find((repo) => (repo.toolFolders ?? []).some((folder) => folder.state === "pending" && folder.issueKey === issue.key));
+}
 
 /**
  * An Inbox item read as its task: a question to answer, a stopped task to
- * resume or move on, or a task in review that has no pull request yet.
+ * resume or move on, or a task in review that has no pull request yet. A
+ * task waiting for a tool folder it asked for has the folder decided here.
  */
 export default function InboxTaskPane({
   item,
+  projects,
   titleOf,
   onOpenTask,
   onChanged,
   onError,
 }: {
   item: InboxItem;
+  /** Where the tool folders the task asked for are found. */
+  projects: Project[];
   /** The workflow's title for a status. */
   titleOf: (status: string) => string;
   onOpenTask: (id: string) => void;
@@ -23,6 +35,7 @@ export default function InboxTaskPane({
   onError: (message: string) => void;
 }) {
   const { issue, kind } = item;
+  const asking = kind === "review" ? undefined : askingRepo(projects, issue);
   return (
     <div className="inbox-task">
       <div className="inbox-task-head">
@@ -37,6 +50,7 @@ export default function InboxTaskPane({
       ) : (
         <BlockedQuestion issue={issue} question={issue.pinnedComment ?? null} onChanged={onChanged} onError={onError} />
       )}
+      {asking ? <ToolFolders key={asking.id} repoId={asking.id} folders={asking.toolFolders ?? []} editing /> : null}
       {kind === "stopped" ? <StoppedMoves item={item} titleOf={titleOf} onChanged={onChanged} onError={onError} /> : null}
     </div>
   );
