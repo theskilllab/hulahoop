@@ -328,6 +328,18 @@ describe("IssueDetail lists the tasks it was split with", () => {
     expect(comments, "ISSUE_DETAIL_FIELDS selects comments").not.toBe("");
     expect(selects(comments, "answersCommentId"), "ISSUE_DETAIL_FIELDS comments select answersCommentId").toBe(true);
   });
+
+  // A run card shows its diff size; only the task panel draws run cards, so
+  // the lists' polled run fields stay as they are.
+  it("asks each run for its diff size, in the detail query only", () => {
+    const selects = (doc: string, field: string) => new RegExp(`\\b${field}\\b`).test(doc);
+    const runs = ISSUE_DETAIL_FIELDS.match(/runs \{.*$/m)?.[0] ?? "";
+    expect(runs, "ISSUE_DETAIL_FIELDS selects runs").not.toBe("");
+    for (const field of ["additions", "deletions"]) {
+      expect(selects(runs, field), `ISSUE_DETAIL_FIELDS runs select ${field}`).toBe(true);
+      expect(selects(ISSUE_SUMMARY_FIELDS, field), `ISSUE_SUMMARY_FIELDS selects ${field}`).toBe(false);
+    }
+  });
 });
 
 // The prototype's agent box sits in the side column: it follows a live run,

@@ -4,6 +4,7 @@ import { answerText, commentRoles, type CommentRole } from "../questionAnswer";
 import { useRunnerOnline } from "../runnerCapacity";
 import type { MentionCandidate } from "./MentionEditor";
 import { MarkdownView, MentionEditor } from "./prose";
+import { Stat } from "./PullRequestChips";
 import { QaComment, QaHead } from "./QuestionAnswer";
 import Seg from "./Seg";
 import { Avatar, RunStatusChip, fmtDuration, fmtTokens, fmtUsd, fmtWhen, isLiveRun, plural, waitingFor } from "./TaskBits";
@@ -201,6 +202,7 @@ export function RunCard({
     run.credentialSource ? `Credential: ${run.credentialSource}` : null,
     read ? `Read by ${read.reader} (${(read.probability as number).toFixed(2)})` : null,
   ].filter(Boolean);
+  const sized = typeof run.additions === "number" && typeof run.deletions === "number";
   return (
     <li className={`act run-card${live ? " live" : ""}`} id={`run-${run.id}`}>
       <Avatar name={agentName} kind="agent" />
@@ -225,7 +227,13 @@ export function RunCard({
             <pre>{tail}</pre>
           </details>
         ) : null}
-        {meta.length ? <p className="run-meta">{meta.join(" · ")}</p> : null}
+        {sized || meta.length ? (
+          <p className="run-meta">
+            {sized ? <Stat additions={run.additions as number} deletions={run.deletions as number} /> : null}
+            {sized && meta.length ? " · " : null}
+            {meta.join(" · ")}
+          </p>
+        ) : null}
         <div className="row">
           <button type="button" className="secondary small-btn" onClick={() => onOpenTranscript(run)}>
             {live ? (

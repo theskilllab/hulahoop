@@ -37,7 +37,11 @@ impl MemoryService<'_> {
     /// skipped; otherwise it is added and every older live one of the
     /// repository points at it, so the history stays.
     pub(super) async fn save_onboarding(&self, new: &NewMemory) -> Result<Saved> {
-        let mut tx = self.db.pool.begin().await?;
+        // The write lock is taken before the read: a deferred transaction that
+        // reads and then writes while another connection writes (two
+        // repositories onboarded at once) fails at once with `database is
+        // locked`, where `busy_timeout` would have waited.
+        let mut tx = self.db.pool.begin_with("BEGIN IMMEDIATE").await?;
         let live: Vec<(Uuid, String)> = sqlx::query_as(
             "select id, body from memories
              where workspace_id = ? and scope = 'repository' and scope_ref = ?

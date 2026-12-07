@@ -67,6 +67,10 @@ export interface Run {
   apiEquivalentUsd?: number | null;
   cacheReadTokens?: number | null;
   failureCategory?: string | null;
+  /** Lines the run's head adds and removes against the base; null when it
+   *  published none. Only the detail query asks for them. */
+  additions?: number | null;
+  deletions?: number | null;
   /** What a decision model read about the run; empty when none is connected. */
   decisions?: RunDecision[];
   createdAt?: string;
@@ -615,7 +619,7 @@ export const ISSUE_DETAIL_FIELDS = `
   assignee { type id name }
   stats { runs failedRuns turns toolCalls tokens apiEquivalentUsd activeMinutes }
   files { id artifactId title filename mime size createdAt whole }
-  runs { ${RUN_FIELDS} summary model actualModel modelTurns toolCalls apiEquivalentUsd cacheReadTokens failureCategory parentRunId createdAt decisions { kind answer probability used reader } }
+  runs { ${RUN_FIELDS} summary model actualModel modelTurns toolCalls apiEquivalentUsd cacheReadTokens failureCategory additions deletions parentRunId createdAt decisions { kind answer probability used reader } }
   reviews { id reviewedRunId reviewerRunId verdict body createdAt }
   comments(newestFirst: true) { id author authorType body pinned createdAt runId answersCommentId mentions { type id name } }
   turnNumber turnLimit nextAgent { id name } runsSinceCap runsExcludedFromCap runLimit moves

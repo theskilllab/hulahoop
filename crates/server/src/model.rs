@@ -290,6 +290,10 @@ pub struct Run {
     pub base_revision: Option<String>,
     pub head_revision: Option<String>,
     pub head_bookmark: Option<String>,
+    /// Lines the run's head adds and removes against the task's base. Null
+    /// when the run published no head, or ran before the count was kept.
+    pub additions: Option<i64>,
+    pub deletions: Option<i64>,
     pub candidate_bookmark: Option<String>,
     #[graphql(skip)]
     pub changed_paths: String,
