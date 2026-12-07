@@ -2,7 +2,10 @@
 //! call record. Contract version 1: tools and optional arguments may be added;
 //! names, required arguments and result fields are never renamed or removed.
 
-use super::{branch_tools, checklist_tools, folder_tools, proposal_tools, repository_tools};
+use super::{
+    branch_tools, change_tools, checklist_tools, folder_tools, proposal_tools, report_tools,
+    repository_tools,
+};
 use anyhow::{anyhow, Result};
 use hulahoop_core::memory::KINDS;
 use serde_json::{json, Map, Value};
@@ -70,7 +73,7 @@ const OWN_TASK: Param = optional(
     Type::Text,
     "The run's own task, by id or key; any other task is refused.",
 );
-const TASK: Param = required("task", Type::Text, "A task id, or a key such as HUL-4.");
+pub(super) const TASK: Param = required("task", Type::Text, "A task id, or a key such as HUL-4.");
 pub(super) const WORKSPACE: Param = optional(
     "workspace",
     Type::Text,
@@ -344,6 +347,8 @@ fn offered(kind: Kind, choosing: bool) -> impl Iterator<Item = &'static Tool> {
         .chain(branch_tools::TOOLS)
         .chain(folder_tools::TOOLS)
         .chain(repository_tools::TOOLS)
+        .chain(change_tools::TOOLS)
+        .chain(report_tools::TOOLS)
         .filter(move |tool| tool.kind == kind && (tool.when == When::Always || choosing))
 }
 

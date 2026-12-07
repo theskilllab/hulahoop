@@ -12,6 +12,10 @@ use sqlx::sqlite::SqliteRow;
 use sqlx::{FromRow, Row, SqliteConnection};
 use uuid::Uuid;
 
+mod projects;
+
+pub use projects::{DailyProject, ProjectSpend};
+
 /// Which runs a report counts: a workspace's, finished (or for task effort,
 /// merged) from `start` up to `end` in Unix seconds, by one agent and on one
 /// model when those are named.

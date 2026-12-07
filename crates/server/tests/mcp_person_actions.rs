@@ -41,6 +41,21 @@ const NEW_TOOLS: [&str; 8] = [
     "update_task",
 ];
 
+/// A task's title, body, milestone, assignee type and id, status and
+/// abandon reason.
+type IssueRow = (
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    String,
+    Option<String>,
+);
+
+/// An event's kind, from and to statuses, and actor.
+type EventRow = (String, Option<String>, Option<String>, Option<String>);
+
 /// The error a run tool writes when it could not reach the tools; the
 /// runner's completion files it under `runner`.
 const HOST_FAILURE: &str = "the run could not reach Hulahoop's tools: the endpoint answered 401. \
@@ -140,8 +155,11 @@ async fn seed_milestone(db: &Db, workspace: Uuid, title: &str, then: &str) -> Uu
 
 async fn seed_foreign(db: &Db, then: &str) -> Foreign {
     let workspace = Uuid::now_v7();
+    // Newer than the caller's: the oldest workspace is the primary one, which
+    // a tool left without `workspace` reads.
+    let created = (Utc::now() + Duration::minutes(1)).to_rfc3339();
     sqlx::query("insert into workspaces (id, name, slug, default_prefix, created_at) values (?, 'Elsewhere', 'elsewhere', 'ELS', ?)")
-        .bind(workspace).bind(then).execute(&db.pool).await.unwrap();
+        .bind(workspace).bind(created).execute(&db.pool).await.unwrap();
     let agent = Uuid::now_v7();
     sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?,'Stranger','pi','opencode-go/model-x',?,?)")
         .bind(agent).bind(workspace).bind(then).bind(then)
@@ -354,7 +372,7 @@ impl Fixture {
     /// What a change leaves on a task: its row, its comments and its events,
     /// without ids and times.
     async fn record(&self, task: Uuid) -> Value {
-        let issue: (String, String, Option<String>, Option<String>, Option<String>, String, Option<String>) =
+        let issue: IssueRow =
             sqlx::query_as("select title, body, hex(milestone_id), assignee_type, assignee_id, status, abandon_reason from issues where id = ?")
                 .bind(task).fetch_one(&self.engine.db.pool).await.unwrap();
         let comments: Vec<(String, Option<String>, String)> = sqlx::query_as(
@@ -364,7 +382,7 @@ impl Fixture {
         .fetch_all(&self.engine.db.pool)
         .await
         .unwrap();
-        let events: Vec<(String, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+        let events: Vec<EventRow> = sqlx::query_as(
             "select kind, from_status, to_status, hex(actor_id) from issue_events where issue_id = ? order by created_at, rowid",
         )
         .bind(task)
@@ -877,6 +895,13 @@ async fn read_costs_totals_equal_cost_control() {
         assert_spend(ours, day, &format!("day {label}"));
     }
     assert_projects(&costs);
+    let alpha = costs["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["project"]["name"] == "Alpha")
+        .unwrap();
+    assert_eq!(alpha["project"]["id"], f.projects[0].to_string(), "{costs}");
 }
 
 fn assert_projects(costs: &Value) {

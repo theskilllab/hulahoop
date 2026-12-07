@@ -81,6 +81,8 @@ pub async fn report(
     let pairs = costs.pairs(workspace).await?;
     let daily = costs.breakdown(scope, By::Day).await?;
     let daily_models = costs.daily_models(scope).await?;
+    let projects = costs.projects(scope).await?;
+    let daily_projects = costs.daily_projects(scope).await?;
     let agents = costs.breakdown(scope, By::Agent).await?;
     let models = costs.breakdown(scope, By::Model).await?;
     let reasons = costs.breakdown(scope, By::FailureReason).await?;
@@ -112,7 +114,8 @@ pub async fn report(
         "modelTasks": model_tasks, "pairs": pairs,
         "month": month, "planUsage": plan_usage, "monthElapsedDays": (end - month_start).num_seconds() as f64 / 86_400.0,
         "monthTotalDays": (next_month - month_start).num_days(), "unsuccessfulTasks": unsuccessful_tasks,
-        "daily": daily, "dailyModels": daily_models, "agents": agents, "models": models,
+        "daily": daily, "dailyModels": daily_models,
+        "projects": projects, "dailyProjects": daily_projects, "agents": agents, "models": models,
         "failureReasons": reasons,
         "failures": failures,
         "settings": {"apiBudgetUsd": settings.as_ref().and_then(|s| s.0),

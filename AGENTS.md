@@ -58,6 +58,19 @@ Run these before handing work over, and quote their result:
 - **Model lists are never written into the code.** They come from the harness
   or its provider when they are needed.
 
+## Person tools
+
+- **A new action in the app comes with its person tool.** A change that lets a
+  person do or read something new in the app adds the MCP person tool for it in
+  the same change: a row in the tool table, its handler under
+  `crates/server/src/mcp/`, its section in `docs/MCP.md` and a test. Lumi works
+  only through these tools, so an action without one is an action Lumi cannot
+  take.
+- **The tool calls what the app calls.** It goes through the same service or
+  engine method as the GraphQL resolver, with the same refusals. When the logic
+  sits in a resolver, move it into the engine or a service and call it from
+  both.
+
 ## Comments
 
 - **Say why, not what.** Write a comment when the code cannot show the reason:

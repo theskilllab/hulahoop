@@ -4,7 +4,7 @@
 use super::run_tools::{comments_json, task_json};
 use super::tools::Args;
 use super::Touched;
-use super::{checklist_tools, proposal_tools};
+use super::{change_tools, checklist_tools, proposal_tools, report_tools};
 use crate::auth;
 use crate::engine::Engine;
 use crate::model::Issue;
@@ -64,13 +64,16 @@ pub(super) async fn call(
         }
         "accept_proposal" => proposal_tools::accept(engine, user, args, touched).await,
         "dismiss_proposal" => proposal_tools::dismiss(engine, user, args, touched).await,
+        "update_task" | "set_milestone" | "set_assignee" | "abandon_task" | "list_milestones"
+        | "list_agents" => change_tools::call(engine, user, tool, args, touched).await,
+        "read_costs" | "read_run" => report_tools::call(engine, user, tool, args, touched).await,
         other => bail!("no person tool {other}"),
     }
 }
 
 /// The `workspace` argument, or the primary workspace; the caller must be a
 /// member.
-async fn workspace(
+pub(super) async fn workspace(
     engine: &Engine,
     user: Uuid,
     args: &Args,
@@ -98,7 +101,12 @@ pub(super) async fn member(engine: &Engine, user: Uuid, workspace: Uuid) -> Resu
 
 /// The `task` argument: an id, or a key in one of the caller's workspaces. A
 /// task outside them is "no such task", whichever way it was named.
-async fn task(engine: &Engine, user: Uuid, args: &Args, touched: &mut Touched) -> Result<Issue> {
+pub(super) async fn task(
+    engine: &Engine,
+    user: Uuid,
+    args: &Args,
+    touched: &mut Touched,
+) -> Result<Issue> {
     let named = args.given("task").trim();
     let found = IssueService::new(&engine.db).named_for(user, named).await?;
     let id = match found.as_slice() {

@@ -1988,21 +1988,8 @@ impl Mutation {
         issue_id: Uuid,
         reason: String,
     ) -> async_graphql::Result<Issue> {
-        let engine = engine(ctx);
-        IssueService::new(&engine.db)
-            .set_abandon_reason(issue_id, &reason)
-            .await?;
-        engine
-            .comment(
-                issue_id,
-                hulahoop_core::AuthorType::Human,
-                actor(ctx).map(|id| id.to_string()).as_deref(),
-                &format!("Abandoned: {reason}"),
-                false,
-            )
-            .await?;
-        Ok(engine
-            .transition_as(issue_id, hulahoop_core::IssueEvent::Abandon, actor(ctx))
+        Ok(engine(ctx)
+            .abandon_issue_as(issue_id, &reason, actor(ctx))
             .await?)
     }
 
