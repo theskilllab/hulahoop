@@ -174,6 +174,25 @@ impl IssueService<'_> {
         Ok(())
     }
 
+    /// Record the title and description an agent gave for a task's pull
+    /// request. A `None` leaves that one as it is.
+    pub async fn set_pull_request_text(
+        &self,
+        id: Uuid,
+        title: Option<&str>,
+        description: Option<&str>,
+    ) -> Result<()> {
+        sqlx::query(
+            "update issues set pr_title = coalesce(?, pr_title), pr_description = coalesce(?, pr_description) where id = ?",
+        )
+        .bind(title)
+        .bind(description)
+        .bind(id)
+        .execute(&self.db.pool)
+        .await?;
+        Ok(())
+    }
+
     /// The key of another task in the repository whose pull request is, or
     /// will be, on `branch`.
     pub async fn branch_holder(

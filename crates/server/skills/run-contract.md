@@ -134,6 +134,12 @@ repository's instructions set a naming convention (a `feat/` or `fix/` prefix,
 say), call `name_branch` with the whole name that follows it, before your turn
 ends.
 
+**The pull request.** Its title is the task's title and its description is
+your summary, and you do nothing for that. Only when a skill or the
+repository's instructions set a convention for pull requests (a `fix:` prefix,
+a template), call `describe_pull_request` with the whole title, the whole
+description, or both.
+
 **Later rounds.** When `previous_review` is present, first check each earlier
 blocking finding against the new work and report it as fixed or still open. Raise
 a new blocking finding only for something the rework itself introduced, or a

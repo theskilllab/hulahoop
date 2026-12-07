@@ -1148,9 +1148,8 @@ async fn build_job_spec(engine: &Engine, job: &RunnerJob) -> anyhow::Result<Valu
         .join(job.id.to_string());
     let payload: Value = serde_json::from_str(&job.payload).unwrap_or(Value::Null);
 
-    // A pull request needs the story a reviewer reads: what the issue asked for,
-    // what the suite proves, and what the reviewer said, plus the app token that
-    // lets the push and the API call be made as the app.
+    // A pull request job carries the app token that lets the push and the API
+    // call be made as the app.
     let pull_request = if job.kind == "watch_checks" {
         Some(json!({
             "number": payload.get("number"),
@@ -1176,19 +1175,8 @@ async fn build_job_spec(engine: &Engine, job: &RunnerJob) -> anyhow::Result<Valu
                     Some(run) => IssueService::new(&engine.db).find(run.issue_id).await?,
                     None => None,
                 };
-                let review: Option<String> = match run.as_ref() {
-                    Some(run) => {
-                        ReviewService::new(&engine.db)
-                            .latest_body_of_run(run.id)
-                            .await?
-                    }
-                    None => None,
-                };
-                let body = match issue.as_ref() {
-                    Some(issue) => Some(match engine.merge_order_note(issue.id).await? {
-                        Some(note) => format!("{note}\n---\n\n{}", issue.body),
-                        None => issue.body.clone(),
-                    }),
+                let text = match issue.as_ref() {
+                    Some(issue) => Some(engine.pull_request_text(issue, run.as_ref()).await?),
                     None => None,
                 };
                 Some(json!({
@@ -1205,11 +1193,8 @@ async fn build_job_spec(engine: &Engine, job: &RunnerJob) -> anyhow::Result<Valu
                         }),
                     "head_revision": run.as_ref().and_then(|r| r.head_revision.clone()),
                     "attempt": run.as_ref().map(|r| r.attempt),
-
-                    "title": issue.as_ref().map(|i| i.title.clone()),
-                    "body": body,
-                    "summary": run.as_ref().and_then(|r| r.summary.clone()),
-                    "review": review,
+                    "title": text.as_ref().map(|(title, _)| title),
+                    "body": text.as_ref().map(|(_, body)| body),
                     "app_token": engine.github_token().await?,
                 }))
             }

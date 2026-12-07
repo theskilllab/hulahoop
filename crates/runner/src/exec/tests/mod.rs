@@ -13,6 +13,7 @@ mod lumi_auth;
 mod lumi_reply;
 mod memory_guard;
 mod plan_file;
+mod pull_text;
 mod reclaim;
 mod recorded_commands;
 mod remote;

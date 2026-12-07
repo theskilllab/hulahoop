@@ -219,6 +219,29 @@ an earlier one. Refused when:
 - the task's pull request is open: its branch does not change;
 - the task has no repository.
 
+### `describe_pull_request`
+
+| Argument | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `title` | string | no | the whole title of the task's pull request, one line, at most 256 characters |
+| `description` | string | no | the whole description in Markdown, at most 65536 characters |
+
+Result: `{"recorded": "pull request", "title": <stored or null>, "description":
+<stored or null>}`: what the task holds after the call. Stored at once, on the
+task, trimmed of surrounding whitespace and otherwise as given. For a task
+whose skills or repository set a convention for pull requests, such as a
+`fix:` prefix or a template. Without a call the title is the task's title and
+the description is the run's summary, followed by the reviewer's verdict (and,
+for a split task, preceded by the merge order). Given, each is used exactly,
+with nothing added; giving one leaves the other on its default. A later call
+replaces what it gives and keeps the rest; new text updates an open pull
+request at its next push. Refused, storing nothing, when:
+
+- neither argument is given;
+- the title is empty, has a line break, or is over 256 characters;
+- the description is empty or over 65536 characters;
+- the task has no repository.
+
 ### `save_note`
 
 | Argument | Type | Required | Meaning |
@@ -344,8 +367,8 @@ Hulahoop files one backlog task per entry in the same project and milestone,
 with the same priority and its repository already set, and starts none of
 them. The merge order is the `before` entries as given, then this task, then
 the `after` entries as given. Each task gets a Server comment naming the
-others and the order, and a split task's pull request description starts with
-the merge order. Applying it twice files nothing twice.
+others and the order, and a split task's default pull request description
+starts with the merge order. Applying it twice files nothing twice.
 
 `read_task`'s `repository` is null while the task has none; `chosen_by` and
 `reason` are null when the project supplied it.

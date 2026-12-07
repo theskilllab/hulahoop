@@ -1,6 +1,7 @@
 //! Talking to the repository's host: pushing, opening and updating pull requests,
 //! watching their checks and reviewing them.
 
+use super::pull_text::pull_request_text;
 use super::*;
 use base64::engine::general_purpose::STANDARD;
 use std::collections::BTreeMap;
@@ -642,27 +643,7 @@ impl Executor {
         )?;
         drop(turn);
 
-        // The description says what was asked; the run's own summary says what
-        // was done, which is what a reader of the pull request wants first.
-        let summary = pull["summary"].as_str().unwrap_or("").trim();
-        let summary = if summary.is_empty() {
-            "The agent left no summary for this change."
-        } else {
-            summary
-        };
-        let review = pull["review"].as_str().unwrap_or("").trim();
-        let mut body = format!(
-            "{}\n\n---\n\n**What changed**\n\n{summary}\n",
-            pull["body"].as_str().unwrap_or("")
-        );
-        if !review.is_empty() {
-            body.push_str(&format!("\n**Reviewer verdict**\n\n{review}\n"));
-        }
-        body.push_str("\n_Opened by Hulahoop._\n");
-        let title = pull["title"]
-            .as_str()
-            .map(|title| format!("{title} (hulahoop)"))
-            .unwrap_or_else(|| format!("hulahoop: {branch}"));
+        let (title, body) = pull_request_text(pull, &branch);
         if let Some(number) = existing {
             // The same pull request, with the new head and the story so far.
             update_pull_request(&http, &installation, &owner, &name, number, &title, &body).await?;

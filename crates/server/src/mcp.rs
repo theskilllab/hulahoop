@@ -11,6 +11,7 @@ mod folder_tools;
 mod link_tools;
 mod person_tools;
 mod proposal_tools;
+mod pull_request_tools;
 mod report_tools;
 mod repository_tools;
 mod run_tools;
