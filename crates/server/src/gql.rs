@@ -44,6 +44,7 @@ use crate::tasks::{Assignee, IssueStats, NewIssue};
 use crate::transcript::Transcript;
 use crate::workflows::WorkflowDoc;
 use crate::{changes, cost, db};
+use async_graphql::dataloader::DataLoader;
 use async_graphql::http::{WebSocket, WebSocketProtocols, WsMessage, ALL_WEBSOCKET_PROTOCOLS};
 use axum::extract::WebSocketUpgrade;
 use axum::http::header::SEC_WEBSOCKET_PROTOCOL;
@@ -51,6 +52,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use base64::engine::general_purpose::STANDARD;
 use futures::{future, stream};
+use link_loader::LinkLoader;
+use links::SubTaskLinked;
 use repository::EnvironmentChoice;
 use std::path::Path;
 use std::sync::Arc;
@@ -62,8 +65,10 @@ use tokio::time::Instant;
 pub type HulahoopSchema = Schema<Query, Mutation, SubscriptionRoot>;
 
 pub fn build_schema(engine: Arc<Engine>) -> HulahoopSchema {
+    let links = DataLoader::new(LinkLoader::new(engine.clone()), tokio::spawn);
     Schema::build(Query, Mutation, SubscriptionRoot)
         .data(engine)
+        .data(links)
         .limit_depth(12)
         .limit_complexity(2000)
         .finish()
@@ -409,10 +414,18 @@ impl Query {
         // Finished tasks (done or cancelled) are hidden unless asked for; a
         // status filter that names one of them shows it either way.
         #[graphql(default = false)] include_done: bool,
+        // Leaves out every sub-task, so a list of parents reads them nested.
+        #[graphql(default = false)] top_level: bool,
     ) -> async_graphql::Result<Vec<Issue>> {
         let include_done = include_done || status.is_some();
         Ok(IssueService::new(&engine(ctx).db)
-            .list(workspace_id, project_id, status.as_deref(), include_done)
+            .list(
+                workspace_id,
+                project_id,
+                status.as_deref(),
+                include_done,
+                top_level,
+            )
             .await?)
     }
 
@@ -1768,6 +1781,67 @@ impl Mutation {
             .map_err(|e| async_graphql::Error::new(e.to_string()))
     }
 
+    /// Files a sub-task of a task from a title alone; it takes the parent's
+    /// project, priority and milestone and goes last in the order.
+    async fn create_sub_task(
+        &self,
+        ctx: &Context<'_>,
+        parent_id: Uuid,
+        title: String,
+    ) -> async_graphql::Result<Issue> {
+        links::create(ctx, parent_id, &title).await
+    }
+
+    /// Makes a task the last sub-task of another, moving it from the parent
+    /// it had.
+    async fn link_sub_task(
+        &self,
+        ctx: &Context<'_>,
+        parent_id: Uuid,
+        issue_id: Uuid,
+    ) -> async_graphql::Result<SubTaskLinked> {
+        links::link(ctx, parent_id, issue_id).await
+    }
+
+    /// Takes a sub-task out of its parent; returns the task.
+    async fn detach_sub_task(
+        &self,
+        ctx: &Context<'_>,
+        issue_id: Uuid,
+    ) -> async_graphql::Result<Issue> {
+        links::detach(ctx, issue_id).await
+    }
+
+    /// Puts a parent's sub-tasks in the order given, which names each once.
+    async fn reorder_sub_tasks(
+        &self,
+        ctx: &Context<'_>,
+        parent_id: Uuid,
+        issue_ids: Vec<Uuid>,
+    ) -> async_graphql::Result<Issue> {
+        links::reorder(ctx, parent_id, &issue_ids).await
+    }
+
+    /// The first task comes after the second; a circle is refused.
+    async fn add_after_link(
+        &self,
+        ctx: &Context<'_>,
+        issue_id: Uuid,
+        after_id: Uuid,
+    ) -> async_graphql::Result<Issue> {
+        Ok(engine(ctx).add_after(issue_id, after_id).await?)
+    }
+
+    /// The first task no longer comes after the second.
+    async fn remove_after_link(
+        &self,
+        ctx: &Context<'_>,
+        issue_id: Uuid,
+        after_id: Uuid,
+    ) -> async_graphql::Result<Issue> {
+        Ok(engine(ctx).remove_after(issue_id, after_id).await?)
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn update_issue(
         &self,
@@ -2128,6 +2202,26 @@ impl Issue {
     /// The other tasks of its split, in merge order.
     async fn siblings(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Sibling>> {
         Ok(engine(ctx).split_of(self.id).await?.1)
+    }
+
+    /// The task this one is a sub-task of.
+    async fn parent(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<Issue>> {
+        links::parent(ctx, self.id).await
+    }
+
+    /// Its sub-tasks, in their order.
+    async fn sub_tasks(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Issue>> {
+        links::sub_tasks(ctx, self.id).await
+    }
+
+    /// The tasks this one has an `after` link to, oldest link first.
+    async fn comes_after(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Issue>> {
+        links::direct(ctx, self.id, true).await
+    }
+
+    /// The tasks with an `after` link to this one, oldest link first.
+    async fn followed_by(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Issue>> {
+        links::direct(ctx, self.id, false).await
     }
 
     /// Keys of the unsettled tasks that merge before this one.
@@ -2530,6 +2624,8 @@ async fn set_issue_project(
     Ok(())
 }
 
+mod link_loader;
+mod links;
 mod repository;
 mod tool_folders;
 

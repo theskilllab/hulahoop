@@ -87,21 +87,31 @@ be attached to a repository that has no checkout on this machine.
 ## Links between tasks
 
 A link joins two tasks: a row of `issue_links (issue_id, linked_id, kind,
-created_at)`, deleted with either task. Nothing in it names a repository.
+position, created_at)`, deleted with either task. Nothing in it names a
+repository.
 
-| kind | means |
-| --- | --- |
-| `after` | `issue_id` merges after `linked_id` |
-| `split_from` | `issue_id` was split from `linked_id` |
+| kind | means | per task |
+| --- | --- | --- |
+| `part_of` | `issue_id` is a sub-task of `linked_id` | at most one, held by the unique index `issue_links_one_parent` |
+| `after` | `issue_id` starts and merges after `linked_id` | any number |
+
+A `part_of` row carries the sub-task's `position` among its parent's sub-tasks
+(read in order of `position`, then `created_at`; detaching leaves a gap); an
+`after` row has none. A parent is a task some `part_of` row points to; nothing
+on the task itself says so. Sub-tasks are one level deep: a sub-task has no
+sub-tasks. `after` links join any two tasks of a workspace and never form a
+circle. The engine checks these rules (`sub_tasks.rs`); only "one parent" is
+also the database's.
 
 A merge order is a chain of `after` links between neighbours; a task's place in
 it is derived by following the links, never stored. A task waits on the tasks
-before it that are neither merged nor cancelled.
+before it that are neither merged nor cancelled. A parent and its sub-tasks
+have a merge order only when an `after` link joins two of them.
 
-A split uses both kinds. A turn that chooses its repository may list the other
-repositories the work needs (`choose_repository`'s `others`, kept on
-`run_turn_results.split`). When the choice is applied, each becomes a backlog
-task `split_from` the task, and every task of the split is `after` the one
+A split by repository uses both kinds. A turn that chooses its repository may
+list the other repositories the work needs (`choose_repository`'s `others`,
+kept on `run_turn_results.split`). When the choice is applied, each becomes a
+backlog task `part_of` the task, and every task of the split is `after` the one
 before it in the order. Moving a task to another project takes it out: the
 chain is joined around it, then its links are deleted.
 

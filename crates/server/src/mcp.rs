@@ -8,6 +8,7 @@ mod branch_tools;
 mod change_tools;
 mod checklist_tools;
 mod folder_tools;
+mod link_tools;
 mod person_tools;
 mod proposal_tools;
 mod report_tools;

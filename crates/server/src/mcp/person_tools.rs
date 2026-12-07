@@ -4,7 +4,7 @@
 use super::run_tools::{comments_json, task_json};
 use super::tools::Args;
 use super::Touched;
-use super::{change_tools, checklist_tools, proposal_tools, report_tools};
+use super::{change_tools, checklist_tools, link_tools, proposal_tools, report_tools};
 use crate::auth;
 use crate::engine::Engine;
 use crate::model::Issue;
@@ -67,6 +67,9 @@ pub(super) async fn call(
         "update_task" | "set_milestone" | "set_assignee" | "abandon_task" | "list_milestones"
         | "list_agents" => change_tools::call(engine, user, tool, args, touched).await,
         "read_costs" | "read_run" => report_tools::call(engine, user, tool, args, touched).await,
+        other if link_tools::offers(other) => {
+            link_tools::call(engine, user, other, args, touched).await
+        }
         other => bail!("no person tool {other}"),
     }
 }
@@ -107,7 +110,18 @@ pub(super) async fn task(
     args: &Args,
     touched: &mut Touched,
 ) -> Result<Issue> {
-    let named = args.given("task").trim();
+    task_named(engine, user, args.given("task"), touched).await
+}
+
+/// A task named by id or key, by the rule of the `task` argument. The call is
+/// recorded against it.
+pub(super) async fn task_named(
+    engine: &Engine,
+    user: Uuid,
+    named: &str,
+    touched: &mut Touched,
+) -> Result<Issue> {
+    let named = named.trim();
     let found = IssueService::new(&engine.db).named_for(user, named).await?;
     let id = match found.as_slice() {
         [id] => *id,
@@ -136,6 +150,7 @@ async fn list_tasks(engine: &Engine, workspace: Uuid, args: &Args) -> Result<Val
             args.id("project")?,
             args.text("status"),
             args.flag("include_done", false),
+            false,
         )
         .await?;
     let tasks: Vec<Value> = issues

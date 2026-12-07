@@ -4,7 +4,7 @@
 //! per other repository and the tasks are linked.
 //!
 //! Links are general, between two tasks, in `issue_links`: `after` (the task
-//! merges after the linked one) and `split_from` (the task was split from the
+//! merges after the linked one) and `part_of` (the task is a sub-task of the
 //! linked one). Nothing in them names a repository, and a task's place in the
 //! merge order is derived from the chain of `after` links, never stored.
 
@@ -183,11 +183,11 @@ impl Engine {
     /// itself when another task was split from it. `None` outside a split.
     async fn split_root(&self, issue_id: Uuid) -> Result<Option<Uuid>> {
         let links = IssueLinkService::new(&self.db);
-        let from = links.split_from(issue_id).await?;
+        let from = links.parent_of(issue_id).await?;
         if from.is_some() {
             return Ok(from);
         }
-        let origin = links.has_splits(issue_id).await?;
+        let origin = links.has_sub_tasks(issue_id).await?;
         Ok(origin.then_some(issue_id))
     }
 
@@ -197,7 +197,9 @@ impl Engine {
     }
 
     /// Every member of the split the task is in, the task included, in merge
-    /// order with positions from 1. Empty outside a split.
+    /// order with positions from 1. Empty outside a split, and when no `after`
+    /// link joins two members: sub-tasks a person made have no merge order
+    /// until one is given.
     async fn split_members(&self, issue_id: Uuid) -> Result<Vec<Sibling>> {
         let Some(root) = self.split_root(issue_id).await? else {
             return Ok(vec![]);
@@ -214,6 +216,9 @@ impl Engine {
             let before = links.reach(member.id, true).await?;
             let count = before.iter().filter(|id| ids.contains(id)).count();
             ranked.push((count, created_at, member));
+        }
+        if ranked.iter().all(|(count, _, _)| *count == 0) {
+            return Ok(vec![]);
         }
         ranked.sort_by(|a, b| (a.0, &a.1, a.2.id).cmp(&(b.0, &b.1, b.2.id)));
         Ok(ranked
@@ -277,7 +282,7 @@ impl Engine {
             return Ok(());
         }
         let from = IssueLinkService::new(&self.db)
-            .split_from(issue.id)
+            .parent_of(issue.id)
             .await?
             .is_some();
         if from {
@@ -306,7 +311,7 @@ impl Engine {
         let now = db::now_rfc3339();
         for pair in order.windows(2) {
             IssueLinkService::new(&self.db)
-                .link(pair[1].0, pair[0].0, "after", &now)
+                .add_after(pair[1].0, pair[0].0, &now)
                 .await?;
         }
         if created.is_empty() {
@@ -349,7 +354,7 @@ impl Engine {
             })
             .await?;
         IssueLinkService::new(&self.db)
-            .link(task.id, issue.id, "split_from", &db::now_rfc3339())
+            .place_under(task.id, issue.id, &db::now_rfc3339())
             .await?;
         Ok(Some((task.id, task.issue_key, repo, true)))
     }

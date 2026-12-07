@@ -13,8 +13,8 @@
 //!   `after` entries in the order given. Positions count from 1.
 //! - The tasks are linked by a general link between two tasks, stored in
 //!   `issue_links (issue_id, linked_id, kind, created_at)` with two kinds:
-//!   `after` ("issue_id merges after linked_id") and `split_from` ("issue_id
-//!   was split from linked_id"). Nothing about it is specific to repositories.
+//!   `after` ("issue_id merges after linked_id") and `part_of` ("issue_id
+//!   is a sub-task of linked_id"). Nothing about it is specific to repositories.
 //! - The order is read back through GraphQL (`mergeOrder`, `siblings`,
 //!   `mergeAfter`, `mergeBefore`), `read_task` (`merge_order`, `siblings`) and
 //!   the pull request description (a note before the task's description).
@@ -1197,7 +1197,7 @@ async fn an_unsplit_pull_request_body_is_unchanged() {
 // --- The links are general ------------------------------------------------------------
 
 /// The split is stored as general links between two tasks: each follow-up
-/// was `split_from` the origin, and each task merges `after` the one before it
+/// is `part_of` the origin, and each task merges `after` the one before it
 /// in the order.
 #[tokio::test]
 async fn the_split_is_stored_as_general_links() {
@@ -1219,15 +1219,12 @@ async fn the_split_is_stored_as_general_links() {
     // Order: docs, api (the origin), web.
     assert_eq!(
         f.links_from(docs).await,
-        vec![("split_from".to_string(), task)]
+        vec![("part_of".to_string(), task)]
     );
     assert_eq!(f.links_from(task).await, vec![("after".to_string(), docs)]);
     let mut web_links = f.links_from(web).await;
     web_links.sort();
-    let mut expected = vec![
-        ("after".to_string(), task),
-        ("split_from".to_string(), task),
-    ];
+    let mut expected = vec![("after".to_string(), task), ("part_of".to_string(), task)];
     expected.sort();
     assert_eq!(web_links, expected);
 }

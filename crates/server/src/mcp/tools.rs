@@ -3,8 +3,8 @@
 //! names, required arguments and result fields are never renamed or removed.
 
 use super::{
-    branch_tools, change_tools, checklist_tools, folder_tools, proposal_tools, report_tools,
-    repository_tools,
+    branch_tools, change_tools, checklist_tools, folder_tools, link_tools, proposal_tools,
+    report_tools, repository_tools,
 };
 use anyhow::{anyhow, Result};
 use hulahoop_core::memory::KINDS;
@@ -349,6 +349,7 @@ fn offered(kind: Kind, choosing: bool) -> impl Iterator<Item = &'static Tool> {
         .chain(repository_tools::TOOLS)
         .chain(change_tools::TOOLS)
         .chain(report_tools::TOOLS)
+        .chain(link_tools::TOOLS)
         .filter(move |tool| tool.kind == kind && (tool.when == When::Always || choosing))
 }
 

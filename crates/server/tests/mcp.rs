@@ -54,15 +54,19 @@ const RUN_TOOLS: [&str; 16] = [
     "save_note",
     "search_notes",
 ];
-const PERSON_TOOLS: [&str; 27] = [
+const PERSON_TOOLS: [&str; 33] = [
     "abandon_task",
     "accept_proposal",
+    "add_after",
     "answer_question",
     "archive_note",
     "cancel_run",
     "comment",
+    "create_sub_task",
     "create_task",
+    "detach_sub_task",
     "dismiss_proposal",
+    "link_sub_task",
     "list_agents",
     "list_milestones",
     "list_notes",
@@ -76,6 +80,8 @@ const PERSON_TOOLS: [&str; 27] = [
     "read_costs",
     "read_run",
     "read_task",
+    "remove_after",
+    "reorder_sub_tasks",
     "retry_run",
     "set_assignee",
     "set_milestone",
@@ -460,6 +466,31 @@ async fn the_tool_names_are_pinned() {
     assert_eq!(f.tool_names(&person).await, PERSON_TOOLS);
     // The server token is a person too: the local owner.
     assert_eq!(f.tool_names(SERVER_TOKEN).await, PERSON_TOOLS);
+}
+
+/// Sub-tasks and `after` links are a person's to make: a run can read them in
+/// `read_task` and change none of them.
+#[tokio::test]
+async fn a_run_cannot_reach_the_sub_task_tools() {
+    let f = fixture().await;
+    let run = f.run_token(f.run).await;
+    for tool in [
+        "create_sub_task",
+        "link_sub_task",
+        "detach_sub_task",
+        "reorder_sub_tasks",
+        "add_after",
+        "remove_after",
+    ] {
+        assert!(PERSON_TOOLS.contains(&tool), "{tool} is a person tool");
+        let refusal = f
+            .refused(&run, tool, json!({"task": "TSK-2", "after": "TSK-1"}))
+            .await;
+        assert_eq!(
+            refusal,
+            format!("there is no tool named {tool:?} for this token")
+        );
+    }
 }
 
 #[tokio::test]
