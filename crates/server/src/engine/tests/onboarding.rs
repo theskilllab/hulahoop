@@ -4,8 +4,10 @@
 
 use super::{record_turn_result, Engine, RunCompletion};
 use crate::db::Db;
-use crate::services::{IssueService, RunnerJobService};
+use crate::services::repos::onboarding::Found;
+use crate::services::{IssueService, RepoService, RunnerJobService};
 use chrono::{Duration, Utc};
+use hulahoop_core::{AuthorType, IssueEvent};
 use serde_json::json;
 use std::path::PathBuf;
 use std::{env, fs};
@@ -564,4 +566,61 @@ async fn a_named_agent_that_does_not_exist_blocks_onboarding_with_a_note() {
     assert_eq!(author, "server");
     assert!(body.contains("No agent can onboard `api`"), "{body}");
     assert!(body.contains("answers to that name"), "{body}");
+}
+
+/// Done when 5: a wrong command is corrected by commenting on the Done
+/// onboarding task and reopening it. The agent that onboarded the repository
+/// runs again, its new recording replaces the first, the task goes back to
+/// Done, and the repository's other tasks are never held meanwhile.
+#[tokio::test]
+async fn a_done_onboarding_task_reopened_runs_the_same_agent_and_its_recording_replaces_the_first()
+{
+    let w = world("reopen", Agents::Both).await;
+    w.fetched().await;
+    let task = w.onboarding().await;
+    let (first, agent) = w.live(task).await.unwrap();
+    w.recorded_by(first).await;
+    w.noted().await;
+    w.done(first).await;
+    assert_eq!(w.status(task).await, "done");
+    let onboarded = w.onboarded_at().await.expect("onboarded");
+
+    w.engine
+        .comment(
+            task,
+            AuthorType::Human,
+            None,
+            "The setup command is `make deps`, not `make setup`.",
+            false,
+        )
+        .await
+        .unwrap();
+    w.engine.transition(task, IssueEvent::Reopen).await.unwrap();
+
+    let (again, who) = w.live(task).await.expect("reopening starts a run");
+    assert_ne!(again, first);
+    assert_eq!(who, agent, "the agent that onboarded it runs again");
+    let feature = w.ordinary_task(2).await;
+    w.engine
+        .start_run(feature, Some(w.reviewer), None)
+        .await
+        .expect("an ordinary task starts while onboarding runs again");
+
+    let found = Found {
+        environment: "host".to_string(),
+        setup: "make deps".to_string(),
+        format: String::new(),
+        files: vec!["Makefile".to_string()],
+    };
+    let kept = RepoService::new(&w.engine.db)
+        .record_found(w.repo, &found, again)
+        .await
+        .unwrap();
+    assert!(kept.is_empty(), "nothing a person set: {kept:?}");
+    w.done(again).await;
+
+    let repo = RepoService::new(&w.engine.db).get(w.repo).await.unwrap();
+    assert_eq!(repo.setup_command, "make deps");
+    assert_eq!(w.status(task).await, "done");
+    assert_eq!(w.onboarded_at().await, Some(onboarded));
 }
