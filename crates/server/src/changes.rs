@@ -663,18 +663,34 @@ mod tests {
         user: Uuid,
     ) -> (Messages, Option<async_graphql::Response>) {
         use futures::StreamExt;
+        let changes = &engine.db.changes;
+        let listeners = changes.events.receiver_count();
         let schema = gql::build_schema(engine.clone());
         let request = async_graphql::Request::new(format!(
             "subscription {{ workspaceChanges(workspaceId: \"{workspace}\") {{ tables issueIds runIds reloadAll }} }}"
         ))
         .data(CurrentUser { id: user });
         let mut messages: Messages = Box::pin(schema.execute_stream(request));
-        // A refusal arrives at once; an accepted subscription says nothing yet.
-        let first = time::timeout(COALESCE, messages.next())
+        // A refusal is the first message; an accepted subscription says nothing
+        // yet but starts listening for changes. Waiting for either, rather than
+        // for a fixed time, keeps a slow machine from checking membership only
+        // after the test has moved on.
+        let started = async {
+            tokio::select! {
+                refused = messages.next() => refused,
+                () = listening(changes, listeners) => None,
+            }
+        };
+        let first = time::timeout(Duration::from_secs(30), started)
             .await
-            .ok()
-            .flatten();
+            .expect("the subscription is refused or starts listening");
         (messages, first)
+    }
+
+    async fn listening(changes: &Changes, before: usize) {
+        while changes.events.receiver_count() <= before {
+            time::sleep(Duration::from_millis(10)).await;
+        }
     }
 
     async fn person(db: &Db, name: &str) -> Uuid {
