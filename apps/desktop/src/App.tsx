@@ -62,6 +62,7 @@ import { applyTheme, THEMES } from "./theme";
 const SHELL_TABLES = [
   "issues",
   "issue_events",
+  "issue_links",
   "comments",
   "runs",
   "reviews",

@@ -406,6 +406,12 @@
         "milestoneId": {},
         "moves": {},
         "number": {},
+        "parent": {
+          "fields": {
+            "id": {},
+            "key": {}
+          }
+        },
         "pinnedComment": {
           "fields": {
             "author": {},
@@ -425,6 +431,29 @@
         "projectPrefix": {},
         "runCount": {},
         "status": {},
+        "subTasks": {
+          "fields": {
+            "assignee": {
+              "fields": {
+                "id": {},
+                "name": {},
+                "type": {}
+              }
+            },
+            "currentRun": {
+              "fields": {
+                "agentId": {},
+                "id": {},
+                "status": {},
+                "waitReason": {}
+              }
+            },
+            "id": {},
+            "key": {},
+            "status": {},
+            "title": {}
+          }
+        },
         "title": {},
         "updatedAt": {}
       },
@@ -2085,6 +2114,7 @@
     "issues": {
       "args": {
         "includeDone": {},
+        "topLevel": {},
         "workspaceId": {}
       },
       "fields": {
@@ -2115,6 +2145,12 @@
         "milestoneId": {},
         "moves": {},
         "number": {},
+        "parent": {
+          "fields": {
+            "id": {},
+            "key": {}
+          }
+        },
         "pinnedComment": {
           "fields": {
             "author": {},
@@ -2134,10 +2170,35 @@
         "projectPrefix": {},
         "runCount": {},
         "status": {},
+        "subTasks": {
+          "fields": {
+            "assignee": {
+              "fields": {
+                "id": {},
+                "name": {},
+                "type": {}
+              }
+            },
+            "currentRun": {
+              "fields": {
+                "agentId": {},
+                "id": {},
+                "status": {},
+                "waitReason": {}
+              }
+            },
+            "id": {},
+            "key": {},
+            "status": {},
+            "title": {}
+          }
+        },
         "title": {},
         "updatedAt": {}
       },
-      "screens": [],
+      "screens": [
+        "Tasks"
+      ],
       "types": [
         "Boolean",
         "UUID"

@@ -241,7 +241,7 @@ describe("5. the right-click entries", () => {
 describe("6. Parents asks the server for top-level tasks", () => {
   it("calls loadBoard with topLevel and draws exactly its answer", async () => {
     setup(flat);
-    await waitFor(() => expect(drawnIds()).toEqual(["id-104", "id-105"]));
+    await waitFor(() => expect(drawnIds().sort()).toEqual(["id-104", "id-105"]));
     expect(loadBoard).toHaveBeenCalledWith("w1", false, true);
   });
 

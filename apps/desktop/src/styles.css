@@ -4189,6 +4189,8 @@ pre.tx-out {
 .ctx-menu button.danger { color: var(--bad); }
 .ctx-menu kbd { color: var(--muted); font: var(--fs-2xs) var(--font-ui); }
 .ctx-menu hr { margin: var(--s1) 0; border: 0; border-top: 1px solid var(--line); }
+.ctx-menu.wide { min-width: 320px; }
+.ctx-head { padding: var(--s1) var(--s2); color: var(--muted); font-size: var(--fs-xs); }
 
 .toast {
   position: fixed;

@@ -2,6 +2,8 @@ import { useState, type MouseEvent } from "react";
 import type { IssueSummary, Milestone } from "../api";
 import { useRunnerOnline } from "../runnerCapacity";
 import type { Column } from "./TaskBoard";
+import SubTaskMarker from "./SubTaskMarker";
+import type { OnSubTasks } from "./TaskCard";
 import { Avatar, PriorityIcon, RunDot, StatusIcon, priorityLabel } from "./TaskBits";
 
 export type TaskSortKey = "status" | "priority" | "milestone";
@@ -74,6 +76,7 @@ export default function TaskList({
   selectedId,
   onOpen,
   onMenu,
+  onSubTasks,
 }: {
   issues: IssueSummary[];
   columns: Column[];
@@ -81,6 +84,8 @@ export default function TaskList({
   selectedId: string | null;
   onOpen: (id: string) => void;
   onMenu: (issue: IssueSummary, event: MouseEvent<HTMLElement>) => void;
+  /** Opens a parent's sub-tasks from the marker on its row. */
+  onSubTasks?: OnSubTasks;
 }) {
   const title = new Map(columns.map((column) => [column.status as string, column.title]));
   const milestoneTitle = new Map(milestones.map((milestone) => [milestone.id, milestone.title]));
@@ -131,6 +136,7 @@ export default function TaskList({
               <span className="task-key">{issue.key}</span>
               <span className="task-row-title">
                 <span className="truncate">{issue.title}</span>
+                {onSubTasks ? <SubTaskMarker issue={issue} onOpen={onSubTasks} /> : null}
                 <RunDot run={issue.currentRun} runnerOnline={runnerOnline} />
               </span>
               <span className="task-row-status">

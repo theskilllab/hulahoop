@@ -22,8 +22,11 @@ import { Transcript } from "../components/prose";
 import { useToast } from "../components/Toast";
 import Icon from "../Icon";
 import PageHeader from "../PageHeader";
+import { useBoardTasks } from "../boardTasks";
 import { useRunnerCapacity } from "../runnerCapacity";
+import { SUBS_KEY, focusSubTaskAdd, readMode, type SubTaskMode } from "../subTasks";
 import IssueDetail, { useIssueDetail, type DraftUpdate, type TaskDraft } from "./IssueDetail";
+import { subTaskEntry, subTaskMenuItems } from "./taskMenus";
 
 type Layout = "board" | "list";
 const LAYOUT_KEY = "hulahoop.tasks.layout";
@@ -106,6 +109,11 @@ export default function Tasks({
   const [layout, setLayout] = useState<Layout>(() => (localStorage.getItem(LAYOUT_KEY) === "list" ? "list" : "board"));
   const [docked, setDocked] = useState(() => localStorage.getItem(PANEL_KEY) === "docked");
   const [menu, setMenu] = useState<{ x: number; y: number; issue: IssueSummary } | null>(null);
+  const [subMenu, setSubMenu] = useState<{ x: number; y: number; issue: IssueSummary; anchor: HTMLElement } | null>(null);
+  const [mode, setMode] = useState<SubTaskMode>(readMode);
+  // The task whose panel should focus its field for adding sub-tasks once it has loaded.
+  const [addSubTasksTo, setAddSubTasksTo] = useState<string | null>(null);
+  const board = useBoardTasks(workspaceId, issues, showDone, mode);
   const [transcript, setTranscript] = useState<Run | null>(null);
   const [toast, showToast] = useToast();
   const detail = useIssueDetail(openId);
@@ -140,17 +148,24 @@ export default function Tasks({
   }, [detail.goneId, forgetDraft]);
 
   useEffect(() => localStorage.setItem(LAYOUT_KEY, layout), [layout]);
+  useEffect(() => localStorage.setItem(SUBS_KEY, mode), [mode]);
   useEffect(() => localStorage.setItem(PANEL_KEY, docked ? "docked" : "floating"), [docked]);
   useEffect(() => setTranscript(null), [openId]);
 
   const columns = declared?.length ? declared : FALLBACK_COLUMNS;
   const title = (status: string) => columns.find((column) => column.status === status)?.title ?? status.replace(/_/g, " ");
-  const shown = useMemo(
+  const inFilter = useMemo(
     () => issues.filter((issue) => matchesProjectFilter(issue.projectId, projectFilter)),
     [issues, projectFilter],
   );
+  // In Parents the board draws the server's top-level answer, null until it lands.
+  const shown = useMemo(
+    () => board.issues?.filter((issue) => matchesProjectFilter(issue.projectId, projectFilter)) ?? null,
+    [board.issues, projectFilter],
+  );
   const hiddenDone = showDone ? 0 : doneCount;
-  const openCount = shown.filter((issue) => !isDoneStatus(issue.status)).length;
+  // Counts the flat list, so the number does not change with Parents | Flat.
+  const openCount = inFilter.filter((issue) => !isDoneStatus(issue.status)).length;
 
   async function refreshAll() {
     await Promise.all([onChanged(), detail.reload()]);
@@ -181,6 +196,16 @@ export default function Tasks({
     setMenu({ x: event.clientX, y: event.clientY, issue });
   }
 
+  function openSubMenu(issue: IssueSummary, anchor: HTMLElement) {
+    const box = anchor.getBoundingClientRect();
+    setSubMenu({ x: box.left, y: box.bottom + 2, issue, anchor });
+  }
+
+  function addSubTasks(id: string) {
+    setAddSubTasksTo(id);
+    onOpen(id);
+  }
+
   function menuItems(issue: IssueSummary): MenuItem[] {
     const moves = (issue.moves ?? []).filter((status) => status !== issue.status);
     return [
@@ -194,6 +219,7 @@ export default function Tasks({
           );
         },
       },
+      subTaskEntry(issue, onOpen, addSubTasks),
       ...(moves.length ? (["separator"] as MenuItem[]) : []),
       ...moves.map((status) => ({ label: `Move to ${title(status)}`, onSelect: () => void move(issue, status) })),
       "separator",
@@ -205,11 +231,17 @@ export default function Tasks({
 
   const opener = () => (openId ? document.querySelector<HTMLElement>(`[data-issue-id="${openId}"]`) : null);
   const issue = detail.issue && detail.issue.id === openId ? detail.issue : null;
-  const summary = shown.find((entry) => entry.id === openId) ?? issues.find((entry) => entry.id === openId) ?? null;
+  const summary = shown?.find((entry) => entry.id === openId) ?? issues.find((entry) => entry.id === openId) ?? null;
   const agentName = (id: string) => agents.find((agent) => agent.id === id)?.name ?? "Agent";
   const onDraft: DraftUpdate = (key, update) => {
     if (issue) updateDraft(issue.id, key, update);
   };
+
+  useEffect(() => {
+    if (!addSubTasksTo || issue?.id !== addSubTasksTo) return;
+    focusSubTaskAdd();
+    setAddSubTasksTo(null);
+  }, [addSubTasksTo, issue]);
 
   // The fields, not the task: a reload hands over a new object for the same task.
   const [detailId, detailKey, detailTitle] = [issue?.id, issue?.key, issue?.title];
@@ -245,6 +277,17 @@ export default function Tasks({
                 { value: "list", label: "List" },
               ]}
             />
+            {board.hasSubTasks ? (
+              <Seg<SubTaskMode>
+                label="Sub-tasks"
+                value={mode}
+                onChange={setMode}
+                options={[
+                  { value: "parents", label: "Parents", title: "Show parent tasks only. Sub-tasks sit behind the marker" },
+                  { value: "flat", label: "Flat", title: "Show every task, sub-tasks included" },
+                ]}
+              />
+            ) : null}
             <Seg<"active" | "all">
               label="Which tasks"
               value={showDone ? "all" : "active"}
@@ -270,7 +313,7 @@ export default function Tasks({
       />
 
       <div className="tasks-work">
-        {layout === "board" ? (
+        {shown === null ? null : layout === "board" ? (
           <TaskBoard
             issues={shown}
             columns={columns}
@@ -280,6 +323,7 @@ export default function Tasks({
             onMenu={openMenu}
             onMove={(entry, status) => void move(entry, status)}
             onShowDone={() => onShowDone(true)}
+            onSubTasks={openSubMenu}
           />
         ) : (
           <TaskList
@@ -289,6 +333,7 @@ export default function Tasks({
             selectedId={openId}
             onOpen={(id) => onOpen(id)}
             onMenu={openMenu}
+            onSubTasks={openSubMenu}
           />
         )}
 
@@ -367,6 +412,17 @@ export default function Tasks({
           items={menuItems(menu.issue)}
           onClose={() => setMenu(null)}
           returnFocus={() => document.querySelector<HTMLElement>(`[data-issue-id="${menu.issue.id}"]`)}
+        />
+      ) : null}
+      {subMenu ? (
+        <ContextMenu
+          wide
+          x={subMenu.x}
+          y={subMenu.y}
+          label={`Sub-tasks of ${subMenu.issue.key}`}
+          items={subTaskMenuItems(subMenu.issue, title, onOpen)}
+          onClose={() => setSubMenu(null)}
+          returnFocus={() => subMenu.anchor}
         />
       ) : null}
       {toast}

@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 
 export type MenuItem =
   | { label: string; onSelect: () => void; hint?: string; disabled?: boolean; danger?: boolean }
+  | { heading: string }
   | "separator";
 
 /**
@@ -19,6 +20,7 @@ export default function ContextMenu({
   onClose,
   label = "Actions",
   returnFocus,
+  wide = false,
 }: {
   x: number;
   y: number;
@@ -26,6 +28,8 @@ export default function ContextMenu({
   onClose: () => void;
   label?: string;
   returnFocus?: () => HTMLElement | null;
+  /** Room for long items, such as a line per sub-task. */
+  wide?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const opener = useRef(document.activeElement);
@@ -76,10 +80,14 @@ export default function ContextMenu({
   };
 
   return createPortal(
-    <div ref={ref} className="ctx-menu" role="menu" aria-label={label} style={place} onKeyDown={onKeyDown}>
+    <div ref={ref} className={wide ? "ctx-menu wide" : "ctx-menu"} role="menu" aria-label={label} style={place} onKeyDown={onKeyDown}>
       {items.map((item, index) =>
         item === "separator" ? (
           <hr key={`sep-${index}`} />
+        ) : "heading" in item ? (
+          <div key={`head-${index}`} className="ctx-head" role="presentation">
+            {item.heading}
+          </div>
         ) : (
           <button
             type="button"
