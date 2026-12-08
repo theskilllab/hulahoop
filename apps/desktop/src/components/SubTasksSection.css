@@ -1,0 +1,68 @@
+/* A parent's Sub-tasks section: the rows, their drag marks, and the add-or-link field. */
+.sub-section .prog { margin-top: 0; }
+.sub-row { position: relative; }
+.sub-grip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--s4);
+  align-self: stretch;
+  color: var(--muted);
+  opacity: 0;
+  /* Only a hint: the whole row is what drags. */
+  pointer-events: none;
+  transition: opacity var(--t-fast);
+}
+.sub-row:hover .sub-grip,
+.sub-row:focus-within .sub-grip { opacity: 1; }
+.sub-row.drag { opacity: 0.5; }
+.sub-row.drop-b { box-shadow: inset 0 2px 0 var(--accent); }
+.sub-row.drop-a { box-shadow: inset 0 -2px 0 var(--accent); }
+.sub-row .mt-main { padding-left: 0; }
+.sub-status { font-size: var(--fs-xs); white-space: nowrap; }
+.sub-live { color: var(--accent); flex: none; }
+.sub-empty { margin: 0; font-size: var(--fs-sm); }
+.sub-hint { margin: var(--s1) 0 0; font-size: var(--fs-xs); }
+
+.sub-add { position: relative; }
+.sub-add input { width: 100%; padding-left: var(--s5); }
+.sub-add-ic {
+  position: absolute;
+  left: var(--s2);
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  color: var(--muted);
+  pointer-events: none;
+}
+.sub-sug {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + var(--s1));
+  z-index: 30;
+  margin: 0;
+  padding: var(--s1);
+  list-style: none;
+  background: var(--bg);
+  border: 0.5px solid var(--line);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow);
+}
+.ss-i {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: var(--h-compact);
+  padding: 0 var(--s2);
+  border-radius: var(--r-sm);
+  font-size: var(--fs-sm);
+  cursor: default;
+}
+.ss-i[aria-selected="true"] { background: var(--accent-soft); }
+.ss-i.new { border-bottom: 0.5px solid var(--line); border-radius: var(--r-sm) var(--r-sm) 0 0; margin-bottom: var(--s1); }
+.ss-i.off { color: var(--muted); }
+.ss-i kbd { font-size: var(--fs-xs); color: var(--muted); }
+.ss-dot { background: var(--line); }
+.ss-fill { flex: 1 1 auto; }
+.ss-tag { font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; }

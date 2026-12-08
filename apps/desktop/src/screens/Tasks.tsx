@@ -24,6 +24,7 @@ import Icon from "../Icon";
 import PageHeader from "../PageHeader";
 import { useBoardTasks } from "../boardTasks";
 import { useRunnerCapacity } from "../runnerCapacity";
+import { doneWithOpen } from "../subTaskPanel";
 import { SUBS_KEY, focusSubTaskAdd, readMode, type SubTaskMode } from "../subTasks";
 import IssueDetail, { useIssueDetail, type DraftUpdate, type TaskDraft } from "./IssueDetail";
 import { subTaskEntry, subTaskMenuItems } from "./taskMenus";
@@ -174,7 +175,8 @@ export default function Tasks({
   async function move(issue: IssueSummary, status: IssueStatus) {
     try {
       await moveIssue(issue.id, status);
-      showToast(`${issue.key} → ${title(status)}`);
+      // Moving a parent to Done is never stopped; the toast says what is still open under it.
+      showToast((status === "done" ? doneWithOpen(issue.key, issue.subTasks) : null) ?? `${issue.key} → ${title(status)}`);
       await refreshAll();
     } catch (cause) {
       showToast(cause instanceof Error ? cause.message : String(cause), true);
@@ -390,8 +392,10 @@ export default function Tasks({
                     onChanged={refreshAll}
                     onOpenTranscript={setTranscript}
                     onOpenLiveView={onOpenAgent}
-                    onSaved={(message) => showToast(message)}
+                    onSaved={(message, undo) => showToast(message, false, undo)}
                     onError={(message) => showToast(message, true)}
+                    issues={issues}
+                    onOpen={(id) => onOpen(id)}
                   />
                 </div>
               </>

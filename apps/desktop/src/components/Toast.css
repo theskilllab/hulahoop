@@ -1,0 +1,9 @@
+.toast-undo {
+  margin-left: var(--s3);
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
