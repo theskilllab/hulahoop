@@ -1,0 +1,51 @@
+import type { IssueSummary, SubTaskSummary } from "./api";
+
+/** Whether the board shows parents only (sub-tasks behind their parent's marker) or every task. */
+export type SubTaskMode = "parents" | "flat";
+
+/** Where the Tasks screen remembers the Parents | Flat choice. */
+export const SUBS_KEY = "hulahoop.tasks.subs";
+
+/** The remembered mode; anything but `flat` is Parents, the default. */
+export function readMode(): SubTaskMode {
+  return localStorage.getItem(SUBS_KEY) === "flat" ? "flat" : "parents";
+}
+
+/** Whether any loaded task is a parent or a sub-task. Without one, Parents and
+ *  Flat would draw the same tasks, so the switch is not worth showing. */
+export function hasSubTasks(issues: IssueSummary[]): boolean {
+  return issues.some((issue) => Boolean(issue.parent) || Boolean(issue.subTasks?.length));
+}
+
+/** How a parent's sub-tasks are doing, as its marker draws it. */
+export interface SubTaskRoll {
+  total: number;
+  done: number;
+  blocked: number;
+  review: number;
+  /** Sub-tasks an agent is working on right now. */
+  live: number;
+}
+
+/** Counts the sub-tasks by what the marker signals. */
+export function rollUp(subTasks: SubTaskSummary[]): SubTaskRoll {
+  const count = (test: (sub: SubTaskSummary) => boolean) => subTasks.filter(test).length;
+  return {
+    total: subTasks.length,
+    done: count((sub) => sub.status === "done"),
+    blocked: count((sub) => sub.status === "blocked"),
+    review: count((sub) => sub.status === "in_review"),
+    live: count((sub) => sub.currentRun?.status === "running"),
+  };
+}
+
+/** One line of the marker's menu: `KEY · Status · Assignee · Title`. */
+export function menuLine(sub: SubTaskSummary, statusTitle: (status: string) => string): string {
+  return `${sub.key} · ${statusTitle(sub.status)} · ${sub.assignee?.name ?? "Unassigned"} · ${sub.title}`;
+}
+
+/** Puts focus in the open panel's field for adding sub-tasks, once it has drawn.
+ *  The panel marks that field with `data-sub-task-add`; without one, nothing happens. */
+export function focusSubTaskAdd(): void {
+  requestAnimationFrame(() => document.querySelector<HTMLElement>("[data-sub-task-add]")?.focus());
+}

@@ -1,6 +1,6 @@
 import { useState, type MouseEvent } from "react";
 import type { IssueStatus, IssueSummary } from "../api";
-import TaskCard, { TASK_DRAG_TYPE } from "./TaskCard";
+import TaskCard, { TASK_DRAG_TYPE, type OnSubTasks } from "./TaskCard";
 import { StatusIcon } from "./TaskBits";
 
 export type Column = { status: IssueStatus; title: string; owner: string };
@@ -35,6 +35,7 @@ export default function TaskBoard({
   onMenu,
   onMove,
   onShowDone,
+  onSubTasks,
 }: {
   issues: IssueSummary[];
   columns: Column[];
@@ -45,6 +46,8 @@ export default function TaskBoard({
   onMenu: (issue: IssueSummary, event: MouseEvent<HTMLElement>) => void;
   onMove: (issue: IssueSummary, status: IssueStatus) => void;
   onShowDone: () => void;
+  /** Opens a parent's sub-tasks from the marker on its card. */
+  onSubTasks?: OnSubTasks;
 }) {
   const [dragging, setDragging] = useState<IssueSummary | null>(null);
   const [over, setOver] = useState<IssueStatus | null>(null);
@@ -99,6 +102,7 @@ export default function TaskBoard({
                   dragging={dragging?.id === issue.id}
                   onOpen={onOpen}
                   onMenu={onMenu}
+                  onSubTasks={onSubTasks}
                   onDragStart={setDragging}
                   onDragEnd={() => {
                     setDragging(null);

@@ -248,7 +248,21 @@ export type IssueSummary = Omit<
   | "siblings"
 > & {
   currentRun: Pick<Run, "id" | "agentId" | "status" | "waitReason"> | null;
+  /** The task this one is a sub-task of; null for a top-level task. */
+  parent: { id: string; key: string } | null;
+  /** Its sub-tasks, in their order; empty when it is not a parent. */
+  subTasks: SubTaskSummary[];
 };
+
+/** A sub-task as its parent's card shows it: enough for the marker and its menu. */
+export interface SubTaskSummary {
+  id: string;
+  key: string;
+  title: string;
+  status: IssueStatus;
+  assignee: Assignee | null;
+  currentRun: Pick<Run, "id" | "agentId" | "status" | "waitReason"> | null;
+}
 
 export interface Repo {
   id: string;
@@ -607,6 +621,8 @@ export const ISSUE_SUMMARY_FIELDS = `
   moves updatedAt
   pinnedComment { id author authorType body pinned createdAt }
   currentRun { id agentId status waitReason }
+  parent { id key }
+  subTasks { id key title status assignee { type id name } currentRun { id agentId status waitReason } }
 `;
 
 /** Everything the task panel shows, fetched for the one task that is open. */
@@ -658,11 +674,12 @@ export function fmtGb(bytes: number): string {
   return `${(bytes / 1e9).toFixed(1)} GB`;
 }
 
-/** The workspace's tasks. Done and cancelled ones stay on the server unless asked for. */
-export async function loadBoard(workspaceId: string, includeDone = false): Promise<IssueSummary[]> {
+/** The workspace's tasks. Done and cancelled ones stay on the server unless asked for;
+ *  `topLevel` leaves every sub-task out, so each reads only nested in its parent. */
+export async function loadBoard(workspaceId: string, includeDone = false, topLevel = false): Promise<IssueSummary[]> {
   const data = await gql<{ issues: IssueSummary[] }>(
-    `query ($workspaceId: UUID!, $includeDone: Boolean!) { issues(workspaceId: $workspaceId, includeDone: $includeDone) { ${ISSUE_SUMMARY_FIELDS} } }`,
-    { workspaceId, includeDone },
+    `query ($workspaceId: UUID!, $includeDone: Boolean!, $topLevel: Boolean!) { issues(workspaceId: $workspaceId, includeDone: $includeDone, topLevel: $topLevel) { ${ISSUE_SUMMARY_FIELDS} } }`,
+    { workspaceId, includeDone, topLevel },
   );
   return data.issues;
 }

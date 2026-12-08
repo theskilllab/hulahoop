@@ -2,6 +2,7 @@ import type { DragEvent, MouseEvent } from "react";
 import type { IssueSummary } from "../api";
 import Icon from "../Icon";
 import { useRunnerOnline } from "../runnerCapacity";
+import SubTaskMarker from "./SubTaskMarker";
 import { Avatar, PriorityIcon, RunDot, fmtDue, isOverdue } from "./TaskBits";
 
 /** The MIME type a dragged card carries, so a column only accepts tasks. */
@@ -31,8 +32,12 @@ function MergeOrder({ issue }: { issue: IssueSummary }) {
   return null;
 }
 
-/** The meta line every task row shares: key, PR, files, live run, priority, due, assignee. */
-export function TaskMeta({ issue, withKey = true }: { issue: IssueSummary; withKey?: boolean }) {
+/** Opens the list of a parent's sub-tasks under its marker. */
+export type OnSubTasks = (issue: IssueSummary, anchor: HTMLElement) => void;
+
+/** The meta line every task row shares: key, PR, files, sub-tasks, live run, priority,
+ *  due, assignee. The sub-task marker is drawn only where `onSubTasks` can open it. */
+export function TaskMeta({ issue, withKey = true, onSubTasks }: { issue: IssueSummary; withKey?: boolean; onSubTasks?: OnSubTasks }) {
   const runnerOnline = useRunnerOnline();
   return (
     <span className="task-meta">
@@ -40,6 +45,7 @@ export function TaskMeta({ issue, withKey = true }: { issue: IssueSummary; withK
       {issue.status === "cancelled" ? <span className="task-cancelled">Cancelled</span> : null}
       {issue.prNumber ? <span className="task-pr">· PR #{issue.prNumber}</span> : null}
       <MergeOrder issue={issue} />
+      {onSubTasks ? <SubTaskMarker issue={issue} onOpen={onSubTasks} /> : null}
       {issue.fileCount ? (
         <span className="task-files" title={`${issue.fileCount} attached file${issue.fileCount === 1 ? "" : "s"}`}>
           <Icon name="clip" size={11} />
@@ -73,6 +79,7 @@ export default function TaskCard({
   onMenu,
   onDragStart,
   onDragEnd,
+  onSubTasks,
 }: {
   issue: IssueSummary;
   selected: boolean;
@@ -81,6 +88,7 @@ export default function TaskCard({
   onMenu: (issue: IssueSummary, event: MouseEvent<HTMLElement>) => void;
   onDragStart: (issue: IssueSummary) => void;
   onDragEnd: () => void;
+  onSubTasks?: OnSubTasks;
 }) {
   return (
     <button
@@ -103,7 +111,7 @@ export default function TaskCard({
       onDragEnd={onDragEnd}
     >
       <span className="card-title">{issue.title}</span>
-      <TaskMeta issue={issue} />
+      <TaskMeta issue={issue} onSubTasks={onSubTasks} />
     </button>
   );
 }
