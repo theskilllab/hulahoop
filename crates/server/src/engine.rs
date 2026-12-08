@@ -25,6 +25,7 @@ mod failed_turn;
 mod gate;
 mod housekeeping;
 mod issues;
+mod login_sync;
 mod next_agent;
 mod onboarding;
 mod pi_key;
@@ -44,10 +45,12 @@ use crate::models;
 use crate::models::ListPrice;
 use crate::pulls::{GithubCache, SyncSignal};
 use crate::signin::Registry;
+pub(crate) use failed_turn::Ended;
 use hulahoop_core::pricing;
 use hulahoop_core::pricing::Peak;
 use hulahoop_core::usage;
 use hulahoop_core::usage::Metrics;
+pub use login_sync::LoginSync;
 pub use pi_key::MissingProviderKey;
 use std::env;
 use std::path;
@@ -660,6 +663,10 @@ pub struct RunCompletion {
     /// harness quit on an error.
     #[serde(default)]
     pub tried_again: bool,
+    /// The harness's last ending was its own expired-session error, which
+    /// the runner recognised from the harness's output.
+    #[serde(default)]
+    pub session_expired: bool,
     /// The text of `plan.md` the turn left in its artifact directory.
     #[serde(default)]
     pub plan: Option<String>,

@@ -13,6 +13,7 @@ fn completion(transcript: &str) -> RunCompletion {
         body: String::new(),
         reminded: false,
         tried_again: false,
+        session_expired: false,
         plan: None,
         artifact_limit_hit: false,
         transcript: Some(transcript.to_string()),

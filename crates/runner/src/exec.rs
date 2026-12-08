@@ -26,6 +26,7 @@ mod confine;
 mod github;
 mod home;
 mod jobs;
+mod login_sync;
 mod lumi;
 mod memory_stop;
 mod own_files;
@@ -200,6 +201,8 @@ struct Outcome {
     quit: bool,
     /// Whether the turn was started once more after its harness quit.
     tried_again: bool,
+    /// The harness quit with its own expired-session error.
+    session_expired: bool,
     lines: Vec<String>,
     error: Option<String>,
 }

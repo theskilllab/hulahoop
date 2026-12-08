@@ -249,6 +249,8 @@ pub fn credentials_file(provider: &str) -> Option<&'static str> {
 #[derive(Debug, Clone, Default)]
 pub struct Secrets {
     pub row: Uuid,
+    /// The row's `login_version` when it was read.
+    pub version: i64,
     pub secret: Option<String>,
     pub token: Option<String>,
     pub contents: Option<String>,
@@ -455,6 +457,7 @@ pub fn claude_code_credential(entry: &'static Entry, secrets: &Secrets) -> Crede
             file: CLAUDE_CREDENTIALS_FILE.to_string(),
             key: None,
             format: FORMAT_CLAUDE.to_string(),
+            version: secrets.version,
         });
     }
     credential
@@ -493,6 +496,7 @@ pub fn pi_credential(entry: &'static Entry, secrets: &Secrets) -> Credential {
                 file: PI_AUTH_FILE.to_string(),
                 key: Some(provider.to_string()),
                 format: FORMAT_PI.to_string(),
+                version: secrets.version,
             });
         }
     }

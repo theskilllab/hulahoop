@@ -76,7 +76,7 @@ impl<'a> ConnectorService<'a> {
     /// overwritten.
     pub async fn replace_secret(&self, id: Uuid, old: &str, new: &str) -> Result<bool> {
         let stored = sqlx::query(
-            "update connectors set secret_ciphertext = ?
+            "update connectors set secret_ciphertext = ?, login_version = login_version + 1
               where id = ? and secret_ciphertext = ?",
         )
         .bind(new)
@@ -86,6 +86,16 @@ impl<'a> ConnectorService<'a> {
         .await?
         .rows_affected();
         Ok(stored > 0)
+    }
+
+    /// A row's `login_version`, or `None` when no row has that id any more.
+    pub async fn login_version(&self, id: Uuid) -> Result<Option<i64>> {
+        Ok(
+            sqlx::query_scalar("select login_version from connectors where id = ?")
+                .bind(id)
+                .fetch_optional(&self.db.pool)
+                .await?,
+        )
     }
 
     /// Record the plan a person said they are on, inside the transaction

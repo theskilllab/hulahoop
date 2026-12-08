@@ -1,6 +1,7 @@
 //! Lumi's jobs: asking the model and reading its reply.
 
 use super::jobs::job_tool_path;
+use super::login_sync::LoginSync;
 use super::*;
 use crate::environment;
 use hulahoop_core::read_lumi_answer;
@@ -136,6 +137,13 @@ impl Executor {
         let login = LoginFiles::new(spec, &home);
         apply_credential(&mut env, spec, &home)?;
         let redactor = Redactor::new(spec, &env);
+        let login_sync = LoginSync::spawn(
+            self.client.clone(),
+            format!("jobs/{job_id}"),
+            spec,
+            &home,
+            redactor.clone(),
+        );
         let prompt_file = adapter::write_system_prompt(&home, system_prompt)?;
         let invocation = adapter::invocation(adapter, model, &prompt_file, &message, None, None)?;
         // Lumi reads a snapshot and writes a reply: its question's directory and
@@ -221,6 +229,9 @@ impl Executor {
                 Err(error) => break Err(error),
             }
         };
+        if let Some(login_sync) = login_sync {
+            login_sync.stop().await;
+        }
         self.hand_back(&format!("jobs/{job_id}"), spec, &home).await;
         drop(login);
         let status = status?;

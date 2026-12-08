@@ -502,6 +502,9 @@ pub struct ConnectorRow {
     pub label: Option<String>,
     /// The plan the person said they are on, from the entry's catalogue.
     pub plan: Option<String>,
+    /// Bumped each time the secret is replaced in place (a refreshed login),
+    /// so a live run can tell that its copy is out of date.
+    pub login_version: i64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

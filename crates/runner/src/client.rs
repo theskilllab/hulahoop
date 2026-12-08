@@ -245,6 +245,13 @@ impl Client {
         Ok(())
     }
 
+    /// One sync of a live run's or Lumi job's sign-in: hands over what its
+    /// harness refreshed and answers with what another run stored since.
+    pub async fn sync_credential(&self, owner: &str, body: Value) -> Result<Value> {
+        self.post(&format!("/internal/{owner}/credential/sync"), body)
+            .await
+    }
+
     pub async fn claim_job(&self, lumi: bool) -> Result<Option<Value>> {
         let value = self
             .post("/internal/jobs/claim", json!({ "lumi": lumi }))

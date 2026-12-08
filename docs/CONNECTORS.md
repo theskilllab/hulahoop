@@ -49,3 +49,26 @@ needs, in a scratch home it does not share with the next run.
 The order is deliberate: a GitHub app first, because attribution and pull requests are
 how the loop's work reaches a human for review; agent subscriptions second, because a
 CLI that cannot log in produces nothing at all.
+
+## How a refreshed sign-in travels
+
+A subscription sign-in is an access token and a refresh token, and a refresh cancels
+the old refresh token. Every run (and Lumi job) on one stored sign-in holds its own copy,
+so a refresh in one run must reach the others before their access token runs out.
+
+- The harness does the refresh, never Hulahoop. While it runs, the runner syncs the
+  home's login file with the server every `LOGIN_SYNC_SECS` (2 s):
+  `POST /internal/{runs|jobs}/{id}/credential/sync`. It hands over what the harness
+  wrote and takes what another run stored since. The row's `login_version`, bumped
+  with every stored refresh, tells a poll whether anything changed without opening
+  the vault.
+- The sign-in that expires later wins, on the server and in each home. The runner
+  writes a home's file through a temporary file and a rename, so a harness never reads
+  half of one. A run claimed later starts with the current sign-in.
+- Pi reads `auth.json` again when it changes. A harness that reads its sign-in only at
+  start, and so ends with its expired-session error, is started once more in the same
+  session after a sync. Ending that way again fails the run with the `auth` category,
+  read from the harness's own output with no decision model, and blocks the task:
+  sign in again in Connectors.
+- Every token the runner learns this way is redacted from the run's output. The sync's
+  body and reply are never logged.

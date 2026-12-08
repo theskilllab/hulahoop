@@ -278,8 +278,12 @@ impl Engine {
                 // A run the host or the server cut short is not a question for a
                 // model: its category keeps it out of the run cap.
                 let lost = keyword.as_deref() == Some("runner");
+                // The runner recognised the harness's own expired-session
+                // ending: the reason is known without asking a model.
                 let read = if lost {
                     None
+                } else if payload.session_expired {
+                    Some("auth".to_string())
                 } else {
                     self.read_failure(&run, reason, keyword.as_deref()).await
                 };
@@ -432,7 +436,7 @@ impl Engine {
             } else {
                 // A review that never finished judged nothing, so the task waits
                 // for a person or a retry.
-                self.after_unfinished_run(&run, error.as_deref(), payload.tried_again)
+                self.after_unfinished_run(&run, error.as_deref(), payload.ended())
                     .await;
             }
         } else {
@@ -467,7 +471,7 @@ impl Engine {
                     // A failed attempt changes nothing of the task's work: a
                     // person, or the one retry a lost run gets, decides what
                     // happens next.
-                    self.after_unfinished_run(&run, error.as_deref(), payload.tried_again)
+                    self.after_unfinished_run(&run, error.as_deref(), payload.ended())
                         .await;
                 }
             }

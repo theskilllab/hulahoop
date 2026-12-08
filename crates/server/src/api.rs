@@ -48,6 +48,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use uuid::Uuid;
 
+mod login_sync;
 mod missing_key;
 mod part_of;
 mod repository;
@@ -150,6 +151,14 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route(
             "/internal/jobs/{id}/credential",
             post(refreshed_job_credential),
+        )
+        .route(
+            "/internal/runs/{id}/credential/sync",
+            post(login_sync::sync_run_login),
+        )
+        .route(
+            "/internal/jobs/{id}/credential/sync",
+            post(login_sync::sync_job_login),
         )
         .route("/internal/jobs/claim", post(claim_job))
         .route("/internal/jobs/{id}/complete", post(complete_job))

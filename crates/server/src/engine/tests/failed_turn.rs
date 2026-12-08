@@ -1,6 +1,6 @@
 use super::repo_less::{fixture, task};
 use super::{Engine, RunCompletion};
-use crate::engine::failed_turn::failure_note;
+use crate::engine::failed_turn::{failure_note, Ended};
 use crate::resume::host_lost;
 use crate::services::{IssueService, RunService};
 use chrono::{Duration, Utc};
@@ -134,14 +134,14 @@ async fn the_note_says_what_to_do_about_a_refused_login() {
     run.credential_source = Some("Claude subscription".to_string());
 
     run.failure_category = Some("auth".to_string());
-    let note = failure_note("Developer", &run, false);
+    let note = failure_note("Developer", &run, Ended::default());
     assert!(
         note.contains("The Claude subscription login was refused. Check it in Connectors"),
         "{note}"
     );
 
     run.failure_category = Some("test_failure".to_string());
-    let plain = failure_note("Developer", &run, false);
+    let plain = failure_note("Developer", &run, Ended::default());
     assert!(!plain.contains("Connectors"), "{plain}");
     assert!(plain.starts_with("Developer's run failed:"), "{plain}");
 

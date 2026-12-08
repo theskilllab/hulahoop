@@ -44,6 +44,11 @@ pub struct Refresh {
     pub key: Option<String>,
     /// `pi` or `claude`: how to read the entry out of `file`.
     pub format: String,
+    /// The stored row's `login_version` when the login was issued. A live run
+    /// compares it with the server's to learn that another run refreshed the
+    /// login since; a server that knows no versions sends none, read as 0.
+    #[serde(default)]
+    pub version: i64,
 }
 
 impl Refresh {
@@ -57,6 +62,57 @@ impl Refresh {
         };
         is_oauth(&entry).then_some(entry)
     }
+
+    /// A file's contents with this descriptor's login replaced by `entry` (in
+    /// Pi's entry format), everything else in the file kept as it was. `None`
+    /// when the contents are not the JSON object the format expects.
+    pub fn with_entry(&self, contents: &str, entry: &Value) -> Option<String> {
+        let mut file: Value = serde_json::from_str(contents).ok()?;
+        match self.format.as_str() {
+            FORMAT_CLAUDE => put_claude_tokens(file.get_mut("claudeAiOauth")?, entry)?,
+            _ => {
+                let slot = file
+                    .as_object_mut()?
+                    .entry(self.key.clone()?)
+                    .or_insert(json!({}));
+                put_pi_entry(slot, entry)?;
+            }
+        }
+        serde_json::to_string(&file).ok()
+    }
+}
+
+/// Writes a Pi entry's fields over a Pi `auth.json` entry, keeping fields the
+/// new entry does not carry.
+fn put_pi_entry(slot: &mut Value, entry: &Value) -> Option<()> {
+    let slot = slot.as_object_mut()?;
+    for (name, value) in entry.as_object()? {
+        slot.insert(name.clone(), value.clone());
+    }
+    Some(())
+}
+
+/// Writes a Pi entry's tokens into Claude Code's `claudeAiOauth` object.
+/// Claude Code keeps its own fields beside them (the subscription type), so
+/// only the tokens, the expiry and scopes the entry names change.
+fn put_claude_tokens(oauth: &mut Value, entry: &Value) -> Option<()> {
+    let oauth = oauth.as_object_mut()?;
+    oauth.insert("accessToken".into(), entry["access"].clone());
+    oauth.insert("refreshToken".into(), entry["refresh"].clone());
+    oauth.insert("expiresAt".into(), entry["expires"].clone());
+    if let Some(scopes) = entry.get("scopes").filter(|scopes| scopes.is_array()) {
+        oauth.insert("scopes".into(), scopes.clone());
+    }
+    Some(())
+}
+
+/// Whether a harness's output says its subscription session expired and its
+/// own refresh failed. Claude Code's `authentication_failed` alone is not
+/// enough: a refused API key reports that too.
+pub fn session_expired(output: &str) -> bool {
+    output.contains("OAuth session expired and could not be refreshed")
+        || (output.contains("Authentication failed for \"")
+            && output.contains("Credentials may have expired"))
 }
 
 /// Whether a Pi `auth.json` entry is an OAuth login with a token in it.
@@ -132,6 +188,7 @@ mod tests {
             file: PI_AUTH_FILE.into(),
             key: Some("openai-codex".into()),
             format: FORMAT_PI.into(),
+            version: 0,
         };
         let contents =
             r#"{"openai-codex":{"type":"oauth","access":"x","refresh":"y","expires":9}}"#;
@@ -145,6 +202,7 @@ mod tests {
             file: CLAUDE_CREDENTIALS_FILE.into(),
             key: None,
             format: FORMAT_CLAUDE.into(),
+            version: 0,
         };
         let contents = r#"{"claudeAiOauth":{"accessToken":"a","refreshToken":"r","expiresAt":7}}"#;
         assert_eq!(claude.entry_in(contents).unwrap()["refresh"], "r");
