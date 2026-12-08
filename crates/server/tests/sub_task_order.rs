@@ -13,8 +13,8 @@
 //! - Cancelling a parent cancels its sub-tasks that have no run.
 //! - A sub-task's run input carries `part_of`: the parent's key, title,
 //!   description and plan.
-//! - A split by repository makes the task a parent with one sub-task per
-//!   repository, the chosen one in To do.
+//! - A split by repository, once a person accepts it, makes the task a parent
+//!   with one sub-task per repository, every one in To do.
 
 use chrono::{Duration, Utc};
 use hulahoop_core::{IssueEvent, IssueStatus};
@@ -659,6 +659,16 @@ async fn a_split_across_repositories_leaves_a_parent_with_one_sub_task_per_repos
     .await
     .unwrap();
     f.hand_on(run).await;
+    assert_eq!(
+        f.status(task).await,
+        "blocked",
+        "a person accepts the split"
+    );
+    let person = f.person_token().await;
+    let key = f.key(task).await;
+    f.call(&person, "accept_split", json!({"task": key}))
+        .await
+        .unwrap();
 
     let parent = f.issue(task).await;
     assert_eq!(parent.repo_id, None, "the parent keeps no repository");
@@ -680,7 +690,7 @@ async fn a_split_across_repositories_leaves_a_parent_with_one_sub_task_per_repos
     let own = &subs[1];
     assert_eq!(own.2, "Accept plus signs (api)");
     assert_eq!(own.3, "todo", "the chosen repository's share goes on");
-    assert_eq!(subs[0].3, "backlog");
+    assert_eq!(subs[0].3, "todo", "every sub-task is in To do");
     let own_body = f.issue(own.0).await.body;
     assert_eq!(
         own_body,

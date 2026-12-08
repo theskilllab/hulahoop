@@ -75,3 +75,32 @@ fn the_contract_defines_blocking_findings_and_later_rounds() {
         assert!(section.contains(phrase), "Reviewing lacks: {phrase}");
     }
 }
+
+/// The turn that writes the plan learns it may propose a split into
+/// sub-tasks, and a turn on a parent learns what its `sub_tasks` input means.
+#[test]
+fn the_run_contract_tells_the_planning_turn_about_sub_tasks() {
+    let contract = CONTRACT;
+    let (_, plan) = contract.split_once("## The plan").expect("a plan section");
+    let plan = plan.split("\n## ").next().unwrap();
+    assert!(plan.contains("propose_split"), "names the tool");
+    let lower = plan.to_lowercase();
+    for phrase in ["sub-task", "after", "accept", "8"] {
+        assert!(lower.contains(phrase), "the plan section misses {phrase:?}");
+    }
+    assert!(
+        lower.contains("cannot be split"),
+        "says a sub-task cannot be split"
+    );
+    assert!(!lower.contains("subtask"), "the word is \"sub-task\"");
+
+    let (_, input) = contract
+        .split_once("`sub_tasks`")
+        .expect("an input bullet for `sub_tasks`");
+    let input = input.split("\n- ").next().unwrap();
+    assert!(input.contains("started"), "says which have started");
+    assert!(
+        input.contains("not started"),
+        "a new split replaces only what has not started"
+    );
+}

@@ -167,7 +167,7 @@ impl Engine {
     /// Refuses a parent that is itself a sub-task, since the split is one
     /// level, and one with a pull request or a live run, since a task either
     /// has sub-tasks or a pull request.
-    async fn check_can_have_sub_tasks(&self, parent: &Issue) -> Result<()> {
+    pub(crate) async fn check_can_have_sub_tasks(&self, parent: &Issue) -> Result<()> {
         if parent.pr_number.is_some() {
             bail!(
                 "{} has a pull request; a task with a pull request cannot have sub-tasks",

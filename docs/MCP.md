@@ -335,7 +335,7 @@ or more; to any other caller it does not exist ("there is no tool named").
 | --- | --- | --- | --- |
 | `repository` | string | yes | the repository's name, matched case-insensitively |
 | `reason` | string | yes | one line: why the work belongs there |
-| `others` | list of objects | no | the other repositories the work needs, at most 8; see below |
+| `others` | list of objects | no | the other repositories the work needs, at most 7; see below |
 | `task` | string | no | the run's own task |
 
 Each `others` entry, with no other key:
@@ -357,24 +357,25 @@ gets the list appended. Moving the task back into the status the choice was
 made in, before any turn wrote to a checkout, gives the choice back.
 
 With `others`, the result also carries `"others": [{"repository", "merge"}]` in
-the order given, and a later call without `others` clears them. A call is
-refused, and records nothing (not the repository either), for more than 8
-entries; a repository outside the project, the one this call chooses, or one
-listed twice; a blank or oversized `plan`; a `title` over 200 characters; a
-wrong shape; or a task that is already part of a split ("cannot be split
-again"; choosing without `others` still works). When the choice is applied,
-the task becomes the parent and keeps no repository: it gets no run and
-finishes when the last of its sub-tasks merges. Hulahoop files one sub-task
-per repository, this one included, in the same project and milestone, with
-the same priority and its repository already set. Another repository's
-sub-task has its entry's plan as its description and waits in the backlog;
-the chosen repository's is titled `<this task's title> (<repository>)`, says
-that the goal and plan are the parent's (its runs read them as `part_of`),
-and goes to To do. The merge order is the `before` entries as given, then the
-chosen repository, then the `after` entries as given. The parent and each new
-sub-task get a Server comment naming the order, and a split task's default
-pull request description starts with the merge order. Applying it twice files
-nothing twice.
+the order given, and a later call without `others` clears them (a split
+recorded through `propose_split` stays). A call is refused, and records nothing
+(not the repository either), for more than 7 entries; a repository outside the
+project, the one this call chooses, or one listed twice; a blank or oversized
+`plan`; a `title` over 200 characters; a wrong shape; or a task that is already
+part of a split ("cannot be split again"; choosing without `others` still
+works).
+
+A choice with `others` is a split into sub-tasks, and goes the way of
+`propose_split`'s: when the turn ends with a verdict and a `plan.md`, a person
+is asked to accept it, and nothing is created until they do. The split has one
+sub-task per repository, this one included, in merge order: the `before`
+entries as given, then the chosen repository, then the `after` entries as
+given, each starting after the one before it. Another repository's sub-task
+has its entry's plan as its description; the chosen repository's is titled
+`<this task's title> (<repository>)` and says that the goal and plan are the
+parent's (its runs read them as `part_of`). Once accepted, the task is the
+parent and keeps no repository, and a split task's default pull request
+description starts with the merge order.
 
 `read_task`'s `repository` is null while the task has none; `chosen_by` and
 `reason` are null when the project supplied it.
@@ -434,6 +435,56 @@ open, or that a person dismissed, is not filed again: the result is
 `{"proposed": false, "already": "open" | "dismissed", "id": <that proposal>}`,
 and it does not count against the 3.
 
+### `propose_split`
+
+For work better done as several tasks: parts that can go in parallel, or that
+belong in different repositories. Only the turn that writes the task's plan
+may propose one.
+
+| Argument | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `sub_tasks` | list of objects | yes | the sub-tasks in the order they should start; see below |
+| `reason` | string | yes | one line: why this is better as several tasks; the first line is kept, at most 300 characters |
+| `task` | string | no | the run's own task |
+
+Each `sub_tasks` entry:
+
+| Field | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `title` | string | yes | the sub-task's title, at most 200 characters |
+| `plan` | string | yes | its part of the plan, at most 65536 bytes; the sub-task's description |
+| `repository` | string | no | the repository it works in, by name, case-insensitive; required when the project has several, the project's one repository otherwise |
+| `after` | string | no | what it starts after beyond the order, separated by commas: earlier positions in this list (from 1) or keys of this task's started sub-tasks |
+
+Result: `{"recorded": "split", "sub_tasks": <count>, "takes_effect": "when the
+turn ends with a verdict and a plan.md; a person then accepts or rejects it"}`.
+A later call replaces an earlier one. A call is refused, and records nothing,
+for: another task; a sub-task ("a sub-task cannot be split"); a task with a pull
+request or whose run wrote to a checkout; a task without a project; fewer than
+2 entries (1 on a task that has sub-tasks); more than 8 sub-tasks counting the
+started ones kept; a blank or oversized title or plan; an unknown, missing or
+superfluous repository; an `after` that is not an earlier position or a started
+sub-task.
+
+When the turn ends with a verdict, left a `plan.md`, changed no files and
+judged nothing, the split becomes a proposal: it is posted as the agent's
+pinned question, listing the sub-tasks with their repositories and `after`
+links (and, on a parent, what is kept and what is replaced), and the task is
+blocked. Any other turn's split is dropped with a Server comment saying why,
+and the turn hands on as usual. A person accepts with `accept_split`; answering
+the question rejects the split, and the answer reaches the next planning turn
+as `blocked_answer`. Accepted, the sub-tasks are created under the task in
+order with its project, priority and milestone, linked by their `after`, and
+moved to To do, where the usual holds decide which starts; the task goes to In
+progress as their parent, gets no run, and finishes when the last of them
+merges. Completing the same run twice files one proposal, and accepting twice
+creates each sub-task once.
+
+On a parent sent back to planning (`plan_again`), the run's input lists its
+`sub_tasks` with their status and whether each has `started`. An accepted
+split there cancels the sub-tasks that never started, after creating the new
+ones, and leaves the others alone.
+
 ## Person tools
 
 `workspace` (a workspace id) defaults to the server's primary workspace, and the
@@ -451,7 +502,7 @@ with a request for the id.
 | `list_runs` | **`task`** | `{"runs": [{"id", "agent", "status", "attempt", "started_at", "finished_at", "summary", "error"}]}`, newest first |
 | `create_task` | **`title`**, `body`, `project` (id), `workspace`, `priority` (`urgent`, `high`, `medium` or `low`; default `medium`) | `{"id", "key", "status": "backlog"}`; without a project, a task with no repository |
 | `comment` | **`task`**, **`body`** | `{"id", "created_at"}`; mentions act as in the desktop |
-| `answer_question` | **`task`**, **`answer`** | `{"key", "status"}`; refused when blank or when the task is not blocked |
+| `answer_question` | **`task`**, **`answer`** | `{"key", "status"}`; refused when blank or when the task is not blocked. On a task that waits on a proposed split, the answer rejects the split and is the reason the next planning turn reads |
 | `list_notes` | `workspace`, `scope` (`workspace`, `project`, `repository`, `agent` or `person`), `query`, `include_archived` (bool) | `{"notes": [{"id", "scope", "scope_ref", "kind", "title", "body", "archived", "updated_at"}]}` |
 | `archive_note` | **`id`**, `archived` (bool, default true; false brings it back) | `{"id", "archived"}` |
 | `move_task` | **`task`**, **`status`** (`backlog`, `todo`, `in_progress`, `in_review`, `blocked` or `done`) | `{"key", "status", "started": {"run", "agent"} \| null}`; as dragging the card: only a move the workflow allows from where the task is, with the caller recorded on it. `started` names the run the move set off, when the new status belongs to an agent |
@@ -468,6 +519,9 @@ with a request for the id.
 | `reorder_sub_tasks` | **`task`** (the parent), **`sub_tasks`** (list of `{"task"}`) | `{"key", "sub_tasks": [<key>]}` in the new order; refused unless the list names each sub-task of the parent exactly once |
 | `add_after` | **`task`**, **`after`** | `{"key", "comes_after": [<key>]}`; the task comes after the other. Adding a link that is there changes nothing; one that would close a circle is refused |
 | `remove_after` | **`task`**, **`after`** | `{"key", "comes_after": [<key>]}`; refused when there is no such link |
+| `read_split` | **`task`** | `{"key", "state", "reason", "proposed_by", "dismiss_reason", "sub_tasks": [{"position", "title", "plan", "repository", "after", "task"}]}` for the task's newest split proposal; `state` is `open`, `accepted` or `dismissed`, `after` lists positions and keys, `task` is the sub-task's key once created. "no split was proposed for <KEY>" when there is none |
+| `accept_split` | **`task`** | `{"key", "status", "sub_tasks": [{"key", "title", "status"}], "cancelled": [<key>]}`; the sub-tasks in order, and those of a parent that were replaced because they never started. Refused when no split is open, when the task is no longer blocked on it (the proposal is dismissed: "plan it again"), or when it was decided already |
+| `plan_again` | **`task`** | `{"key", "run", "agent", "status"}`; runs the planning turn again on a parent, by the agent that proposed its split when it is still there. Refused for a task without sub-tasks, a finished one, one with a live run, or one with an open split |
 | `updates` | **`since`** (RFC 3339), `workspace` | below |
 | `update_task` | **`task`**, `title`, `body` (at least one) | `{"key", "title", "body"}`, read back. As editing the task panel: runs of whitespace in `title` become one space and a blank title is refused ("a task needs a title"); `body` is stored as given |
 | `set_milestone` | **`task`**, **`milestone`** (a milestone id, or `none` to clear) | `{"key", "milestone": {"id", "title"} \| null}`; a milestone of another workspace is refused |
@@ -579,6 +633,9 @@ What a task and its sub-tasks took, the figures of the task's Activity. An
 - `record_verdict`, `ask_question` and `name_commit` only record. They take
   effect when the turn ends. Between `record_verdict` and `ask_question`, the
   last call wins.
+- `propose_split` (and `choose_repository` with `others`) only records too: the
+  split becomes a proposal when the turn ends with a verdict and a `plan.md`,
+  and the task then waits for a person instead of being handed on.
 - Nothing is read from the final message. It stays prose for people, and a
   reviewer's final message is still the review body.
 - A turn that ends without a verdict or a question is reminded once, in the same

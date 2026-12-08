@@ -15,6 +15,7 @@ mod pull_request_tools;
 mod report_tools;
 mod repository_tools;
 mod run_tools;
+mod split_tools;
 mod tools;
 
 use crate::api::ApiState;

@@ -23,6 +23,9 @@ pub(crate) enum Asked {
     Person,
     /// The server's dispatch or Lumi: held tasks stay where they are.
     Server,
+    /// A person sent a parent back to planning (`plan_again`): the one run a
+    /// parent may have. Only `plan_again` passes it.
+    PlanAgain,
 }
 
 impl Engine {
@@ -47,9 +50,12 @@ impl Engine {
         links.held_by_sibling(issue.id).await
     }
 
-    /// Refuses a run on a parent, whoever asks, and on a held task unless a
-    /// person asks.
+    /// Refuses a run on a parent, unless a person sent it back to planning,
+    /// and on a held task unless a person asks.
     pub(crate) async fn check_may_start(&self, issue: &Issue, asked: Asked) -> Result<()> {
+        if asked == Asked::PlanAgain {
+            return Ok(());
+        }
         if self.is_parent(issue.id).await? {
             bail!(
                 "{} has sub-tasks, so no run starts on it. Start one of its sub-tasks.",
