@@ -24,6 +24,11 @@ export function hasRoll(issue: Rolled): boolean {
   return Boolean(issue.subTasks?.length && issue.effort);
 }
 
+/** Whether the task or any of its sub-tasks has a run: only then is there a roll-up to show. */
+export function familyRan(issue: Rolled): boolean {
+  return hasRoll(issue) && (issue.effort?.total.runs ?? 0) > 0;
+}
+
 function rolled(issue: Rolled, mode: RollMode): boolean {
   return mode === "all" && hasRoll(issue);
 }
