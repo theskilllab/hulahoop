@@ -4,6 +4,7 @@ import App from "./App";
 import { preloadProse } from "./components/prose";
 import { installDrag } from "./drag";
 import { installExternalLinks } from "./links";
+import { installPageZoomGuard } from "./pageZoom";
 import "./styles.css";
 
 // The window's title bar is an overlay on macOS: the traffic lights float over
@@ -46,6 +47,7 @@ class Boundary extends React.Component<{ children: React.ReactNode }, { error: E
 
 installDrag();
 installExternalLinks();
+installPageZoomGuard();
 
 // The native drop handler is off (`dragDropEnabled: false`) so the drop zones can
 // read files through HTML5. A file let go anywhere else would make the webview

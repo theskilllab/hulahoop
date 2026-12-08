@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { loadWorkflow, saveWorkflow, type Agent, type WorkflowDoc, type WorkflowSection } from "../api";
 import Icon from "../Icon";
+import DiagramPane from "../components/DiagramPane";
 import { RichText, WorkflowText } from "../components/prose";
 import PageHeader from "../PageHeader";
 
@@ -244,7 +245,7 @@ function layout(sections: WorkflowSection[]): { nodes: Node[]; edges: Edge[]; wi
   const body = heightOf(tallest);
   // How many rank columns fit side by side; at least two, and one per rank when
   // the pane is wide enough.
-  // One row: the flow reads left to right, and the zoom fits it to the pane.
+  // One row: the flow reads left to right, and the frame scrolls when it is wider.
   const perRow = Math.max(1, columns.length);
   const rows = 1;
   const nodes: Node[] = [];
@@ -381,8 +382,6 @@ export default function Workflow({
   // and `Next:` are lines the parser reads and sometimes want typing by hand.
   const [rich, setRich] = useState<boolean>(() => localStorage.getItem("hulahoop.wf-editor") !== "source");
   const [ratio, setRatio] = useState<number>(() => Number(localStorage.getItem("hulahoop.wf-ratio") ?? 0.42));
-  // null means "fit the pane", which is what a fresh screen shows.
-  const [zoom, setZoom] = useState<number | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
@@ -516,20 +515,7 @@ export default function Workflow({
     : [];
 
   const shown = selected ? sectionOf(sections, selected) : undefined;
-  // The diagram is laid out to the width it actually gets, so a split pane wraps
-  // the ranks into a second row instead of cutting them off.
-  const [wrapEl, setWrapEl] = useState<HTMLDivElement | null>(null);
-  const [avail, setAvail] = useState(0);
-  useEffect(() => {
-    if (!wrapEl) return;
-    setAvail(wrapEl.clientWidth);
-    const watcher = new ResizeObserver(([entry]) => setAvail(entry.contentRect.width));
-    watcher.observe(wrapEl);
-    return () => watcher.disconnect();
-  }, [wrapEl, view]);
   const diagram = useMemo(() => layout(sections), [sections]);
-  const fit = avail > 0 ? Math.min(1, (avail - 26) / diagram.width) : 1;
-  const scale = zoom ?? Math.max(0.55, Number(fit.toFixed(2)));
 
   return (
     <section className="screen fill">
@@ -732,53 +718,19 @@ export default function Workflow({
             ) : null}
 
             <div className="od-stack tight">
-              <div className="od-row">
-                <span className="field-label od-fill">State diagram</span>
-                <span className="dim small">
-                  {sections.length} {sections.length === 1 ? "status" : "statuses"} ·{" "}
-                  {diagram.edges.length} {diagram.edges.length === 1 ? "transition" : "transitions"}
-                </span>
-                <span className="wf-zoom">
-                  <button
-                    type="button"
-                    onClick={() => setZoom(null)}
-                    aria-label="Fit to the pane"
-                    title="Fit to the pane"
-                  >
-                    ⤢
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setZoom(Math.max(0.5, Math.round((scale - 0.1) * 10) / 10))}
-                    aria-label="Zoom out"
-                    title="Zoom out"
-                  >
-                    −
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setZoom(Math.min(1.8, Math.round((scale + 0.1) * 10) / 10))}
-                    aria-label="Zoom in"
-                    title="Zoom in"
-                  >
-                    +
-                  </button>
-                </span>
-              </div>
-              {sections.length ? (
-                <>
-                  <div className="wf-svgwrap" ref={setWrapEl}>
-                    <div
-                      style={{
-                        width: diagram.width * scale,
-                        height: diagram.height * scale,
-                      }}
-                    >
+              <DiagramPane
+                label="State diagram"
+                meta={
+                  <>
+                    {sections.length} {sections.length === 1 ? "status" : "statuses"} ·{" "}
+                    {diagram.edges.length} {diagram.edges.length === 1 ? "transition" : "transitions"}
+                  </>
+                }
+                size={sections.length ? { width: diagram.width, height: diagram.height } : null}
+              >
+                {sections.length ? (
                     <svg
                       className="wf-svg"
-                      style={{ transform: `scale(${scale})` }}
-                      width={diagram.width}
-                      height={diagram.height}
                       viewBox={`0 0 ${diagram.width} ${diagram.height}`}
                       role="img"
                       aria-label={`Workflow diagram with ${sections.length} statuses and ${diagram.edges.length} transitions`}
@@ -851,8 +803,15 @@ export default function Workflow({
                         );
                       })}
                     </svg>
-                    </div>
+                ) : (
+                  <div className="empty">
+                    <strong>Nothing to draw yet</strong>
+                    Add a “## Status” heading in WORKFLOWS.md.
                   </div>
+                )}
+              </DiagramPane>
+              {sections.length ? (
+                <>
                   <p className="dim small">
                     Not what you meant? Click a status or an arrow to correct it, or edit the file on the left.
                   </p>
@@ -871,12 +830,7 @@ export default function Workflow({
                     </span>
                   </div>
                 </>
-              ) : (
-                <div className="empty">
-                  <strong>Nothing to draw yet</strong>
-                  Add a “## Status” heading in WORKFLOWS.md.
-                </div>
-              )}
+              ) : null}
             </div>
 
             <div className="od-stack tight">

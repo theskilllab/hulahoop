@@ -2528,19 +2528,13 @@ table.transitions td {
   overflow: auto;
   padding: var(--s4);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--s4);
   align-content: start;
   min-width: 0;
 }
 
-.wf-svgwrap {
-  overflow: auto;
-  border: 1px solid var(--line);
-  border-radius: var(--r-lg);
-  background: var(--bg);
-  padding: var(--s2);
-}
-.wf-svg { display: block; color: var(--muted); transform-origin: top left; }
+.wf-svg { display: block; color: var(--muted); }
 .wf-add { justify-self: start; }
 .wf-node rect { fill: var(--bg); stroke: var(--muted); stroke-width: 1.25; }
 .wf-node.ag rect { fill: var(--accent-soft); stroke: var(--accent); }
@@ -2850,24 +2844,6 @@ table.transitions td {
 .linkbtn.on {
   color: var(--text);
   font-weight: 500;
-}
-
-.wf-zoom {
-  display: inline-flex;
-  gap: var(--s0);
-}
-
-.wf-zoom button {
-  width: 22px;
-  height: 20px;
-  border-radius: var(--r-sm);
-  color: var(--text-2);
-  font-size: var(--fs-xs);
-}
-
-.wf-zoom button:hover {
-  background: var(--bg-2);
-  color: var(--text);
 }
 
 /* A metadata line inside the formatted document. It is text you can type in —

@@ -1,0 +1,28 @@
+/* The frame keeps the diagram's height at 100% whatever the zoom, and `contain:
+   size` stops its content from sizing it, so zooming never moves what is below. */
+.wf-svgwrap {
+  overflow: auto;
+  min-width: 0;
+  contain: size;
+  overscroll-behavior: contain;
+  height: calc(var(--wf-base-h) + var(--s2) * 2 + 2px);
+  max-height: 60vh;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--bg);
+  padding: var(--s2);
+}
+.wf-sizer > svg { display: block; width: 100%; height: 100%; }
+.wf-zoom { display: inline-flex; align-items: center; }
+.wf-zoom .icon-btn:disabled { opacity: 0.4; }
+.wf-zpct {
+  min-width: 44px;
+  height: var(--h-compact);
+  padding: 0 var(--s1);
+  border-radius: var(--r-sm);
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.wf-zpct:hover { background: var(--bg-2); color: var(--text); }
