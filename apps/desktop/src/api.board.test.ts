@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ISSUE_DETAIL_FIELDS, ISSUE_SUMMARY_FIELDS, loadBoard, loadWorkspaceIssues } from "./api";
+import { ISSUE_SUMMARY_FIELDS, loadBoard, loadWorkspaceIssues } from "./api";
 
 // Contract (plan HUL-121, Done when 6): in Parents the app asks the server for
 // top-level tasks only; the flat list everything else reads still asks for all.
@@ -48,9 +48,5 @@ describe("ISSUE_SUMMARY_FIELDS", () => {
     expect(flat(ISSUE_SUMMARY_FIELDS)).toMatch(
       /subTasks \{ id key title status assignee \{ type id name \} currentRun \{ id agentId status waitReason \} \}/,
     );
-  });
-
-  it("leaves the panel's fields alone", () => {
-    expect(ISSUE_DETAIL_FIELDS).not.toContain("subTasks {");
   });
 });

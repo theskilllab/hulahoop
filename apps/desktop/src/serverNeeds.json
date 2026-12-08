@@ -524,6 +524,24 @@
         "UUID"
       ]
     },
+    "createSubTask": {
+      "args": {
+        "parentId": {},
+        "title": {}
+      },
+      "fields": {
+        "id": {},
+        "key": {}
+      },
+      "screens": [
+        "Issue detail",
+        "Tasks"
+      ],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    },
     "createWorkspace": {
       "args": {
         "name": {},
@@ -727,6 +745,21 @@
         "UUID"
       ]
     },
+    "detachSubTask": {
+      "args": {
+        "issueId": {}
+      },
+      "fields": {
+        "id": {}
+      },
+      "screens": [
+        "Issue detail",
+        "Tasks"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
     "disconnectConnection": {
       "args": {
         "id": {}
@@ -771,6 +804,33 @@
       },
       "screens": [
         "Misc"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
+    "linkSubTask": {
+      "args": {
+        "issueId": {},
+        "parentId": {}
+      },
+      "fields": {
+        "issue": {
+          "fields": {
+            "id": {},
+            "key": {}
+          }
+        },
+        "movedFrom": {
+          "fields": {
+            "id": {},
+            "key": {}
+          }
+        }
+      },
+      "screens": [
+        "Issue detail",
+        "Tasks"
       ],
       "types": [
         "UUID"
@@ -966,6 +1026,22 @@
       "fields": {
         "id": {},
         "status": {}
+      },
+      "screens": [
+        "Issue detail",
+        "Tasks"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
+    "reorderSubTasks": {
+      "args": {
+        "issueIds": {},
+        "parentId": {}
+      },
+      "fields": {
+        "id": {}
       },
       "screens": [
         "Issue detail",
@@ -1993,7 +2069,6 @@
         "key": {},
         "mergeAfter": {},
         "mergeBefore": {},
-        "mergeOrder": {},
         "mergeRevision": {},
         "milestoneId": {},
         "moves": {},
@@ -2004,6 +2079,13 @@
           }
         },
         "number": {},
+        "parent": {
+          "fields": {
+            "id": {},
+            "key": {},
+            "title": {}
+          }
+        },
         "pinnedCommentId": {},
         "prNumber": {},
         "prUrl": {},
@@ -2074,19 +2156,6 @@
         },
         "runsExcludedFromCap": {},
         "runsSinceCap": {},
-        "siblings": {
-          "fields": {
-            "id": {},
-            "key": {},
-            "mergeOrder": {},
-            "prNumber": {},
-            "prUrl": {},
-            "repoName": {},
-            "settled": {},
-            "status": {},
-            "title": {}
-          }
-        },
         "stats": {
           "fields": {
             "activeMinutes": {},
@@ -2099,6 +2168,30 @@
           }
         },
         "status": {},
+        "subTasks": {
+          "fields": {
+            "assignee": {
+              "fields": {
+                "id": {},
+                "name": {},
+                "type": {}
+              }
+            },
+            "currentRun": {
+              "fields": {
+                "agentId": {},
+                "id": {},
+                "status": {},
+                "waitReason": {}
+              }
+            },
+            "id": {},
+            "key": {},
+            "priority": {},
+            "status": {},
+            "title": {}
+          }
+        },
         "title": {},
         "turnLimit": {},
         "turnNumber": {}

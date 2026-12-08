@@ -9,6 +9,7 @@ import {
   type Agent,
   type Artifact,
   type Issue,
+  type IssueSummary,
   type Milestone,
   type Project,
   type Run,
@@ -17,8 +18,10 @@ import Activity from "../components/Activity";
 import AgentBox from "../components/AgentBox";
 import ArtifactsSection from "../components/ArtifactsSection";
 import FilesSection from "../components/FilesSection";
+import PartOf from "../components/PartOf";
 import { MarkdownView, RichText } from "../components/prose";
 import Select, { type SelectOption } from "../components/Select";
+import SubTasksSection from "../components/SubTasksSection";
 import { type Column } from "../components/TaskBoard";
 import {
   RunStatusChip,
@@ -32,6 +35,7 @@ import {
 } from "../components/TaskBits";
 import { milestoneChoices } from "../milestoneChoices";
 import { useRunnerOnline } from "../runnerCapacity";
+import { doneWithOpen } from "../subTaskPanel";
 import { concerns, touches, useReloadOnChange } from "../changes";
 
 /** The tables behind what one open task draws. */
@@ -47,6 +51,7 @@ const TASK_TABLES = [
   "milestones",
   "pull_requests",
   "decisions",
+  "issue_links",
 ];
 
 /**
@@ -134,8 +139,13 @@ type Props = {
   onOpenTranscript: (run: Run) => void;
   /** Opens the agent's live view on the Agents screen. */
   onOpenLiveView?: (agentId: string) => void;
-  onSaved: (message: string) => void;
+  /** A toast; `undo`, when given, puts the change back. */
+  onSaved: (message: string, undo?: () => void) => void;
   onError: (message: string) => void;
+  /** The app's flat task list: the sub-tasks a parent can link. */
+  issues: IssueSummary[];
+  /** Opens another task in the panel: a sub-task, or a sub-task's parent. */
+  onOpen: (id: string) => void;
 };
 
 /** The task itself: what it asks, its files, its activity and its properties. */
@@ -156,6 +166,8 @@ export default function IssueDetail({
   onOpenLiveView,
   onSaved,
   onError,
+  issues,
+  onOpen,
 }: Props) {
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -186,6 +198,7 @@ export default function IssueDetail({
   return (
     <div className="tpage">
       <div className="tpage-main">
+        {issue.parent ? <PartOf parent={issue.parent} onOpen={onOpen} /> : null}
         <TitleField title={issue.title} onSave={(title) => save({ title })} />
         <DescriptionField
           body={issue.body}
@@ -202,6 +215,18 @@ export default function IssueDetail({
           onChanged={onChanged}
           onError={onError}
         />
+        {issue.parent ? null : (
+          <SubTasksSection
+            issue={issue}
+            issues={issues}
+            columns={columns}
+            projects={projects}
+            onOpen={onOpen}
+            onChanged={onChanged}
+            onSaved={onSaved}
+            onError={onError}
+          />
+        )}
         <Activity
           issue={issue}
           agents={agents}
@@ -422,6 +447,9 @@ function Properties({
   save: (patch: Parameters<typeof updateIssue>[1], saved?: string) => Promise<boolean>;
 }) {
   const title = (status: string) => columns.find((column) => column.status === status)?.title ?? status.replace(/_/g, " ");
+  // A parent can be finished by hand while sub-tasks are open; the toast says so and the move still goes through.
+  const movedMessage = (status: string) =>
+    (status === "done" ? doneWithOpen(issue.key, issue.subTasks ?? []) : null) ?? `Moved to ${title(status)}`;
   const moves = (issue.moves ?? []).filter((status) => status !== issue.status);
   const milestoneSelect = milestoneChoices(milestones, issue.projectId, issue.milestoneId);
   // The server only moves a task between projects while no run is live: a run
@@ -446,7 +474,7 @@ function Properties({
           options={[issue.status, ...moves].map((status) => ({ value: status, label: title(status) }))}
           disabled={busy !== null || moves.length === 0}
           title={moves.length ? undefined : "The workflow declares no moves from here"}
-          onChange={(status) => void run("move", () => moveIssue(issue.id, status), `Moved to ${title(status)}`)}
+          onChange={(status) => void run("move", () => moveIssue(issue.id, status), movedMessage(status))}
         />
       </dd>
 
@@ -518,15 +546,6 @@ function Properties({
         )}
       </dd>
 
-      {issue.siblings?.length ? (
-        <>
-          <dt>Linked tasks</dt>
-          <dd className="props-text">
-            <LinkedTasks issue={issue} />
-          </dd>
-        </>
-      ) : null}
-
       {issue.currentRun ? (
         <>
           <dt>Run</dt>
@@ -555,35 +574,6 @@ function PullRequestChip({ url, number }: { url: string; number: number | null }
     <a className="chip info" href={url} target="_blank" rel="noreferrer">
       #{number ?? "PR"}
     </a>
-  );
-}
-
-/** The tasks this one was split with, in merge order: each with its
- *  repository, whether it merges before this task, its pull request and
- *  whether it is settled. */
-function LinkedTasks({ issue }: { issue: Issue }) {
-  const own = issue.mergeOrder ?? 0;
-  return (
-    <>
-      {issue.siblings.map((sibling) => (
-        <div key={sibling.id} className="linked-task">
-          {[sibling.key, sibling.repoName, sibling.mergeOrder < own ? "merges first" : "merges after this"]
-            .filter(Boolean)
-            .join(" · ")}
-          {sibling.prUrl ? (
-            <>
-              {" "}
-              <PullRequestChip url={sibling.prUrl} number={sibling.prNumber} />
-            </>
-          ) : null}
-          {sibling.status === "cancelled" ? (
-            <span className="dim small"> · cancelled</span>
-          ) : sibling.settled ? (
-            <span className="dim small"> · merged</span>
-          ) : null}
-        </div>
-      ))}
-    </>
   );
 }
 

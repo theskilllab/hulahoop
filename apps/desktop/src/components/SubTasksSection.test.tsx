@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Issue, IssueSummary, SubTaskSummary } from "../api";
 import type { Column } from "./TaskBoard";
 
@@ -171,6 +171,11 @@ describe("reordering sub-tasks", () => {
 
   describe("dragging a row", () => {
     const MIME = "application/x-hulahoop-sub-task";
+    // jsdom has no DragEvent, so Testing Library falls back to a plain Event
+    // and drops `clientY`; a MouseEvent keeps it.
+    beforeAll(() => {
+      if (!("DragEvent" in window)) Object.assign(window, { DragEvent: class extends MouseEvent {} });
+    });
     /** jsdom has no DataTransfer; this one keeps what the drag start sets. */
     const transfer = () => {
       const data = new Map<string, string>();

@@ -154,20 +154,6 @@ export interface IssueStats {
   activeMinutes: number;
 }
 
-/** Another task of the same split, as the task panel lists it. */
-export interface Sibling {
-  id: string;
-  key: string;
-  title: string;
-  status: IssueStatus;
-  repoName: string | null;
-  mergeOrder: number;
-  prNumber: number | null;
-  prUrl: string | null;
-  /** Merged or cancelled: it no longer holds anything back. */
-  settled: boolean;
-}
-
 export interface Issue {
   id: string;
   /** `BAL-15`: the project's prefix and the number inside it. */
@@ -202,10 +188,11 @@ export interface Issue {
   mergeAfter: string[];
   /** Keys of the unsettled tasks that merge after this one. */
   mergeBefore: string[];
-  /** Its place in the merge order of its split, from 1; null outside a split. */
-  mergeOrder: number | null;
-  /** The other tasks of its split, in merge order; only the detail query carries them. */
-  siblings: Sibling[];
+  /** The task this one is a sub-task of; null for a top-level task. Only the
+   *  detail query carries its title. */
+  parent?: { id: string; key: string; title?: string } | null;
+  /** Its sub-tasks, in their order; empty when it is not a parent. */
+  subTasks?: SubTaskSummary[];
   /** The turn the current status is on; null when no turn line applies. */
   turnNumber?: number | null;
   /** How many turns the current status may take (`Turns:` in the workflow). */
@@ -244,8 +231,8 @@ export type IssueSummary = Omit<
   | "currentRun"
   | "files"
   | "stats"
-  | "mergeOrder"
-  | "siblings"
+  | "parent"
+  | "subTasks"
 > & {
   currentRun: Pick<Run, "id" | "agentId" | "status" | "waitReason"> | null;
   /** The task this one is a sub-task of; null for a top-level task. */
@@ -260,6 +247,8 @@ export interface SubTaskSummary {
   key: string;
   title: string;
   status: IssueStatus;
+  /** Only the detail query carries it: the parent's Sub-tasks section shows it. */
+  priority?: string;
   assignee: Assignee | null;
   currentRun: Pick<Run, "id" | "agentId" | "status" | "waitReason"> | null;
 }
@@ -630,8 +619,9 @@ export const ISSUE_DETAIL_FIELDS = `
   id key number projectId projectPrefix milestoneId
   title body status priority dueDate attempt runCount mergeRevision pinnedCommentId
   blockedBy projectName prUrl prNumber fileCount
-  mergeOrder mergeAfter mergeBefore
-  siblings { id key title status repoName mergeOrder prNumber prUrl settled }
+  mergeAfter mergeBefore
+  parent { id key title }
+  subTasks { id key title status priority assignee { type id name } currentRun { id agentId status waitReason } }
   assignee { type id name }
   stats { runs failedRuns turns toolCalls tokens apiEquivalentUsd activeMinutes }
   files { id artifactId title filename mime size createdAt whole }
