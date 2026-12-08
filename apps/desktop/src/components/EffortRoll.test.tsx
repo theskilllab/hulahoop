@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ISSUE_DETAIL_FIELDS, ISSUE_SUMMARY_FIELDS, type Issue, type IssueStats, type Run } from "../api";
-import { shownRuns, shownStats, taskOfRun } from "../effortRoll";
+import { familyRan, shownRuns, shownStats, taskOfRun } from "../effortRoll";
 import EffortRoll from "./EffortRoll";
 
 afterEach(cleanup);
@@ -180,5 +180,77 @@ describe("the detail query", () => {
   it("keeps the board's summary query free of them", () => {
     expect(ISSUE_SUMMARY_FIELDS).not.toMatch(/\beffort\b/);
     expect(ISSUE_SUMMARY_FIELDS).not.toMatch(/\bsubTaskRuns\b/);
+  });
+});
+
+/** HUL-1 and its two sub-tasks before any of them has run. */
+const unrun = () =>
+  parent({
+    stats: zero,
+    runs: [],
+    subTaskRuns: [],
+    effort: {
+      total: zero,
+      tasks: [
+        { issue: { id: "p1", key: "HUL-1", title: "Checkout", status: "todo" }, stats: zero },
+        { issue: { id: "s1", key: "HUL-2", title: "Basket", status: "todo" }, stats: zero },
+        { issue: { id: "s2", key: "HUL-3", title: "Payment", status: "todo" }, stats: zero },
+      ],
+    },
+  } as unknown as Partial<Issue>);
+
+/** The same family once HUL-2 has had one run; HUL-1 itself has none. */
+const oneSubRan = () =>
+  parent({
+    stats: zero,
+    runs: [],
+    subTaskRuns: [run("r2", "s1")],
+    effort: {
+      total: own,
+      tasks: [
+        { issue: { id: "p1", key: "HUL-1", title: "Checkout", status: "todo" }, stats: zero },
+        { issue: { id: "s1", key: "HUL-2", title: "Basket", status: "in_progress" }, stats: own },
+        { issue: { id: "s2", key: "HUL-3", title: "Payment", status: "todo" }, stats: zero },
+      ],
+    },
+  } as unknown as Partial<Issue>);
+
+describe("the roll-up appears with the family's first run", () => {
+  it("shows no line, no switch, no strip and no table while no task in the family has run", () => {
+    for (const mode of ["all", "this"] as const) {
+      show(unrun(), mode);
+      expect(screen.queryByRole("group", { name: "What the effort covers" }), mode).toBeNull();
+      expect(document.body.textContent, mode).not.toMatch(/Effort across|Effort on/);
+      expect(table(), mode).toBeNull();
+      expect(document.querySelector("dl.effort"), mode).toBeNull();
+      cleanup();
+    }
+  });
+
+  it("shows the line, the switch, the strip and the table, directly under the strip, after one sub-task runs", () => {
+    show(oneSubRan());
+    expect(screen.getByRole("group", { name: "What the effort covers" })).toBeTruthy();
+    expect(screen.getByText(/Effort across HUL-1 and its 2 sub-tasks/)).toBeTruthy();
+    expect(stripValue("Runs")).toContain("1");
+    expect(table()).not.toBeNull();
+    expect(strip().nextElementSibling).toBe(table());
+    expect(rows()).toHaveLength(3);
+    expect(nums(rows()[0])).toEqual(["–", "–", "–", "–"]);
+    expect(nums(rows()[1])).toEqual(["1", "2", "120", "$0.25"]);
+    expect(nums(rows()[2])).toEqual(["–", "–", "–", "–"]);
+  });
+
+  it("keeps the switch on This task only, with no table and no strip when the task itself has not run", () => {
+    show(oneSubRan(), "this");
+    expect(screen.getByRole("button", { name: "This task only" }).getAttribute("aria-pressed")).toBe("true");
+    expect(table()).toBeNull();
+    expect(document.querySelector("dl.effort")).toBeNull();
+  });
+
+  it("familyRan is true only for a task with sub-tasks and a run among them", () => {
+    expect(familyRan(alone())).toBe(false);
+    expect(familyRan(unrun())).toBe(false);
+    expect(familyRan(oneSubRan())).toBe(true);
+    expect(familyRan(parent())).toBe(true);
   });
 });

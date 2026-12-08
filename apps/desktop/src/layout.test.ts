@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import inboxCss from "./components/InboxList.css?raw";
 import splitPaneCss from "./components/SplitPane.css?raw";
+import subTasksCss from "./components/SubTasksSection.css?raw";
 import css from "./styles.css?raw";
 
 // Stylesheet text checks for the layout rules no jsdom render can measure:
@@ -143,5 +144,37 @@ describe("a milestone's task list cannot widen past its pane", () => {
   it("a row's main button can shrink and its title ends in an ellipsis", () => {
     expect(bodiesFor(css, ".mt-main").some((body) => declares(body, "min-width", "0"))).toBe(true);
     expect(bodiesFor(css, ".ms-name").some((body) => declares(body, "text-overflow", "ellipsis"))).toBe(true);
+  });
+});
+
+describe("a parent's sub-task rows fit the column", () => {
+  // Only the title gives way in a row that is too narrow; everything else keeps its size.
+  it("reads the Sub-tasks stylesheet as text", () => {
+    expect(bodiesFor(subTasksCss, ".sub-row").length).toBeGreaterThan(0);
+  });
+
+  it("a sub-task key never shrinks and never breaks over two lines", () => {
+    const bodies = bodiesFor(subTasksCss, ".sub-key");
+    expect(bodies.some((body) => declares(body, "white-space", "nowrap"))).toBe(true);
+    expect(bodies.some((body) => declares(body, "flex", "none"))).toBe(true);
+  });
+
+  it("the grip, the status text and the detach button never shrink", () => {
+    for (const selector of [".sub-grip", ".sub-status", ".sub-row > .icon-btn"]) {
+      expect(bodiesFor(subTasksCss, selector).some((body) => declares(body, "flex", "none")), selector).toBe(true);
+    }
+  });
+
+  it("the status and priority icons and the avatar in a row never shrink", () => {
+    for (const selector of [".sub-row .mt-main > svg", ".sub-row .mt-main > .av"]) {
+      expect(bodiesFor(subTasksCss, selector).some((body) => declares(body, "flex", "none")), selector).toBe(true);
+    }
+  });
+
+  it("the add field's left padding outweighs the global text-input rule, which loads later", () => {
+    const bodies = bodiesFor(subTasksCss, '.sub-add input[type="text"]');
+    expect(bodies.some((body) => declares(body, "padding-left", "var(--s5)"))).toBe(true);
+    expect(bodies.some((body) => declares(body, "display", "block"))).toBe(true);
+    expect(bodiesFor(subTasksCss, ".sub-add input")).toEqual([]);
   });
 });
