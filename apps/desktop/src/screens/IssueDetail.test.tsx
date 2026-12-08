@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ISSUE_DETAIL_FIELDS, ISSUE_SUMMARY_FIELDS, type Agent, type Issue, type Milestone, type Project } from "../api";
@@ -55,6 +55,7 @@ function setup(
   const onChanged = vi.fn();
   const onClose = vi.fn();
   const onSaved = vi.fn();
+  const onOpen = vi.fn();
   render(
     <IssueDetail
       issue={value}
@@ -72,10 +73,12 @@ function setup(
       onOpenTranscript={() => {}}
       onSaved={onSaved}
       onError={() => {}}
+      issues={[]}
+      onOpen={onOpen}
       {...(onOpenLiveView ? { onOpenLiveView } : {})}
     />,
   );
-  return { onChanged, onClose, onSaved };
+  return { onChanged, onClose, onSaved, onOpen };
 }
 
 beforeEach(() => {
@@ -234,93 +237,129 @@ describe("IssueDetail has no Repository line", () => {
 
   it("the task panel's query no longer asks for the repository", () => {
     const selects = (doc: string, field: string) => new RegExp(`\\b${field}\\b`).test(doc);
-    const withoutSiblings = ISSUE_DETAIL_FIELDS.replace(/siblings \{[^}]*\}/, "");
     expect(selects(ISSUE_DETAIL_FIELDS, "repoOpen"), "ISSUE_DETAIL_FIELDS selects repoOpen").toBe(false);
     expect(selects(ISSUE_DETAIL_FIELDS, "repoChoice"), "ISSUE_DETAIL_FIELDS selects repoChoice").toBe(false);
-    expect(selects(withoutSiblings, "repoName"), "ISSUE_DETAIL_FIELDS selects repoName outside siblings").toBe(false);
+    expect(selects(ISSUE_DETAIL_FIELDS, "repoName"), "ISSUE_DETAIL_FIELDS selects repoName").toBe(false);
     for (const field of ["repoName", "repoOpen", "repoChoice"]) {
       expect(selects(ISSUE_SUMMARY_FIELDS, field), `ISSUE_SUMMARY_FIELDS selects ${field}`).toBe(false);
     }
   });
 });
 
-// HUL: work split across repositories. The task panel lists the linked tasks,
-// their repository and where each stands in the merge order.
-describe("IssueDetail lists the tasks it was split with", () => {
+// The side column says nothing about links between tasks: a parent's sub-tasks
+// are in its Sub-tasks section, and a sub-task says "Part of" on its first line.
+describe("IssueDetail has no Linked tasks entry", () => {
   const term = (name: string) => Array.from(document.querySelectorAll("dt")).find((dt) => dt.textContent?.trim() === name);
-  const detail = (name: string) => term(name)?.nextElementSibling as HTMLElement | null | undefined;
-  const sibling = (over: Record<string, unknown>) => ({
-    id: "s1",
-    key: "HUL-14",
-    title: "Accept plus signs (web)",
-    status: "backlog",
-    repoName: "hulahoop-extensions",
-    mergeOrder: 1,
-    prNumber: null,
-    prUrl: null,
-    settled: false,
-    ...over,
+  const child = { id: "s1", key: "HUL-2", title: "A step", status: "todo", priority: "medium", assignee: null, currentRun: null };
+
+  it("has none on a parent", () => {
+    setup(issue({ parent: null, subTasks: [child] } as never));
+    expect(term("Linked tasks")).toBeUndefined();
+    expect(document.body.textContent).not.toContain("Linked tasks");
   });
 
-  it("lists each sibling with its repository and whether it merges first", () => {
+  it("has none on a sub-task", () => {
+    setup(issue({ parent: { id: "p", key: "HUL-9", title: "The parent" }, subTasks: [] } as never));
+    expect(term("Linked tasks")).toBeUndefined();
+    expect(document.body.textContent).not.toContain("Linked tasks");
+  });
+
+  it("has none on a task split across repositories, even when it is handed siblings", () => {
     setup(
       issue({
-        key: "HUL-13",
         mergeOrder: 2,
         mergeAfter: ["HUL-14"],
         mergeBefore: [],
-        siblings: [sibling({}), sibling({ id: "s2", key: "HUL-15", repoName: "docs", mergeOrder: 3 })],
+        siblings: [{ id: "s1", key: "HUL-14", title: "Web side", status: "backlog", repoName: "web", mergeOrder: 1, prNumber: null, prUrl: null, settled: false }],
       } as never),
     );
-    const row = detail("Linked tasks");
-    expect(row, "a Linked tasks row").toBeTruthy();
-    const text = row!.textContent ?? "";
-    expect(text).toContain("HUL-14");
-    expect(text).toContain("hulahoop-extensions");
-    expect(text).toContain("merges first");
-    expect(text).toContain("HUL-15");
-    expect(text).toContain("docs");
-    expect(text).toContain("merges after this");
-    expect(text.indexOf("HUL-14")).toBeLessThan(text.indexOf("HUL-15"));
-  });
-
-  it("links a sibling's pull request and says when it is settled", () => {
-    setup(
-      issue({
-        mergeOrder: 2,
-        mergeAfter: [],
-        mergeBefore: [],
-        siblings: [sibling({ prNumber: 7, prUrl: "https://github.com/acme/web/pull/7", settled: true, status: "done" })],
-      } as never),
-    );
-    const row = detail("Linked tasks")!;
-    const chip = row.querySelector("a[href='https://github.com/acme/web/pull/7']");
-    expect(chip, "the sibling's pull request chip").not.toBeNull();
-    expect(chip!.textContent).toContain("#7");
-    expect(row.textContent).toMatch(/merged/);
-  });
-
-  it("says a cancelled sibling is cancelled", () => {
-    setup(issue({ mergeOrder: 2, mergeAfter: [], mergeBefore: [], siblings: [sibling({ settled: true, status: "cancelled" })] } as never));
-    expect(detail("Linked tasks")!.textContent).toMatch(/cancelled/);
-  });
-
-  it("has no Linked tasks row for a task that was never split", () => {
-    setup(issue({ mergeOrder: null, mergeAfter: [], mergeBefore: [], siblings: [] } as never));
     expect(term("Linked tasks")).toBeUndefined();
+    expect(document.body.textContent).not.toContain("HUL-14");
+    expect(document.body.textContent).not.toMatch(/merges first|merges after this/);
+  });
+
+  it("the panel's query asks for the parent and the sub-tasks, and no longer for siblings or the merge order", () => {
+    const selects = (doc: string, field: string) => new RegExp(`\\b${field}\\b`).test(doc);
+    expect(ISSUE_DETAIL_FIELDS).toMatch(/parent \{ id key title \}/);
+    expect(ISSUE_DETAIL_FIELDS).toMatch(/subTasks \{[^}]*\bid key title status priority\b/);
+    expect(selects(ISSUE_DETAIL_FIELDS, "siblings"), "ISSUE_DETAIL_FIELDS selects siblings").toBe(false);
+    expect(selects(ISSUE_DETAIL_FIELDS, "mergeOrder"), "ISSUE_DETAIL_FIELDS selects mergeOrder").toBe(false);
   });
 
   // The card reads the board's summary; the panel reads the detail query.
-  it("is fed by both queries", () => {
+  it("still feeds the board card's merge keys from both queries", () => {
     const selects = (doc: string, field: string) => new RegExp(`\\b${field}\\b`).test(doc);
     for (const field of ["mergeAfter", "mergeBefore"]) {
       expect(selects(ISSUE_SUMMARY_FIELDS, field), `ISSUE_SUMMARY_FIELDS selects ${field}`).toBe(true);
       expect(selects(ISSUE_DETAIL_FIELDS, field), `ISSUE_DETAIL_FIELDS selects ${field}`).toBe(true);
     }
-    expect(ISSUE_DETAIL_FIELDS).toMatch(/siblings \{ id key title status repoName mergeOrder prNumber prUrl settled \}/);
     expect(selects(ISSUE_SUMMARY_FIELDS, "siblings"), "the board list does not load siblings").toBe(false);
   });
+});
 
+// Done when 7: a sub-task's panel starts with "Part of <parent key> <parent title>" and has no Sub-tasks section.
+describe("a sub-task's panel says what it is part of", () => {
+  const asSubTask = () => issue({ key: "HUL-2", parent: { id: "p9", key: "HUL-9", title: "Ship the login page" }, subTasks: [] } as never);
+
+  it("starts its main column with Part of, the parent's key and its real title", () => {
+    setup(asSubTask());
+    const main = document.querySelector(".tpage-main")!;
+    const first = main.firstElementChild as HTMLElement;
+    expect(first.getAttribute("aria-label")).toBe("Part of");
+    expect(first.textContent).toMatch(/Part of\s*HUL-9\s*Ship the login page/);
+  });
+
+  it("opens the parent from that line", async () => {
+    const { onOpen } = setup(asSubTask());
+    await userEvent.click(within(screen.getByRole("navigation", { name: "Part of" })).getByRole("button"));
+    expect(onOpen).toHaveBeenCalledWith("p9");
+  });
+
+  it("has no Sub-tasks section and no field to add one", () => {
+    setup(asSubTask());
+    expect(document.querySelector("[data-sub-task-add]")).toBeNull();
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.queryByText(/^Sub-tasks/)).toBeNull();
+  });
+
+  it("a task with no parent has no Part of line, and has the Sub-tasks section", () => {
+    setup(issue({ parent: null, subTasks: [] } as never));
+    expect(screen.queryByRole("navigation", { name: "Part of" })).toBeNull();
+    expect(document.querySelector("[data-sub-task-add]")).not.toBeNull();
+  });
+
+  it("the Sub-tasks section sits under Files", () => {
+    setup(issue({ parent: null, subTasks: [] } as never));
+    const field = document.querySelector("[data-sub-task-add]");
+    expect(field, "the Sub-tasks section's field").not.toBeNull();
+    const files = screen.getAllByText(/^Files/)[0];
+    expect(files.compareDocumentPosition(field!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});
+
+// A parent moved to Done while sub-tasks are open is not stopped; the toast says so.
+describe("moving a parent with open sub-tasks to Done", () => {
+  const withOpen = () =>
+    issue({
+      key: "HUL-1",
+      moves: ["done"],
+      parent: null,
+      subTasks: [
+        { id: "s1", key: "HUL-2", title: "One", status: "done", priority: "medium", assignee: null, currentRun: null },
+        { id: "s2", key: "HUL-3", title: "Two", status: "in_progress", priority: "medium", assignee: null, currentRun: null },
+      ],
+    } as never);
+
+  it("moves it and says a sub-task is still open", async () => {
+    const { onSaved } = setup(withOpen());
+    await userEvent.click(screen.getByRole("button", { name: "Status" }));
+    await userEvent.click(screen.getByRole("option", { name: /done/i }));
+    expect(api.moveIssue).toHaveBeenCalledWith("i1", "done");
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith("HUL-1 is done, but 1 sub-task is still open"));
+  });
+});
+
+describe("IssueDetail's queries", () => {
   // The task panel pairs an answer with its question from the detail query.
   it("asks each comment which comment it answers", () => {
     const selects = (doc: string, field: string) => new RegExp(`\\b${field}\\b`).test(doc);
