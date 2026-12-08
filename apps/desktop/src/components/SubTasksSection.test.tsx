@@ -387,3 +387,34 @@ describe("the add-or-link field", () => {
     expect(screen.queryAllByRole("option")).toHaveLength(0);
   });
 });
+
+// Done when 1-3 of the panel fix: a long title gives way, the key and the row's
+// end stay whole, and the add field is the text input the stylesheet pads.
+describe("a sub-task row with a long title", () => {
+  const long = "A".repeat(300);
+
+  it("keeps its key whole and cuts only the title, with the status and Detach still in the row", () => {
+    setup(parentIssue([sub("s1", "HUL-134", long)]));
+    const key = row("s1").querySelector(".sub-key") as HTMLElement;
+    expect(key).not.toBeNull();
+    expect(key.textContent).toBe("HUL-134");
+    const title = Array.from(row("s1").querySelectorAll<HTMLElement>(".truncate")).find((node) => node.textContent === long);
+    expect(title?.classList.contains("ss-fill")).toBe(true);
+    expect(row("s1").querySelector(".sub-status")?.textContent).toBe("To do");
+    expect(within(row("s1")).getByRole("button", { name: "Detach HUL-134 from HUL-1" })).toBeTruthy();
+  });
+
+  it("keeps a suggested task's key whole too", async () => {
+    setup(parentIssue(), [summary({ id: "x", key: "HUL-134", title: "Write the login copy" })]);
+    await userEvent.type(field(), "login");
+    const option = screen.getAllByRole("option").find((node) => node.textContent?.includes("HUL-134"))!;
+    expect(option.querySelector(".sub-key")?.textContent).toBe("HUL-134");
+  });
+
+  it("the add field is a text input inside `.sub-add`, so the padded rule reaches it", () => {
+    setup();
+    const input = document.querySelector('.sub-add > input[type="text"][data-sub-task-add]') as HTMLInputElement;
+    expect(input).not.toBeNull();
+    expect(input.placeholder).toBe("Add or link a sub-task");
+  });
+});

@@ -188,7 +188,7 @@ function SuggestionRow({
       ) : (
         <>
           <span className="dot ss-dot" style={color ? { background: color } : undefined} aria-hidden="true" />
-          <span className="mono muted">{item.task.key}</span>
+          <span className="mono muted sub-key">{item.task.key}</span>
           <span className="truncate ss-fill">{item.task.title}</span>
           {item.tag ? <span className="ss-tag">{item.tag}</span> : null}
         </>

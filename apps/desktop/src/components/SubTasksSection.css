@@ -5,6 +5,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  flex: none;
   width: var(--s4);
   align-self: stretch;
   color: var(--muted);
@@ -19,13 +20,19 @@
 .sub-row.drop-b { box-shadow: inset 0 2px 0 var(--accent); }
 .sub-row.drop-a { box-shadow: inset 0 -2px 0 var(--accent); }
 .sub-row .mt-main { padding-left: 0; }
-.sub-status { font-size: var(--fs-xs); white-space: nowrap; }
+/* Only the title gives way when the row is narrow; every other part keeps its size. */
+.sub-row .mt-main > svg,
+.sub-row .mt-main > .av,
+.sub-row > .icon-btn { flex: none; }
+.sub-key { flex: none; white-space: nowrap; }
+.sub-status { flex: none; font-size: var(--fs-xs); white-space: nowrap; }
 .sub-live { color: var(--accent); flex: none; }
 .sub-empty { margin: 0; font-size: var(--fs-sm); }
 .sub-hint { margin: var(--s1) 0 0; font-size: var(--fs-xs); }
 
 .sub-add { position: relative; }
-.sub-add input { width: 100%; padding-left: var(--s5); }
+/* The global input[type="text"] rule loads later, so a bare `.sub-add input` would lose to it. */
+.sub-add input[type="text"] { display: block; width: 100%; padding-left: var(--s5); }
 .sub-add-ic {
   position: absolute;
   left: var(--s2);

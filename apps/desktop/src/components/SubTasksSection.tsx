@@ -233,7 +233,7 @@ function SubTaskRow({ sub, statusTitle, onOpen }: { sub: SubTaskSummary; statusT
       onClick={onOpen}
     >
       <StatusIcon status={sub.status} size={14} />
-      <span className="mono muted">{sub.key}</span>
+      <span className="mono muted sub-key">{sub.key}</span>
       <span className="truncate ss-fill">{sub.title}</span>
       {sub.currentRun?.status === "running" ? <span className="pulse sub-live" title="Agent is working" /> : null}
       <span className="muted sub-status">{statusTitle}</span>

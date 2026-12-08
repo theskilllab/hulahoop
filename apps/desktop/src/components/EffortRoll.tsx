@@ -1,5 +1,5 @@
 import type { Issue, IssueStats } from "../api";
-import { hasRoll, shownStats, type RollMode, type TaskEffort } from "../effortRoll";
+import { familyRan, shownStats, type RollMode, type TaskEffort } from "../effortRoll";
 import "./EffortRoll.css";
 import Seg from "./Seg";
 import { StatusIcon, fmtTokens, fmtUsd, plural } from "./TaskBits";
@@ -109,8 +109,9 @@ function RollTable({ tasks, onOpen }: { tasks: TaskEffort[]; onOpen: (id: string
 }
 
 /**
- * The effort strip of a task's Activity. On a parent it adds a With sub-tasks
- * | This task only switch, and with sub-tasks a table of what each task took.
+ * The effort strip of a task's Activity. On a parent whose family has a run it
+ * adds a With sub-tasks | This task only switch, and with sub-tasks a table of
+ * what each task took.
  */
 export default function EffortRoll({
   issue,
@@ -124,7 +125,7 @@ export default function EffortRoll({
   /** Opens a sub-task from its row. */
   onOpen: (id: string) => void;
 }) {
-  const roll = hasRoll(issue);
+  const roll = familyRan(issue);
   const stats = shownStats(issue, mode);
   const subCount = issue.subTasks?.length ?? 0;
   return (
