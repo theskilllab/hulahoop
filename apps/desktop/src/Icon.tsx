@@ -15,6 +15,8 @@ const PATHS: Record<string, string> = {
   activity: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2.5l1.3 2.4a7.5 7.5 0 012.4 1l2.6-.8 1.9 3.3-2 1.8a7.5 7.5 0 010 2.6l2 1.8-1.9 3.3-2.6-.8a7.5 7.5 0 01-2.4 1L12 21.5l-1.3-2.4a7.5 7.5 0 01-2.4-1l-2.6.8-1.9-3.3 2-1.8a7.5 7.5 0 010-2.6l-2-1.8 1.9-3.3 2.6.8a7.5 7.5 0 012.4-1z"/>',
   search: '<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/>',
+  zin: '<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2M8 11h6M11 8v6"/>',
+  zout: '<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2M8 11h6"/>',
   sidebar: '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9.5 4.5v15"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',

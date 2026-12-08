@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkflowDoc, WorkflowSection } from "../api";
 
 const api = vi.hoisted(() => ({
@@ -43,6 +43,14 @@ const DOC: WorkflowDoc = {
     section({ status: "todo", title: "To do" }),
   ],
 };
+
+beforeAll(() => {
+  // ProseMirror measures the caret when the editor takes the focus; jsdom has no layout.
+  const noRects = () => [] as unknown as DOMRectList;
+  Range.prototype.getClientRects = noRects;
+  Range.prototype.getBoundingClientRect = () => new DOMRect();
+  Element.prototype.getClientRects = noRects;
+});
 
 /** Counts the observers the screen creates; jsdom has none of its own. */
 const observed = vi.fn();
