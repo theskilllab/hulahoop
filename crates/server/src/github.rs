@@ -15,7 +15,7 @@ use rsa::pkcs1v15::Signature;
 use rsa::pkcs1v15::SigningKey;
 use rsa::pkcs8::DecodePrivateKey;
 use rsa::signature::{SignatureEncoding, Signer};
-use rsa::RsaPrivateKey;
+use rsa::PrivateKey;
 use sha2::Sha256;
 use std::collections::BTreeSet;
 use std::error;
@@ -58,9 +58,9 @@ const TOKEN_TTL_SECS: i64 = 600;
 
 /// Parse either PEM form, because the screen accepts what the user copied out of
 /// GitHub, and the two forms are one line apart.
-fn parse_key(private_key: &str) -> Result<RsaPrivateKey> {
-    RsaPrivateKey::from_pkcs1_pem(private_key)
-        .or_else(|_| RsaPrivateKey::from_pkcs8_pem(private_key))
+fn parse_key(private_key: &str) -> Result<PrivateKey> {
+    PrivateKey::from_pkcs1_pem(private_key)
+        .or_else(|_| PrivateKey::from_pkcs8_pem(private_key))
         .map_err(|error| anyhow!("this is not an RSA private key in PEM form: {error}"))
 }
 
@@ -86,9 +86,14 @@ pub fn mint_token(app_id: &str, private_key: &str) -> Result<String> {
     if app_id.trim().is_empty() {
         bail!("a github app needs an app id to identify itself");
     }
+    token_at(app_id, private_key, chrono::Utc::now().timestamp())
+}
+
+/// The token for the clock reading `now`, kept apart from the clock so a
+/// fixed claim set can be compared with a recorded signature.
+fn token_at(app_id: &str, private_key: &str, now: i64) -> Result<String> {
     let key = parse_key(private_key)?;
     let header = serde_json::json!({ "alg": "RS256", "typ": "JWT" });
-    let now = chrono::Utc::now().timestamp();
     let claims = serde_json::json!({
         "iat": now - 60,
         "exp": now + TOKEN_TTL_SECS,
