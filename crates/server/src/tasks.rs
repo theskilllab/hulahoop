@@ -134,16 +134,10 @@ impl Engine {
     /// One aggregate over the task's runs. A run that never reported a metric
     /// adds nothing, so legacy rows count as zero rather than unknown.
     pub async fn issue_stats(&self, issue_id: Uuid) -> Result<IssueStats> {
-        let row = RunService::new(&self.db).sums_of_issue(issue_id).await?;
-        Ok(IssueStats {
-            runs: row.0,
-            failed_runs: row.1,
-            turns: row.2,
-            tool_calls: row.3,
-            tokens: row.4,
-            api_equivalent_usd: row.5,
-            active_minutes: row.6.max(0.0).floor() as i64,
-        })
+        Ok(RunService::new(&self.db)
+            .sums_of_issue(issue_id)
+            .await?
+            .into())
     }
 
     /// The task's assignee with a name a person recognises, or `None`.

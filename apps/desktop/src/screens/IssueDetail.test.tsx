@@ -483,3 +483,42 @@ describe("IssueDetail's turn line", () => {
     expect(selects(ISSUE_DETAIL_FIELDS, "turnsUsed"), "ISSUE_DETAIL_FIELDS selects turnsUsed").toBe(false);
   });
 });
+
+// A sub-task's run in the parent's Activity opens the sub-task in the panel.
+describe("IssueDetail's activity on a parent", () => {
+  it("opens the sub-task from its key on a run card", async () => {
+    const own = { runs: 0, failedRuns: 0, turns: 0, toolCalls: 0, tokens: 0, apiEquivalentUsd: 0, activeMinutes: 0 };
+    const subRun = {
+      id: "r-sub",
+      issueId: "s1",
+      agentId: "a1",
+      status: "succeeded",
+      attempt: 1,
+      flags: [],
+      tokensIn: 0,
+      tokensOut: 0,
+      createdAt: "2026-01-01T00:00:00Z",
+      startedAt: "2026-01-01T00:00:00Z",
+      finishedAt: "2026-01-01T00:01:00Z",
+    };
+    const { onOpen } = setup(
+      issue({
+        status: "in_progress",
+        stats: own,
+        subTasks: [{ id: "s1", key: "HUL-2", title: "Basket", status: "in_progress", priority: "medium", assignee: null, currentRun: null }],
+        subTaskRuns: [subRun],
+        effort: {
+          total: { ...own, runs: 1, turns: 3 },
+          tasks: [
+            { issue: { id: "i1", key: "HUL-1", title: "A task", status: "in_progress" }, stats: own },
+            { issue: { id: "s1", key: "HUL-2", title: "Basket", status: "in_progress" }, stats: { ...own, runs: 1, turns: 3 } },
+          ],
+        },
+      } as unknown as Partial<Issue>),
+    );
+    const card = document.getElementById("run-r-sub") as HTMLElement;
+    expect(card).not.toBeNull();
+    await userEvent.click(within(card).getByRole("button", { name: "HUL-2" }));
+    expect(onOpen).toHaveBeenCalledWith("s1");
+  });
+});

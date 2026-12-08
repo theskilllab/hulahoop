@@ -477,6 +477,7 @@ with a request for the id.
 | `list_agents` | `workspace` | `{"agents": [{"id", "name", "adapter", "model"}]}`, oldest first; never an agent's instructions or connector |
 | `read_costs` | **`period`** (`today`, `3d`, `7d`, `30d` or `mtd`), `workspace` | below |
 | `read_run` | **`run`** (id) | below; a run in a workspace the caller is not a member of is "no such run", as an unknown id |
+| `read_effort` | **`task`** | below; a task elsewhere is refused as `list_runs` refuses it |
 
 ### `updates`
 
@@ -549,6 +550,29 @@ shows, split by project as well. A `spend` object is `{"runs", "succeeded",
 - `cost.source` is how the cost was found. `estimated` is false for a cost a
   harness `reported` (or `never_started`), true for any other source, and null
   when the run has none.
+
+### `read_effort`
+
+What a task and its sub-tasks took, the figures of the task's Activity. An
+`effort` object is `{"runs", "failed_runs", "turns", "tool_calls", "tokens",
+"cost_usd"}`.
+
+```json
+{
+  "key": "HUL-1", "basis": "api_rates",
+  "total": {effort},
+  "tasks": [{"key", "title", "status", "this_task": true, effort},
+            {"key", "title", "status", "this_task": false, effort}]
+}
+```
+
+- `tasks` holds the task itself first (`this_task: true`), then its sub-tasks
+  in their order; a task without sub-tasks has one row. A task with no runs
+  has a row of zeros.
+- `total` is the sum of the rows. Every run belongs to one task, so Cost
+  control counts it once whatever the roll-up shows.
+- `failed_runs` counts `failed` runs only, `turns` are model turns, `tokens`
+  are in and out together and `cost_usd` an estimate at API rates.
 
 ## Turn results
 
