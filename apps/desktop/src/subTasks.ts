@@ -49,3 +49,11 @@ export function menuLine(sub: SubTaskSummary, statusTitle: (status: string) => s
 export function focusSubTaskAdd(): void {
   requestAnimationFrame(() => document.querySelector<HTMLElement>("[data-sub-task-add]")?.focus());
 }
+
+/** The tasks Parents draws: those whose parent is not among `issues`. A sub-task
+ *  whose parent is missing (done and not loaded, or filtered out) stays as its own
+ *  card, so no open task is hidden. */
+export function topLevelOf(issues: IssueSummary[]): IssueSummary[] {
+  const ids = new Set(issues.map((issue) => issue.id));
+  return issues.filter((issue) => !issue.parent || !ids.has(issue.parent.id));
+}

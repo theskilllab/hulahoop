@@ -25,6 +25,7 @@ import {
 } from "./api";
 import { invoke, WORKSPACE_KEY } from "./api";
 import { publishTaskLinks } from "./taskLinks";
+import { taskLoad } from "./taskLoad";
 import Artifacts from "./screens/Artifacts";
 import Logo from "./components/Logo";
 import NewArtifactDialog from "./components/NewArtifactDialog";
@@ -110,6 +111,8 @@ export default function App() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [issues, setIssues] = useState<IssueSummary[]>([]);
+  // The workspace whose tasks `issues` holds, so a switch never draws the old workspace's list.
+  const [listFor, setListFor] = useState<string | null>(null);
   const [milestones, setMilestones] = useState<Milestone[]>([]);
   const [workflow, setWorkflow] = useState<WorkflowDoc | null>(null);
   const [skills, setSkills] = useState<Skill[]>([]);
@@ -209,6 +212,7 @@ export default function App() {
         ]);
       if (ticket !== refreshTicket.current) return;
       setIssues(nextIssues);
+      setListFor(workspace.id);
       setDoneCount(nextDone);
       setMilestones(nextMilestones);
       setArtifacts(nextArtifacts);
@@ -712,6 +716,8 @@ export default function App() {
             }}
             onChanged={refresh}
             onDetail={setOpenDetail}
+            load={taskLoad(listFor, workspace.id, error)}
+            onRetry={refresh}
           />
         )}
 

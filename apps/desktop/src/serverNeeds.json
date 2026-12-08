@@ -2378,9 +2378,7 @@
         "title": {},
         "updatedAt": {}
       },
-      "screens": [
-        "Tasks"
-      ],
+      "screens": [],
       "types": [
         "Boolean",
         "UUID"
