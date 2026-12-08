@@ -1,0 +1,28 @@
+.roll-switch { display: flex; align-items: center; gap: var(--s3); margin-bottom: var(--s2); }
+.roll-switch .dim { flex: 1; min-width: 0; font-size: var(--fs-sm); }
+.roll { display: grid; margin: 0 0 var(--s4); border-top: 0.5px solid var(--line); font-size: var(--fs-sm); }
+.roll-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 72px 64px 64px 64px;
+  gap: var(--s3);
+  align-items: center;
+  width: 100%;
+  min-height: var(--h-row);
+  padding: 0 var(--s2);
+  border: 0;
+  border-radius: 0;
+  border-bottom: 0.5px solid var(--line);
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+}
+.roll-head { min-height: var(--h-compact); color: var(--muted); font-size: var(--fs-xs); }
+button.roll-row { cursor: default; }
+@media (hover: hover) { button.roll-row:hover { background: var(--bg-2); } }
+.roll-row:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--accent); border-radius: var(--r-sm); }
+.roll-task { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+.roll-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.roll-key { white-space: nowrap; }
+.roll-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.roll-fail { display: block; font-style: normal; font-size: var(--fs-xs); color: var(--bad); line-height: 1.2; }

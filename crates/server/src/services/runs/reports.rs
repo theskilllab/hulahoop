@@ -6,7 +6,7 @@ use crate::model::Run;
 use anyhow::Result;
 use async_graphql::SimpleObject;
 use chrono::{DateTime, Utc};
-use sqlx::FromRow;
+use sqlx::{FromRow, QueryBuilder, Sqlite};
 use uuid::Uuid;
 
 /// One event of a run's stream.
@@ -49,6 +49,21 @@ pub type Ended = (
 /// and the minutes finished runs were active.
 pub type Sums = (i64, i64, i64, i64, i64, f64, f64);
 
+/// A task's id followed by its [`Sums`], as one row of a grouped query.
+type SumsRow = (Uuid, i64, i64, i64, i64, i64, f64, f64);
+
+/// The columns of [`Sums`], in its order. A run that never reported a metric
+/// adds nothing.
+const SUMS: &str = "count(*),
+    coalesce(sum(status = 'failed'), 0),
+    coalesce(sum(model_turns), 0),
+    coalesce(sum(tool_calls), 0),
+    coalesce(sum(tokens_in + tokens_out), 0),
+    coalesce(sum(api_equivalent_usd), 0.0),
+    coalesce(sum(case when started_at is not null and finished_at is not null
+                      then (julianday(finished_at) - julianday(started_at)) * 1440.0
+                 end), 0.0)";
+
 impl RunService<'_> {
     /// The newest `limit` runs across a workspace.
     pub async fn recent_in_workspace(&self, workspace_id: Uuid, limit: i32) -> Result<Vec<Run>> {
@@ -77,20 +92,44 @@ impl RunService<'_> {
     /// The sums over a task's runs. A run that never reported a metric adds
     /// nothing.
     pub async fn sums_of_issue(&self, issue_id: Uuid) -> Result<Sums> {
-        Ok(sqlx::query_as(
-            "select count(*),
-                    coalesce(sum(status = 'failed'), 0),
-                    coalesce(sum(model_turns), 0),
-                    coalesce(sum(tool_calls), 0),
-                    coalesce(sum(tokens_in + tokens_out), 0),
-                    coalesce(sum(api_equivalent_usd), 0.0),
-                    coalesce(sum(case when started_at is not null and finished_at is not null
-                                      then (julianday(finished_at) - julianday(started_at)) * 1440.0
-                                 end), 0.0)
-               from runs where issue_id = ?",
+        Ok(
+            sqlx::query_as(&format!("select {SUMS} from runs where issue_id = ?"))
+                .bind(issue_id)
+                .fetch_one(&self.db.pool)
+                .await?,
         )
-        .bind(issue_id)
-        .fetch_one(&self.db.pool)
+    }
+
+    /// The sums over the runs of each of `ids` that has any, in one query. A
+    /// task without runs has no entry.
+    pub async fn sums_by_issue(&self, ids: &[Uuid]) -> Result<Vec<(Uuid, Sums)>> {
+        if ids.is_empty() {
+            return Ok(vec![]);
+        }
+        let mut query: QueryBuilder<Sqlite> = QueryBuilder::new(format!(
+            "select issue_id, {SUMS} from runs where issue_id in ("
+        ));
+        let mut list = query.separated(", ");
+        for id in ids {
+            list.push_bind(*id);
+        }
+        query.push(") group by issue_id");
+        let rows: Vec<SumsRow> = query.build_query_as().fetch_all(&self.db.pool).await?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, a, b, c, d, e, f, g)| (id, (a, b, c, d, e, f, g)))
+            .collect())
+    }
+
+    /// Every run of `parent`'s sub-tasks, newest first.
+    pub async fn of_sub_tasks(&self, parent: Uuid) -> Result<Vec<Run>> {
+        Ok(sqlx::query_as::<_, Run>(
+            "select r.* from runs r join issue_links l on l.issue_id = r.issue_id
+              where l.linked_id = ? and l.kind = 'part_of'
+              order by r.created_at desc, r.id desc",
+        )
+        .bind(parent)
+        .fetch_all(&self.db.pool)
         .await?)
     }
 

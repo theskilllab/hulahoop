@@ -12,6 +12,7 @@ pub mod cost;
 pub mod db;
 pub mod decision;
 pub mod decisions;
+pub mod effort;
 pub mod engine;
 pub mod github;
 pub mod gql;

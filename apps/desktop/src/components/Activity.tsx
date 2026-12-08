@@ -1,51 +1,15 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { addComment, gql, type Agent, type Comment, type Issue, type IssueStats, type Run } from "../api";
+import { addComment, gql, type Agent, type Comment, type Issue, type Run } from "../api";
+import { shownRuns, taskOfRun, useRollMode } from "../effortRoll";
 import { answerText, commentRoles, type CommentRole } from "../questionAnswer";
 import { useRunnerOnline } from "../runnerCapacity";
+import EffortRoll from "./EffortRoll";
 import type { MentionCandidate } from "./MentionEditor";
 import { MarkdownView, MentionEditor } from "./prose";
 import { Stat } from "./PullRequestChips";
 import { QaComment, QaHead } from "./QuestionAnswer";
 import Seg from "./Seg";
 import { Avatar, RunStatusChip, fmtDuration, fmtTokens, fmtUsd, fmtWhen, isLiveRun, plural, waitingFor } from "./TaskBits";
-
-/** The REL-104 strip: what this task has cost across every agent and run. */
-export function EffortStats({ stats }: { stats: IssueStats }) {
-  if (!stats.runs) return null;
-  const perTurn = stats.turns ? (stats.toolCalls / stats.turns).toFixed(1) : null;
-  return (
-    <dl className="effort" aria-label="Effort on this task">
-      <div>
-        <dt>Runs</dt>
-        <dd>
-          {stats.runs}
-          {stats.failedRuns ? <span className="bad"> · {stats.failedRuns} failed</span> : null}
-        </dd>
-      </div>
-      <div>
-        <dt>Turns</dt>
-        <dd>{stats.turns}</dd>
-      </div>
-      <div>
-        <dt>Tool calls</dt>
-        <dd>
-          {stats.toolCalls}
-          {perTurn ? <span className="dim"> · {perTurn} per turn</span> : null}
-        </dd>
-      </div>
-      <div>
-        <dt>Tokens</dt>
-        <dd>{fmtTokens(stats.tokens)}</dd>
-      </div>
-      <div>
-        <dt>Cost</dt>
-        <dd>
-          {fmtUsd(stats.apiEquivalentUsd)} <span className="dim">at API rates</span>
-        </dd>
-      </div>
-    </dl>
-  );
-}
 
 function commentKind(comment: Comment): "agent" | "lumi" | "server" | "human" {
   if (comment.authorType === "agent") return "agent";
@@ -173,6 +137,7 @@ export function RunCard({
   showSummary = true,
   onOpenTranscript,
   onRunAgain,
+  task,
 }: {
   run: Run;
   agentName: string;
@@ -181,6 +146,8 @@ export function RunCard({
   onOpenTranscript: (run: Run) => void;
   /** Set on the task's newest run when it ended without finishing and nothing else runs. */
   onRunAgain?: () => void;
+  /** Set on a sub-task's run shown in its parent: the sub-task it belongs to. */
+  task?: { key: string; title: string; onOpen: () => void };
 }) {
   const live = isLiveRun(run.status);
   const waiting = waitingFor(run, useRunnerOnline());
@@ -210,6 +177,11 @@ export function RunCard({
         <div className="act-head">
           <strong>{agentName}</strong>
           <span className="dim">· run {run.attempt} · {fmtWhen(run.startedAt ?? run.createdAt)}</span>
+          {task ? (
+            <button type="button" className="linkbtn mono" title={task.title} onClick={task.onOpen}>
+              {task.key}
+            </button>
+          ) : null}
           <RunStatusChip status={run.status} />
         </div>
         {waiting ? <p className="run-wait">{waiting}</p> : null}
@@ -344,6 +316,7 @@ export default function Activity({
   draft,
   onDraft,
   onOpenTranscript,
+  onOpenTask,
   onChanged,
   onError,
 }: {
@@ -353,10 +326,14 @@ export default function Activity({
   draft: string;
   onDraft: (update: (current: string) => string) => void;
   onOpenTranscript: (run: Run) => void;
+  /** Opens another task in the panel: a sub-task from its row or its run. */
+  onOpenTask: (id: string) => void;
   onChanged: () => void | Promise<void>;
   onError: (message: string) => void;
 }) {
   const [filter, setFilter] = useState<Filter>("all");
+  const [mode, setMode] = useRollMode(issue.id);
+  const runs = useMemo(() => shownRuns(issue, mode), [issue, mode]);
   const [sending, setSending] = useState(false);
 
   const agentName = useMemo(() => new Map(agents.map((agent) => [agent.id, agent.name])), [agents]);
@@ -374,9 +351,9 @@ export default function Activity({
   const entries = useMemo(() => {
     const list: { at: string; comment?: Comment; run?: Run }[] = [];
     if (filter !== "runs") for (const comment of issue.comments) list.push({ at: comment.createdAt, comment });
-    if (filter !== "comments") for (const run of issue.runs) list.push({ at: run.startedAt ?? run.createdAt ?? "", run });
+    if (filter !== "comments") for (const run of runs) list.push({ at: run.startedAt ?? run.createdAt ?? "", run });
     return list.sort((a, b) => b.at.localeCompare(a.at));
-  }, [issue.comments, issue.runs, filter]);
+  }, [issue.comments, runs, filter]);
   // Runs whose summary the agent also posted as a comment: the comment carries
   // the text — the run card only the run. A pinned question or a server note
   // from the run is not its summary.
@@ -404,6 +381,11 @@ export default function Activity({
     );
     return newest && ["failed", "timed_out", "cancelled"].includes(newest.status) ? newest.id : null;
   }, [issue.status, issue.runs, issue.runsSinceCap, issue.runLimit]);
+
+  function subTaskOf(run: Run) {
+    const task = taskOfRun(issue, run);
+    return task ? { key: task.key, title: task.title, onOpen: () => onOpenTask(task.id) } : undefined;
+  }
 
   async function runAgain(run: Run) {
     if (starting) return;
@@ -444,7 +426,7 @@ export default function Activity({
         <h3 id="activity-head">
           Activity{" "}
           <span className="dim">
-            · {plural(issue.comments.length, "comment")}, {plural(issue.runs.length, "run")}
+            · {plural(issue.comments.length, "comment")}, {plural(runs.length, "run")}
           </span>
         </h3>
         <Seg<Filter>
@@ -459,7 +441,7 @@ export default function Activity({
           ]}
         />
       </div>
-      {issue.stats ? <EffortStats stats={issue.stats} /> : null}
+      <EffortRoll issue={issue} mode={mode} onMode={setMode} onOpen={onOpenTask} />
       {issue.status === "blocked" ? <BlockedQuestion issue={issue} question={question} onChanged={onChanged} onError={onError} /> : null}
       <div className="composer">
         <MentionEditor value={draft} onChange={(value) => onDraft(() => value)} candidates={candidates} onSubmit={() => void send()} />
@@ -483,6 +465,7 @@ export default function Activity({
                 showSummary={filter === "runs" || !commented.has(entry.run.id)}
                 onOpenTranscript={onOpenTranscript}
                 onRunAgain={entry.run.id === rerunnable && !starting ? () => void runAgain(entry.run!) : undefined}
+                task={subTaskOf(entry.run)}
               />
             ) : null,
           )}

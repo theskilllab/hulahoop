@@ -1,5 +1,6 @@
 /* eslint-disable max-lines -- longer than the limit when it was set; split it */
 import { outdatedMessage, reportOutdated, unknownToServer } from "./serverAge";
+import type { Effort } from "./effortRoll";
 import type { ToolFolder } from "./toolFolders";
 
 /** The six columns of the board, plus the states a task can leave it through. */
@@ -35,6 +36,8 @@ export interface RunDecision {
 
 export interface Run {
   id: string;
+  /** The task the run belongs to; only the detail query asks for it. */
+  issueId?: string;
   /** Who ran it. Every run records its agent, so a roster can read its own history. */
   agentId: string;
   status: string;
@@ -209,6 +212,10 @@ export interface Issue {
   /** Every file of every artifact on the task; only the detail query carries them. */
   files?: TaskFile[];
   runs: Run[];
+  /** Every run of its sub-tasks, newest first; only the detail query carries them. */
+  subTaskRuns?: Run[];
+  /** Its own effort and its sub-tasks', with their total; only the detail query carries it. */
+  effort?: Effort;
   reviews: Review[];
   comments: Comment[];
   currentRun: Run | null;
@@ -614,6 +621,11 @@ export const ISSUE_SUMMARY_FIELDS = `
   subTasks { id key title status assignee { type id name } currentRun { id agentId status waitReason } }
 `;
 
+const STATS_FIELDS = `runs failedRuns turns toolCalls tokens apiEquivalentUsd activeMinutes`;
+
+/** A run as the task panel's Activity shows it. */
+const RUN_DETAIL_FIELDS = `${RUN_FIELDS} issueId summary model actualModel modelTurns toolCalls apiEquivalentUsd cacheReadTokens failureCategory additions deletions parentRunId createdAt decisions { kind answer probability used reader }`;
+
 /** Everything the task panel shows, fetched for the one task that is open. */
 export const ISSUE_DETAIL_FIELDS = `
   id key number projectId projectPrefix milestoneId
@@ -623,9 +635,11 @@ export const ISSUE_DETAIL_FIELDS = `
   parent { id key title }
   subTasks { id key title status priority assignee { type id name } currentRun { id agentId status waitReason } }
   assignee { type id name }
-  stats { runs failedRuns turns toolCalls tokens apiEquivalentUsd activeMinutes }
+  stats { ${STATS_FIELDS} }
   files { id artifactId title filename mime size createdAt whole }
-  runs { ${RUN_FIELDS} summary model actualModel modelTurns toolCalls apiEquivalentUsd cacheReadTokens failureCategory additions deletions parentRunId createdAt decisions { kind answer probability used reader } }
+  effort { total { ${STATS_FIELDS} } tasks { issue { id key title status } stats { ${STATS_FIELDS} } } }
+  runs { ${RUN_DETAIL_FIELDS} }
+  subTaskRuns { ${RUN_DETAIL_FIELDS} }
   reviews { id reviewedRunId reviewerRunId verdict body createdAt }
   comments(newestFirst: true) { id author authorType body pinned createdAt runId answersCommentId mentions { type id name } }
   turnNumber turnLimit nextAgent { id name } runsSinceCap runsExcludedFromCap runLimit moves

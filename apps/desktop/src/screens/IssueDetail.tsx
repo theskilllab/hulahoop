@@ -233,6 +233,7 @@ export default function IssueDetail({
           draft={draft.comment ?? ""}
           onDraft={(update) => onDraft("comment", (current) => update(current ?? ""))}
           onOpenTranscript={onOpenTranscript}
+          onOpenTask={onOpen}
           onChanged={onChanged}
           onError={onError}
         />

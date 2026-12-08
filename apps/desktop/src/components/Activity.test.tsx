@@ -198,7 +198,7 @@ describe("running an agent again", () => {
     ({ id: "i1", status: "in_progress", runs, comments: [], runsSinceCap: runs.length, runLimit: 12, ...over }) as unknown as Issue;
   const show = (issue: Issue, onChanged = vi.fn()) =>
     render(
-      <Activity issue={issue} agents={agents} draft="" onDraft={vi.fn()} onOpenTranscript={vi.fn()} onChanged={onChanged} onError={vi.fn()} />,
+      <Activity issue={issue} agents={agents} draft="" onDraft={vi.fn()} onOpenTranscript={vi.fn()} onOpenTask={vi.fn()} onChanged={onChanged} onError={vi.fn()} />,
     );
 
   it("starts the same agent from the same work when the newest run timed out", async () => {
@@ -293,7 +293,7 @@ describe("a question and its answer in the thread", () => {
   const task = (comments: Comment[], over: Partial<Issue> = {}) =>
     ({ id: "i1", status: "in_progress", runs: [], comments, pinnedCommentId: null, blockedBy: null, ...over }) as unknown as Issue;
   const show = (issue: Issue) =>
-    render(<Activity issue={issue} agents={[]} draft="" onDraft={vi.fn()} onOpenTranscript={vi.fn()} onChanged={vi.fn()} onError={vi.fn()} />);
+    render(<Activity issue={issue} agents={[]} draft="" onDraft={vi.fn()} onOpenTranscript={vi.fn()} onOpenTask={vi.fn()} onChanged={vi.fn()} onError={vi.fn()} />);
   const item = (id: string) => document.getElementById(`comment-${id}`) as HTMLElement;
 
   beforeEach(() => {

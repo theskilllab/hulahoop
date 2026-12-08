@@ -2052,6 +2052,44 @@
           }
         },
         "dueDate": {},
+        "effort": {
+          "fields": {
+            "tasks": {
+              "fields": {
+                "issue": {
+                  "fields": {
+                    "id": {},
+                    "key": {},
+                    "status": {},
+                    "title": {}
+                  }
+                },
+                "stats": {
+                  "fields": {
+                    "activeMinutes": {},
+                    "apiEquivalentUsd": {},
+                    "failedRuns": {},
+                    "runs": {},
+                    "tokens": {},
+                    "toolCalls": {},
+                    "turns": {}
+                  }
+                }
+              }
+            },
+            "total": {
+              "fields": {
+                "activeMinutes": {},
+                "apiEquivalentUsd": {},
+                "failedRuns": {},
+                "runs": {},
+                "tokens": {},
+                "toolCalls": {},
+                "turns": {}
+              }
+            }
+          }
+        },
         "fileCount": {},
         "files": {
           "fields": {
@@ -2138,6 +2176,7 @@
             "headBookmark": {},
             "headRevision": {},
             "id": {},
+            "issueId": {},
             "model": {},
             "modelTurns": {},
             "parentRunId": {},
@@ -2168,6 +2207,56 @@
           }
         },
         "status": {},
+        "subTaskRuns": {
+          "fields": {
+            "actualModel": {},
+            "adapter": {},
+            "additions": {},
+            "agentId": {},
+            "apiEquivalentUsd": {},
+            "attempt": {},
+            "cacheReadTokens": {},
+            "commitEmail": {},
+            "commitName": {},
+            "cpuCores": {},
+            "createdAt": {},
+            "credentialSource": {},
+            "decisions": {
+              "fields": {
+                "answer": {},
+                "kind": {},
+                "probability": {},
+                "reader": {},
+                "used": {}
+              }
+            },
+            "deletions": {},
+            "diffSha": {},
+            "diskGrowthBytes": {},
+            "error": {},
+            "failureCategory": {},
+            "finishedAt": {},
+            "flags": {},
+            "headBookmark": {},
+            "headRevision": {},
+            "id": {},
+            "issueId": {},
+            "model": {},
+            "modelTurns": {},
+            "parentRunId": {},
+            "peakMemoryBytes": {},
+            "prNumber": {},
+            "prUrl": {},
+            "sandbox": {},
+            "startedAt": {},
+            "status": {},
+            "summary": {},
+            "tokensIn": {},
+            "tokensOut": {},
+            "toolCalls": {},
+            "waitReason": {}
+          }
+        },
         "subTasks": {
           "fields": {
             "assignee": {

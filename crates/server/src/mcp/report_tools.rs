@@ -1,13 +1,15 @@
 //! The person tools that read what work cost and how a run ended: Cost
 //! control's report and one run's record.
 
-use super::person_tools::{member, workspace};
-use super::tools::{required, Args, Kind, Tool, Type, When, WORKSPACE};
+use super::person_tools::{member, task, workspace};
+use super::tools::{required, Args, Kind, Tool, Type, When, TASK, WORKSPACE};
 use super::Touched;
 use crate::cost;
+use crate::effort::Effort;
 use crate::engine::Engine;
 use crate::model::Run;
 use crate::services::{AgentService, IssueService, RunService};
+use crate::tasks::IssueStats;
 use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -44,6 +46,13 @@ pub(super) static TOOLS: &[Tool] = &[
         about: "How one run ended: its outcome, why it failed or was stopped, its turns, tokens and cost.",
         params: &[required("run", Type::Text, "A run id, from list_runs or updates.")],
     },
+    Tool {
+        name: "read_effort",
+        kind: Kind::Person,
+        when: When::Always,
+        about: "What a task and its sub-tasks took, as the task's Activity shows it: one row per task (the task itself first, then its sub-tasks in order) with runs, failed runs, turns, tool calls, tokens and cost, and their total. Costs are estimates at API rates.",
+        params: &[TASK],
+    },
 ];
 
 /// Runs one of this module's tools.
@@ -59,6 +68,13 @@ pub(super) async fn call(
             read_costs(engine, workspace(engine, user, args, touched).await?, args).await
         }
         "read_run" => read_run(engine, user, args, touched).await,
+        "read_effort" => {
+            let issue = task(engine, user, args, touched).await?;
+            Ok(effort_json(
+                &issue.issue_key,
+                &engine.effort_of(&issue).await?,
+            ))
+        }
         other => bail!("no report tool {other}"),
     }
 }
@@ -94,6 +110,35 @@ async fn read_costs(engine: &Engine, workspace: Uuid, args: &Args) -> Result<Val
         "total": spend(&report["current"]),
         "days": days, "projects": projects, "project_days": project_days,
     }))
+}
+
+/// A task's effort, every row and the total under the same names.
+fn effort_json(key: &str, effort: &Effort) -> Value {
+    let tasks: Vec<Value> = effort
+        .tasks
+        .iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let head = json!({
+                "key": row.issue.issue_key, "title": row.issue.title,
+                "status": row.issue.status, "this_task": i == 0,
+            });
+            with(head, effort_figures(&row.stats))
+        })
+        .collect();
+    json!({
+        "key": key, "basis": "api_rates",
+        "total": effort_figures(&effort.total), "tasks": tasks,
+    })
+}
+
+/// The figures of one effort row.
+fn effort_figures(stats: &IssueStats) -> Value {
+    json!({
+        "runs": stats.runs, "failed_runs": stats.failed_runs, "turns": stats.turns,
+        "tool_calls": stats.tool_calls, "tokens": stats.tokens,
+        "cost_usd": stats.api_equivalent_usd,
+    })
 }
 
 /// One of the report's `Totals`, as a `spend` object.

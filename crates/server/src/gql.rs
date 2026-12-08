@@ -10,6 +10,7 @@ use crate::capacity::RunnerCapacity;
 use crate::changes::heartbeat;
 use crate::changes::WorkspaceChange;
 use crate::decisions::{Decision, DecisionSetup};
+use crate::effort::Effort;
 use crate::engine::Engine;
 use crate::engine::{priority as checked_priority, CLEANUP_MOVED};
 use crate::github::{GithubInstallation, GithubRepo};
@@ -2387,6 +2388,19 @@ impl Issue {
     /// The effort the task has cost so far, in one aggregate over its runs.
     async fn stats(&self, ctx: &Context<'_>) -> async_graphql::Result<IssueStats> {
         Ok(engine(ctx).issue_stats(self.id).await?)
+    }
+
+    /// The effort of the task and its sub-tasks: its own row first, then one
+    /// per sub-task in order, and their total.
+    async fn effort(&self, ctx: &Context<'_>) -> async_graphql::Result<Effort> {
+        Ok(engine(ctx).effort_of(self).await?)
+    }
+
+    /// Every run of the task's sub-tasks, newest first; `runs` stays its own.
+    async fn sub_task_runs(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Run>> {
+        Ok(RunService::new(&engine(ctx).db)
+            .of_sub_tasks(self.id)
+            .await?)
     }
 
     /// The files attached to the task; its runs read them.
