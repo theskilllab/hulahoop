@@ -15,7 +15,7 @@ use rsa::pkcs1v15::Signature;
 use rsa::pkcs1v15::SigningKey;
 use rsa::pkcs8::DecodePrivateKey;
 use rsa::signature::{SignatureEncoding, Signer};
-use rsa::RsaPrivateKey;
+use rsa::PrivateKey;
 use sha2::Sha256;
 use std::collections::BTreeSet;
 use std::error;
@@ -58,9 +58,9 @@ const TOKEN_TTL_SECS: i64 = 600;
 
 /// Parse either PEM form, because the screen accepts what the user copied out of
 /// GitHub, and the two forms are one line apart.
-fn parse_key(private_key: &str) -> Result<RsaPrivateKey> {
-    RsaPrivateKey::from_pkcs1_pem(private_key)
-        .or_else(|_| RsaPrivateKey::from_pkcs8_pem(private_key))
+fn parse_key(private_key: &str) -> Result<PrivateKey> {
+    PrivateKey::from_pkcs1_pem(private_key)
+        .or_else(|_| PrivateKey::from_pkcs8_pem(private_key))
         .map_err(|error| anyhow!("this is not an RSA private key in PEM form: {error}"))
 }
 
@@ -86,9 +86,14 @@ pub fn mint_token(app_id: &str, private_key: &str) -> Result<String> {
     if app_id.trim().is_empty() {
         bail!("a github app needs an app id to identify itself");
     }
+    token_at(app_id, private_key, chrono::Utc::now().timestamp())
+}
+
+/// The token for the clock reading `now`, kept apart from the clock so a
+/// fixed claim set can be compared with a recorded signature.
+fn token_at(app_id: &str, private_key: &str, now: i64) -> Result<String> {
     let key = parse_key(private_key)?;
     let header = serde_json::json!({ "alg": "RS256", "typ": "JWT" });
-    let now = chrono::Utc::now().timestamp();
     let claims = serde_json::json!({
         "iat": now - 60,
         "exp": now + TOKEN_TTL_SECS,
@@ -690,8 +695,46 @@ fn base64url(input: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rsa::pkcs8::{EncodePrivateKey, LineEnding};
 
     const KEY: &str = include_str!("../tests/fixtures/github_app_key.pem");
+
+    /// The token `rsa` 0.9 signed for app `271828182845` at `1_800_000_000`
+    /// with `KEY`. PKCS#1 v1.5 is deterministic, so any later version of the
+    /// signing code must produce these bytes or GitHub sees a different token.
+    const RECORDED_TOKEN: &str = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.\
+        eyJleHAiOjE4MDAwMDA2MDAsImlhdCI6MTc5OTk5OTk0MCwiaXNzIjoiMjcxODI4MTgyODQ1In0.\
+        bm62M9q-QN3OjXJsJGDCLohXaPphGg7zw--E6jJ3tldqjmHY4dXoGNL1e0WZP5z5dkqxzwl7LgerpSdW8Ch6\
+        xHoHUqrODbSvYYeAReZvhdQqwFhO5v8RKRavXhY_qcUjSV1RhjRi1g-8R_UA9s9lkv6OOrr1_8tPtjlx0kLB\
+        U6qXLG1dit2LGQPVq33HXMdzabdB-JrKM1syUB7KNEbcmpSDRo_uHognq-clI3if7px7cwjEx6vf3iFR_NlgL\
+        yb9hw_dsM8xhhJdVDpP146frpxSeFW1PQSFhGrwRbPyGG0r_r4Cis3yhkQB073zvuqtn2hcZw-DRHK-khUP6a0MGQ";
+
+    #[test]
+    fn a_token_for_fixed_claims_is_the_one_rsa_0_9_signed() {
+        let token = token_at("271828182845", KEY, 1_800_000_000).unwrap();
+        assert_eq!(token, RECORDED_TOKEN);
+    }
+
+    #[test]
+    fn a_pkcs8_key_signs_the_same_token() {
+        let pkcs8 = parse_key(KEY)
+            .unwrap()
+            .to_pkcs8_pem(LineEnding::LF)
+            .unwrap();
+        assert!(pkcs8.starts_with("-----BEGIN PRIVATE KEY-----"));
+        let token = token_at("271828182845", &pkcs8, 1_800_000_000).unwrap();
+        assert_eq!(token, RECORDED_TOKEN);
+    }
+
+    #[test]
+    fn a_bad_key_says_it_is_not_an_rsa_key() {
+        let bad = "-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----";
+        let error = mint_token("1", bad).unwrap_err().to_string();
+        assert!(
+            error.starts_with("this is not an RSA private key in PEM form: "),
+            "{error}"
+        );
+    }
 
     mod scoped {
         use super::super::*;

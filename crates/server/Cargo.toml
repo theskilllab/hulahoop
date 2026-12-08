@@ -34,6 +34,6 @@ futures = "0.3"
 flate2 = "1"
 ring = "0.17"
 password-auth = "1.0"
-rsa = "0.9"
+rsa = { version = "0.10", features = ["pkcs1v15"] }
 tokio-stream = "0.1"
 pty-process = { version = "0.5", features = ["async"] }
