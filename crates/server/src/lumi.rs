@@ -430,7 +430,7 @@ impl Engine {
             }
             "start_run" => {
                 let issue = self.lumi_issue(workspace_id, args).await?;
-                self.start_run(issue.id, None, None).await?;
+                self.start_run_if_free(issue.id).await?;
             }
             other => bail!("“{other}” is not an action Lumi may take"),
         }

@@ -105,15 +105,52 @@ also the database's.
 
 A merge order is a chain of `after` links between neighbours; a task's place in
 it is derived by following the links, never stored. A task waits on the tasks
-before it that are neither merged nor cancelled. A parent and its sub-tasks
-have a merge order only when an `after` link joins two of them.
+before it that are neither merged nor cancelled. Sub-tasks have a merge order
+only when an `after` link joins two of them; the parent has no place in it.
 
 A split by repository uses both kinds. A turn that chooses its repository may
 list the other repositories the work needs (`choose_repository`'s `others`,
-kept on `run_turn_results.split`). When the choice is applied, each becomes a
-backlog task `part_of` the task, and every task of the split is `after` the one
-before it in the order. Moving a task to another project takes it out: the
-chain is joined around it, then its links are deleted.
+kept on `run_turn_results.split`). When the choice is applied, the task becomes
+a parent with no repository and no repository choice, and one sub-task is
+filed per repository, the chosen one included, at positions in merge order:
+the `before` entries, the chosen repository, the `after` entries. Each is
+`after` the one before it. The chosen repository's sub-task (title
+`<title> (<repository>)`) goes to To do; the others wait in the backlog.
+Moving a task to another project takes it out: the chain is joined around it,
+then its links are deleted.
+
+### What the links make the server start
+
+The engine decides this in `waits.rs`; the reads are in
+`services/issue_links/holds.rs`.
+
+- **Finished** means merged, Done or Cancelled. A task closed without a
+  repository never merges, so its status counts.
+- **Started** means the task has at least one run. A hold applies only to a
+  task that has not started, so a person's Start is needed once and its later
+  turns follow by themselves. An `after` link added to a started task holds
+  nothing.
+- A task that has not started is **held** while a task it reaches through
+  `after` links (any number of steps) has not finished, or, for a sub-task,
+  while a sibling in the same repository has not finished and either has
+  started or comes earlier in the order and is out of Backlog. An earlier
+  sibling in Backlog holds nothing: the order is not a hard dependency. Two
+  sub-tasks with no repository count as the same repository. Sub-tasks in
+  different repositories run together; in the queue of runs a parent's
+  sub-tasks keep the slots the ranking gave them and fill them in position
+  order.
+- The server's dispatch and Lumi's `start_run` do not start a held task; the
+  dispatch is silent (a log line names the holder), Lumi's is refused. A
+  person's Start (`startRun`, `retry_run`) passes the hold.
+- A **parent** gets no run, from anyone, and no pull request. A task with a
+  pull request or a live run cannot be given sub-tasks.
+- When a task becomes Done or Cancelled, the tasks with an `after` link to it
+  and its siblings are dispatched again. A parent whose sub-tasks have all
+  finished, at least one of them Done, gets `merged_at` and moves to Done;
+  one whose sub-tasks were all cancelled stays where it is. Cancelling a
+  parent cancels its sub-tasks that have not started and leaves the others.
+- A sub-task's run input carries the parent's key, title, description and
+  plan as `part_of`.
 
 ## A repository's tools
 

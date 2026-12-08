@@ -9,7 +9,7 @@
 use crate::db;
 use crate::engine::Engine;
 use crate::model::Issue;
-use crate::services::{IssueLinkService, IssueService};
+use crate::services::{IssueLinkService, IssueService, RunService};
 use crate::tasks::NewIssue;
 use anyhow::{bail, Result};
 use std::collections::HashSet;
@@ -80,6 +80,7 @@ impl Engine {
             Some(id) => Some(issues.get(id).await?),
             None => None,
         };
+        self.start_sub_tasks_if_free(parent.id).await?;
         Ok(Linked { issue, moved_from })
     }
 
@@ -90,6 +91,8 @@ impl Engine {
         let Some(parent) = IssueLinkService::new(&self.db).detach(child).await? else {
             bail!("{} is not a sub-task", issue.issue_key);
         };
+        self.start_if_free(&[issue.id]).await;
+        self.start_sub_tasks_if_free(parent).await?;
         Ok(Detached {
             issue,
             was_part_of: issues.get(parent).await?,
@@ -109,6 +112,7 @@ impl Engine {
             );
         }
         links.set_order(parent.id, order).await?;
+        self.start_sub_tasks_if_free(parent.id).await?;
         Ok(parent)
     }
 
@@ -149,11 +153,37 @@ impl Engine {
                 before.issue_key
             );
         }
-        Ok(task)
+        self.start_if_free(&[task.id]).await;
+        IssueService::new(&self.db).get(task.id).await
     }
 
-    /// Refuses a parent that is itself a sub-task: the split is one level.
+    /// A link edit can free a parent's sub-tasks, so each is asked again.
+    async fn start_sub_tasks_if_free(&self, parent: Uuid) -> Result<()> {
+        let subs = IssueLinkService::new(&self.db).sub_task_ids(parent).await?;
+        self.start_if_free(&subs).await;
+        Ok(())
+    }
+
+    /// Refuses a parent that is itself a sub-task, since the split is one
+    /// level, and one with a pull request or a live run, since a task either
+    /// has sub-tasks or a pull request.
     async fn check_can_have_sub_tasks(&self, parent: &Issue) -> Result<()> {
+        if parent.pr_number.is_some() {
+            bail!(
+                "{} has a pull request; a task with a pull request cannot have sub-tasks",
+                parent.issue_key
+            );
+        }
+        if RunService::new(&self.db)
+            .live_on(parent.id)
+            .await?
+            .is_some()
+        {
+            bail!(
+                "a run is live on {}; cancel it or let it finish before giving it sub-tasks",
+                parent.issue_key
+            );
+        }
         let Some(above) = IssueLinkService::new(&self.db).parent_of(parent.id).await? else {
             return Ok(());
         };

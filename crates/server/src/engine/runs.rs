@@ -4,6 +4,7 @@ use super::*;
 use crate::models;
 use crate::services::runs::NewRun;
 use crate::services::{AgentService, IssueService, RepoService, RunService, RunnerJobService};
+use crate::waits::Asked;
 use std::fs;
 
 impl Engine {
@@ -13,7 +14,14 @@ impl Engine {
         agent_id: Option<Uuid>,
         parent_run_id: Option<Uuid>,
     ) -> Result<Run> {
-        self.start_run_spending(issue_id, agent_id, parent_run_id, false)
+        self.start_run_spending(issue_id, agent_id, parent_run_id, false, Asked::Person)
+            .await
+    }
+
+    /// Starts the next turn on a task as the server would: a held task is
+    /// refused, where a person's [`Engine::start_run`] passes the hold.
+    pub async fn start_run_if_free(&self, issue_id: Uuid) -> Result<Run> {
+        self.start_run_spending(issue_id, None, None, false, Asked::Server)
             .await
     }
 
@@ -29,6 +37,7 @@ impl Engine {
         agent_id: Option<Uuid>,
         parent_run_id: Option<Uuid>,
         spend_turn: bool,
+        asked: Asked,
     ) -> Result<Run> {
         let issue = IssueService::new(&self.db).get(issue_id).await?;
         // A task with no repository still runs: the agent works in an empty
@@ -38,6 +47,7 @@ impl Engine {
             None => None,
         };
         let probe = self.may_start_in(&issue, repo.as_ref()).await?;
+        self.check_may_start(&issue, asked).await?;
 
         // The workflow decides who works a status. When it names an agent, that
         // agent runs; `any` means whichever agent in the workspace has waited

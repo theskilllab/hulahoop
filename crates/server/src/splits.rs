@@ -1,7 +1,7 @@
 //! Work that spans repositories is split into linked tasks, one per
 //! repository. A turn that chooses its repository lists the others through
-//! `choose_repository`; when the choice is applied, one backlog task is filed
-//! per other repository and the tasks are linked.
+//! `choose_repository`; when the choice is applied, the task becomes their
+//! parent and one sub-task is filed per repository, the chosen one included.
 //!
 //! Links are general, between two tasks, in `issue_links`: `after` (the task
 //! merges after the linked one) and `part_of` (the task is a sub-task of the
@@ -17,7 +17,7 @@ use crate::services::IssueService;
 use crate::services::{IssueLinkService, RepoService, RunService};
 use crate::tasks::NewIssue;
 use anyhow::{bail, Result};
-use hulahoop_core::AuthorType;
+use hulahoop_core::{AuthorType, IssueEvent};
 use serde::{Deserialize, Serialize};
 use std::iter;
 use uuid::Uuid;
@@ -266,67 +266,60 @@ impl Engine {
         )))
     }
 
-    /// Files the tasks a turn of `issue_id` split off and links them, once the
-    /// repository it chose is the task's. Idempotent: a follow-up that exists
-    /// is not filed again, so a retried completion finishes an interrupted
-    /// split.
+    /// Makes `issue_id` the parent of a split its turn chose: one sub-task
+    /// per repository, the chosen one included, in merge order and joined by
+    /// `after` links. The chosen repository's sub-task goes to To do, so the
+    /// work goes on there. Idempotent: a sub-task that exists is not filed
+    /// again, so a retried completion finishes an interrupted split.
     pub(crate) async fn apply_split(&self, issue_id: Uuid, run: &Run) -> Result<()> {
         let Some(result) = RunService::new(&self.db).turn_result(run.id).await? else {
             return Ok(());
         };
-        let Some(raw) = result.split.as_deref() else {
+        let (Some(raw), Some(chosen)) = (result.split.as_deref(), result.repo_id) else {
             return Ok(());
         };
         let issue = IssueService::new(&self.db).get(issue_id).await?;
-        if issue.repo_id.is_none() || issue.repo_id != result.repo_id {
-            return Ok(());
-        }
-        let from = IssueLinkService::new(&self.db)
-            .parent_of(issue.id)
-            .await?
-            .is_some();
-        if from {
+        let links = IssueLinkService::new(&self.db);
+        if links.parent_of(issue.id).await?.is_some() {
             return Ok(());
         }
         let split: Split = serde_json::from_str(raw)?;
-        let (mut before, mut after) = (Vec::new(), Vec::new());
-        let mut created: Vec<(Uuid, String, String)> = Vec::new();
-        for entry in &split.others {
-            let Some((task, key, repo, new)) = self.follow_up_for(&issue, entry).await? else {
+        let mut filed: Vec<(Uuid, String, String, bool)> = Vec::new();
+        let mut own = None;
+        for entry in merge_order(chosen, split) {
+            let own_entry = entry.repo_id == chosen;
+            let Some(sub) = self.follow_up_for(&issue, &entry, own_entry).await? else {
                 continue;
             };
-            if new {
-                created.push((task, key.clone(), repo));
+            if own_entry {
+                own = Some((sub.0, sub.1.clone(), sub.3));
             }
-            match entry.merge {
-                Merge::Before => before.push((task, key)),
-                Merge::After => after.push((task, key)),
-            }
+            filed.push(sub);
         }
-        let order: Vec<(Uuid, String)> = before
-            .into_iter()
-            .chain(iter::once((issue.id, issue.issue_key.clone())))
-            .chain(after)
-            .collect();
         let now = db::now_rfc3339();
-        for pair in order.windows(2) {
-            IssueLinkService::new(&self.db)
-                .add_after(pair[1].0, pair[0].0, &now)
-                .await?;
+        for pair in filed.windows(2) {
+            links.add_after(pair[1].0, pair[0].0, &now).await?;
         }
-        if created.is_empty() {
+        if !filed.iter().any(|(_, _, _, new)| *new) {
             return Ok(());
         }
-        let keys: Vec<String> = order.iter().map(|(_, key)| key.clone()).collect();
-        self.tell_about_split(&issue, &created, &keys).await
+        self.tell_about_split(&issue, &filed, own.as_ref().map(|own| own.1.as_str()))
+            .await?;
+        if let Some((own, _, true)) = own {
+            self.transition(own, IssueEvent::Plan).await?;
+        }
+        Ok(())
     }
 
-    /// The follow-up of `entry`: `(id, key, repository name, filed now)`.
-    /// Filed when missing; `None` when its repository is gone.
+    /// The sub-task of `entry`: `(id, key, repository name, filed now)`.
+    /// Filed when missing; `None` when its repository is gone. The chosen
+    /// repository's (`own`) carries no plan of its own: the parent's goal
+    /// and plan reach its runs as `part_of`.
     async fn follow_up_for(
         &self,
         issue: &Issue,
         entry: &Recorded,
+        own: bool,
     ) -> Result<Option<(Uuid, String, String, bool)>> {
         let Some(repo) = RepoService::new(&self.db)
             .find(entry.repo_id)
@@ -341,6 +334,17 @@ impl Engine {
         if let Some((id, key)) = existing {
             return Ok(Some((id, key, repo, false)));
         }
+        let (title, body) = if own {
+            (
+                format!("{} ({repo})", issue.title),
+                format!(
+                    "The part of {} that belongs in `{repo}`. The goal and the plan are the parent's; this run's input carries them as `part_of`.",
+                    issue.issue_key
+                ),
+            )
+        } else {
+            (entry.title.clone(), entry.plan.clone())
+        };
         let task = self
             .create_issue(NewIssue {
                 workspace_id: Some(issue.workspace_id),
@@ -348,8 +352,8 @@ impl Engine {
                 repo_id: Some(entry.repo_id),
                 milestone_id: issue.milestone_id,
                 priority: Some(issue.priority.clone()),
-                title: entry.title.clone(),
-                body: entry.plan.clone(),
+                title,
+                body,
                 ..Default::default()
             })
             .await?;
@@ -359,43 +363,71 @@ impl Engine {
         Ok(Some((task.id, task.issue_key, repo, true)))
     }
 
-    /// One Server comment on the origin and one on each task filed now.
+    /// One Server comment on the parent and one on each sub-task filed now.
     async fn tell_about_split(
         &self,
-        origin: &Issue,
-        created: &[(Uuid, String, String)],
-        keys: &[String],
+        parent: &Issue,
+        filed: &[(Uuid, String, String, bool)],
+        own: Option<&str>,
     ) -> Result<()> {
-        let own_repo = match origin.repo_id {
-            Some(repo_id) => RepoService::new(&self.db)
-                .find(repo_id)
-                .await?
-                .map(|repo| repo.name)
-                .unwrap_or_default(),
-            None => String::new(),
-        };
-        let order = order_sentence(keys);
-        let filed: Vec<String> = created
+        let keys: Vec<String> = filed.iter().map(|(_, key, _, _)| key.clone()).collect();
+        let order = order_sentence(&keys);
+        let parts: Vec<String> = filed
             .iter()
-            .map(|(_, key, repo)| format!("{key} for `{repo}`"))
+            .map(|(_, key, repo, _)| format!("{key} for `{repo}`"))
             .collect();
-        let them = if created.len() == 1 { "it" } else { "them" };
         let note = format!(
-            "Split by repository. This task works in `{own_repo}`. Created {} in the backlog; start {them} when you are ready. {order}",
-            and_list(&filed)
+            "Split by repository into {}. This task is now their parent: it gets no run and finishes when the last of them merges. {}{order}",
+            and_list(&parts),
+            where_they_are(own, filed.len())
         );
-        self.comment(origin.id, AuthorType::Server, None, &note, false)
+        self.comment(parent.id, AuthorType::Server, None, &note, false)
             .await?;
-        let follow = format!(
-            "Split off {} (`{own_repo}`). The description is that task's plan for this repository: a starting point, to be planned again here. {order}",
-            origin.issue_key
-        );
-        for (task, _, _) in created {
-            self.comment(*task, AuthorType::Server, None, &follow, false)
-                .await?;
+        let follow = format!("Part of {}, split by repository. {order}", parent.issue_key);
+        for (task, _, _, new) in filed {
+            if *new {
+                self.comment(*task, AuthorType::Server, None, &follow, false)
+                    .await?;
+            }
         }
         Ok(())
     }
+}
+
+/// The split's entries in merge order: those that merge before the chosen
+/// repository, an entry for the chosen repository, then those after it.
+fn merge_order(chosen: Uuid, split: Split) -> Vec<Recorded> {
+    let (before, after): (Vec<Recorded>, Vec<Recorded>) = split
+        .others
+        .into_iter()
+        .partition(|entry| entry.merge == Merge::Before);
+    let own = Recorded {
+        repo_id: chosen,
+        title: String::new(),
+        plan: String::new(),
+        merge: Merge::After,
+    };
+    before
+        .into_iter()
+        .chain(iter::once(own))
+        .chain(after)
+        .collect()
+}
+
+/// Where the sub-tasks stand after the split, for the parent's note.
+fn where_they_are(own: Option<&str>, count: usize) -> String {
+    let Some(own) = own else {
+        return String::new();
+    };
+    if count == 2 {
+        return format!(
+            "{own} is in To do; the other is in the backlog, start it when you are ready. "
+        );
+    }
+    if count < 2 {
+        return format!("{own} is in To do. ");
+    }
+    format!("{own} is in To do; the others are in the backlog, start them when you are ready. ")
 }
 
 #[cfg(test)]

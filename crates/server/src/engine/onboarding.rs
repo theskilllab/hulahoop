@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::services::{AgentService, IssueService, MemoryService, RepoService};
+use crate::waits::Asked;
 use hulahoop_core::workflow::{self, FirstTurn};
 use hulahoop_core::AuthorType;
 
@@ -90,7 +91,7 @@ impl Engine {
         };
         let parent = self.last_handover_run(issue.id).await?;
         let run = self
-            .start_run_spending(issue.id, Some(agent), parent, false)
+            .start_run_spending(issue.id, Some(agent), parent, false, Asked::Person)
             .await?;
         if let Some(why) = why {
             self.say_borrowed(issue.id, &run, &why).await?;

@@ -692,7 +692,11 @@ impl Engine {
             .into_iter()
             .collect();
         let now = Utc::now();
-        let queued = rank::order(self.queued_with_standing().await?, now, AGEING_SECS);
+        let queued = rank::in_parent_order(rank::order(
+            self.queued_with_standing().await?,
+            now,
+            AGEING_SECS,
+        ));
         // Runs of one repository by one agent at the same stage of their task
         // are predicted alike, so a long queue reads each history once.
         let mut predicted: HashMap<(Option<Uuid>, Uuid, bool), Need> = HashMap::new();
@@ -816,23 +820,20 @@ impl Engine {
             .queued_tasks()
             .await?
             .into_iter()
-            .map(|task| {
-                (
-                    task.run_id,
-                    (task.issue_key, task.status, task.priority, task.target_date),
-                )
-            })
+            .map(|task| (task.run_id, task))
             .collect();
         Ok(runs
             .into_iter()
             .filter_map(|run| {
-                let (key, status, priority, due) = tasks.remove(&run.id)?;
-                let status = IssueStatus::parse(&status).unwrap_or(IssueStatus::Backlog);
-                let due = due.and_then(|due| NaiveDate::parse_from_str(&due, "%Y-%m-%d").ok());
-                Some((
-                    Standing::new(status, &priority, due, run.created_at, key),
-                    run,
-                ))
+                let task = tasks.remove(&run.id)?;
+                let status = IssueStatus::parse(&task.status).unwrap_or(IssueStatus::Backlog);
+                let due = task
+                    .target_date
+                    .and_then(|due| NaiveDate::parse_from_str(&due, "%Y-%m-%d").ok());
+                let mut standing =
+                    Standing::new(status, &task.priority, due, run.created_at, task.issue_key);
+                standing.part_of = task.parent_id.zip(task.position);
+                Some((standing, run))
             })
             .collect())
     }

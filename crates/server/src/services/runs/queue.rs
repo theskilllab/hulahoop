@@ -24,6 +24,10 @@ pub struct QueuedTask {
     pub priority: String,
     /// The target date of the task's milestone.
     pub target_date: Option<String>,
+    /// The parent the task is a sub-task of.
+    pub parent_id: Option<Uuid>,
+    /// Its position among the parent's sub-tasks.
+    pub position: Option<i64>,
 }
 
 /// What a runner measured of a run that finished.
@@ -55,12 +59,15 @@ impl RunService<'_> {
         .await?)
     }
 
-    /// The task of every queued run, with its milestone's date.
+    /// The task of every queued run, with its milestone's date and its place
+    /// among its parent's sub-tasks.
     pub async fn queued_tasks(&self) -> Result<Vec<QueuedTask>> {
         Ok(sqlx::query_as::<_, QueuedTask>(
-            "select r.id as run_id, i.issue_key, i.status, i.priority, m.target_date
+            "select r.id as run_id, i.issue_key, i.status, i.priority, m.target_date,
+                    l.linked_id as parent_id, l.position
                from runs r join issues i on i.id = r.issue_id
                left join milestones m on m.id = i.milestone_id
+               left join issue_links l on l.issue_id = i.id and l.kind = 'part_of'
               where r.status = 'queued'",
         )
         .fetch_all(&self.db.pool)

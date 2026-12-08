@@ -363,12 +363,18 @@ entries; a repository outside the project, the one this call chooses, or one
 listed twice; a blank or oversized `plan`; a `title` over 200 characters; a
 wrong shape; or a task that is already part of a split ("cannot be split
 again"; choosing without `others` still works). When the choice is applied,
-Hulahoop files one backlog task per entry in the same project and milestone,
-with the same priority and its repository already set, and starts none of
-them. The merge order is the `before` entries as given, then this task, then
-the `after` entries as given. Each task gets a Server comment naming the
-others and the order, and a split task's default pull request description
-starts with the merge order. Applying it twice files nothing twice.
+the task becomes the parent and keeps no repository: it gets no run and
+finishes when the last of its sub-tasks merges. Hulahoop files one sub-task
+per repository, this one included, in the same project and milestone, with
+the same priority and its repository already set. Another repository's
+sub-task has its entry's plan as its description and waits in the backlog;
+the chosen repository's is titled `<this task's title> (<repository>)`, says
+that the goal and plan are the parent's (its runs read them as `part_of`),
+and goes to To do. The merge order is the `before` entries as given, then the
+chosen repository, then the `after` entries as given. The parent and each new
+sub-task get a Server comment naming the order, and a split task's default
+pull request description starts with the merge order. Applying it twice files
+nothing twice.
 
 `read_task`'s `repository` is null while the task has none; `chosen_by` and
 `reason` are null when the project supplied it.
@@ -450,7 +456,7 @@ with a request for the id.
 | `archive_note` | **`id`**, `archived` (bool, default true; false brings it back) | `{"id", "archived"}` |
 | `move_task` | **`task`**, **`status`** (`backlog`, `todo`, `in_progress`, `in_review`, `blocked` or `done`) | `{"key", "status", "started": {"run", "agent"} \| null}`; as dragging the card: only a move the workflow allows from where the task is, with the caller recorded on it. `started` names the run the move set off, when the new status belongs to an agent |
 | `cancel_run` | **`task`**, `run` (id; the task's live run when left out) | `{"key", "cancelled": <run id>, "agent", "status"}`; refused when the task has no queued or running run, or `run` is not one of them. The task stays where it is |
-| `retry_run` | **`task`** | `{"key", "run", "agent", "status"}`; starts the task's newest run again with the same agent. Refused while a run is live, and unless the newest run `failed`, `timed_out` or was `cancelled`. A failed run blocks its task with the reason pinned; for such a task this resumes it, which starts the same agent again and returns `{"key", "run", "status"}` |
+| `retry_run` | **`task`** | `{"key", "run", "agent", "status"}`; starts the task's newest run again with the same agent; a person's start, so a task waiting for another to merge starts anyway. Refused on a parent ("<KEY> has sub-tasks, so no run starts on it. Start one of its sub-tasks."), while a run is live, and unless the newest run `failed`, `timed_out` or was `cancelled`. A failed run blocks its task with the reason pinned; for such a task this resumes it, which starts the same agent again and returns `{"key", "run", "status"}` |
 | `set_priority` | **`task`**, **`priority`** (`urgent`, `high`, `medium` or `low`) | `{"key", "priority"}` |
 | `read_checklist` | **`task`**, **`list`** (`plan` or `task`) | as the run tool: `{"list", "done", "total", "items": [{"number", "text", "done"}]}` |
 | `list_proposals` | `state` (`open`, `accepted` or `dismissed`; default `open`), `workspace` | `{"proposals": [{"id", "title", "body", "reason", "state", "proposed_by", "from_task", "task", "created_at"}]}`, newest first. `proposed_by` is the agent's name, `from_task` the key of the task it was working on, `task` the key of the task an accepted proposal became |
@@ -575,7 +581,12 @@ Newest first; at least one of `issueId` and `runId` is required.
 
 Sub-tasks are one level deep: a sub-task cannot have sub-tasks, and a task with
 sub-tasks cannot become one. A task is never part of itself or of a task in
-another workspace, and an `after` link never joins two workspaces. A run token
+another workspace, and an `after` link never joins two workspaces. A task
+with a pull request cannot have sub-tasks ("<KEY> has a pull request; a task
+with a pull request cannot have sub-tasks"), nor can one with a live run ("a
+run is live on <KEY>; cancel it or let it finish before giving it
+sub-tasks"). Linking, detaching, reordering and removing an `after` link
+dispatch the tasks they may have freed. A run token
 has none of the six link tools; it reads the links through `read_task`.
 
 ## What a person token may change

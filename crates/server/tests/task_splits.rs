@@ -6,11 +6,14 @@
 //! - `choose_repository` takes an optional `others`: a list of
 //!   `{ repository, plan, merge: "before"|"after", title? }`. The call only
 //!   records; nothing exists until the turn hands the task on.
-//! - When the choice is applied, Hulahoop creates one backlog task per other
-//!   repository: same project, milestone and priority, repository set, the plan
-//!   part as its description, not started.
-//! - Order (D3): `before` entries in the order given, then this task, then the
-//!   `after` entries in the order given. Positions count from 1.
+//! - When the choice is applied, the task becomes a parent with no repository
+//!   and Hulahoop files one sub-task per repository, the chosen one included:
+//!   same project, milestone and priority, repository set. Another
+//!   repository's sub-task has the plan part as its description and waits in
+//!   the backlog; the chosen repository's is in To do.
+//! - Order (D3): `before` entries in the order given, then the chosen
+//!   repository's sub-task, then the `after` entries in the order given.
+//!   Positions count from 1.
 //! - The tasks are linked by a general link between two tasks, stored in
 //!   `issue_links (issue_id, linked_id, kind, created_at)` with two kinds:
 //!   `after` ("issue_id merges after linked_id") and `part_of` ("issue_id
@@ -376,7 +379,8 @@ impl Fixture {
     /// The one task split off `task` into `repo`.
     async fn follow_up(&self, task: Uuid, repo: Uuid) -> Uuid {
         let found: Vec<Uuid> = sqlx::query_scalar(
-            "select id from issues where project_id = ? and id <> ? and repo_id = ?",
+            "select id from issues where project_id = ?1 and id <> ?2 and repo_id = ?3
+                and id in (select issue_id from issue_links where linked_id = ?2 and kind = 'part_of')",
         )
         .bind(self.shop)
         .bind(task)
@@ -386,6 +390,17 @@ impl Fixture {
         .unwrap();
         assert_eq!(found.len(), 1, "one follow-up task in that repository");
         found[0]
+    }
+
+    /// The chosen repository's sub-task of a split `task`, started by a
+    /// person and planned, so its Developer's turn is live.
+    async fn build_own_share(&self, task: Uuid) -> Uuid {
+        let own = self.follow_up(task, self.api).await;
+        self.engine.start_run(own, None, None).await.unwrap();
+        let planning = self.live_run(own).await.expect("the Architect's turn");
+        self.verdict(planning, "done").await;
+        self.finish_planning(planning).await;
+        own
     }
 
     async fn comments(&self, task: Uuid) -> Vec<String> {
@@ -698,33 +713,28 @@ async fn a_task_in_a_split_cannot_split_again() {
     let f = fixture().await;
     let task = f.file("Accept plus signs", "").await;
     f.split(task, "api", web_before()).await;
-    let building = f.live_run(task).await.expect("the Developer's turn");
-    f.engine.cancel_run(building).await.unwrap();
-    f.engine.move_to(task, IssueStatus::Todo).await.unwrap();
-    assert_eq!(
-        IssueService::new(&f.engine.db)
-            .get(task)
-            .await
-            .unwrap()
-            .repo_id,
-        None,
-        "the choice was given back"
-    );
-    let run = f.live_run(task).await.expect("the Architect plans again");
+    // A sub-task whose repository is open again chooses, but cannot split.
+    let web = f.follow_up(task, f.web).await;
+    sqlx::query("update issues set repo_id = null where id = ?")
+        .bind(web)
+        .execute(&f.engine.db.pool)
+        .await
+        .unwrap();
+    let run = f.plan(web).await;
     let refusal = f
         .choose_with(
             run,
-            "api",
+            "web",
             json!([{"repository": "docs", "plan": DOCS_PLAN, "merge": "after"}]),
         )
         .await
         .expect_err("a second split must be refused");
     assert!(refusal.contains("already part of a split"), "{refusal}");
-    f.choose_with(run, "api", Value::Null).await.unwrap();
+    f.choose_with(run, "web", Value::Null).await.unwrap();
     assert_eq!(
         f.others_than(task).await.len(),
-        1,
-        "still the one follow-up"
+        2,
+        "still the two sub-tasks"
     );
 }
 
@@ -741,17 +751,21 @@ async fn a_two_repository_task_ends_planning_on_one_with_a_linked_backlog_task_o
     f.split(task, "api", web_before()).await;
 
     let origin = IssueService::new(&f.engine.db).get(task).await.unwrap();
+    assert_eq!(origin.repo_id, None, "the parent works in no repository");
     assert_eq!(
-        origin.repo_id,
-        Some(f.api),
-        "the task is assigned to the chosen one"
+        origin.status, "in_progress",
+        "the handover went on as usual"
     );
-    assert_eq!(origin.status, "in_progress", "the task went on as usual");
 
     let created = f.others_than(task).await;
-    assert_eq!(created.len(), 1, "one task per other repository");
+    assert_eq!(created.len(), 2, "one sub-task per repository");
+    let own = IssueService::new(&f.engine.db)
+        .get(f.follow_up(task, f.api).await)
+        .await
+        .unwrap();
+    assert_eq!(own.status, "todo", "the chosen repository's share goes on");
     let follow = IssueService::new(&f.engine.db)
-        .get(created[0])
+        .get(f.follow_up(task, f.web).await)
         .await
         .unwrap();
     assert_eq!(
@@ -783,7 +797,7 @@ async fn a_two_repository_task_ends_planning_on_one_with_a_linked_backlog_task_o
     assert_eq!(jobs, 0, "no runner job for the follow-up");
 
     // They point at each other.
-    let mine = f.order(task).await;
+    let mine = f.order(own.id).await;
     let theirs = f.order(follow.id).await;
     assert_eq!(
         mine["siblings"][0]["key"],
@@ -793,7 +807,7 @@ async fn a_two_repository_task_ends_planning_on_one_with_a_linked_backlog_task_o
     assert_eq!(mine["siblings"][0]["repoName"], "web", "{mine}");
     assert_eq!(
         theirs["siblings"][0]["key"],
-        origin.issue_key.as_str(),
+        own.issue_key.as_str(),
         "{theirs}"
     );
     assert_eq!(theirs["siblings"][0]["repoName"], "api", "{theirs}");
@@ -829,7 +843,8 @@ async fn both_tasks_show_which_merges_first() {
     let task = f.file("Accept plus signs", "").await;
     f.split(task, "api", web_before()).await;
     let follow = f.follow_up(task, f.web).await;
-    let (origin_key, follow_key) = (f.key(task).await, f.key(follow).await);
+    let own = f.follow_up(task, f.api).await;
+    let (origin_key, follow_key) = (f.key(own).await, f.key(follow).await);
 
     let first = f.order(follow).await;
     assert_eq!(first["mergeOrder"], 1, "{first}");
@@ -840,7 +855,7 @@ async fn both_tasks_show_which_merges_first() {
         "{first}"
     );
 
-    let second = f.order(task).await;
+    let second = f.order(own).await;
     assert_eq!(second["mergeOrder"], 2, "{second}");
     assert_eq!(
         keys(&second["mergeAfter"]),
@@ -862,7 +877,8 @@ async fn both_tasks_show_which_merges_first() {
     );
 
     // read_task, as the run working the task reads it.
-    let building = f.live_run(task).await.expect("the Developer's turn");
+    f.engine.start_run(own, None, None).await.unwrap();
+    let building = f.live_run(own).await.expect("the Architect's turn");
     let token = f.run_token(building).await;
     let read = f.ok(&token, "read_task", json!({})).await;
     assert_eq!(read["merge_order"], 2, "{read}");
@@ -901,6 +917,7 @@ async fn after_puts_this_task_first() {
     )
     .await;
     let follow = f.follow_up(task, f.web).await;
+    let task = f.follow_up(task, f.api).await;
     assert_eq!(f.order(task).await["mergeOrder"], 1);
     assert_eq!(f.order(follow).await["mergeOrder"], 2);
     assert_eq!(
@@ -932,6 +949,7 @@ async fn mixed_entries_follow_the_order_given() {
         f.follow_up(task, f.web).await,
         f.follow_up(task, f.docs).await,
     );
+    let task = f.follow_up(task, f.api).await;
     assert_eq!(f.order(docs).await["mergeOrder"], 1);
     assert_eq!(f.order(task).await["mergeOrder"], 2);
     assert_eq!(f.order(web).await["mergeOrder"], 3);
@@ -1015,7 +1033,7 @@ async fn completing_the_same_run_twice_creates_one_task() {
     let task = f.file("Accept plus signs", "").await;
     let run = f.split(task, "api", web_before()).await;
     let _ = f.complete(run, Fixture::planned()).await;
-    assert_eq!(f.others_than(task).await.len(), 1);
+    assert_eq!(f.others_than(task).await.len(), 2);
 }
 
 /// A failed or cancelled turn creates nothing, even when it recorded a split.
@@ -1066,38 +1084,50 @@ async fn a_question_creates_nothing() {
 
 // --- What each task is told ---------------------------------------------------------
 
-/// Each task has one Server comment naming the others and the merge order;
-/// the follow-up's says its description is a starting point to plan again.
+/// The parent has one Server comment naming its sub-tasks, where they stand
+/// and the merge order; each sub-task's names the parent and the order.
 #[tokio::test]
 async fn each_task_is_told_about_the_split() {
     let f = fixture().await;
     let task = f.file("Accept plus signs", "").await;
     f.split(task, "api", web_before()).await;
     let follow = f.follow_up(task, f.web).await;
-    let (origin_key, follow_key) = (f.key(task).await, f.key(follow).await);
-    let order = format!("Merge order: {follow_key}, then {origin_key}.");
+    let own = f.follow_up(task, f.api).await;
+    let (parent_key, follow_key, own_key) =
+        (f.key(task).await, f.key(follow).await, f.key(own).await);
+    let order = format!("Merge order: {follow_key}, then {own_key}.");
 
-    let on_origin: Vec<String> = f
+    let on_parent: Vec<String> = f
         .server_comments(task)
         .await
         .into_iter()
         .filter(|c| c.contains(&follow_key))
         .collect();
-    assert_eq!(on_origin.len(), 1, "{:?}", f.comments(task).await);
-    assert!(on_origin[0].contains("`web`"), "{}", on_origin[0]);
-    assert!(on_origin[0].contains("backlog"), "{}", on_origin[0]);
-    assert!(on_origin[0].contains(&order), "{}", on_origin[0]);
+    assert_eq!(on_parent.len(), 1, "{:?}", f.comments(task).await);
+    assert!(on_parent[0].contains("`web`"), "{}", on_parent[0]);
+    assert!(on_parent[0].contains("`api`"), "{}", on_parent[0]);
+    assert!(on_parent[0].contains("backlog"), "{}", on_parent[0]);
+    assert!(
+        on_parent[0].contains(&format!("{own_key} is in To do")),
+        "{}",
+        on_parent[0]
+    );
+    assert!(on_parent[0].contains(&order), "{}", on_parent[0]);
 
-    let on_follow: Vec<String> = f
-        .server_comments(follow)
-        .await
-        .into_iter()
-        .filter(|c| c.contains(&origin_key))
-        .collect();
-    assert_eq!(on_follow.len(), 1, "{:?}", f.comments(follow).await);
-    assert!(on_follow[0].contains("`api`"), "{}", on_follow[0]);
-    assert!(on_follow[0].contains("starting point"), "{}", on_follow[0]);
-    assert!(on_follow[0].contains(&order), "{}", on_follow[0]);
+    for sub in [follow, own] {
+        let told: Vec<String> = f
+            .server_comments(sub)
+            .await
+            .into_iter()
+            .filter(|c| c.contains(&parent_key))
+            .collect();
+        assert_eq!(
+            told,
+            vec![format!(
+                "Part of {parent_key}, split by repository. {order}"
+            )]
+        );
+    }
 }
 
 // --- The pull request ---------------------------------------------------------------
@@ -1116,7 +1146,8 @@ async fn the_later_pull_request_names_what_merges_first() {
     let url = "https://github.com/acme/web/pull/7";
     f.set_pr(follow, 7, url).await;
 
-    let spec = f.open_pr_spec(task).await;
+    let own = f.build_own_share(task).await;
+    let spec = f.open_pr_spec(own).await;
     let body = spec["pull_request"]["body"]
         .as_str()
         .unwrap_or_else(|| panic!("no body: {spec}"));
@@ -1165,7 +1196,8 @@ async fn the_note_says_how_each_sibling_stands() {
             "cancelled" => f.set_status(follow, "cancelled").await,
             _ => {}
         }
-        let spec = f.open_pr_spec(task).await;
+        let own = f.build_own_share(task).await;
+        let spec = f.open_pr_spec(own).await;
         let body = spec["pull_request"]["body"].as_str().unwrap().to_string();
         let key = f.key(follow).await;
         let line = body
@@ -1226,17 +1258,22 @@ async fn the_split_is_stored_as_general_links() {
         f.follow_up(task, f.web).await,
         f.follow_up(task, f.docs).await,
     );
-    // Order: docs, api (the origin), web.
+    let own = f.follow_up(task, f.api).await;
+    // Order: docs, api (the chosen repository), web; all three part of the
+    // task, which has no link of its own.
     assert_eq!(
         f.links_from(docs).await,
         vec![("part_of".to_string(), task)]
     );
-    assert_eq!(f.links_from(task).await, vec![("after".to_string(), docs)]);
-    let mut web_links = f.links_from(web).await;
-    web_links.sort();
-    let mut expected = vec![("after".to_string(), task), ("part_of".to_string(), task)];
-    expected.sort();
-    assert_eq!(web_links, expected);
+    assert_eq!(
+        f.links_from(own).await,
+        vec![("after".to_string(), docs), ("part_of".to_string(), task)]
+    );
+    assert_eq!(
+        f.links_from(web).await,
+        vec![("after".to_string(), own), ("part_of".to_string(), task)]
+    );
+    assert!(f.links_from(task).await.is_empty());
 }
 
 /// An `after` link between two tasks of the same repository, made without any

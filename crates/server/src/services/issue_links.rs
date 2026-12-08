@@ -149,14 +149,14 @@ impl<'a> IssueLinkService<'a> {
         .await?)
     }
 
-    /// The root of a split and every task split off from it.
+    /// The tasks split off from the root of a split: its sub-tasks. The root
+    /// is their parent and has no place in the merge order.
     pub async fn members(&self, root: Uuid) -> Result<Vec<Member>> {
         Ok(sqlx::query_as::<_, Member>(&format!(
             "select i.id, i.issue_key as key, i.title, i.status, r.name as repo_name,
                     i.pr_number, i.pr_url, {SETTLED} as settled, i.created_at
                from issues i left join repos r on r.id = i.repo_id
-              where i.id = ?1
-                 or i.id in (select issue_id from issue_links where linked_id = ?1 and kind = 'part_of')"
+              where i.id in (select issue_id from issue_links where linked_id = ?1 and kind = 'part_of')"
         ))
         .bind(root)
         .fetch_all(&self.db.pool)
@@ -190,6 +190,7 @@ impl<'a> IssueLinkService<'a> {
     }
 }
 
+mod holds;
 mod sub_tasks;
 
 #[cfg(test)]
