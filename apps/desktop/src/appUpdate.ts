@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { invoke, savedRemote } from "./api";
-import { localRunActive } from "./localRuns";
+import { localRuns, type LocalRuns } from "./localRuns";
 import { hasShell } from "./menu";
 import { loadSchema, missingFrom, type Needs } from "./serverCheck";
 
@@ -14,10 +14,17 @@ import { loadSchema, missingFrom, type Needs } from "./serverCheck";
 /** Why an update was not installed, as the shell's `UpdateFailure.kind` says it. */
 export type UpdateFailureReason = "signature" | "download" | "install";
 
+/**
+ * What stands between the offer and an install: a run on the app's own
+ * server, or that server not answering (which the person may install past).
+ */
+export type Blocked = "run" | "unreachable" | null;
+
 /** What the banner shows. */
 export type UpdateState =
   | { kind: "none" }
-  | { kind: "available"; version: string; serverLacks: boolean; localRun: boolean }
+  | { kind: "available"; version: string; serverLacks: boolean; blocked: Blocked }
+  | { kind: "checking"; version: string }
   | { kind: "installing"; version: string }
   | { kind: "failed"; version: string; reason: UpdateFailureReason };
 
@@ -31,6 +38,8 @@ interface Offer {
 export const CHECK_EVERY_MS = 4 * 60 * 60 * 1000;
 /** How soon it asks again after a round that could not finish. */
 export const RETRY_AFTER_MS = 15 * 60 * 1000;
+/** How often an offer blocked by a local run asks whether the run has ended. */
+export const RUN_POLL_MS = 5000;
 
 const NONE: UpdateState = { kind: "none" };
 const FAILURES: readonly string[] = ["signature", "download", "install"];
@@ -42,6 +51,8 @@ let dismissed = false;
 /** The last version offered and whether the connected server lacks what it needs. */
 let offered: { version: string; serverLacks: boolean } | null = null;
 const listeners = new Set<() => void>();
+/** The pending ask of an offer blocked by a local run. */
+let runWatch: ReturnType<typeof setTimeout> | undefined;
 
 function publish(next: UpdateState): void {
   state = next;
@@ -89,7 +100,7 @@ async function serverLacks(needs: unknown): Promise<boolean | null> {
  * caller can try again sooner; the state is then left as it was.
  */
 export async function checkForUpdate(): Promise<boolean> {
-  if (!hasShell() || dismissed || state.kind === "installing") return true;
+  if (!hasShell() || dismissed || state.kind === "installing" || state.kind === "checking") return true;
   try {
     const offer = await invoke<Offer | null>("update_check");
     if (!offer || isPreRelease(offer.version)) {
@@ -100,17 +111,61 @@ export async function checkForUpdate(): Promise<boolean> {
     const lacks = await serverLacks(offer.needs);
     if (lacks === null) return false;
     if (dismissed) return true;
+    const blocked = state.kind === "available" && state.version === offer.version ? state.blocked : null;
     offered = { version: offer.version, serverLacks: lacks };
-    publish({ kind: "available", ...offered, localRun: false });
+    publish({ kind: "available", ...offered, blocked });
     return true;
   } catch {
     return false;
   }
 }
 
-/** Back to the offer, saying a local run is active; nothing is installed under it. */
-function waitForLocalRun(): void {
-  if (offered) publish({ kind: "available", ...offered, localRun: true });
+/** Back to the offer, saying what stands in the way. */
+function offerAgain(blocked: Blocked): void {
+  if (offered) publish({ kind: "available", ...offered, blocked });
+}
+
+function blockedByRun(): boolean {
+  return state.kind === "available" && state.blocked === "run";
+}
+
+/** Asks again after `RUN_POLL_MS`; the offer comes back by itself when the run ends, but nothing installs without a press. */
+function watchRun(): void {
+  clearTimeout(runWatch);
+  runWatch = setTimeout(() => void askWhetherRunEnded(), RUN_POLL_MS);
+}
+
+async function askWhetherRunEnded(): Promise<void> {
+  if (!blockedByRun()) return;
+  const answer = await localRuns();
+  if (!blockedByRun()) return;
+  if (answer === "active") return watchRun();
+  offerAgain(answer === "idle" ? null : "unreachable");
+}
+
+/**
+ * Whether `answer` stops this press, and if so goes back to the offer saying
+ * why. "Install anyway" gets past a server that could not be asked, never past
+ * a run that is really active. A press the person dismissed meanwhile stops too.
+ */
+function stops(answer: LocalRuns, anyway: boolean): boolean {
+  if (!offered) return true;
+  if (answer === "active") {
+    offerAgain("run");
+    watchRun();
+    return true;
+  }
+  if (answer === "unreachable" && !anyway) {
+    offerAgain("unreachable");
+    return true;
+  }
+  return false;
+}
+
+/** A press installs from a failure, or from an offer no run blocks: that one comes back by itself. */
+function canInstall(current: UpdateState): boolean {
+  if (current.kind === "failed") return true;
+  return current.kind === "available" && current.blocked !== "run";
 }
 
 function failureKind(error: unknown): string | null {
@@ -121,17 +176,20 @@ function failureKind(error: unknown): string | null {
 /**
  * Downloads, verifies and installs the offered version, then the shell
  * restarts the app. Nothing is downloaded while a local run is active, and
- * nothing is installed when one started during the download.
+ * nothing is installed when one started during the download. Every press
+ * shows "checking" first, so a press is never without an answer.
  */
 export async function installUpdate(): Promise<void> {
-  if (!offered || (state.kind !== "available" && state.kind !== "failed")) return;
+  if (!offered || !canInstall(state)) return;
+  const anyway = state.kind === "available" && state.blocked === "unreachable";
   const { version } = offered;
-  if (await localRunActive()) return waitForLocalRun();
+  publish({ kind: "checking", version });
+  if (stops(await localRuns(), anyway)) return;
   publish({ kind: "installing", version });
   let step: UpdateFailureReason = "download";
   try {
     await invoke("update_download");
-    if (await localRunActive()) return waitForLocalRun();
+    if (stops(await localRuns(), anyway)) return;
     step = "install";
     await invoke("update_install");
   } catch (error) {
@@ -151,6 +209,7 @@ export async function installUpdate(): Promise<void> {
 export function dismissUpdate(): void {
   dismissed = true;
   offered = null;
+  clearTimeout(runWatch);
   publish(NONE);
 }
 

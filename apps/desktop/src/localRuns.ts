@@ -5,35 +5,41 @@ import { invoke, type Connection } from "./api";
  * update replaces that server, so a run on it would be cut off.
  */
 const RUNNING = "query { runnerCapacity { running } }";
+/** A hung server must not leave the banner at "checking". */
+const TIMEOUT_MS = 5000;
 
 interface Answer {
   data?: { runnerCapacity: { running: number } | null } | null;
   errors?: unknown[];
 }
 
+/** What the app's own server says about runs; "unreachable" means it could not be asked. */
+export type LocalRuns = "idle" | "active" | "unreachable";
+
 /**
  * Whether a run is active on the server that came with the app. When this
- * machine runs no such server, nothing can be cut off. When it runs one that
- * cannot be asked, the answer is true: an update is never installed under a
- * run it could not rule out.
+ * machine runs no such server, nothing can be cut off. A server that cannot be
+ * asked is its own answer: it is not taken for an active run, and the person
+ * decides whether to install anyway.
  */
-export async function localRunActive(): Promise<boolean> {
+export async function localRuns(): Promise<LocalRuns> {
   let local: Connection;
   try {
     local = await invoke<Connection>("connection");
   } catch {
-    return false;
+    return "idle";
   }
   try {
     const response = await fetch(`${local.url}/graphql`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${local.token}` },
       body: JSON.stringify({ query: RUNNING }),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     const answer = (await response.json()) as Answer;
-    if (answer.errors?.length || !answer.data) return true;
-    return (answer.data.runnerCapacity?.running ?? 0) > 0;
+    if (answer.errors?.length || !answer.data) return "unreachable";
+    return (answer.data.runnerCapacity?.running ?? 0) > 0 ? "active" : "idle";
   } catch {
-    return true;
+    return "unreachable";
   }
 }
