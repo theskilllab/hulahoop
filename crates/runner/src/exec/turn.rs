@@ -414,6 +414,7 @@ impl Executor {
         // Everything after this point asks the checkout.
         let mirror = Vcs::detect(&repo_path)?;
         mirror.ensure_vcs()?;
+        exclude_own(&mirror)?;
         // A task that was in flight when its repository moved to a fresh mirror
         // can name a revision the mirror never had; its bookmark on the remote,
         // or the repository's base there, is where it picks up instead.
@@ -461,8 +462,19 @@ impl Executor {
                 }),
             None => false,
         };
+        let tracked = tracked_own(&vcs, &checkout);
         *scaffold = carried.as_ref().and_then(|c| c.merge.clone());
         drop(turn);
+        if !tracked.is_empty() {
+            self.client
+                .event(
+                    run_id,
+                    "stderr",
+                    json!({ "line": tracked_note(tracked.len()) }),
+                )
+                .await
+                .ok();
+        }
         if let Some(carried) = &carried {
             base = carried.diff_base.clone();
             self.client
@@ -489,6 +501,10 @@ impl Executor {
             &machine,
         )?;
         let tree_env = tree_env.as_ref();
+        {
+            let _turn = mirror_turn.lock().await;
+            exclude_entered(&mirror, tree_env)?;
+        }
         tree_env.enter(&checkout)?;
 
         self.client
@@ -643,7 +659,9 @@ impl Executor {
             )
             .await;
         // The second try and the reminder need the login files, so they come
-        // before those go.
+        // before those go. A restore that fails ends the turn after the
+        // hand-back, so the login files still go back.
+        let mut restored = Ok(());
         if let (Ok(outcome), Some(tools)) = (outcome.as_mut(), run_tools.as_ref()) {
             let pass = ReminderPass {
                 adapter,
@@ -669,9 +687,12 @@ impl Executor {
                 .await;
             let changed = may_remind(outcome, watch) && {
                 let _turn = mirror_turn.lock().await;
-                !vcs.changed_paths(&checkout, &base)
-                    .unwrap_or_default()
-                    .is_empty()
+                restored = leave_tracked(&vcs, &checkout, &tracked);
+                restored.is_ok()
+                    && !vcs
+                        .changed_paths(&checkout, &base)
+                        .unwrap_or_default()
+                        .is_empty()
             };
             let pass = ReminderPass { changed, ..pass };
             self.remind_if_owed(run_id, watch, outcome, pass).await;
@@ -681,6 +702,7 @@ impl Executor {
             host_login.keep(&home);
         }
         drop(login);
+        restored?;
         let mut outcome = outcome?;
         // A stopped run publishes nothing: the server has already ended it,
         // and the task may have moved on.
@@ -696,6 +718,7 @@ impl Executor {
             agent_name,
         );
         let turn = mirror_turn.lock().await;
+        leave_tracked(&vcs, &checkout, &tracked)?;
         vcs.set_working_copy_author(&checkout, &author_name, &author_email)
             .with_context(|| {
                 format!(

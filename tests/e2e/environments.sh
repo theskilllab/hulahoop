@@ -353,19 +353,36 @@ asked_for_folder() {
     | jq -e '.data.decideToolFolder.id' >/dev/null || fail "host: approving the folder"
 }
 
+# The files the last head of `kind`'s task changes, read from its mirror.
+head_files() {
+  local kind="$1" issue="${ISSUES[$1]}" repo="${REPOS[$1]}" head files
+  head="$(gql 'query ($id: UUID!) { issue(id: $id) { runs { headRevision createdAt } } }' "{\"id\":\"$issue\"}" \
+    | jq -r '[.data.issue.runs | sort_by(.createdAt)[] | .headRevision | select(. != null)] | last // ""')"
+  [ -n "$head" ] || fail "$kind: no head revision"
+  files="$(git -C "$DATA/mirrors/$repo" diff-tree --no-commit-id --name-only -r "$head" 2>/dev/null \
+    || jj -R "$DATA/mirrors/$repo" --ignore-working-copy diff --name-only -r "$head")" \
+    || fail "$kind: cannot read the head $head from the mirror"
+  echo "$kind head $head changes: $(tr '\n' ' ' <<<"$files")" >&2
+  [ -n "$files" ] || fail "$kind: the head $head changes no file"
+  printf '%s\n' "$files"
+}
+
+# The fixtures ignore none of the runner's files, so a head that holds one
+# leaked it. `.envrc` and `.direnv/` are what entering a flake writes.
+assert_no_runner_files() {
+  local kind="$1" files="$2"
+  if grep -qE '^(\.hulahoop/|\.direnv/|\.envrc$|\.gitignore$)' <<<"$files"; then
+    fail "$kind: the commit holds the runner's own files or a .gitignore: $files"
+  fi
+}
+
 # Done when 6: the task's last head holds nothing setup downloaded, and what
 # it downloaded is in the repository's cache.
 assert_nothing_downloaded_committed() {
-  local issue="${ISSUES[host]}" repo="${REPOS[host]}" head files cached
-  head="$(gql 'query ($id: UUID!) { issue(id: $id) { runs { headRevision createdAt } } }' "{\"id\":\"$issue\"}" \
-    | jq -r '[.data.issue.runs | sort_by(.createdAt)[] | .headRevision | select(. != null)] | last // ""')"
-  [ -n "$head" ] || fail "host: no head revision"
-  files="$(git -C "$DATA/mirrors/$repo" diff-tree --no-commit-id --name-only -r "$head" 2>/dev/null \
-    || jj -R "$DATA/mirrors/$repo" --ignore-working-copy diff --name-only -r "$head")" \
-    || fail "host: cannot read the head $head from the mirror"
-  echo "host head $head changes: $(tr '\n' ' ' <<<"$files")"
-  [ -n "$files" ] || fail "host: the head $head changes no file"
+  local repo="${REPOS[host]}" files cached
+  files="$(head_files host)"
   if grep -q 'fetched-words.txt' <<<"$files"; then fail "host: the commit holds a download: $files"; fi
+  assert_no_runner_files host "$files"
   cached="$(find "$DATA/cache/$repo" -name fetched-words.txt 2>/dev/null | wc -l)"
   [ "$cached" -ge 2 ] || fail "host: the downloads are not under $DATA/cache/$repo"
 }
@@ -414,7 +431,7 @@ assert_host() {
 }
 
 assert_flake() {
-  local row dir
+  local row dir files
   row="$(repo_row flake)"
   echo "flake: $row"
   jq -e '.environment == "flake" and .setupCommand == "just setup" and .formatCommand == ""' <<<"$row" >/dev/null \
@@ -424,6 +441,8 @@ assert_flake() {
   assert_log flake "$dir/setup.log" "fixture: nothing to provision"
   # Done when 1: a flake repository gets no tool folders from this.
   jq -e '.toolFolders == []' <<<"$row" >/dev/null || fail "flake has tool folders: $row"
+  files="$(head_files flake)"
+  assert_no_runner_files flake "$files"
 }
 
 assert_doctor() {

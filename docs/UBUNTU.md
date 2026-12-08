@@ -25,6 +25,9 @@ its own server.
 The install checks all three at the end and says what is missing. It changes
 none of them itself.
 
+Nothing has to be added to the repository you work on, not even a line in its
+`.gitignore`: the runner keeps its own files out of commits by itself.
+
 ## Install
 
 Run this as yourself, not as root:

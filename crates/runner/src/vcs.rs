@@ -786,6 +786,7 @@ fn workspace_name(checkout: &Path) -> String {
     format!("issue-{dir}")
 }
 
+mod exclude;
 mod unfinished;
 
 #[cfg(test)]
