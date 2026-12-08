@@ -115,6 +115,12 @@ onboarded, one whose justfile has `setup` or `fmt` recipes gets those recorded
 on its first run. An owner can correct the environment and the
 commands in the project's settings, and a run keeps what a person set.
 
+A repository needs no line in its `.gitignore` for Hulahoop. The runner keeps
+its own folder, `.hulahoop/`, out of every commit, and for a flake the `.envrc`
+it writes when the repository has none and direnv's `.direnv/` folder, by
+listing them in the mirror's private exclude list (`info/exclude` of its git
+repository), which is never committed.
+
 **The desktop app**
 
 - macOS 14 or newer on Apple silicon. There is no Linux or Windows build.

@@ -361,6 +361,19 @@ DOC
     return 1
   fi
   echo "landed: fixture main and the recorded base are $head"
+  # The fixture does not ignore the runner's folder: the runner keeps it out
+  # of the commit by itself, and leaves the repository's .gitignore alone.
+  local leaked
+  leaked="$(git -C "$REPO" ls-tree -r --name-only main | grep '^\.hulahoop/' || true)"
+  if [ -n "$leaked" ]; then
+    echo "the merge landed the runner's own files: $leaked" >&2
+    return 1
+  fi
+  if ! git -C "$REPO" show main:.gitignore | cmp -s - fixtures/repo/.gitignore; then
+    echo "the run changed the repository's .gitignore:" >&2
+    git -C "$REPO" show main:.gitignore | diff fixtures/repo/.gitignore - >&2 || true
+    return 1
+  fi
   local fetches
   fetches="$(sql "select count(*) from runner_jobs where kind = 'fetch';")"
   if [ "$fetches" -lt 1 ]; then

@@ -51,6 +51,12 @@ impl Environment for Flake {
         Ok(())
     }
 
+    /// `.direnv` is direnv's layout folder, which `direnv exec .` creates in
+    /// the checkout on the first command.
+    fn own_files(&self) -> &'static [&'static str] {
+        &[".envrc", ".direnv"]
+    }
+
     /// An unallowed `.envrc` makes `direnv exec` refuse to run, and the
     /// checkout is fresh for every run, so the allow has to happen before the
     /// first command. It only hashes the file, so the runner does it itself,

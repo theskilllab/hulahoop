@@ -403,6 +403,37 @@ mod tests {
         assert!(checkout.join(".env").exists());
     }
 
+    /// The runner ignores its own folder through the mirror's private
+    /// exclude list, not the repository's `.gitignore`: the folder is still
+    /// kept, and what the repository itself ignores is still taken.
+    #[test]
+    fn a_folder_ignored_only_through_info_exclude_is_kept() {
+        let scratch = Scratch::new("exclude");
+        let mirror = scratch.0.join("mirror");
+        fs::create_dir_all(&mirror).unwrap();
+        run(&mirror, "git", &["init", "-q", "-b", "main"]);
+        write(&mirror, ".gitignore", "/target/\n");
+        write(&mirror, "src/main.rs", "fn main() {}\n");
+        run(&mirror, "git", &["add", "-A"]);
+        run(&mirror, "git", &["commit", "-q", "-m", "base"]);
+        run(&mirror, "jj", &["git", "init", "--colocate"]);
+        write(&mirror, ".git/info/exclude", "/.hulahoop/\n");
+        let checkout = scratch.0.join("checkouts/p/task");
+        fs::create_dir_all(checkout.parent().unwrap()).unwrap();
+        let at = checkout.to_str().unwrap();
+        run(
+            &mirror,
+            "jj",
+            &["workspace", "add", "--name", "task", "-r", "main", at],
+        );
+        write(&checkout, "target/debug/a", "x");
+        write(&checkout, ".hulahoop/memory/n.md", "a note\n");
+
+        assert_eq!(reclaimable(&checkout), vec!["target"]);
+        reclaim(&checkout);
+        assert!(checkout.join(".hulahoop/memory/n.md").exists());
+    }
+
     #[test]
     fn checkouts_are_listed_longest_idle_first() {
         let scratch = Scratch::new("idle");

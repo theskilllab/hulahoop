@@ -46,6 +46,10 @@ impl Environment for Host {
         Ok(())
     }
 
+    fn own_files(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     fn trust(&self, _dir: &Path, _confine: Option<&Confinement>) {}
 
     fn argv(&self, command: &[&str]) -> Vec<String> {
@@ -88,6 +92,10 @@ impl Environment for Equipped {
 
     fn enter(&self, checkout: &Path) -> Result<()> {
         Host.enter(checkout)
+    }
+
+    fn own_files(&self) -> &'static [&'static str] {
+        Host.own_files()
     }
 
     fn trust(&self, dir: &Path, confine: Option<&Confinement>) {

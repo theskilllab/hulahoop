@@ -218,9 +218,10 @@ impl Executor {
     /// Write the agent's skills into the checkout, where the harness can open the
     /// one its description calls for.
     ///
-    /// They live under `.hulahoop/`, which every repository the loop works in
-    /// ignores: a file the agent was given to read is not part of the change it is
-    /// making, so it must not show up in the diff, in the commit, or in a review.
+    /// They live under `.hulahoop/`, which the runner keeps out of every commit
+    /// through the mirror's private exclude list: a file the agent was given to
+    /// read is not part of the change it is making, so it must not show up in the
+    /// diff, in the commit, or in a review.
     pub(super) fn write_skills(&self, spec: &Value, checkout: &Path) -> Result<()> {
         write_skills(spec, checkout)
     }

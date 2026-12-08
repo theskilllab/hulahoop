@@ -171,12 +171,6 @@ pub(super) fn collect_text(message: &Value) -> Option<String> {
     }
 }
 
-/// Write the agent's skills into the checkout, where the harness can open the one
-/// its description calls for.
-///
-/// They live under `.hulahoop/`, which every repository the loop works in ignores:
-/// a file the agent was given to read is not part of the change it is making, so it
-/// must not show up in the diff, in the commit, or in a review.
 /// What the server reports for a run's end, from how the agent process ended.
 pub(super) fn run_status(outcome: &Outcome) -> &'static str {
     if outcome.timed_out {

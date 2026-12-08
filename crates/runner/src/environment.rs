@@ -33,6 +33,10 @@ pub trait Environment: Send + Sync {
     /// Makes a fresh checkout enterable.
     fn enter(&self, checkout: &Path) -> Result<()>;
 
+    /// The names entering this environment may write at a checkout's root,
+    /// which are never part of a run's commit.
+    fn own_files(&self) -> &'static [&'static str];
+
     /// Lets commands run in `dir`, into the confinement's data home when
     /// there is one, else into the shared one.
     fn trust(&self, dir: &Path, confine: Option<&Confinement>);

@@ -28,6 +28,7 @@ mod home;
 mod jobs;
 mod lumi;
 mod memory_stop;
+mod own_files;
 mod process;
 mod pull_text;
 mod transcript;
@@ -41,6 +42,7 @@ use confine::*;
 use github::*;
 pub use home::*;
 use memory_stop::*;
+use own_files::*;
 use process::*;
 #[cfg(test)]
 use std::env;
