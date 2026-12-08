@@ -359,3 +359,109 @@ describe("a question and its answer in the thread", () => {
     expect((screen.getByRole("region", { name: "Why the task is blocked" }) as HTMLElement).classList.contains("qa-reason")).toBe(true);
   });
 });
+
+describe("a parent's activity with its sub-tasks", () => {
+  beforeEach(cleanup);
+  const stats = (runs: number, failedRuns: number, turns: number) => ({
+    runs,
+    failedRuns,
+    turns,
+    toolCalls: 0,
+    tokens: 0,
+    apiEquivalentUsd: 0,
+    activeMinutes: 0,
+  });
+  const own = stats(1, 0, 2);
+  const parent = (id = "p1") =>
+    ({
+      id,
+      key: "HUL-1",
+      title: "Checkout",
+      status: "in_progress",
+      comments: [],
+      runsSinceCap: 1,
+      runLimit: 12,
+      stats: own,
+      runs: [run({ id: "r-own", issueId: id, status: "failed", createdAt: "2026-01-01T00:00:00Z" } as Partial<Run>)],
+      subTaskRuns: [
+        run({ id: "r-sub", issueId: "s1", status: "failed", createdAt: "2026-01-01T02:00:00Z", startedAt: "2026-01-01T02:00:00Z" } as Partial<Run>),
+      ],
+      subTasks: [{ id: "s1", key: "HUL-2", title: "Basket", status: "in_progress" }],
+      effort: {
+        total: stats(2, 1, 6),
+        tasks: [
+          { issue: { id, key: "HUL-1", title: "Checkout", status: "in_progress" }, stats: own },
+          { issue: { id: "s1", key: "HUL-2", title: "Basket", status: "in_progress" }, stats: stats(1, 1, 4) },
+        ],
+      },
+    }) as unknown as Issue;
+  const agents = [{ id: "a1", name: "Reviewer" }] as Agent[];
+  const props = (issue: Issue, onOpenTask = vi.fn()) => ({
+    issue,
+    agents,
+    draft: "",
+    onDraft: vi.fn(),
+    onOpenTranscript: vi.fn(),
+    onChanged: vi.fn(),
+    onError: vi.fn(),
+    onOpenTask,
+  });
+  const show = (issue: Issue, onOpenTask = vi.fn()) => render(<Activity {...props(issue, onOpenTask)} />);
+  const card = (id: string) => document.getElementById(`run-${id}`);
+  const turns = () => {
+    const dt = Array.from(document.querySelectorAll("dl.effort dt")).find((node) => node.textContent === "Turns");
+    return dt?.nextElementSibling?.textContent;
+  };
+
+  it("defaults to With sub-tasks: the totals, the table and the sub-tasks' runs, each tagged with its key", () => {
+    const onOpenTask = vi.fn();
+    show(parent(), onOpenTask);
+    expect(screen.getByRole("button", { name: "With sub-tasks" }).getAttribute("aria-pressed")).toBe("true");
+    expect(turns()).toBe("6");
+    expect(screen.getByRole("group", { name: "Runs and cost by task" })).toBeTruthy();
+    expect(card("r-own")).not.toBeNull();
+    const sub = card("r-sub") as HTMLElement;
+    expect(sub).not.toBeNull();
+    expect((document.getElementById("activity-head") as HTMLElement).textContent).toContain("2 runs");
+
+    const tag = within(sub).getByRole("button", { name: "HUL-2" });
+    expect(tag.getAttribute("title")).toBe("Basket");
+    fireEvent.click(tag);
+    expect(onOpenTask).toHaveBeenCalledWith("s1");
+    expect(within(card("r-own") as HTMLElement).queryByRole("button", { name: "HUL-1" })).toBeNull();
+  });
+
+  it("never offers to run a sub-task's run again from the parent", () => {
+    show(parent());
+    expect(within(card("r-sub") as HTMLElement).queryByRole("button", { name: "Run Reviewer again" })).toBeNull();
+    expect(within(card("r-own") as HTMLElement).getByRole("button", { name: "Run Reviewer again" })).toBeTruthy();
+  });
+
+  it("This task only removes the sub-tasks' runs and the table, and shows the task's own stats", () => {
+    show(parent());
+    fireEvent.click(screen.getByRole("button", { name: "This task only" }));
+    expect(card("r-sub")).toBeNull();
+    expect(card("r-own")).not.toBeNull();
+    expect(screen.queryByRole("group", { name: "Runs and cost by task" })).toBeNull();
+    expect(turns()).toBe("2");
+    expect((document.getElementById("activity-head") as HTMLElement).textContent).toContain("1 run");
+  });
+
+  it("starts each task on With sub-tasks again", () => {
+    const { rerender } = show(parent("p1"));
+    fireEvent.click(screen.getByRole("button", { name: "This task only" }));
+    expect(card("r-sub")).toBeNull();
+    rerender(<Activity {...props(parent("p2"))} />);
+    expect(screen.getByRole("button", { name: "With sub-tasks" }).getAttribute("aria-pressed")).toBe("true");
+    expect(card("r-sub")).not.toBeNull();
+  });
+
+  it("a task with no sub-tasks has no switch and shows what it shows today", () => {
+    const issue = { ...parent(), subTasks: [], subTaskRuns: [], effort: { total: own, tasks: [parent().effort!.tasks[0]] } } as unknown as Issue;
+    show(issue);
+    expect(screen.queryByRole("button", { name: "With sub-tasks" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "Runs and cost by task" })).toBeNull();
+    expect(turns()).toBe("2");
+    expect(card("r-own")).not.toBeNull();
+  });
+});
