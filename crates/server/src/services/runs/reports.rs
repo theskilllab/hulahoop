@@ -1,6 +1,7 @@
 //! What screens and the person tools read about runs: lists with the
 //! agent's name beside each run, sums over a task's runs, a run's events.
 
+use super::archive::to_run_event;
 use super::RunService;
 use crate::model::Run;
 use anyhow::Result;
@@ -8,6 +9,9 @@ use async_graphql::SimpleObject;
 use chrono::{DateTime, Utc};
 use sqlx::{FromRow, QueryBuilder, Sqlite};
 use uuid::Uuid;
+
+/// How many events `events_after` returns at most.
+const EVENTS_PAGE: usize = 500;
 
 /// One event of a run's stream.
 #[derive(SimpleObject, FromRow)]
@@ -77,16 +81,27 @@ impl RunService<'_> {
         .await?)
     }
 
-    /// Up to 500 events of a run after `seq`, in order.
+    /// Up to 500 events of a run after `seq`, in order, from the table or
+    /// from the run's archive once they have moved there.
     pub async fn events_after(&self, id: Uuid, seq: i64) -> Result<Vec<RunEvent>> {
-        Ok(sqlx::query_as::<_, RunEvent>(
+        let rows = sqlx::query_as::<_, RunEvent>(
             "select id, run_id, seq, kind, payload, created_at from run_events
-             where run_id = ? and seq > ? order by seq limit 500",
+             where run_id = ? and seq > ? order by seq limit ?",
         )
         .bind(id)
         .bind(seq)
+        .bind(EVENTS_PAGE as i64)
         .fetch_all(&self.db.pool)
-        .await?)
+        .await?;
+        let Some(events) = self.archived_events(id).await? else {
+            return Ok(rows);
+        };
+        Ok(events
+            .into_iter()
+            .filter(|event| event.seq > seq)
+            .take(EVENTS_PAGE)
+            .map(|event| to_run_event(id, event))
+            .collect())
     }
 
     /// The sums over a task's runs. A run that never reported a metric adds

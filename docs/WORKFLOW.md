@@ -61,7 +61,10 @@ agents need them.
 What a run leaves behind: a workspace of the repository at the current base, a
 transcript in `agent.jsonl`, the diff, the token count, and a pull request. A task
 reaches Done when that pull request merges, or when a person moves it there
-through a `Next:` the document declares.
+through a `Next:` the document declares. Ten minutes after a run ends, its
+events leave the database for `events.jsonl.gz` in the run's folder and its
+`agent.jsonl` is compressed to `agent.jsonl.gz`; opening the run reads them
+from there.
 
 What the loop keeps from its original design: the house
 rules (`just fmt-check`, `just lint`) checked at the same revision as the suite,

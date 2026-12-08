@@ -14,6 +14,7 @@ pub mod decision;
 pub mod decisions;
 pub mod effort;
 pub mod engine;
+pub mod event_archive;
 pub mod github;
 pub mod gql;
 pub mod lumi;
@@ -26,6 +27,7 @@ pub mod pulls;
 pub mod rank;
 pub mod repo_choice;
 pub mod resume;
+pub mod run_log;
 pub mod services;
 pub mod signin;
 pub mod skills;
@@ -274,6 +276,9 @@ pub async fn serve(args: Vec<String>) -> anyhow::Result<()> {
     // Turns a task is owed but never got, such as one a restart cut off, start
     // here instead of waiting for somebody to touch the task.
     tokio::spawn(engine.clone().resume_loop());
+
+    // Ended runs' events move out of the database into their folders.
+    tokio::spawn(engine.clone().event_archive_loop());
 
     let connection_path_clone = connection_path.clone();
     let shutdown = async move {

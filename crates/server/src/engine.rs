@@ -13,13 +13,14 @@ use anyhow::{anyhow, bail, Result};
 use chrono::Utc;
 use hulahoop_core::{contract, diff};
 use hulahoop_core::{IssueEvent, IssueStatus, RunFlag, RunStatus};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
 mod abandon;
 mod connectors;
 mod diff_size;
+mod event_archive;
 mod failed_turn;
 mod gate;
 mod housekeeping;
@@ -251,6 +252,9 @@ pub struct Engine {
     /// it is set by `--agent-sandbox` / `HULAHOOP_AGENT_SANDBOX`, never over
     /// GraphQL, because the owner token is what a breakout would steal.
     pub agent_sandbox: bool,
+    /// Runs whose events could not be archived (their folder cannot be
+    /// written), skipped for the life of the process so they hold up nobody.
+    archive_skips: Mutex<HashSet<Uuid>>,
 }
 
 /// A stored OAuth login closer than this to expiring is refreshed before a run
@@ -294,6 +298,7 @@ impl Engine {
             refresh_locks: Mutex::default(),
             runner_capacity: Mutex::default(),
             agent_sandbox: true,
+            archive_skips: Mutex::default(),
         }
     }
 

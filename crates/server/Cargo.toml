@@ -31,6 +31,7 @@ uuid = { workspace = true }
 hex = "0.4"
 libc = { workspace = true }
 futures = "0.3"
+flate2 = "1"
 ring = "0.17"
 password-auth = "1.0"
 rsa = "0.9"

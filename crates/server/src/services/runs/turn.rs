@@ -28,34 +28,49 @@ pub struct TurnResult {
 }
 
 impl RunService<'_> {
-    /// Add an event to the end of a run's stream.
+    /// Add an event to the end of a run's stream. Once the run's events have
+    /// moved to its folder, a late event is dropped without an error: the
+    /// runner has nothing to do about it.
     pub async fn append_event(&self, id: Uuid, kind: &str, payload: &str) -> Result<()> {
         let next: i64 =
             sqlx::query_scalar("select coalesce(max(seq), 0) + 1 from run_events where run_id = ?")
                 .bind(id)
                 .fetch_one(&self.db.pool)
                 .await?;
-        sqlx::query("insert or ignore into run_events (id, run_id, seq, kind, payload, created_at) values (?, ?, ?, ?, ?, ?)")
-            .bind(Uuid::now_v7())
-            .bind(id)
-            .bind(next)
-            .bind(kind)
-            .bind(payload)
-            .bind(now_rfc3339())
-            .execute(&self.db.pool)
-            .await?;
+        sqlx::query(
+            "insert or ignore into run_events (id, run_id, seq, kind, payload, created_at)
+             select ?, ?, ?, ?, ?, ?
+             where exists (select 1 from runs where id = ? and events_archived_at is null)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(id)
+        .bind(next)
+        .bind(kind)
+        .bind(payload)
+        .bind(now_rfc3339())
+        .bind(id)
+        .execute(&self.db.pool)
+        .await?;
         Ok(())
     }
 
     /// The prompt and output events of a run, in order: `(seq, kind, payload)`.
     pub async fn transcript_events(&self, id: Uuid) -> Result<Vec<(i64, String, String)>> {
-        Ok(sqlx::query_as(
+        let rows = sqlx::query_as(
             "select seq, kind, payload from run_events \
              where run_id = ? and kind in ('prompt', 'stdout') order by seq",
         )
         .bind(id)
         .fetch_all(&self.db.pool)
-        .await?)
+        .await?;
+        let Some(events) = self.archived_events(id).await? else {
+            return Ok(rows);
+        };
+        Ok(events
+            .into_iter()
+            .filter(|event| matches!(event.kind.as_str(), "prompt" | "stdout"))
+            .map(|event| (event.seq, event.kind, event.payload))
+            .collect())
     }
 
     /// What a run recorded, or `None` when it recorded nothing.

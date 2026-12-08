@@ -10,6 +10,8 @@ use std::str::FromStr;
 use std::time::Duration;
 use std::{fs, thread};
 
+mod backups;
+mod quiet;
 mod read_only;
 
 /// Copies kept beside the data, so a migration that rebuilds a parent table
@@ -51,6 +53,7 @@ fn backup_before_migrations(file: &Path, data_dir: &Path) {
         }
     }
     prune_backups(&dir, DB_BACKUPS_KEPT);
+    backups::prune_large(&dir);
 }
 
 fn prune_backups(dir: &Path, keep: usize) {

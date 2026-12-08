@@ -74,7 +74,10 @@ or its directory. `HULAHOOP_FAKE_SCRIPT` is shown when set.
 `connection.json`, `signin/`, `backups/`, what an environment keeps there
 (the flake's `direnv/`), other tasks' `checkouts/`,
 `runs/`, `home/` and `jobs/`, `cache/<other repo>`, `mirrors/<other repo>`, the
-mirror's own working tree (turns), `/run/user`, and the person's home.
+mirror's own working tree (turns), `/run/user`, and the person's home. A run's folder under
+`runs/` keeps its events as `events.jsonl.gz` and its log as `agent.jsonl.gz`
+once the run has ended; `backups/` keeps the last five database copies, and
+of copies over 256 MB only those among the newest three.
 
 ## The environment
 

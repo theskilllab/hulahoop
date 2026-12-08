@@ -24,6 +24,7 @@ use crate::pulls::{
     PullRequestFilter, ReviewEvent, RunDiff,
 };
 use crate::repo_choice::RepoChoice;
+use crate::run_log;
 use crate::services::agents::{AgentChanges, NewAgent};
 use crate::services::artifacts::TaskFile;
 use crate::services::issues::TextField;
@@ -2490,8 +2491,7 @@ impl Run {
     }
 
     async fn log(&self, lines: Option<i64>) -> async_graphql::Result<String> {
-        let path = Path::new(&self.artifact_dir).join("agent.jsonl");
-        let text = fs::read_to_string(&path).await.unwrap_or_default();
+        let text = run_log::read(Path::new(&self.artifact_dir)).await;
         let limit = lines.unwrap_or(400).clamp(1, 2000) as usize;
         let all: Vec<&str> = text.lines().collect();
         let start = all.len().saturating_sub(limit);
