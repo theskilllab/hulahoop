@@ -117,3 +117,30 @@ Rounds: 2
 
 Nothing else is needed: no handoff marker, no assignment screen. Edit the
 document and the execution changes with it.
+
+## Which queued run goes first
+
+When queued runs compete for the machine, the server ranks them in this order:
+
+1. a run that has waited longer than the ageing limit, the longest first, so
+   nothing starves, inside or outside a family;
+2. the task closest to done: In review, then In progress, then To do;
+3. the earliest milestone date, a task without one last;
+4. the priority: urgent, high, medium, low;
+5. a task whose family is underway;
+6. the oldest run.
+
+A **sub-task ranks by its parent's priority**, not its own; its own status and
+milestone date still count at steps 2 and 3. A family is **underway** when the
+parent has not finished (not merged, Done or Cancelled) and one of its
+sub-tasks was worked on: it had a run that a runner claimed, or it is merged or
+Done. A queued run alone does not count. A family that has not started gets
+nothing from step 5, and the sub-tasks of one parent still run in their order.
+
+The parent's priority is the one dial for a family: raise it to have the family
+finished before lower work, lower it to let the family yield to other work and
+fill the gaps. At the same priority, the family's next sub-task goes before
+other tasks, so a started family is finished rather than overtaken by newer
+tasks. A sub-task's own priority does not move the queue. A change takes effect
+on runs already queued, at the next ranking. The runner orders its live runs by
+the same key, without step 1.

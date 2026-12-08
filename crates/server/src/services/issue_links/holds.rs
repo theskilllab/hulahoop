@@ -12,6 +12,16 @@ use uuid::Uuid;
 /// task closed without a repository never merges, so its status counts too.
 const FINISHED: &str = "(i.merged_at is not null or i.status in ('done', 'cancelled'))";
 
+/// Whether the family of the parent `p` is underway: the parent has not
+/// finished and one of its sub-tasks was worked on (a claimed run, or merged
+/// or Done). A queued run alone does not count, as every queued sub-task has
+/// one. The queue's ranking and the parent's shown status both read this.
+pub(crate) const FAMILY_UNDERWAY: &str = "(p.merged_at is null and p.status not in ('done', 'cancelled')
+  and exists (select 1 from issue_links fl join issues c on c.id = fl.issue_id
+               where fl.linked_id = p.id and fl.kind = 'part_of'
+                 and (c.merged_at is not null or c.status = 'done'
+                      or exists (select 1 from runs fr where fr.issue_id = c.id and fr.started_at is not null))))";
+
 impl IssueLinkService<'_> {
     /// The key of one unfinished task this one comes after, in any number of
     /// steps; `None` when every one has finished.
@@ -55,6 +65,16 @@ impl IssueLinkService<'_> {
                 .fetch_one(&self.db.pool)
                 .await?,
         )
+    }
+
+    /// Whether the family of `parent` is underway, as `FAMILY_UNDERWAY` says.
+    pub async fn family_underway(&self, parent: Uuid) -> Result<bool> {
+        Ok(sqlx::query_scalar(&format!(
+            "select exists(select 1 from issues p where p.id = ? and {FAMILY_UNDERWAY})"
+        ))
+        .bind(parent)
+        .fetch_one(&self.db.pool)
+        .await?)
     }
 
     /// The tasks a finished task may have held: those with a direct `after`

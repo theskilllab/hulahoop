@@ -409,7 +409,8 @@
         "parent": {
           "fields": {
             "id": {},
-            "key": {}
+            "key": {},
+            "priority": {}
           }
         },
         "pinnedComment": {
@@ -2121,6 +2122,7 @@
           "fields": {
             "id": {},
             "key": {},
+            "priority": {},
             "title": {}
           }
         },
@@ -2276,7 +2278,6 @@
             },
             "id": {},
             "key": {},
-            "priority": {},
             "status": {},
             "title": {}
           }
@@ -2330,7 +2331,8 @@
         "parent": {
           "fields": {
             "id": {},
-            "key": {}
+            "key": {},
+            "priority": {}
           }
         },
         "pinnedComment": {

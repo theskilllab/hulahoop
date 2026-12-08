@@ -77,6 +77,12 @@ describe("the Sub-tasks section lists the parent's sub-tasks", () => {
     expect(row("s1").textContent).toContain("First step");
   });
 
+  it("shows every row the parent's priority, the one a sub-task ranks by", () => {
+    setup();
+    const label = within(row("s1")).getByRole("img", { name: /^Priority:/ }).getAttribute("aria-label");
+    expect(label).toBe("Priority: High");
+  });
+
   it("heads the section with how many are done, and a progress bar", () => {
     setup();
     expect(document.body.textContent).toMatch(/Sub-tasks\s*·\s*1 of 3 done/);

@@ -3,7 +3,7 @@ import type { IssueSummary } from "../api";
 import Icon from "../Icon";
 import { useRunnerOnline } from "../runnerCapacity";
 import SubTaskMarker from "./SubTaskMarker";
-import { Avatar, PriorityIcon, RunDot, fmtDue, isOverdue } from "./TaskBits";
+import { Avatar, PriorityIcon, RunDot, fmtDue, isOverdue, shownPriority } from "./TaskBits";
 
 /** The MIME type a dragged card carries, so a column only accepts tasks. */
 export const TASK_DRAG_TYPE = "application/x-hulahoop-task";
@@ -54,7 +54,7 @@ export function TaskMeta({ issue, withKey = true, onSubTasks }: { issue: IssueSu
       ) : null}
       <span className="spacer" />
       <RunDot run={issue.currentRun} runnerOnline={runnerOnline} />
-      <PriorityIcon priority={issue.priority} />
+      <PriorityIcon priority={shownPriority(issue)} />
       {issue.dueDate ? (
         <span className={isOverdue(issue.dueDate) ? "task-due overdue" : "task-due"} title={`Due ${issue.dueDate}`}>
           {fmtDue(issue.dueDate)}

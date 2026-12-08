@@ -830,9 +830,13 @@ impl Engine {
                 let due = task
                     .target_date
                     .and_then(|due| NaiveDate::parse_from_str(&due, "%Y-%m-%d").ok());
+                // A sub-task ranks by its parent's priority: the one dial a
+                // person turns to speed a family up or let it yield.
+                let priority = task.parent_priority.as_deref().unwrap_or(&task.priority);
                 let mut standing =
-                    Standing::new(status, &task.priority, due, run.created_at, task.issue_key);
+                    Standing::new(status, priority, due, run.created_at, task.issue_key);
                 standing.part_of = task.parent_id.zip(task.position);
+                standing.family_underway = task.family_underway;
                 Some((standing, run))
             })
             .collect())

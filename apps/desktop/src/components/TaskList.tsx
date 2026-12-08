@@ -4,7 +4,7 @@ import { useRunnerOnline } from "../runnerCapacity";
 import type { Column } from "./TaskBoard";
 import SubTaskMarker from "./SubTaskMarker";
 import type { OnSubTasks } from "./TaskCard";
-import { Avatar, PriorityIcon, RunDot, StatusIcon, priorityLabel } from "./TaskBits";
+import { Avatar, PriorityIcon, RunDot, StatusIcon, priorityLabel, shownPriority } from "./TaskBits";
 
 export type TaskSortKey = "status" | "priority" | "milestone";
 export type TaskSort = { key: TaskSortKey; dir: "asc" | "desc" };
@@ -26,7 +26,7 @@ export function sortTasks(issues: IssueSummary[], sort: TaskSort, columns: Colum
   const sign = sort.dir === "asc" ? 1 : -1;
   const primary = (a: IssueSummary, b: IssueSummary) => {
     if (sort.key === "status") return sign * (statusRank(a) - statusRank(b));
-    if (sort.key === "priority") return sign * (priorityRank(a.priority) - priorityRank(b.priority));
+    if (sort.key === "priority") return sign * (priorityRank(shownPriority(a)) - priorityRank(shownPriority(b)));
     const left = a.milestoneId ? titles.get(a.milestoneId) : undefined;
     const right = b.milestoneId ? titles.get(b.milestoneId) : undefined;
     if (left === undefined || right === undefined) return (left === undefined ? 1 : 0) - (right === undefined ? 1 : 0);
@@ -144,8 +144,8 @@ export default function TaskList({
                 {title.get(issue.status) ?? issue.status.replace(/_/g, " ")}
               </span>
               <span className="task-row-prio">
-                <PriorityIcon priority={issue.priority} />
-                {priorityLabel(issue.priority)}
+                <PriorityIcon priority={shownPriority(issue)} />
+                {priorityLabel(shownPriority(issue))}
               </span>
               <span className="task-row-who">
                 {issue.assignee ? (

@@ -5,6 +5,7 @@
 
 use super::RunService;
 use crate::model::Run;
+use crate::services::issue_links::FAMILY_UNDERWAY;
 use anyhow::Result;
 use chrono::Utc;
 use sqlx::FromRow;
@@ -28,6 +29,10 @@ pub struct QueuedTask {
     pub parent_id: Option<Uuid>,
     /// Its position among the parent's sub-tasks.
     pub position: Option<i64>,
+    /// The parent's priority, for a sub-task.
+    pub parent_priority: Option<String>,
+    /// Whether the family the task is a sub-task of is underway.
+    pub family_underway: bool,
 }
 
 /// What a runner measured of a run that finished.
@@ -59,17 +64,20 @@ impl RunService<'_> {
         .await?)
     }
 
-    /// The task of every queued run, with its milestone's date and its place
-    /// among its parent's sub-tasks.
+    /// The task of every queued run, with its milestone's date, its place
+    /// among its parent's sub-tasks, the parent's priority and whether the
+    /// family is underway.
     pub async fn queued_tasks(&self) -> Result<Vec<QueuedTask>> {
-        Ok(sqlx::query_as::<_, QueuedTask>(
+        Ok(sqlx::query_as::<_, QueuedTask>(&format!(
             "select r.id as run_id, i.issue_key, i.status, i.priority, m.target_date,
-                    l.linked_id as parent_id, l.position
+                    l.linked_id as parent_id, l.position, p.priority as parent_priority,
+                    (p.id is not null and {FAMILY_UNDERWAY}) as family_underway
                from runs r join issues i on i.id = r.issue_id
                left join milestones m on m.id = i.milestone_id
                left join issue_links l on l.issue_id = i.id and l.kind = 'part_of'
-              where r.status = 'queued'",
-        )
+               left join issues p on p.id = l.linked_id
+              where r.status = 'queued'"
+        ))
         .fetch_all(&self.db.pool)
         .await?)
     }

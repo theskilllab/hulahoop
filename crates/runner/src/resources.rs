@@ -38,8 +38,8 @@ const GIB: u64 = 1 << 30;
 
 /// Where a run ranked when the server claimed it for this runner; lower is
 /// better. Fields compare in order, so the derived order is the ranking: the
-/// task closest to done, the earliest milestone date, the priority, then the
-/// run queued first. When the host is short, the worst-ranked live run gives
+/// task closest to done, the earliest milestone date, the priority, whether
+/// its family is underway, then the run queued first. When the host is short, the worst-ranked live run gives
 /// way first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Rank {
@@ -47,6 +47,8 @@ pub struct Rank {
     /// Days since 1970-01-01 of the milestone's date; `u32::MAX` for none.
     pub due_day: u32,
     pub priority: u8,
+    /// 0 when the task's family is underway, 1 when not.
+    pub family: u8,
     pub queued_ms: i64,
 }
 
@@ -57,6 +59,7 @@ impl Rank {
         tier: 0,
         due_day: u32::MAX,
         priority: 0,
+        family: 0,
         queued_ms: 0,
     };
 
@@ -74,6 +77,10 @@ impl Rank {
                 .as_u64()
                 .map_or(u32::MAX, |day| day.min(u64::from(u32::MAX)) as u32),
             priority: priority.min(u64::from(u8::MAX)) as u8,
+            // An older server does not send it: no family counts as underway.
+            family: rank["family"]
+                .as_u64()
+                .map_or(1, |family| family.min(1) as u8),
             queued_ms,
         }
     }
@@ -1435,6 +1442,7 @@ mod tests {
                 tier: 1,
                 due_day: 20000,
                 priority: 2,
+                family: 1,
                 queued_ms: 1234
             }
         );

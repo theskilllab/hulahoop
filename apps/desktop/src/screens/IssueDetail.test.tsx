@@ -107,6 +107,16 @@ describe("IssueDetail properties use the shared dropdown", () => {
     expect(api.updateIssue).toHaveBeenCalledWith("i1", { priority: "high" });
   });
 
+  it("shows a sub-task its parent's priority, with no choice and a link to where it is set", async () => {
+    const { onOpen } = setup(issue({ priority: "high", parent: { id: "p", key: "HUL-9", title: "The parent", priority: "low" } }));
+    expect(screen.queryByRole("button", { name: "Priority" })).toBeNull();
+    const row = Array.from(document.querySelectorAll("dt")).find((dt) => dt.textContent === "Priority")!.nextElementSibling!;
+    expect(row.textContent).toBe("Lowset onHUL-9");
+    expect(within(row as HTMLElement).getByRole("img").getAttribute("aria-label")).toBe("Priority: Low");
+    await userEvent.click(within(row as HTMLElement).getByRole("button", { name: "HUL-9" }));
+    expect(onOpen).toHaveBeenCalledWith("p");
+  });
+
   it("moves status through the popover", async () => {
     setup();
     await userEvent.click(screen.getByRole("button", { name: "Status" }));
@@ -280,8 +290,8 @@ describe("IssueDetail has no Linked tasks entry", () => {
 
   it("the panel's query asks for the parent and the sub-tasks, and no longer for siblings or the merge order", () => {
     const selects = (doc: string, field: string) => new RegExp(`\\b${field}\\b`).test(doc);
-    expect(ISSUE_DETAIL_FIELDS).toMatch(/parent \{ id key title \}/);
-    expect(ISSUE_DETAIL_FIELDS).toMatch(/subTasks \{[^}]*\bid key title status priority\b/);
+    expect(ISSUE_DETAIL_FIELDS).toMatch(/parent \{ id key title priority \}/);
+    expect(ISSUE_DETAIL_FIELDS).toMatch(/subTasks \{[^}]*\bid key title status\b/);
     expect(selects(ISSUE_DETAIL_FIELDS, "siblings"), "ISSUE_DETAIL_FIELDS selects siblings").toBe(false);
     expect(selects(ISSUE_DETAIL_FIELDS, "mergeOrder"), "ISSUE_DETAIL_FIELDS selects mergeOrder").toBe(false);
   });
