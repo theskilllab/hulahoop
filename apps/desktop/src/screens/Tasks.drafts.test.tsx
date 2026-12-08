@@ -72,7 +72,6 @@ function tasks(openId: string) {
       agents={[]}
       milestones={[]}
       artifacts={[]}
-      onNewArtifact={() => {}}
       onOpenArtifact={() => {}}
       onOpenAgent={() => {}}
       projectFilter={[]}

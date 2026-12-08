@@ -701,7 +701,6 @@ export default function App() {
             onOpen={(id) => setView(id ? { name: "issue", id } : { name: "tasks" })}
             onNew={() => setCreatingTask(true)}
             artifacts={artifacts}
-            onNewArtifact={(issueId) => setNewArtifact({ issueId })}
             onOpenArtifact={(id) => {
               setOpenArtifactId(id);
               setView({ name: "artifacts" });

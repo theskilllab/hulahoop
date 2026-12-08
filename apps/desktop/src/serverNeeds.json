@@ -971,9 +971,7 @@
       },
       "screens": [
         "Artifact detail",
-        "Artifacts",
-        "Issue detail",
-        "Tasks"
+        "Artifacts"
       ],
       "types": [
         "UUID"
@@ -2091,18 +2089,6 @@
           }
         },
         "fileCount": {},
-        "files": {
-          "fields": {
-            "artifactId": {},
-            "createdAt": {},
-            "filename": {},
-            "id": {},
-            "mime": {},
-            "size": {},
-            "title": {},
-            "whole": {}
-          }
-        },
         "id": {},
         "key": {},
         "mergeAfter": {},

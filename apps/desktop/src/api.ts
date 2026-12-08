@@ -209,8 +209,6 @@ export interface Issue {
   /** Runs the cap leaves out: cancelled by a person, or lost to the runner or server. */
   runsExcludedFromCap?: number;
   runLimit?: number;
-  /** Every file of every artifact on the task; only the detail query carries them. */
-  files?: TaskFile[];
   runs: Run[];
   /** Every run of its sub-tasks, newest first; only the detail query carries them. */
   subTaskRuns?: Run[];
@@ -236,7 +234,6 @@ export type IssueSummary = Omit<
   | "reviews"
   | "comments"
   | "currentRun"
-  | "files"
   | "stats"
   | "parent"
   | "subTasks"
@@ -413,20 +410,6 @@ export interface ArtifactFile {
   filename: string;
   mime: string;
   size: number;
-}
-
-/** One file on a task, with the artifact that holds it. */
-export interface TaskFile {
-  id: string;
-  artifactId: string;
-  /** The holding artifact's title. */
-  title: string;
-  filename: string;
-  mime: string;
-  size: number;
-  createdAt: string;
-  /** The file is all its artifact holds, so removing it removes the artifact. */
-  whole: boolean;
 }
 
 let connection: Connection | null = null;
@@ -636,7 +619,6 @@ export const ISSUE_DETAIL_FIELDS = `
   subTasks { id key title status priority assignee { type id name } currentRun { id agentId status waitReason } }
   assignee { type id name }
   stats { ${STATS_FIELDS} }
-  files { id artifactId title filename mime size createdAt whole }
   effort { total { ${STATS_FIELDS} } tasks { issue { id key title status } stats { ${STATS_FIELDS} } } }
   runs { ${RUN_DETAIL_FIELDS} }
   subTaskRuns { ${RUN_DETAIL_FIELDS} }

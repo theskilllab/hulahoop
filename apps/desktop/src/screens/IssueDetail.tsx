@@ -17,11 +17,11 @@ import {
 import Activity from "../components/Activity";
 import AgentBox from "../components/AgentBox";
 import ArtifactsSection from "../components/ArtifactsSection";
-import FilesSection from "../components/FilesSection";
 import PartOf from "../components/PartOf";
 import { MarkdownView, RichText } from "../components/prose";
 import Select, { type SelectOption } from "../components/Select";
 import SubTasksSection from "../components/SubTasksSection";
+import { useFileDragOver } from "../components/useFileDragOver";
 import { type Column } from "../components/TaskBoard";
 import {
   RunStatusChip,
@@ -133,7 +133,6 @@ type Props = {
   columns: Column[];
   /** The artifacts that belong to this task. */
   artifacts: Artifact[];
-  onNewArtifact: () => void;
   onOpenArtifact: (id: string) => void;
   onChanged: () => void | Promise<void>;
   onOpenTranscript: (run: Run) => void;
@@ -159,7 +158,6 @@ export default function IssueDetail({
   milestones,
   columns,
   artifacts,
-  onNewArtifact,
   onOpenArtifact,
   onChanged,
   onOpenTranscript,
@@ -170,6 +168,7 @@ export default function IssueDetail({
   onOpen,
 }: Props) {
   const [busy, setBusy] = useState<string | null>(null);
+  const drag = useFileDragOver();
 
   /** Runs an action, refreshes, and says whether the action went through. */
   async function run(label: string, action: () => Promise<unknown>, saved?: string): Promise<boolean> {
@@ -196,7 +195,7 @@ export default function IssueDetail({
     run("save", () => updateIssue(issue.id, patch), saved);
 
   return (
-    <div className="tpage">
+    <div className="tpage" {...drag.handlers}>
       <div className="tpage-main">
         {issue.parent ? <PartOf parent={issue.parent} onOpen={onOpen} /> : null}
         <TitleField title={issue.title} onSave={(title) => save({ title })} />
@@ -206,12 +205,13 @@ export default function IssueDetail({
           onDraft={(update) => onDraft("description", update)}
           onSave={(body) => save({ body })}
         />
-        <ArtifactsSection artifacts={artifacts} onNew={onNewArtifact} onOpen={onOpenArtifact} />
-        <FilesSection
-          files={issue.files ?? []}
+        <ArtifactsSection
+          artifacts={artifacts}
           workspaceId={workspaceId}
           projectId={issue.projectId}
           issueId={issue.id}
+          dragging={drag.dragging}
+          onOpen={onOpenArtifact}
           onChanged={onChanged}
           onError={onError}
         />

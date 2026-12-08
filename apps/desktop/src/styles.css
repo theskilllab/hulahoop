@@ -3885,7 +3885,7 @@ input[type="date"].date-empty::-webkit-datetime-edit { color: var(--line); }
 .props-due { display: flex; align-items: center; gap: var(--s1); }
 .props-text { min-height: var(--h-compact); display: flex; align-items: center; }
 
-/* Files */
+/* A task's artifacts */
 .tsec.files { border-radius: var(--r-md); }
 .tsec.files.over .file-drop { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
 .file-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--r-md); }
@@ -3902,8 +3902,9 @@ input[type="date"].date-empty::-webkit-datetime-edit { color: var(--line); }
   color: var(--text);
   font-size: var(--fs-sm);
   text-align: left;
+  cursor: pointer;
 }
-.file-preview { padding: 0 var(--s2) var(--s2); }
+.file-row > :not(.file-name) { flex: none; white-space: nowrap; }
 .file-preview-img { display: block; max-width: 100%; max-height: 360px; border-radius: var(--r-sm); border: 1px solid var(--line); }
 .file-preview-text {
   max-height: 280px;
@@ -4489,26 +4490,6 @@ button.link.new-milestone-choose { justify-self: start; font-size: var(--fs-xs);
 .art-side dl { display: grid; grid-template-columns: 90px 1fr; gap: var(--s2); margin: 0; font-size: var(--fs-sm); }
 .art-side dt { color: var(--muted); }
 .art-side dd { margin: 0; display: flex; align-items: center; gap: var(--s1); }
-
-/* ---------- Task artifacts section ---------- */
-.art-mini {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  width: 100%;
-  min-height: var(--h-compact);
-  padding: 0 var(--s2);
-  border: 0;
-  border-radius: var(--r-md);
-  background: transparent;
-  color: inherit;
-  font-size: var(--fs-sm);
-  text-align: left;
-  cursor: pointer;
-}
-.art-mini:hover { background: var(--bg-2); }
-.art-mini-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 500; }
-.art-mini .count { display: inline-flex; align-items: center; gap: var(--s0); color: var(--muted); font-size: var(--fs-xs); }
 
 /* ---------- Agents screen ---------- */
 .warn-text { color: var(--warn); }
