@@ -2,9 +2,8 @@
 //! port and a token. Nothing else crosses the boundary.
 
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{self, Child, Command, Stdio};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
 use tauri::{Manager, State};
 use update::{update_check, update_download, update_install, Pending};
 
@@ -17,6 +16,8 @@ mod window;
 struct Shell {
     server: Mutex<Option<Child>>,
     runner: Mutex<Option<Child>>,
+    /// Why the built-in server is not there, shown on the Connect screen.
+    failure: Mutex<Option<String>>,
 }
 
 #[derive(serde::Serialize, Clone)]
@@ -86,7 +87,10 @@ fn open_url(url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn connection() -> Result<Connection, String> {
+fn connection(shell: State<Shell>) -> Result<Connection, String> {
+    if let Some(failure) = shell.failure.lock().unwrap().clone() {
+        return Err(failure);
+    }
     let dir = data_dir();
     let path = dir.join("connection.json");
     let raw = std::fs::read_to_string(&path)
@@ -147,22 +151,13 @@ fn spawn(args: &[&str], data_dir: &Path) -> Result<Child, String> {
     Command::new(&binary)
         .args(args)
         .env("HULAHOOP_DATA", data_dir)
+        // The children end with the app, even a force-quit one; otherwise an
+        // orphan server and runner meet a second runner on the next launch.
+        .env("HULAHOOP_EXIT_WITH_PARENT", process::id().to_string())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|error| format!("starting {}: {error}", binary.display()))
-}
-
-fn wait_for_connection(data_dir: &Path) -> Result<(), String> {
-    let path = data_dir.join("connection.json");
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while Instant::now() < deadline {
-        if path.exists() {
-            return Ok(());
-        }
-        std::thread::sleep(Duration::from_millis(120));
-    }
-    Err(format!("the server did not write {} in 30s", path.display()))
 }
 
 fn main() {
@@ -170,6 +165,7 @@ fn main() {
         .manage(Shell {
             server: Mutex::new(None),
             runner: Mutex::new(None),
+            failure: Mutex::new(None),
         })
         .manage(Pending::default())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -191,19 +187,7 @@ fn main() {
             std::fs::create_dir_all(&dir)?;
             let shell: State<Shell> = app.state();
 
-            // A server that is already running (for example from `just dev`) owns
-            // the port and the token; starting a second one would fight for it.
-            let already_running = dir.join("connection.json").exists();
-            if !already_running {
-                let server = spawn(
-                    &["serve", "--data-dir", &dir.to_string_lossy()],
-                    &dir,
-                )?;
-                *shell.server.lock().unwrap() = Some(server);
-                wait_for_connection(&dir)?;
-            }
-            let runner = spawn(&["runner"], &dir)?;
-            *shell.runner.lock().unwrap() = Some(runner);
+            start_children(&shell, &dir)?;
             // Creating a tray elsewhere needs libappindicator, and a hidden window would have no way back.
             if cfg!(target_os = "macos") {
                 tray::install(app.handle())?;
@@ -230,12 +214,31 @@ fn main() {
         });
 }
 
+/// Starts the server unless one answers on `dir`, then the runner. A server
+/// that cannot be started is recorded for the Connect screen rather than
+/// failing setup, so the window still opens; a runner without a server would
+/// point at nothing, so none is started then.
+fn start_children(shell: &Shell, dir: &Path) -> Result<(), String> {
+    let dir_arg = dir.to_string_lossy();
+    match server::ensure(dir, || spawn(&["serve", "--data-dir", &dir_arg], dir)) {
+        Ok(server) => *shell.server.lock().unwrap() = server,
+        Err(reason) => {
+            *shell.failure.lock().unwrap() =
+                Some(format!("The built-in server did not start: {reason}"));
+            return Ok(());
+        }
+    }
+    let runner = spawn(&["runner"], dir)?;
+    *shell.runner.lock().unwrap() = Some(runner);
+    Ok(())
+}
+
 /// Stops the server and runner this shell started. Safe to call twice.
 fn stop_children(app: &tauri::AppHandle) {
     let shell: State<Shell> = app.state();
     let _ = stop(&shell.runner);
-    // A killed server leaves its connection.json behind, and the next launch
-    // would take it for a server that is still running and start none.
+    // A killed server leaves its connection.json behind. The next launch would
+    // find out it is stale, but only after a failed probe; removing it is cheaper.
     if stop(&shell.server) {
         let _ = std::fs::remove_file(data_dir().join("connection.json"));
     }

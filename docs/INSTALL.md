@@ -186,7 +186,10 @@ available" with "Restart to update"; the app never restarts by itself, and
 that the server it is connected to offers what the new version needs; when it
 does not, the line says "Version x needs a newer server" and the person decides.
 An update waits while a run is active on the app's own server: the update
-replaces that server too. Pre-releases are never offered.
+replaces that server too. The offer comes back by itself when the run ends.
+When the app's own server does not answer, the line says so, since the app
+could not check for an active run, and offers "Install anyway". Pre-releases
+are never offered.
 
 The first version with the updater is installed by hand once; it updates itself
 from then on. A build without the updater's public key (`just bundle`,

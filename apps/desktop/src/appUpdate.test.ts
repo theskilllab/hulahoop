@@ -284,13 +284,12 @@ describe("installUpdate", () => {
     await offered();
     for (const answer of ["unreachable", "active"] as const) {
       const seen: string[] = [];
-      const { result } = renderHook(() => update.useUpdateState());
       runs.localRuns.mockImplementation(() => {
-        seen.push(result.current.kind);
+        seen.push(state().kind);
         return Promise.resolve(answer);
       });
       const before = JSON.stringify(state());
-      await act(() => update.installUpdate());
+      await update.installUpdate();
       expect(seen[0]).toBe("checking");
       expect(JSON.stringify(state())).not.toBe(before);
     }

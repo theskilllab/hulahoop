@@ -22,6 +22,7 @@ use tokio::{signal, time};
 
 mod bundled;
 mod install;
+mod parent;
 mod requirements;
 
 #[tokio::main]
@@ -36,8 +37,14 @@ async fn main() -> Result<()> {
 
     let args: Vec<String> = env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("serve") => hulahoop_server::serve(args[1..].to_vec()).await,
-        Some("runner") => hulahoop_runner::run(args[1..].to_vec()).await,
+        Some("serve") => {
+            parent::exit_with_parent();
+            hulahoop_server::serve(args[1..].to_vec()).await
+        }
+        Some("runner") => {
+            parent::exit_with_parent();
+            hulahoop_runner::run(args[1..].to_vec()).await
+        }
         Some("user") => user_cmd::run(args[1..].to_vec()).await,
         Some("up") => up(&args[1..]).await,
         Some("doctor") => doctor().await,

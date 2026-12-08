@@ -1,17 +1,34 @@
 import { useEffect } from "react";
-import { dismissUpdate, installUpdate, startUpdateChecks, useUpdateState, type UpdateState } from "../appUpdate";
+import {
+  dismissUpdate,
+  installUpdate,
+  startUpdateChecks,
+  useUpdateState,
+  type Blocked,
+  type UpdateState,
+} from "../appUpdate";
 import { useConnection } from "../connection";
 import { useOutdated } from "../serverAge";
 import "./ConnectionBanner.css";
 import "./UpdateBanner.css";
 
 const LOCAL_RUN = " A local run is active; it installs when the run has finished.";
+const UNREACHABLE = " This Mac's own server did not answer, so the app could not check for an active run.";
 
 interface Line {
   text: string;
   /** The label of the button that installs, or null when there is none. */
   install: string | null;
   dismiss: boolean;
+}
+
+/** A run blocks the install until it ends, and the offer comes back by itself, so there is nothing to press. */
+function availableLine(offer: string, serverLacks: boolean, blocked: Blocked): Line {
+  if (blocked === "run") return { text: offer + LOCAL_RUN, install: null, dismiss: true };
+  if (blocked === "unreachable") {
+    return { text: offer + UNREACHABLE, install: serverLacks ? "Update anyway" : "Install anyway", dismiss: true };
+  }
+  return { text: offer, install: serverLacks ? "Update anyway" : "Restart to update", dismiss: true };
 }
 
 function line(state: Exclude<UpdateState, { kind: "none" }>): Line {
@@ -21,12 +38,10 @@ function line(state: Exclude<UpdateState, { kind: "none" }>): Line {
       const offer = state.serverLacks
         ? `Version ${v} needs a newer server. Update the server first.`
         : `Version ${v} is available.`;
-      return {
-        text: state.localRun ? offer + LOCAL_RUN : offer,
-        install: state.serverLacks ? "Update anyway" : "Restart to update",
-        dismiss: true,
-      };
+      return availableLine(offer, state.serverLacks, state.blocked);
     }
+    case "checking":
+      return { text: `Checking whether version ${v} can be installed…`, install: null, dismiss: false };
     case "installing":
       return { text: `Downloading version ${v}…`, install: null, dismiss: false };
     case "failed":
