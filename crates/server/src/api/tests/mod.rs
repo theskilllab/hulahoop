@@ -5,6 +5,7 @@ use super::*;
 mod claim_spec;
 mod completion_size;
 mod hand_back;
+mod login_sync;
 mod onboarding;
 mod onboarding_run;
 mod project_repos;

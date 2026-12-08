@@ -9,6 +9,7 @@ mod checkout;
 mod concurrent_runs;
 mod hand_back;
 mod handover;
+mod login_sync;
 mod lumi_auth;
 mod lumi_reply;
 mod memory_guard;
