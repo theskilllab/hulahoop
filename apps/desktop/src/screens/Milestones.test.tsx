@@ -1,7 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import type { Milestone } from "../api";
+import type { Issue, Milestone } from "../api";
 
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
@@ -35,7 +35,6 @@ const milestone = (over: Partial<Milestone>): Milestone => ({
 function setup(milestones: Milestone[], extra: Record<string, unknown> = {}) {
   return render(
     <Milestones
-      {...extra}
       onNewArtifact={() => {}}
       workspaceId="w1"
       projects={[]}
@@ -45,6 +44,7 @@ function setup(milestones: Milestone[], extra: Record<string, unknown> = {}) {
       onChanged={() => {}}
       onOpenIssue={() => {}}
       onOpenArtifacts={() => {}}
+      {...extra}
     />,
   );
 }
@@ -133,5 +133,49 @@ describe("Milestone detail description", () => {
     expect(link?.getAttribute("href")).toBe("https://example.com/notes");
     expect(view.textContent).not.toContain("##");
     expect(view.textContent).not.toContain("**");
+  });
+});
+
+describe("Milestone detail actions", () => {
+  it("New artifact sits beside Link tasks in the page's actions and opens the dialog for this milestone", async () => {
+    const onNewArtifact = vi.fn();
+    const { container } = setup([milestone({ id: "m7" })], { onNewArtifact });
+    const actions = container.querySelector(".ms-actions") as HTMLElement;
+    const button = within(actions).getByRole("button", { name: "New artifact" });
+    const names = within(actions)
+      .getAllByRole("button")
+      .map((entry) => entry.textContent?.trim());
+    expect(names.indexOf("New artifact")).toBe(names.indexOf("Link tasks") + 1);
+    expect(button.querySelector("svg")).not.toBeNull();
+    await userEvent.click(button);
+    expect(onNewArtifact).toHaveBeenCalledWith("m7");
+  });
+
+  it("offers New artifact once, and not in the Artifacts heading", () => {
+    const { container } = setup([milestone({})]);
+    expect(screen.getAllByRole("button", { name: "New artifact" })).toHaveLength(1);
+    for (const heading of container.querySelectorAll(".ms-heading")) expect(heading.querySelector("button")).toBeNull();
+  });
+
+  it("is offered on a closed milestone too", () => {
+    const { container } = setup([milestone({ status: "closed" })]);
+    const actions = container.querySelector(".ms-actions") as HTMLElement;
+    expect((within(actions).getByRole("button", { name: "New artifact" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+});
+
+describe("Milestone detail task list", () => {
+  it("a 300-character title shortens in its row and keeps the status and the unlink button", () => {
+    const title = "Long title ".repeat(30).slice(0, 300);
+    const issue = { id: "i1", key: "BAL-1", title, status: "todo", milestoneId: "m1", projectId: null } as unknown as Issue;
+    const { container } = setup([milestone({})], { issues: [issue] });
+    const unlink = screen.getByRole("button", { name: "Unlink BAL-1 from this milestone" });
+    const row = unlink.closest(".mt-row") as HTMLElement;
+    const name = within(row).getByText(title);
+    expect(name.classList.contains("od-fill")).toBe(true);
+    expect(name.classList.contains("ms-name")).toBe(true);
+    expect(within(row).getByText(/To do/)).toBeTruthy();
+    expect(row.parentElement?.classList.contains("mt-list")).toBe(true);
+    expect(container.querySelectorAll(".mt-list")).toHaveLength(1);
   });
 });

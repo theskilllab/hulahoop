@@ -132,3 +132,16 @@ describe("diffs scroll sideways without losing their look", () => {
     for (const body of bodiesFor(css, ".ftree button")) expect(body).not.toMatch(/flex-wrap\s*:\s*wrap\b/);
   });
 });
+
+describe("a milestone's task list cannot widen past its pane", () => {
+  // An `auto` grid track is never narrower than a row's min-content width, so one
+  // unwrapped long title widened every row; a `minmax(0, 1fr)` track lets it shrink.
+  it("the list is a one-column grid whose column can shrink to the pane", () => {
+    expect(bodiesFor(css, ".mt-list").some((body) => declares(body, "grid-template-columns", "minmax(0, 1fr)"))).toBe(true);
+  });
+
+  it("a row's main button can shrink and its title ends in an ellipsis", () => {
+    expect(bodiesFor(css, ".mt-main").some((body) => declares(body, "min-width", "0"))).toBe(true);
+    expect(bodiesFor(css, ".ms-name").some((body) => declares(body, "text-overflow", "ellipsis"))).toBe(true);
+  });
+});
