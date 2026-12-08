@@ -9,6 +9,7 @@ use tauri::{Manager, State};
 use update::{update_check, update_download, update_install, Pending};
 
 mod menu;
+mod server;
 mod tray;
 mod update;
 mod window;

@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const api = vi.hoisted(() => ({ invoke: vi.fn(), savedRemote: vi.fn() }));
 const shell = vi.hoisted(() => ({ hasShell: vi.fn() }));
 const check = vi.hoisted(() => ({ loadSchema: vi.fn() }));
-const runs = vi.hoisted(() => ({ localRunActive: vi.fn() }));
+const runs = vi.hoisted(() => ({ localRuns: vi.fn() }));
 
 vi.mock("./api", () => api);
 vi.mock("./menu", () => shell);
@@ -77,7 +77,7 @@ beforeEach(async () => {
   vi.resetModules();
   shell.hasShell.mockReturnValue(true);
   api.savedRemote.mockReturnValue(null);
-  runs.localRunActive.mockResolvedValue(false);
+  runs.localRuns.mockResolvedValue("idle");
   check.loadSchema.mockResolvedValue(schema(true));
   update = await import("./appUpdate");
 });
@@ -90,7 +90,7 @@ describe("checkForUpdate", () => {
   it("makes an offer of a newer version available", async () => {
     shellAnswers({ version: "0.3.0", needs: NEEDS });
     await update.checkForUpdate();
-    expect(state()).toEqual({ kind: "available", version: "0.3.0", serverLacks: false, localRun: false });
+    expect(state()).toEqual({ kind: "available", version: "0.3.0", serverLacks: false, blocked: null });
   });
 
   it("stays at none when the shell finds nothing newer", async () => {
@@ -211,22 +211,89 @@ describe("installUpdate", () => {
     await Promise.race([pending, new Promise((done) => setTimeout(done, 10))]);
   });
 
+  it("is checking, before anything is downloaded, while the local server is asked", async () => {
+    await offered();
+    let answer!: (value: string) => void;
+    runs.localRuns.mockReturnValue(new Promise((done) => (answer = done)));
+    const pending = update.installUpdate();
+    expect(state()).toEqual({ kind: "checking", version: "0.3.0" });
+    expect(commands()).not.toContain("update_download");
+    answer("idle");
+    await pending;
+    expect(commands()).toEqual(["update_download", "update_install"]);
+  });
+
   it("downloads and installs nothing while a local run is active", async () => {
     await offered();
-    runs.localRunActive.mockResolvedValue(true);
+    runs.localRuns.mockResolvedValue("active");
     await update.installUpdate();
     expect(commands()).not.toContain("update_download");
     expect(commands()).not.toContain("update_install");
-    expect(state()).toMatchObject({ kind: "available", version: "0.3.0", localRun: true });
+    expect(state()).toEqual({ kind: "available", version: "0.3.0", serverLacks: false, blocked: "run" });
+  });
+
+  it("does nothing when pressed again while a run blocks the update", async () => {
+    await offered();
+    runs.localRuns.mockResolvedValue("active");
+    await update.installUpdate();
+    runs.localRuns.mockClear();
+    await update.installUpdate();
+    expect(runs.localRuns).not.toHaveBeenCalled();
+    expect(commands()).toEqual([]);
+    expect(state()).toMatchObject({ kind: "available", blocked: "run" });
+  });
+
+  it("says the local server could not be asked, and installs nothing yet", async () => {
+    await offered();
+    runs.localRuns.mockResolvedValue("unreachable");
+    await update.installUpdate();
+    expect(commands()).not.toContain("update_download");
+    expect(state()).toEqual({ kind: "available", version: "0.3.0", serverLacks: false, blocked: "unreachable" });
+  });
+
+  it("installs anyway on the next press while the local server still cannot be asked", async () => {
+    await offered();
+    runs.localRuns.mockResolvedValue("unreachable");
+    await update.installUpdate();
+    api.invoke.mockClear();
+    await update.installUpdate();
+    expect(commands()).toEqual(["update_download", "update_install"]);
+  });
+
+  it("still stops for a run that is really active when installing anyway", async () => {
+    await offered();
+    runs.localRuns.mockResolvedValue("unreachable");
+    await update.installUpdate();
+    api.invoke.mockClear();
+    runs.localRuns.mockResolvedValue("active");
+    await update.installUpdate();
+    expect(commands()).not.toContain("update_install");
+    expect(state()).toMatchObject({ kind: "available", version: "0.3.0", blocked: "run" });
   });
 
   it("stops before installing when a run starts during the download", async () => {
     await offered();
-    runs.localRunActive.mockResolvedValueOnce(false).mockResolvedValue(true);
+    runs.localRuns.mockResolvedValueOnce("idle").mockResolvedValue("active");
     await update.installUpdate();
     expect(commands()).toContain("update_download");
     expect(commands()).not.toContain("update_install");
-    expect(state()).toMatchObject({ kind: "available", version: "0.3.0", localRun: true });
+    expect(state()).toMatchObject({ kind: "available", version: "0.3.0", blocked: "run" });
+  });
+
+  it("changes what the banner shows on every press", async () => {
+    await offered();
+    for (const answer of ["unreachable", "active"] as const) {
+      const seen: string[] = [];
+      const { result } = renderHook(() => update.useUpdateState());
+      runs.localRuns.mockImplementation(() => {
+        seen.push(result.current.kind);
+        return Promise.resolve(answer);
+      });
+      const before = JSON.stringify(state());
+      await act(() => update.installUpdate());
+      expect(seen[0]).toBe("checking");
+      expect(JSON.stringify(state())).not.toBe(before);
+    }
   });
 
   it.each(["signature", "download", "install"] as const)("turns a %s failure into failed", async (kind) => {
@@ -246,6 +313,99 @@ describe("installUpdate", () => {
     await update.installUpdate();
     await vi.waitFor(() => expect(commands()).toContain("update_check"));
     await vi.waitFor(() => expect(state()).toMatchObject({ kind: "available", version: "0.3.1" }));
+  });
+});
+
+describe("the offer blocked by a local run", () => {
+  async function blockedByRun() {
+    shellAnswers({ version: "0.3.0", needs: NEEDS });
+    await update.checkForUpdate();
+    vi.useFakeTimers();
+    runs.localRuns.mockResolvedValue("active");
+    await update.installUpdate();
+    api.invoke.mockClear();
+    runs.localRuns.mockClear();
+  }
+
+  it("asks again every RUN_POLL_MS", () => {
+    expect(update.RUN_POLL_MS).toBe(5000);
+  });
+
+  it("comes back by itself when the run ends, and installs nothing", async () => {
+    await blockedByRun();
+    runs.localRuns.mockResolvedValue("idle");
+    await vi.advanceTimersByTimeAsync(update.RUN_POLL_MS);
+    expect(runs.localRuns).toHaveBeenCalled();
+    expect(state()).toEqual({ kind: "available", version: "0.3.0", serverLacks: false, blocked: null });
+    expect(commands()).not.toContain("update_download");
+    expect(commands()).not.toContain("update_install");
+  });
+
+  it("keeps waiting while the run is still active", async () => {
+    await blockedByRun();
+    await vi.advanceTimersByTimeAsync(update.RUN_POLL_MS * 3);
+    expect(runs.localRuns.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(state()).toMatchObject({ kind: "available", blocked: "run" });
+    runs.localRuns.mockResolvedValue("idle");
+    await vi.advanceTimersByTimeAsync(update.RUN_POLL_MS);
+    expect(state()).toMatchObject({ kind: "available", blocked: null });
+    expect(commands()).not.toContain("update_install");
+  });
+
+  it("says so when the local server stops answering while it waits", async () => {
+    await blockedByRun();
+    runs.localRuns.mockResolvedValue("unreachable");
+    await vi.advanceTimersByTimeAsync(update.RUN_POLL_MS);
+    expect(state()).toMatchObject({ kind: "available", blocked: "unreachable" });
+  });
+
+  it("stops asking once the offer is dismissed", async () => {
+    await blockedByRun();
+    update.dismissUpdate();
+    await vi.advanceTimersByTimeAsync(update.RUN_POLL_MS * 4);
+    expect(runs.localRuns).not.toHaveBeenCalled();
+    expect(state()).toEqual({ kind: "none" });
+  });
+
+  it("stops asking once the offer has come back", async () => {
+    await blockedByRun();
+    runs.localRuns.mockResolvedValue("idle");
+    await vi.advanceTimersByTimeAsync(update.RUN_POLL_MS);
+    runs.localRuns.mockClear();
+    await vi.advanceTimersByTimeAsync(update.RUN_POLL_MS * 4);
+    expect(runs.localRuns).not.toHaveBeenCalled();
+  });
+});
+
+describe("checkForUpdate around a press", () => {
+  it("leaves the state alone while an install is being checked", async () => {
+    shellAnswers({ version: "0.3.0", needs: NEEDS });
+    await update.checkForUpdate();
+    runs.localRuns.mockReturnValue(new Promise(() => {}));
+    void update.installUpdate();
+    api.invoke.mockClear();
+    expect(await update.checkForUpdate()).toBe(true);
+    expect(commands()).not.toContain("update_check");
+    expect(state()).toEqual({ kind: "checking", version: "0.3.0" });
+  });
+
+  it("keeps the reason when it offers the same version again", async () => {
+    shellAnswers({ version: "0.3.0", needs: NEEDS });
+    await update.checkForUpdate();
+    runs.localRuns.mockResolvedValue("unreachable");
+    await update.installUpdate();
+    await update.checkForUpdate();
+    expect(state()).toMatchObject({ kind: "available", version: "0.3.0", blocked: "unreachable" });
+  });
+
+  it("starts a different version with nothing in the way", async () => {
+    shellAnswers({ version: "0.3.0", needs: NEEDS });
+    await update.checkForUpdate();
+    runs.localRuns.mockResolvedValue("unreachable");
+    await update.installUpdate();
+    shellAnswers({ version: "0.3.1", needs: NEEDS });
+    await update.checkForUpdate();
+    expect(state()).toEqual({ kind: "available", version: "0.3.1", serverLacks: false, blocked: null });
   });
 });
 

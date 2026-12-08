@@ -42,6 +42,7 @@ function buttons(): string[] {
 }
 
 const LOCAL_RUN = " A local run is active; it installs when the run has finished.";
+const UNREACHABLE = " This Mac's own server did not answer, so the app could not check for an active run.";
 
 describe("UpdateBanner", () => {
   it("shows nothing when there is no update", () => {
@@ -58,25 +59,36 @@ describe("UpdateBanner", () => {
 
   it.each([
     [
-      { kind: "available", version: "0.3.0", serverLacks: false, localRun: false },
+      { kind: "available", version: "0.3.0", serverLacks: false, blocked: null },
       "Version 0.3.0 is available.",
       ["Restart to update", "Dismiss"],
     ],
     [
-      { kind: "available", version: "0.3.0", serverLacks: true, localRun: false },
+      { kind: "available", version: "0.3.0", serverLacks: true, blocked: null },
       "Version 0.3.0 needs a newer server. Update the server first.",
       ["Update anyway", "Dismiss"],
     ],
     [
-      { kind: "available", version: "0.3.0", serverLacks: false, localRun: true },
+      { kind: "available", version: "0.3.0", serverLacks: false, blocked: "run" },
       `Version 0.3.0 is available.${LOCAL_RUN}`,
-      ["Restart to update", "Dismiss"],
+      ["Dismiss"],
     ],
     [
-      { kind: "available", version: "0.3.0", serverLacks: true, localRun: true },
+      { kind: "available", version: "0.3.0", serverLacks: true, blocked: "run" },
       `Version 0.3.0 needs a newer server. Update the server first.${LOCAL_RUN}`,
+      ["Dismiss"],
+    ],
+    [
+      { kind: "available", version: "0.3.0", serverLacks: false, blocked: "unreachable" },
+      `Version 0.3.0 is available.${UNREACHABLE}`,
+      ["Install anyway", "Dismiss"],
+    ],
+    [
+      { kind: "available", version: "0.3.0", serverLacks: true, blocked: "unreachable" },
+      `Version 0.3.0 needs a newer server. Update the server first.${UNREACHABLE}`,
       ["Update anyway", "Dismiss"],
     ],
+    [{ kind: "checking", version: "0.3.0" }, "Checking whether version 0.3.0 can be installed…", []],
     [{ kind: "installing", version: "0.3.0" }, "Downloading version 0.3.0…", []],
     [
       { kind: "failed", version: "0.3.0", reason: "signature" },
@@ -107,10 +119,26 @@ describe("UpdateBanner", () => {
   });
 
   it.each(["Restart to update", "Update anyway"])("%s installs the update", (label) => {
-    shows({ kind: "available", version: "0.3.0", serverLacks: label === "Update anyway", localRun: false });
+    shows({ kind: "available", version: "0.3.0", serverLacks: label === "Update anyway", blocked: null });
     fireEvent.click(screen.getByRole("button", { name: label }));
     expect(store.installUpdate).toHaveBeenCalledOnce();
     expect(store.dismissUpdate).not.toHaveBeenCalled();
+  });
+
+  it("Install anyway installs the update when the local server could not be asked", () => {
+    shows({ kind: "available", version: "0.3.0", serverLacks: false, blocked: "unreachable" });
+    fireEvent.click(screen.getByRole("button", { name: "Install anyway" }));
+    expect(store.installUpdate).toHaveBeenCalledOnce();
+  });
+
+  it("offers no install while a local run is active", () => {
+    shows({ kind: "available", version: "0.3.0", serverLacks: false, blocked: "run" });
+    expect(screen.queryByRole("button", { name: /update|install/i })).toBeNull();
+  });
+
+  it("never says a run is active when the local server could not be asked", () => {
+    shows({ kind: "available", version: "0.3.0", serverLacks: false, blocked: "unreachable" });
+    expect(screen.getByRole("status").textContent).not.toMatch(/run is active/);
   });
 
   it("Try again installs the update again", () => {
@@ -120,7 +148,7 @@ describe("UpdateBanner", () => {
   });
 
   it("Dismiss dismisses and installs nothing", () => {
-    shows({ kind: "available", version: "0.3.0", serverLacks: false, localRun: false });
+    shows({ kind: "available", version: "0.3.0", serverLacks: false, blocked: null });
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     expect(store.dismissUpdate).toHaveBeenCalledOnce();
     expect(store.installUpdate).not.toHaveBeenCalled();
@@ -128,13 +156,13 @@ describe("UpdateBanner", () => {
 
   it.each(["down", "refused"] as const)("gives way while the connection is %s", (connection) => {
     act(() => publishConnection(connection));
-    const { container } = shows({ kind: "available", version: "0.3.0", serverLacks: false, localRun: false });
+    const { container } = shows({ kind: "available", version: "0.3.0", serverLacks: false, blocked: null });
     expect(container.firstChild).toBeNull();
   });
 
   it("gives way while the server is older than the app", () => {
     act(() => reportOutdated());
-    const { container } = shows({ kind: "available", version: "0.3.0", serverLacks: false, localRun: false });
+    const { container } = shows({ kind: "available", version: "0.3.0", serverLacks: false, blocked: null });
     expect(container.firstChild).toBeNull();
   });
 });
