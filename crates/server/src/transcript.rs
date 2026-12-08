@@ -9,7 +9,9 @@
 //! shown saying it once, and one that never echoes it still shows it. A run
 //! with no `prompt` event reads the stream alone, as before. A run with no
 //! events at all (one recorded before events existed) falls back to the
-//! `agent.jsonl` the runner wrote, numbered by line. The stream is parsed from
+//! `agent.jsonl` the runner wrote (or its compressed copy), numbered by line.
+//! An ended run's events may have moved to its folder; `RunService` reads
+//! them from wherever they are. The stream is parsed from
 //! its start on every call: the parser pairs tool results with the calls that
 //! made them, and a page that started mid-stream would lose those names.
 
@@ -19,9 +21,9 @@ use serde_json::Value;
 
 use crate::engine::Engine;
 use crate::model::Run;
+use crate::run_log;
 use crate::services::RunService;
 use std::path::Path;
-use tokio::fs;
 
 /// One normalized transcript entry, tagged with the line it came from.
 #[derive(Debug, Clone, PartialEq, async_graphql::SimpleObject)]
@@ -55,8 +57,7 @@ impl Engine {
         let live = matches!(run.status.as_str(), "queued" | "running");
         let events = RunService::new(&self.db).transcript_events(run.id).await?;
         let lines = if events.is_empty() && !live {
-            let path = Path::new(&run.artifact_dir).join("agent.jsonl");
-            let text = fs::read_to_string(&path).await.unwrap_or_default();
+            let text = run_log::read(Path::new(&run.artifact_dir)).await;
             text.lines()
                 .enumerate()
                 .map(|(index, line)| (index as i64 + 1, Line::Stdout(line.to_string())))

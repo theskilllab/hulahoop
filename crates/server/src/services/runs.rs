@@ -1,7 +1,8 @@
 //! Runs: one agent's turn on a task. This file reads them, `life.rs` holds
 //! what the server writes on a run from queue to end, `queue.rs` holds what
 //! the scheduler reads and writes, `turn.rs` holds what a run says while it
-//! works, and `reports.rs` holds the lists and sums screens read.
+//! works, `reports.rs` holds the lists and sums screens read, and
+//! `archive.rs` moves an ended run's events out of the table.
 
 use crate::db::Db;
 use crate::model::Run;
@@ -193,11 +194,13 @@ impl<'a> RunService<'a> {
     }
 }
 
+mod archive;
 mod life;
 mod queue;
 mod reports;
 mod turn;
 
+pub use archive::{delete_events_batch, mark_events_archived, Unarchived};
 pub use life::{DiffSize, Finished, NewRun, RunMetrics};
 pub use queue::{Measured, QueuedTask, Resources};
 pub use reports::{Ended, Listed, RunEvent, Sums};

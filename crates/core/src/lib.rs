@@ -39,6 +39,10 @@ pub const RUNS_PER_ISSUE: i64 = 12;
 pub const ARTIFACT_LIMIT_BYTES: u64 = 500 * 1024 * 1024;
 pub const DIFF_LINE_LIMIT: i64 = 2000;
 pub const SQLITE_BUSY_TIMEOUT_MS: i64 = 5000;
+/// How long after a run ends its events stay in the database before they are
+/// moved to the run's folder. A runner still streaming the last lines of a
+/// cancelled or dead-declared run has this long to land them.
+pub const EVENT_ARCHIVE_GRACE_SECS: i64 = 600;
 /// How often a runner recomputes the working diff of a live run, so a person
 /// watching it sees the work move without the runner diffing on every line.
 pub const LIVE_DIFF_INTERVAL_SECS: u64 = 10;
