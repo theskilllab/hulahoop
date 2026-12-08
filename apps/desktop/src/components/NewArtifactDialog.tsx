@@ -9,10 +9,17 @@ import "./NewArtifactDialog.css";
 
 const PLAN_TEMPLATE = "## Goal\n\n## Steps\n\n## Risks\n";
 const carriesFiles = (event: DragEvent) => event.dataTransfer.types.includes("Files");
+const LIMIT_MB = MAX_FILE_BYTES / 1024 / 1024;
+
+/** Says in one sentence which files were too large to add. */
+function refusal(names: string[]): string {
+  const one = names.length === 1;
+  return `${names.join(", ")} ${one ? "is" : "are"} over the ${LIMIT_MB} MB limit and ${one ? "was" : "were"} not added.`;
+}
 
 /**
- * The one New artifact dialog every entry point opens. Files are dragged in; a
- * title or at least one file is required. `preset` fixes what it belongs to.
+ * The one New artifact dialog every entry point opens. Files are dropped or
+ * chosen; a title or at least one file is required. `preset` fixes what it belongs to.
  */
 export default function NewArtifactDialog({
   workspaceId,
@@ -34,6 +41,7 @@ export default function NewArtifactDialog({
 }) {
   const titleId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
   const options = ownerOptions(issues, milestones);
   const [title, setTitle] = useState("");
   const [type, setType] = useState<Artifact["type"]>("plan");
@@ -42,6 +50,7 @@ export default function NewArtifactDialog({
   );
   const [content, setContent] = useState("");
   const [files, setFiles] = useState<File[]>([]);
+  const [refused, setRefused] = useState<string[]>([]);
   const [over, setOver] = useState(false);
   const [invalid, setInvalid] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -49,11 +58,9 @@ export default function NewArtifactDialog({
   useModal(dialog);
 
   function take(list: FileList | File[]) {
-    const accepted: File[] = [];
-    for (const file of Array.from(list)) {
-      if (file.size > MAX_FILE_BYTES) onToast(`${file.name} is over 25 MB and was not added`, true);
-      else accepted.push(file);
-    }
+    const all = Array.from(list);
+    const accepted = all.filter((file) => file.size <= MAX_FILE_BYTES);
+    setRefused(all.filter((file) => file.size > MAX_FILE_BYTES).map((file) => file.name));
     if (!accepted.length) return;
     setFiles((current) => [...current, ...accepted]);
     if (type === "plan" && !content.trim()) setType("file");
@@ -167,10 +174,31 @@ export default function NewArtifactDialog({
               value={content}
               onChange={setContent}
               ariaLabel="Content"
-              placeholder="Leave empty to start from a template. You can drag and drop files anywhere in this window to attach them."
+              placeholder="Leave empty to start from a template. Drop files anywhere in this window, or use Choose files."
               onSubmit={() => void create()}
             />
           </div>
+          <button type="button" className="link new-artifact-choose" onClick={() => picker.current?.click()} disabled={busy}>
+            Choose files
+          </button>
+          <input
+            ref={picker}
+            type="file"
+            multiple
+            hidden
+            tabIndex={-1}
+            aria-hidden="true"
+            onChange={(event) => {
+              take(event.target.files ?? []);
+              // Cleared, so picking the same file again still reports a change.
+              event.target.value = "";
+            }}
+          />
+          {refused.length ? (
+            <p className="error" role="alert">
+              {refusal(refused)}
+            </p>
+          ) : null}
           {files.length ? (
             <ul className="new-task-files" aria-label="Files to attach">
               {files.map((file, index) => (

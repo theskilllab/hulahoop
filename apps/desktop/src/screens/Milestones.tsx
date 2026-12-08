@@ -364,6 +364,10 @@ function Detail({
           <Icon name="plus" size={12} />
           Link tasks
         </button>
+        <button type="button" className="secondary" onClick={onNewArtifact}>
+          <Icon name="plus" size={12} />
+          New artifact
+        </button>
         <button type="button" className="secondary" onClick={onToggle} disabled={busy}>
           {open ? "Close milestone" : "Reopen milestone"}
         </button>
@@ -381,9 +385,6 @@ function Detail({
 
       <div className="field-label ms-heading">
         Artifacts · {files.length}
-        <button type="button" className="ghost small" onClick={onNewArtifact}>
-          New artifact
-        </button>
       </div>
       {files.length ? (
         <div className="mt-list">

@@ -2,3 +2,8 @@
 .new-artifact-dialog .richtext {
   max-height: 40vh;
 }
+
+button.link.new-artifact-choose {
+  justify-self: start;
+  font-size: var(--fs-xs);
+}
