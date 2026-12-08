@@ -19,8 +19,8 @@ pub struct TurnResult {
     /// The repository the turn chose through `choose_repository`.
     pub repo_id: Option<Uuid>,
     pub repo_reason: Option<String>,
-    /// The other repositories the turn listed through `choose_repository`,
-    /// as JSON; applied with the repository choice (see `splits.rs`).
+    /// The split into sub-tasks the turn proposed, through `propose_split` or
+    /// `choose_repository`'s `others`, as JSON (see `split_proposals.rs`).
     pub split: Option<String>,
     /// The checklist items the turn ticked through `check_item`, as JSON;
     /// applied when the turn ends with a verdict (see `checklists.rs`).
@@ -130,6 +130,21 @@ impl RunService<'_> {
         .bind(id)
         .bind(repo_id)
         .bind(reason)
+        .bind(split)
+        .bind(now_rfc3339())
+        .execute(&self.db.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Record the split a run proposed, as JSON, leaving its repository
+    /// choice as it is.
+    pub async fn record_split(&self, id: Uuid, split: &str) -> Result<()> {
+        sqlx::query(
+            "insert into run_turn_results (run_id, split, updated_at) values (?, ?, ?)
+             on conflict(run_id) do update set split = excluded.split, updated_at = excluded.updated_at",
+        )
+        .bind(id)
         .bind(split)
         .bind(now_rfc3339())
         .execute(&self.db.pool)

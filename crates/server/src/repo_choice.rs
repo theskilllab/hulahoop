@@ -1,6 +1,7 @@
 //! A task filed in a project with several repositories starts without one;
 //! its turn chooses through `choose_repository`, and the choice is applied
-//! when that turn hands the task on.
+//! when that turn hands the task on. A choice that lists other repositories
+//! is a proposed split instead (see `split_proposals.rs`).
 //!
 //! The repository is *open* when the task has none and its project has two or
 //! more. That one predicate decides the tool, the prompt and the completion
@@ -11,6 +12,7 @@ use crate::engine::{Engine, CLEANUP_MOVED};
 use crate::model::{Issue, Repo, Run};
 use crate::services::issues::NewRepoChoice;
 use crate::services::{IssueService, RepoService, RunService};
+use crate::split_proposals::Proposed;
 use crate::splits::{recorded_split, OtherEntry};
 use anyhow::{bail, Result};
 use hulahoop_core::{IssueEvent, IssueStatus};
@@ -47,7 +49,7 @@ pub(crate) fn repository_lines(repos: &[Repo]) -> String {
 
 /// The reason as stored: its first line, trimmed, at most [`REASON_MAX`]
 /// characters. `None` when nothing is left.
-fn one_line_reason(reason: &str) -> Option<String> {
+pub(crate) fn one_line_reason(reason: &str) -> Option<String> {
     let line = reason.trim().lines().next().unwrap_or_default().trim();
     (!line.is_empty()).then(|| line.chars().take(REASON_MAX).collect())
 }
@@ -103,14 +105,31 @@ impl Engine {
                 "more than one repository is named \"{wanted}\"; ask a person with ask_question"
             ),
         };
-        let split = recorded_split(issue, &repos, &repo, others)?;
+        let split = recorded_split(issue, &repos, &repo, &reason, others)?;
         if split.is_some() && self.in_split(issue.id).await? {
             bail!("this task is already part of a split and cannot be split again; choose without others");
         }
+        let split = match split {
+            Some(split) => Some(split),
+            None => self.split_from_propose_split(run).await?,
+        };
         RunService::new(&self.db)
             .record_repo_choice(run.id, repo.id, &reason, split)
             .await?;
         Ok(repo)
+    }
+
+    /// The split `run` recorded through `propose_split`, which a choice
+    /// without `others` leaves in place; one `choose_repository` recorded is
+    /// cleared with the choice it came with.
+    async fn split_from_propose_split(&self, run: &Run) -> Result<Option<String>> {
+        let recorded = RunService::new(&self.db)
+            .turn_result(run.id)
+            .await?
+            .and_then(|result| result.split);
+        Ok(recorded.filter(|raw| {
+            serde_json::from_str::<Proposed>(raw).is_ok_and(|split| split.from == "propose_split")
+        }))
     }
 
     /// Called before a turn hands the task on. Applies the repository the turn
@@ -119,9 +138,6 @@ impl Engine {
     pub(crate) async fn settle_repository(&self, issue: &Issue, run: &Run) -> Result<bool> {
         let repos = self.open_repository_choice(issue).await?;
         if repos.is_empty() {
-            // Chosen already, perhaps by this very run in a completion that
-            // was interrupted: finish its split.
-            self.apply_split(issue.id, run).await?;
             return Ok(true);
         }
         let choice = RunService::new(&self.db)
@@ -131,9 +147,9 @@ impl Engine {
                 let repo = result
                     .repo_id
                     .filter(|id| repos.iter().any(|known| known.id == *id))?;
-                Some((repo, result.repo_reason.unwrap_or_default(), result.split))
+                Some((repo, result.repo_reason.unwrap_or_default()))
             });
-        let Some((repo_id, reason, split)) = choice else {
+        let Some((repo_id, reason)) = choice else {
             let agent = self
                 .author_name("agent", Some(&run.agent_id.to_string()))
                 .await?;
@@ -152,12 +168,6 @@ impl Engine {
             self.transition(issue.id, IssueEvent::Blocked).await?;
             return Ok(false);
         };
-        // A split makes the task a parent, which works in no repository: each
-        // sub-task has its own.
-        if split.is_some() {
-            self.apply_split(issue.id, run).await?;
-            return Ok(true);
-        }
         let now = db::now_rfc3339();
         let mut tx = self.db.pool.begin().await?;
         IssueService::set_repo_in(&mut tx, issue.id, Some(repo_id), &now).await?;

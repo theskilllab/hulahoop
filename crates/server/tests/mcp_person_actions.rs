@@ -30,13 +30,16 @@ const SERVER_TOKEN: &str = "server-token-for-person-actions";
 
 const WORKFLOW: &str = "# Workflows\n\nTurns: 6\n\n## Backlog\n\nUsers: human\n\nNext: To do\n\n## To do\n\nUsers: human\n\nNext: In progress\n\n## In progress\n\nUsers: @Developer, @Reviewer\n\nNext: In progress - @Reviewer asks @Developer to work on it again\n\nNext: In review\n\n## Blocked\n\nUsers: human\n\nNext: In progress\n\n## In review\n\nUsers: human\n\nNext: Done\n\n## Done\n\nUsers: human\n\nNext: none\n";
 
-const NEW_TOOLS: [&str; 9] = [
+const NEW_TOOLS: [&str; 12] = [
     "abandon_task",
+    "accept_split",
     "list_agents",
     "list_milestones",
+    "plan_again",
     "read_costs",
     "read_effort",
     "read_run",
+    "read_split",
     "set_assignee",
     "set_milestone",
     "update_task",
@@ -438,6 +441,9 @@ async fn a_run_token_neither_lists_nor_calls_the_new_tools() {
         ("read_costs", json!({"period": "7d"})),
         ("read_run", json!({"run": f.succeeded.to_string()})),
         ("read_effort", json!({"task": "TSK-1"})),
+        ("accept_split", json!({"task": "TSK-1"})),
+        ("plan_again", json!({"task": "TSK-1"})),
+        ("read_split", json!({"task": "TSK-1"})),
     ];
     for (tool, args) in calls {
         let result = f.call(&token, tool, args).await;

@@ -44,6 +44,11 @@ second message, no waiting for an answer.
   `key`, `title`, `body` (the goal of the whole) and `plan`. The task's own
   description covers only its part; where the two disagree about this part,
   the task's own description and plan win.
+- `sub_tasks`, when it is not empty, means this task is a parent that a
+  person sent back to planning. It lists the sub-tasks in order with their
+  `status` and whether each has `started`. Plan only what has not started: a
+  split you propose replaces the sub-tasks that have not started and leaves
+  the others alone.
 - `pull_request`, when present, is what GitHub says is wrong with the task's
   pull request: its number and head commit, each check that is not passing
   (name, conclusion, summary, and annotations such as a code scanning rule and
@@ -95,6 +100,15 @@ A turn that plans writes the plan to `plan.md` in `$HULAHOOP_ARTIFACT_DIR`. On
 completion the server stores it as the task's one `plan` artifact, with you as
 its author; a later plan replaces it. Your closing message then stays short: a
 summary of what was decided, not the plan itself.
+
+When the work is better done as several tasks (parts that can go in
+parallel, or that belong in different repositories), the turn that writes the
+plan calls `propose_split`: the sub-tasks in the order they should start, each
+with its part of the plan. Add `after` where one depends on another beyond the
+order, and always when two sub-tasks in different repositories touch the same
+thing. Nothing is created until a person accepts the split; an answer to it
+rejects it, and the reason reaches the next planning turn. A sub-task
+cannot be split, and a task has at most 8 sub-tasks.
 
 The plan is binding. If you must deviate from a decision in it, do not leave a
 note in the code and carry on: stop and ask a person with `ask_question`. A

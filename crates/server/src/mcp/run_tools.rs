@@ -5,7 +5,7 @@ use super::change_tools::{assignee_json, milestone_json};
 use super::tools::{Args, VERDICTS};
 use super::{
     branch_tools, checklist_tools, folder_tools, link_tools, proposal_tools, pull_request_tools,
-    repository_tools,
+    repository_tools, split_tools,
 };
 use crate::api;
 use crate::engine::Engine;
@@ -65,6 +65,7 @@ pub(super) async fn call(
         "read_pull_request" => read_pull_request(engine, run, issue).await,
         "choose_repository" => choose_repository(engine, run, issue, args).await,
         "propose_task" => proposal_tools::propose(engine, run, issue, args).await,
+        "propose_split" => split_tools::propose(engine, run, issue, args).await,
         "read_checklist" => checklist_tools::read(engine, issue, args).await,
         "check_item" => checklist_tools::check(engine, run, issue, args).await,
         other => bail!("no run tool {other}"),

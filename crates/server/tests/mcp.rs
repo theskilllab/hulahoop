@@ -36,7 +36,7 @@ const WORKFLOW: &str = "# Workflows\n\nTurns: 6\n\n## Backlog\n\nUsers: human\n\
 /// A change to either list breaks the contract `docs/MCP.md` publishes and the
 /// settings in `hulahoop-extensions` depend on: tools may be added, never
 /// renamed or removed.
-const RUN_TOOLS: [&str; 17] = [
+const RUN_TOOLS: [&str; 18] = [
     "ask_for_folder",
     "ask_question",
     "check_item",
@@ -44,6 +44,7 @@ const RUN_TOOLS: [&str; 17] = [
     "list_artifacts",
     "name_branch",
     "name_commit",
+    "propose_split",
     "propose_task",
     "read_artifact",
     "read_checklist",
@@ -55,9 +56,10 @@ const RUN_TOOLS: [&str; 17] = [
     "save_note",
     "search_notes",
 ];
-const PERSON_TOOLS: [&str; 34] = [
+const PERSON_TOOLS: [&str; 37] = [
     "abandon_task",
     "accept_proposal",
+    "accept_split",
     "add_after",
     "answer_question",
     "archive_note",
@@ -76,11 +78,13 @@ const PERSON_TOOLS: [&str; 34] = [
     "list_runs",
     "list_tasks",
     "move_task",
+    "plan_again",
     "read_checklist",
     "read_comments",
     "read_costs",
     "read_effort",
     "read_run",
+    "read_split",
     "read_task",
     "remove_after",
     "reorder_sub_tasks",

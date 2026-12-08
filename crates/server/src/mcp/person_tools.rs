@@ -4,7 +4,7 @@
 use super::run_tools::{comments_json, task_json};
 use super::tools::Args;
 use super::Touched;
-use super::{change_tools, checklist_tools, link_tools, proposal_tools, report_tools};
+use super::{change_tools, checklist_tools, link_tools, proposal_tools, report_tools, split_tools};
 use crate::auth;
 use crate::engine::Engine;
 use crate::model::Issue;
@@ -71,6 +71,9 @@ pub(super) async fn call(
         }
         other if link_tools::offers(other) => {
             link_tools::call(engine, user, other, args, touched).await
+        }
+        other if split_tools::offers(other) => {
+            split_tools::call(engine, user, other, args, touched).await
         }
         other => bail!("no person tool {other}"),
     }

@@ -61,6 +61,11 @@ impl Engine {
         .ok_or_else(|| {
             anyhow!("this task has no status to return to; move it where it should go instead")
         })?;
+        // A split proposed as the question is rejected by any answer, which
+        // is the reason the next planning turn reads.
+        if asked {
+            self.close_split_on_answer(issue_id, answer, actor).await?;
+        }
         if let Some(failed) = failed_run {
             // The agent is started before anything is written: a start that is
             // refused leaves the task blocked, reason and all, and the person

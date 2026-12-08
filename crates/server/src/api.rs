@@ -51,6 +51,7 @@ use uuid::Uuid;
 mod missing_key;
 mod part_of;
 mod repository;
+mod sub_tasks_input;
 
 pub struct ApiState {
     pub engine: Arc<Engine>,
@@ -842,6 +843,7 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
             })
             .collect(),
         part_of: part_of::run_part_of(engine, issue.id).await?,
+        sub_tasks: sub_tasks_input::run_sub_tasks(engine, issue.id).await?,
     }
     .truncate_text();
     // The run's own directory is already the run's to read; the artifact

@@ -31,7 +31,7 @@ impl Engine {
         clippy::too_many_lines,
         reason = "longer than the limit when it was set; split it"
     )]
-    pub(super) async fn start_run_spending(
+    pub(crate) async fn start_run_spending(
         &self,
         issue_id: Uuid,
         agent_id: Option<Uuid>,

@@ -6,11 +6,13 @@
 //! - `choose_repository` takes an optional `others`: a list of
 //!   `{ repository, plan, merge: "before"|"after", title? }`. The call only
 //!   records; nothing exists until the turn hands the task on.
-//! - When the choice is applied, the task becomes a parent with no repository
-//!   and Hulahoop files one sub-task per repository, the chosen one included:
-//!   same project, milestone and priority, repository set. Another
-//!   repository's sub-task has the plan part as its description and waits in
-//!   the backlog; the chosen repository's is in To do.
+//! - A split is a proposal a person accepts (`accept_split`), the same one a
+//!   planning turn makes with `propose_split`. Once accepted, the task is a
+//!   parent with no repository and Hulahoop files one sub-task per
+//!   repository, the chosen one included: same project, milestone and
+//!   priority, repository set. Another repository's sub-task has the plan
+//!   part as its description. Every sub-task is in To do; each after the
+//!   first is held by its `after` link until the one before it merges.
 //! - Order (D3): `before` entries in the order given, then the chosen
 //!   repository's sub-task, then the `after` entries in the order given.
 //!   Positions count from 1.
@@ -23,7 +25,7 @@
 //!   the pull request description (a note before the run's summary).
 
 use chrono::{Duration, Utc};
-use hulahoop_core::IssueStatus;
+use hulahoop_core::{IssueEvent, IssueStatus};
 use hulahoop_server::api::ApiState;
 use hulahoop_server::auth::CurrentUser;
 use hulahoop_server::db::Db;
@@ -353,7 +355,8 @@ impl Fixture {
         assert_eq!(status, 200);
     }
 
-    /// Plans `task` to its end: chooses `repository`, lists `others`, hands on.
+    /// Plans `task` to its end: chooses `repository`, lists `others`, hands
+    /// on, and a person accepts the split the turn proposed.
     async fn split(&self, task: Uuid, repository: &str, others: Value) -> Uuid {
         let run = self.plan(task).await;
         self.choose_with(run, repository, others.clone())
@@ -361,7 +364,114 @@ impl Fixture {
             .unwrap_or_else(|refusal| panic!("{others} was refused: {refusal}"));
         self.verdict(run, "done").await;
         self.finish_planning(run).await;
+        self.accept(task).await;
         run
+    }
+
+    /// `accept_split` as a person calls it.
+    async fn try_accept(&self, task: Uuid) -> Result<Value, String> {
+        let person = self.person_token().await;
+        let key = self.key(task).await;
+        self.call(&person, "accept_split", json!({"task": key}))
+            .await
+    }
+
+    async fn accept(&self, task: Uuid) -> Value {
+        self.try_accept(task)
+            .await
+            .unwrap_or_else(|refusal| panic!("accept_split was refused: {refusal}"))
+    }
+
+    /// `propose_split` from the run's own token.
+    async fn propose(&self, run: Uuid, sub_tasks: Value) -> Result<Value, String> {
+        let token = self.run_token(run).await;
+        self.call(
+            &token,
+            "propose_split",
+            json!({"sub_tasks": sub_tasks, "reason": "The parts ship apart."}),
+        )
+        .await
+    }
+
+    /// A planning turn on `task` that proposes `sub_tasks` and hands on with a
+    /// plan.
+    async fn propose_and_plan(&self, task: Uuid, sub_tasks: Value) -> Uuid {
+        let run = self.plan(task).await;
+        self.propose(run, sub_tasks.clone())
+            .await
+            .unwrap_or_else(|refusal| panic!("{sub_tasks} was refused: {refusal}"));
+        self.verdict(run, "done").await;
+        self.finish_planning(run).await;
+        run
+    }
+
+    /// The parent's sub-tasks in their order.
+    async fn sub_tasks(&self, parent: Uuid) -> Vec<Uuid> {
+        sqlx::query_scalar(
+            "select issue_id from issue_links where linked_id = ? and kind = 'part_of' order by position",
+        )
+        .bind(parent)
+        .fetch_all(&self.engine.db.pool)
+        .await
+        .unwrap()
+    }
+
+    /// `(state, dismiss_reason)` of each split proposal of the task, oldest
+    /// first.
+    async fn proposals(&self, task: Uuid) -> Vec<(String, Option<String>)> {
+        sqlx::query_as(
+            "select state, dismiss_reason from split_proposals where issue_id = ? order by created_at",
+        )
+        .bind(task)
+        .fetch_all(&self.engine.db.pool)
+        .await
+        .unwrap()
+    }
+
+    /// The body of the task's pinned comment, with its author type.
+    async fn pinned(&self, task: Uuid) -> Option<(String, String)> {
+        let issue = IssueService::new(&self.engine.db).get(task).await.unwrap();
+        let id = issue.pinned_comment_id?;
+        sqlx::query_as("select body, author_type from comments where id = ?")
+            .bind(id)
+            .fetch_optional(&self.engine.db.pool)
+            .await
+            .unwrap()
+    }
+
+    async fn run_count(&self, task: Uuid) -> i64 {
+        sqlx::query_scalar("select count(*) from runs where issue_id = ?")
+            .bind(task)
+            .fetch_one(&self.engine.db.pool)
+            .await
+            .unwrap()
+    }
+
+    /// The run's input (`input.json`), as the runner hands it to the agent.
+    async fn input(&self, run: Uuid) -> Value {
+        let spec = self.spec(run).await;
+        let path = spec["input_path"].as_str().expect("an input path");
+        serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    /// Merges a task as every merge path ends: its run is over, it sits in In
+    /// review, and the merge event moves it to Done and releases what waited.
+    async fn merge(&self, task: Uuid) {
+        sqlx::query("update runs set status = 'succeeded' where issue_id = ? and status in ('queued', 'running')")
+            .bind(task)
+            .execute(&self.engine.db.pool)
+            .await
+            .unwrap();
+        sqlx::query("update issues set status = 'in_review', merged_at = ? where id = ?")
+            .bind(Utc::now())
+            .bind(task)
+            .execute(&self.engine.db.pool)
+            .await
+            .unwrap();
+        self.engine
+            .transition(task, IssueEvent::Merge)
+            .await
+            .unwrap();
     }
 
     /// Every task of Shop other than `task`, oldest first.
@@ -556,6 +666,12 @@ async fn choose_repository_lists_others_as_an_array_of_objects() {
     );
     let others = &schema["properties"]["others"];
     assert_eq!(others["type"], "array", "{schema}");
+    assert!(
+        others["description"]
+            .as_str()
+            .is_some_and(|text| text.contains("at most 7")),
+        "the sub-task cap less this task's own: {others}"
+    );
     let items = &others["items"];
     assert_eq!(items["type"], "object", "{others}");
     assert_eq!(items["additionalProperties"], false, "{others}");
@@ -623,11 +739,11 @@ async fn a_later_call_without_others_clears_the_split() {
 #[tokio::test]
 async fn each_refusal_stores_nothing() {
     let f = fixture().await;
-    let nine: Vec<Value> = (0..9)
+    let eight: Vec<Value> = (0..8)
         .map(|i| json!({"repository": if i % 2 == 0 { "web" } else { "docs" }, "plan": format!("Part {i}"), "merge": "after"}))
         .collect();
     let cases: Vec<(&str, Value)> = vec![
-        ("more than 8 entries", Value::Array(nine)),
+        ("more than 7 entries", Value::Array(eight)),
         (
             "a repository outside the project",
             json!([{"repository": "solo", "plan": WEB_PLAN, "merge": "after"}]),
@@ -684,6 +800,9 @@ async fn each_refusal_stores_nothing() {
             .await
             .expect_err(&format!("{case} must be refused"));
         assert!(!refusal.trim().is_empty(), "{case}: the refusal says why");
+        if case == "more than 7 entries" {
+            assert!(refusal.contains('7'), "{case}: names the limit: {refusal}");
+        }
         f.verdict(run, "done").await;
         f.finish_planning(run).await;
         let issue = IssueService::new(&f.engine.db).get(task).await.unwrap();
@@ -712,7 +831,12 @@ async fn each_refusal_stores_nothing() {
 async fn a_task_in_a_split_cannot_split_again() {
     let f = fixture().await;
     let task = f.file("Accept plus signs", "").await;
-    f.split(task, "api", web_before()).await;
+    f.split(
+        task,
+        "api",
+        json!([{"repository": "web", "plan": WEB_PLAN, "merge": "after"}]),
+    )
+    .await;
     // A sub-task whose repository is open again chooses, but cannot split.
     let web = f.follow_up(task, f.web).await;
     sqlx::query("update issues set repo_id = null where id = ?")
@@ -720,7 +844,8 @@ async fn a_task_in_a_split_cannot_split_again() {
         .execute(&f.engine.db.pool)
         .await
         .unwrap();
-    let run = f.plan(web).await;
+    f.engine.start_run(web, None, None).await.unwrap();
+    let run = f.live_run(web).await.expect("the Architect's turn");
     let refusal = f
         .choose_with(
             run,
@@ -741,9 +866,10 @@ async fn a_task_in_a_split_cannot_split_again() {
 // --- Done when ----------------------------------------------------------------
 
 /// Done when: a task that needs changes in two repositories ends its planning
-/// turn with itself assigned to one and a linked backlog task in the other.
+/// turn, once a person accepts, as a parent of one linked sub-task per
+/// repository.
 #[tokio::test]
-async fn a_two_repository_task_ends_planning_on_one_with_a_linked_backlog_task_on_the_other() {
+async fn a_two_repository_task_ends_planning_as_a_parent_of_one_sub_task_per_repository() {
     let f = fixture().await;
     let task = f
         .file("Accept plus signs", "Emails with a plus sign are refused.")
@@ -776,25 +902,17 @@ async fn a_two_repository_task_ends_planning_on_one_with_a_linked_backlog_task_o
     assert_eq!(follow.project_id, Some(f.shop));
     assert_eq!(follow.milestone_id, Some(f.milestone));
     assert_eq!(follow.priority, origin.priority);
-    assert_eq!(follow.status, "backlog");
+    assert_eq!(follow.status, "todo");
     assert_eq!(follow.body, WEB_PLAN, "its part of the plan, unchanged");
     assert_eq!(follow.title, "Accept plus signs (web)", "the default title");
-    assert_eq!(follow.assignee_id, None);
-    assert_eq!(follow.assignee_type, None);
+    assert_eq!(own.assignee_id, None, "a held sub-task has nobody assigned");
 
-    // A person starts it: nothing runs or is queued for it.
-    let runs: i64 = sqlx::query_scalar("select count(*) from runs where issue_id = ?")
-        .bind(follow.id)
-        .fetch_one(&f.engine.db.pool)
-        .await
-        .unwrap();
-    assert_eq!(runs, 0, "the follow-up is not started");
-    let jobs: i64 = sqlx::query_scalar("select count(*) from runner_jobs where issue_id = ?")
-        .bind(follow.id)
-        .fetch_one(&f.engine.db.pool)
-        .await
-        .unwrap();
-    assert_eq!(jobs, 0, "no runner job for the follow-up");
+    // web merges first, so it starts; api waits on it.
+    assert!(
+        f.live_run(follow.id).await.is_some(),
+        "the first one starts"
+    );
+    assert_eq!(f.run_count(own.id).await, 0, "held until web merges");
 
     // They point at each other.
     let mine = f.order(own.id).await;
@@ -869,7 +987,7 @@ async fn both_tasks_show_which_merges_first() {
     );
     let sibling = &second["siblings"][0];
     assert_eq!(sibling["mergeOrder"], 1, "{second}");
-    assert_eq!(sibling["status"], "backlog", "{second}");
+    assert_eq!(sibling["status"], "todo", "{second}");
     assert_eq!(sibling["settled"], false, "{second}");
     assert!(
         sibling["prNumber"].is_null() && sibling["prUrl"].is_null(),
@@ -888,7 +1006,7 @@ async fn both_tasks_show_which_merges_first() {
     assert_eq!(siblings.len(), 1, "{read}");
     assert_eq!(siblings[0]["key"], follow_key.as_str());
     assert_eq!(siblings[0]["title"], "Accept plus signs (web)");
-    assert_eq!(siblings[0]["status"], "backlog");
+    assert_eq!(siblings[0]["status"], "todo");
     assert_eq!(siblings[0]["repository"], "web");
     assert_eq!(siblings[0]["merge_order"], 1);
     assert!(siblings[0]["pull_request"].is_null(), "{read}");
@@ -1026,13 +1144,21 @@ async fn a_task_never_split_shows_no_order() {
 
 // --- Idempotent, and only on a handover -----------------------------------------
 
-/// Completing the same run twice creates no second task.
+/// Completing the same run twice files one proposal, and accepting it twice
+/// creates each sub-task once.
 #[tokio::test]
-async fn completing_the_same_run_twice_creates_one_task() {
+async fn completing_the_same_run_twice_files_one_proposal() {
     let f = fixture().await;
     let task = f.file("Accept plus signs", "").await;
-    let run = f.split(task, "api", web_before()).await;
+    let run = f.plan(task).await;
+    f.choose_with(run, "api", web_before()).await.unwrap();
+    f.verdict(run, "done").await;
+    f.finish_planning(run).await;
     let _ = f.complete(run, Fixture::planned()).await;
+    assert_eq!(f.proposals(task).await, vec![("open".to_string(), None)]);
+    f.accept(task).await;
+    let again = f.try_accept(task).await;
+    assert!(again.is_err(), "a second accept is refused: {again:?}");
     assert_eq!(f.others_than(task).await.len(), 2);
 }
 
@@ -1104,14 +1230,12 @@ async fn each_task_is_told_about_the_split() {
         .filter(|c| c.contains(&follow_key))
         .collect();
     assert_eq!(on_parent.len(), 1, "{:?}", f.comments(task).await);
-    assert!(on_parent[0].contains("`web`"), "{}", on_parent[0]);
-    assert!(on_parent[0].contains("`api`"), "{}", on_parent[0]);
-    assert!(on_parent[0].contains("backlog"), "{}", on_parent[0]);
     assert!(
-        on_parent[0].contains(&format!("{own_key} is in To do")),
+        on_parent[0].contains("accepted the split"),
         "{}",
         on_parent[0]
     );
+    assert!(on_parent[0].contains(&own_key), "{}", on_parent[0]);
     assert!(on_parent[0].contains(&order), "{}", on_parent[0]);
 
     for sub in [follow, own] {
@@ -1121,12 +1245,12 @@ async fn each_task_is_told_about_the_split() {
             .into_iter()
             .filter(|c| c.contains(&parent_key))
             .collect();
-        assert_eq!(
-            told,
-            vec![format!(
-                "Part of {parent_key}, split by repository. {order}"
-            )]
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(
+            told[0].starts_with(&format!("Part of {parent_key}.")),
+            "{told:?}"
         );
+        assert!(told[0].contains(&order), "{told:?}");
     }
 }
 
@@ -1320,20 +1444,568 @@ async fn moving_a_split_task_to_another_project_takes_it_out() {
     let f = fixture().await;
     let task = f.file("Accept plus signs", "").await;
     f.split(task, "api", web_before()).await;
-    let follow = f.follow_up(task, f.web).await;
+    // The api sub-task is held behind web, so it has no run to stop the move.
+    let held = f.follow_up(task, f.api).await;
     f.gql(format!(
-        r#"mutation {{ updateIssue(id: "{follow}", projectId: "{}") {{ id }} }}"#,
+        r#"mutation {{ updateIssue(id: "{held}", projectId: "{}") {{ id }} }}"#,
         f.solo_project
     ))
     .await
     .unwrap();
-    let moved = f.order(follow).await;
+    let moved = f.order(held).await;
     assert!(moved["mergeOrder"].is_null(), "{moved}");
     assert_eq!(moved["siblings"], json!([]), "{moved}");
-    assert_eq!(moved["mergeBefore"], json!([]), "{moved}");
+    assert_eq!(moved["mergeAfter"], json!([]), "{moved}");
     let origin = f.order(task).await;
     assert_eq!(origin["siblings"], json!([]), "{origin}");
     assert_eq!(origin["mergeAfter"], json!([]), "{origin}");
-    assert!(f.links_from(follow).await.is_empty());
+    assert!(f.links_from(held).await.is_empty());
     assert!(f.links_from(task).await.is_empty());
+}
+
+// --- A split proposed by the planning turn --------------------------------------------
+
+const COLUMN_PLAN: &str = "## Column\n\nAdd the column.\n";
+const BACKFILL_PLAN: &str = "## Backfill\n\nFill the column.\n";
+
+/// Two sub-tasks in `api`, then one in `docs`.
+fn three_parts() -> Value {
+    json!([
+        {"title": "Add the column", "plan": COLUMN_PLAN, "repository": "api"},
+        {"title": "Fill the column", "plan": BACKFILL_PLAN, "repository": "api"},
+        {"title": "Document the column", "plan": DOCS_PLAN, "repository": "docs"}
+    ])
+}
+
+/// Where `needle` starts in `text`, or a panic naming both.
+fn at(text: &str, needle: &str) -> usize {
+    text.find(needle)
+        .unwrap_or_else(|| panic!("{needle:?} is missing from: {text}"))
+}
+
+/// Done when 1 and 2: a planning turn proposes a split, nothing exists until a
+/// person accepts, and the accepted sub-tasks sit under the parent in the
+/// proposed order with its project, priority and milestone and each its part
+/// of the plan. The parent waits with no run; sub-tasks run by their rules.
+#[tokio::test]
+async fn a_planning_turn_proposes_sub_tasks_and_a_person_accepts_them() {
+    let f = fixture().await;
+    let task = f.file("Store the plus sign", "Keep `+`.").await;
+    let run = f.plan(task).await;
+    let answer = f.propose(run, three_parts()).await.unwrap();
+    assert_eq!(answer["recorded"], "split", "{answer}");
+    assert_eq!(answer["sub_tasks"], 3, "{answer}");
+    assert!(answer["takes_effect"].is_string(), "{answer}");
+    assert!(
+        f.others_than(task).await.is_empty(),
+        "the call creates nothing"
+    );
+    f.verdict(run, "done").await;
+    f.finish_planning(run).await;
+
+    let waiting = IssueService::new(&f.engine.db).get(task).await.unwrap();
+    assert_eq!(waiting.status, "blocked", "a person decides");
+    let (question, author) = f.pinned(task).await.expect("the proposal is pinned");
+    assert_eq!(author, "agent", "the planner asks");
+    assert!(question.contains("sub-task"), "{question}");
+    assert!(question.contains("accept_split"), "{question}");
+    let positions = [
+        at(&question, "Add the column"),
+        at(&question, "Fill the column"),
+        at(&question, "Document the column"),
+    ];
+    assert!(positions.windows(2).all(|w| w[0] < w[1]), "{question}");
+    assert!(
+        f.others_than(task).await.is_empty(),
+        "nothing before accept"
+    );
+    assert_eq!(f.proposals(task).await, vec![("open".to_string(), None)]);
+
+    let person = f.person_token().await;
+    let read = f
+        .ok(&person, "read_split", json!({"task": f.key(task).await}))
+        .await;
+    assert_eq!(read["state"], "open", "{read}");
+    assert_eq!(
+        read["sub_tasks"].as_array().map(Vec::len),
+        Some(3),
+        "{read}"
+    );
+    assert_eq!(read["sub_tasks"][1]["title"], "Fill the column", "{read}");
+
+    let accepted = f.accept(task).await;
+    let parent = IssueService::new(&f.engine.db).get(task).await.unwrap();
+    assert_eq!(parent.status, "in_progress", "{accepted}");
+    assert_eq!(parent.pinned_comment_id, None, "the question is settled");
+    assert_eq!(parent.repo_id, None);
+    assert!(f.live_run(task).await.is_none(), "a parent gets no run");
+    assert_eq!(
+        f.proposals(task).await,
+        vec![("accepted".to_string(), None)]
+    );
+
+    let subs = f.sub_tasks(task).await;
+    assert_eq!(subs.len(), 3, "{accepted}");
+    let expected = [
+        ("Add the column", COLUMN_PLAN, f.api),
+        ("Fill the column", BACKFILL_PLAN, f.api),
+        ("Document the column", DOCS_PLAN, f.docs),
+    ];
+    for (i, (sub, (title, plan, repo))) in subs.iter().zip(expected).enumerate() {
+        let issue = IssueService::new(&f.engine.db).get(*sub).await.unwrap();
+        assert_eq!(issue.title, title, "position {i}");
+        assert_eq!(issue.body, plan, "{title}: its part of the plan");
+        assert_eq!(issue.repo_id, Some(repo), "{title}");
+        assert_eq!(issue.project_id, Some(f.shop), "{title}");
+        assert_eq!(issue.milestone_id, Some(f.milestone), "{title}");
+        assert_eq!(issue.priority, parent.priority, "{title}");
+        assert_eq!(issue.status, "todo", "{title}");
+        assert_eq!(
+            accepted["sub_tasks"][i]["key"],
+            issue.issue_key.as_str(),
+            "{accepted}"
+        );
+    }
+    assert!(f.live_run(subs[0]).await.is_some(), "the first one starts");
+    assert_eq!(f.run_count(subs[1]).await, 0, "same repository: it waits");
+    assert!(
+        f.live_run(subs[2]).await.is_some(),
+        "another repository runs alongside"
+    );
+    assert!(
+        f.server_comments(task)
+            .await
+            .iter()
+            .any(|c| c.contains("accepted the split")),
+        "{:?}",
+        f.comments(task).await
+    );
+}
+
+/// Done when 3: answering the question rejects the split. Nothing is created,
+/// the proposal keeps the answer as its reason, and the planner's next turn
+/// is given it.
+#[tokio::test]
+async fn answering_the_question_rejects_the_split_and_the_next_planning_turn_reads_why() {
+    let f = fixture().await;
+    let task = f.file("Store the plus sign", "").await;
+    let first = f.propose_and_plan(task, three_parts()).await;
+    let reason = "One pull request is enough for this.";
+    let person = f.person_token().await;
+    f.ok(
+        &person,
+        "answer_question",
+        json!({"task": f.key(task).await, "answer": reason}),
+    )
+    .await;
+
+    assert!(f.others_than(task).await.is_empty(), "nothing is created");
+    assert_eq!(
+        f.proposals(task).await,
+        vec![("dismissed".to_string(), Some(reason.to_string()))]
+    );
+    let again = f.live_run(task).await.expect("the planner runs again");
+    assert_ne!(again, first);
+    assert_eq!(
+        RunService::new(&f.engine.db)
+            .get(again)
+            .await
+            .unwrap()
+            .agent_id,
+        f.architect
+    );
+    let input = f.input(again).await;
+    assert!(
+        input["blocked_answer"]["answer"]
+            .as_str()
+            .is_some_and(|answer| answer.contains(reason)),
+        "{}",
+        input["blocked_answer"]
+    );
+    assert!(
+        f.try_accept(task).await.is_err(),
+        "a rejected split is closed"
+    );
+    assert!(f.others_than(task).await.is_empty());
+}
+
+/// Done when 4: a proposed `after` link holds its sub-task back until the
+/// other merges, though they are in different repositories.
+#[tokio::test]
+async fn a_proposed_after_link_holds_its_sub_task_until_the_other_merges() {
+    let f = fixture().await;
+    let task = f.file("Store the plus sign", "").await;
+    f.propose_and_plan(
+        task,
+        json!([
+            {"title": "Read it in the storefront", "plan": WEB_PLAN, "repository": "web"},
+            {"title": "Add the column", "plan": COLUMN_PLAN, "repository": "api", "after": "1"}
+        ]),
+    )
+    .await;
+    let (question, _) = f.pinned(task).await.expect("the proposal is pinned");
+    let line = question
+        .lines()
+        .find(|line| line.contains("Add the column"))
+        .unwrap_or_else(|| panic!("{question}"));
+    assert!(
+        line.contains("after 1"),
+        "the proposal lists the link: {line}"
+    );
+
+    f.accept(task).await;
+    let subs = f.sub_tasks(task).await;
+    let (web, api) = (subs[0], subs[1]);
+    assert_eq!(
+        f.links_from(api).await,
+        vec![("after".to_string(), web), ("part_of".to_string(), task)]
+    );
+    assert!(f.live_run(web).await.is_some(), "the first one starts");
+    assert_eq!(f.run_count(api).await, 0, "held by its after link");
+
+    f.merge(web).await;
+    assert!(
+        f.live_run(api).await.is_some(),
+        "released by the merge: {:?}",
+        f.server_comments(api).await
+    );
+}
+
+/// Done when 5, at the call: `propose_split` refuses another task, too many
+/// or too few sub-tasks, an unknown or missing repository, and an `after`
+/// that does not point back; each refusal records nothing.
+#[tokio::test]
+async fn propose_split_refuses_what_it_cannot_record() {
+    let f = fixture().await;
+    let task = f.file("Store the plus sign", "").await;
+    let other = f.file("Something else", "").await;
+    let run = f.plan(task).await;
+    let token = f.run_token(run).await;
+    let nine: Vec<Value> = (0..9)
+        .map(|i| json!({"title": format!("Part {i}"), "plan": "Do it.", "repository": "api"}))
+        .collect();
+    let part = |title: &str, repository: Value, after: Value| {
+        let mut entry = json!({"title": title, "plan": "Do it."});
+        if !repository.is_null() {
+            entry["repository"] = repository;
+        }
+        if !after.is_null() {
+            entry["after"] = after;
+        }
+        entry
+    };
+    let cases: Vec<(&str, Value, &str)> = vec![
+        ("more than 8 sub-tasks", Value::Array(nine), "8"),
+        (
+            "a single sub-task",
+            json!([part("Only", json!("api"), Value::Null)]),
+            "",
+        ),
+        (
+            "an unknown repository",
+            json!([
+                part("A", json!("mobile"), Value::Null),
+                part("B", json!("api"), Value::Null)
+            ]),
+            "web",
+        ),
+        (
+            "no repository in a project of three",
+            json!([
+                part("A", Value::Null, Value::Null),
+                part("B", json!("api"), Value::Null)
+            ]),
+            "",
+        ),
+        (
+            "an after that is not earlier",
+            json!([
+                part("A", json!("api"), json!("2")),
+                part("B", json!("web"), Value::Null)
+            ]),
+            "",
+        ),
+        (
+            "an after on itself",
+            json!([
+                part("A", json!("api"), Value::Null),
+                part("B", json!("web"), json!("2"))
+            ]),
+            "",
+        ),
+        (
+            "an after naming no sub-task",
+            json!([
+                part("A", json!("api"), Value::Null),
+                part("B", json!("web"), json!("SHP-999"))
+            ]),
+            "",
+        ),
+    ];
+    for (case, sub_tasks, names) in cases {
+        let refusal = f
+            .call(
+                &token,
+                "propose_split",
+                json!({"sub_tasks": sub_tasks, "reason": "Parts."}),
+            )
+            .await
+            .expect_err(&format!("{case} must be refused"));
+        assert!(refusal.contains(names), "{case}: {refusal}");
+    }
+    let refusal = f
+        .call(
+            &token,
+            "propose_split",
+            json!({"sub_tasks": three_parts(), "reason": "Parts.", "task": f.key(other).await}),
+        )
+        .await
+        .expect_err("another task must be refused");
+    assert!(!refusal.trim().is_empty());
+    f.verdict(run, "done").await;
+    f.finish_planning(run).await;
+    assert!(
+        f.proposals(task).await.is_empty(),
+        "a refused call records nothing"
+    );
+    assert!(f.proposals(other).await.is_empty());
+    assert!(f.others_than(task).await.iter().all(|t| *t == other));
+}
+
+/// Done when 5, at the call: a task whose run wrote to a checkout is past
+/// planning, and a sub-task cannot be split.
+#[tokio::test]
+async fn propose_split_refuses_written_work_and_a_sub_task() {
+    let f = fixture().await;
+    let wrote = f.file("Already built", "").await;
+    let run = f.plan(wrote).await;
+    sqlx::query("update runs set repo_id = ?, head_bookmark = 'issue/x/head/1' where id = ?")
+        .bind(f.api)
+        .bind(run)
+        .execute(&f.engine.db.pool)
+        .await
+        .unwrap();
+    let refusal = f
+        .propose(run, three_parts())
+        .await
+        .expect_err("written work is not a planning turn");
+    assert!(!refusal.trim().is_empty());
+
+    let task = f.file("Store the plus sign", "").await;
+    f.propose_and_plan(task, three_parts()).await;
+    f.accept(task).await;
+    let sub = f.sub_tasks(task).await[0];
+    let sub_run = f.live_run(sub).await.expect("the first sub-task's turn");
+    let refusal = f
+        .propose(sub_run, three_parts())
+        .await
+        .expect_err("a sub-task cannot be split");
+    assert!(refusal.contains("sub-task"), "{refusal}");
+    assert!(refusal.contains("cannot be split"), "{refusal}");
+    assert!(
+        refusal.contains(&f.key(task).await),
+        "names the parent: {refusal}"
+    );
+    assert!(f.proposals(sub).await.is_empty());
+}
+
+/// Done when 5, at the turn's end: a split recorded by a turn that left no
+/// plan is dropped with a Server comment, and the turn hands on as usual.
+#[tokio::test]
+async fn a_split_from_a_turn_without_a_plan_is_dropped_with_a_comment() {
+    let f = fixture().await;
+    let task = f.file("Store the plus sign", "").await;
+    let run = f.plan(task).await;
+    f.choose_with(run, "api", Value::Null).await.unwrap();
+    f.propose(run, three_parts()).await.unwrap();
+    f.verdict(run, "done").await;
+    let status = f
+        .complete(
+            run,
+            json!({"status": "succeeded", "body": "Thought about it."}),
+        )
+        .await;
+    assert_eq!(status, 200);
+
+    assert!(f.proposals(task).await.is_empty(), "nothing is proposed");
+    assert!(f.others_than(task).await.is_empty(), "nothing is created");
+    let issue = IssueService::new(&f.engine.db).get(task).await.unwrap();
+    assert_eq!(issue.status, "in_progress", "the turn handed on");
+    assert_eq!(issue.repo_id, Some(f.api), "its choice still holds");
+    assert!(
+        f.server_comments(task)
+            .await
+            .iter()
+            .any(|c| c.contains("sub-task") && c.contains("Nothing was proposed")),
+        "{:?}",
+        f.comments(task).await
+    );
+}
+
+/// Done when 6: a person sends a parent back to planning. The turn is given
+/// the sub-tasks and whether each has started; an accepted re-split leaves the
+/// started one alone and replaces the two that never started.
+#[tokio::test]
+async fn planning_a_parent_again_replaces_only_the_sub_tasks_that_have_not_started() {
+    let f = fixture().await;
+    let task = f.file("Store the plus sign", "").await;
+    f.propose_and_plan(
+        task,
+        json!([
+            {"title": "Storefront", "plan": WEB_PLAN, "repository": "web"},
+            {"title": "Docs", "plan": DOCS_PLAN, "repository": "docs", "after": "1"},
+            {"title": "Column", "plan": COLUMN_PLAN, "repository": "api", "after": "1"}
+        ]),
+    )
+    .await;
+    f.accept(task).await;
+    let old = f.sub_tasks(task).await;
+    let (started, docs, api) = (old[0], old[1], old[2]);
+    assert!(f.live_run(started).await.is_some());
+    assert_eq!(f.run_count(docs).await + f.run_count(api).await, 0);
+    let started_key = f.key(started).await;
+
+    let person = f.person_token().await;
+    f.ok(&person, "plan_again", json!({"task": f.key(task).await}))
+        .await;
+    let run = f
+        .live_run(task)
+        .await
+        .expect("a planning turn on the parent");
+    assert_eq!(
+        RunService::new(&f.engine.db)
+            .get(run)
+            .await
+            .unwrap()
+            .agent_id,
+        f.architect
+    );
+    let input = f.input(run).await;
+    let listed = input["sub_tasks"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no sub_tasks: {input}"));
+    let keys: Vec<&str> = listed.iter().map(|s| s["key"].as_str().unwrap()).collect();
+    assert_eq!(
+        keys,
+        vec![started_key.as_str(), &f.key(docs).await, &f.key(api).await]
+    );
+    let flags: Vec<bool> = listed.iter().map(|s| s["started"] == true).collect();
+    assert_eq!(flags, vec![true, false, false], "{input}");
+    assert_eq!(listed[0]["status"], "todo", "{input}");
+
+    f.propose(
+        run,
+        json!([
+            {"title": "Docs, planned again", "plan": DOCS_PLAN, "repository": "docs", "after": started_key},
+            {"title": "Column, planned again", "plan": COLUMN_PLAN, "repository": "api"}
+        ]),
+    )
+    .await
+    .unwrap();
+    f.verdict(run, "done").await;
+    f.finish_planning(run).await;
+    let (question, _) = f.pinned(task).await.expect("the re-split is pinned");
+    let keeps = question
+        .lines()
+        .find(|line| line.contains("Keeps:"))
+        .unwrap_or_else(|| panic!("{question}"));
+    assert!(keeps.contains(&started_key), "{keeps}");
+    assert!(
+        keeps.contains(&f.key(docs).await) && keeps.contains(&f.key(api).await),
+        "names what it replaces: {keeps}"
+    );
+
+    let accepted = f.accept(task).await;
+    let mut cancelled = keys_of(&accepted["cancelled"]);
+    cancelled.sort();
+    let mut expected = vec![f.key(docs).await, f.key(api).await];
+    expected.sort();
+    assert_eq!(cancelled, expected, "{accepted}");
+    let issues = IssueService::new(&f.engine.db);
+    assert_eq!(
+        issues.get(started).await.unwrap().status,
+        "todo",
+        "left alone"
+    );
+    assert!(f.live_run(started).await.is_some(), "its run goes on");
+    for gone in [docs, api] {
+        assert_eq!(issues.get(gone).await.unwrap().status, "cancelled");
+    }
+    let mut live = Vec::new();
+    for sub in f.sub_tasks(task).await {
+        let issue = issues.get(sub).await.unwrap();
+        if issue.status != "cancelled" {
+            live.push(issue.title);
+        }
+    }
+    assert_eq!(
+        live,
+        vec!["Storefront", "Docs, planned again", "Column, planned again"]
+    );
+    assert_ne!(issues.get(task).await.unwrap().status, "done");
+}
+
+fn keys_of(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .unwrap_or_else(|| panic!("not a list: {value}"))
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| v["key"].as_str().unwrap().to_string())
+        })
+        .collect()
+}
+
+/// Done when 7: `choose_repository` with `others` goes through the same
+/// proposal: nothing exists when the turn ends, and a person's accept files
+/// the sub-tasks.
+#[tokio::test]
+async fn choose_repository_with_others_creates_nothing_until_a_person_accepts() {
+    let f = fixture().await;
+    let task = f.file("Accept plus signs", "").await;
+    let run = f.plan(task).await;
+    f.choose_with(run, "api", web_before()).await.unwrap();
+    f.verdict(run, "done").await;
+    f.finish_planning(run).await;
+
+    assert!(
+        f.others_than(task).await.is_empty(),
+        "nothing before accept"
+    );
+    let issue = IssueService::new(&f.engine.db).get(task).await.unwrap();
+    assert_eq!(issue.status, "blocked");
+    let (question, _) = f.pinned(task).await.expect("the proposal is pinned");
+    assert!(
+        at(&question, "Accept plus signs (web)") < at(&question, "Accept plus signs (api)"),
+        "web merges first: {question}"
+    );
+    assert_eq!(f.proposals(task).await, vec![("open".to_string(), None)]);
+
+    f.accept(task).await;
+    let subs = f.sub_tasks(task).await;
+    assert_eq!(
+        subs,
+        vec![
+            f.follow_up(task, f.web).await,
+            f.follow_up(task, f.api).await
+        ]
+    );
+}
+
+/// A split can be accepted only while the task waits on it: once a person
+/// moved the task on, accept is refused and the proposal is dismissed.
+#[tokio::test]
+async fn accepting_a_split_on_a_task_that_moved_on_is_refused() {
+    let f = fixture().await;
+    let task = f.file("Store the plus sign", "").await;
+    f.propose_and_plan(task, three_parts()).await;
+    f.engine.move_to(task, IssueStatus::Backlog).await.unwrap();
+    let refusal = f.try_accept(task).await.expect_err("the task moved on");
+    assert!(refusal.contains("moved on"), "{refusal}");
+    assert!(f.others_than(task).await.is_empty());
+    let proposals = f.proposals(task).await;
+    assert_eq!(proposals.len(), 1);
+    assert_eq!(proposals[0].0, "dismissed", "{proposals:?}");
 }

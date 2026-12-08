@@ -4,7 +4,7 @@
 
 use super::{
     branch_tools, change_tools, checklist_tools, folder_tools, link_tools, proposal_tools,
-    pull_request_tools, report_tools, repository_tools,
+    pull_request_tools, report_tools, repository_tools, split_tools,
 };
 use anyhow::{anyhow, Result};
 use hulahoop_core::memory::KINDS;
@@ -68,7 +68,7 @@ pub(super) const fn optional(name: &'static str, kind: Type, about: &'static str
     }
 }
 
-const OWN_TASK: Param = optional(
+pub(super) const OWN_TASK: Param = optional(
     "task",
     Type::Text,
     "The run's own task, by id or key; any other task is refused.",
@@ -194,7 +194,7 @@ static TOOLS: &[Tool] = &[
         params: &[
             required("repository", Type::Text, "The repository's name, as listed in your instructions."),
             required("reason", Type::Text, "One line: why the work belongs there."),
-            optional("others", Type::Objects(OTHER_REPOSITORY), "When the work needs changes in other repositories too: one entry per repository, at most 8. When the turn ends with a verdict, the task becomes the parent and Hulahoop files a sub-task per repository, this one included."),
+            optional("others", Type::Objects(OTHER_REPOSITORY), "When the work needs changes in other repositories too: one entry per repository, at most 7. When the turn ends with a verdict and a plan.md, a person is asked to accept the split: the task becomes the parent of a sub-task per repository, this one included."),
             OWN_TASK,
         ],
     },
@@ -263,7 +263,7 @@ static TOOLS: &[Tool] = &[
         name: "answer_question",
         kind: Kind::Person,
         when: When::Always,
-        about: "Answer the question a blocked task waits on, which resumes it.",
+        about: "Answer the question a blocked task waits on, which resumes it. On a task that waits on a proposed split, the answer rejects the split and is the reason the next planning turn reads.",
         params: &[TASK, required("answer", Type::Text, "The answer.")],
     },
     Tool {
@@ -351,6 +351,7 @@ fn offered(kind: Kind, choosing: bool) -> impl Iterator<Item = &'static Tool> {
         .chain(change_tools::TOOLS)
         .chain(report_tools::TOOLS)
         .chain(link_tools::TOOLS)
+        .chain(split_tools::TOOLS)
         .filter(move |tool| tool.kind == kind && (tool.when == When::Always || choosing))
 }
 

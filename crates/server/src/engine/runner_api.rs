@@ -9,6 +9,7 @@ use crate::services::{
     AgentService, ArtifactService, CommentService, IssueService, RepoService, ReviewService,
     RunService, RunnerJobService, SettingService,
 };
+use crate::split_proposals::Turn;
 use crate::{db, repo_choice};
 use std::fs;
 use std::path::Path;
@@ -419,7 +420,9 @@ impl Engine {
                 // again: the document's first agent reworks, the reviewer judges
                 // the new head. `Turns:` is what stops the loop.
                 if verdict == "approved" {
-                    if !self.settle_repository(&issue, &run).await? {
+                    if !self.settle_split(&issue, &run, Turn::Judged).await?
+                        || !self.settle_repository(&issue, &run).await?
+                    {
                         return RunService::new(&self.db).get(run_id).await;
                     }
                     self.advance_after_turn(run.issue_id, run.agent_id).await?;
@@ -449,8 +452,13 @@ impl Engine {
                     // not worked it yet, the task stays here and the queue moves on;
                     // only a status nobody is owed a turn in hands the task over.
                     // A turn that had to choose a repository hands over only
-                    // with one.
-                    if !self.settle_repository(&issue, &run).await? {
+                    // with one, and one that proposed a split waits for a
+                    // person to decide it.
+                    let changed = payload.commit.is_some() || !changed_paths.is_empty();
+                    let turn = Turn::of_work(planned, changed);
+                    if !self.settle_split(&issue, &run, turn).await?
+                        || !self.settle_repository(&issue, &run).await?
+                    {
                         return RunService::new(&self.db).get(run_id).await;
                     }
                     self.advance_after_turn(run.issue_id, run.agent_id).await?;

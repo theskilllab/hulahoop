@@ -87,6 +87,11 @@ pub struct RunSpec {
     /// `truncate_text`, for the same reason as `plan`.
     #[serde(default)]
     pub part_of: Option<PartOfInput>,
+    /// Set when the task is a parent: its sub-tasks in order, so a planning
+    /// turn a person asked for again plans only what has not started. Never
+    /// cut by `truncate_text`.
+    #[serde(default)]
+    pub sub_tasks: Vec<SubTaskInput>,
 }
 
 /// The parent of a sub-task, as its run reads it.
@@ -98,6 +103,18 @@ pub struct PartOfInput {
     pub body: String,
     /// The parent's plan, whole; `None` when it has none.
     pub plan: Option<String>,
+}
+
+/// One sub-task of a parent, as the parent's run reads it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SubTaskInput {
+    pub key: String,
+    pub title: String,
+    pub status: String,
+    /// Its repository's name; `None` when it has none.
+    pub repository: Option<String>,
+    /// Whether any run ever started on it; a split leaves a started one alone.
+    pub started: bool,
 }
 
 /// One repository of the run's project, shown as a reference copy.
@@ -398,6 +415,7 @@ mod tests {
             pull_request: None,
             project_repos: vec![],
             part_of: None,
+            sub_tasks: vec![],
         }
     }
 
