@@ -143,11 +143,20 @@ describe("NewArtifactDialog", () => {
     expect(screen.queryByText("a.txt")).toBeNull();
   });
 
-  it("rejects a file over 25 MB with a toast", () => {
+  it("refuses a dropped file over 25 MB inside the dialog, naming the file and the limit", () => {
     const { onToast } = setup({ issueId: "i1" });
     drop([file("huge.bin", 25 * 1024 * 1024 + 1)]);
-    expect(onToast).toHaveBeenCalledWith(expect.stringContaining("huge.bin"), true);
-    expect(screen.queryByText("huge.bin")).toBeNull();
+    const alert = within(screen.getByRole("dialog", { name: "New artifact" })).getByRole("alert");
+    expect(alert.textContent).toBe("huge.bin is over the 25 MB limit and was not added.");
+    expect(onToast).not.toHaveBeenCalled();
+    expect(screen.queryByRole("list", { name: "Files to attach" })).toBeNull();
+  });
+
+  it("names every refused file in one alert", () => {
+    setup({ issueId: "i1" });
+    drop([file("a.bin", 25 * 1024 * 1024 + 1), file("b.bin", 25 * 1024 * 1024 + 1), file("ok.txt")]);
+    expect(screen.getByRole("alert").textContent).toBe("a.bin, b.bin are over the 25 MB limit and were not added.");
+    expect(within(screen.getByRole("list", { name: "Files to attach" })).getByText("ok.txt")).toBeTruthy();
   });
 
   it("highlights the dialog while a file is over it", () => {
@@ -229,5 +238,65 @@ describe("NewArtifactDialog content editor", () => {
     fireEvent.keyDown(contentEditor(), { key: "Enter", code: "Enter", keyCode: 13, metaKey: true });
     await waitFor(() => expect(api.createArtifact).toHaveBeenCalledTimes(1));
     expect(api.createArtifact.mock.calls[0][0]).toMatchObject({ title: "Notes", content: expect.stringContaining("Body") });
+  });
+});
+
+describe("NewArtifactDialog Choose files", () => {
+  const picker = () => screen.getByRole("dialog", { name: "New artifact" }).querySelector('input[type="file"]') as HTMLInputElement;
+
+  it("offers Choose files beside drag and drop, with a hidden multiple file input", () => {
+    setup();
+    expect(screen.getByRole("button", { name: "Choose files" })).toBeTruthy();
+    expect(picker()).not.toBeNull();
+    expect(picker().multiple).toBe(true);
+    expect(picker().hidden).toBe(true);
+  });
+
+  it("Choose files opens the file input", async () => {
+    setup();
+    const click = vi.spyOn(picker(), "click");
+    await userEvent.click(screen.getByRole("button", { name: "Choose files" }));
+    expect(click).toHaveBeenCalled();
+  });
+
+  it("a chosen file is listed and sent with the artifact to the preset milestone", async () => {
+    const { onCreated } = setup({ milestoneId: "m1" });
+    await userEvent.upload(picker(), file("prototype.zip"));
+    const list = screen.getByRole("list", { name: "Files to attach" });
+    expect(within(list).getByText("prototype.zip")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Type/ }).textContent).toContain("File");
+    await userEvent.click(screen.getByRole("button", { name: "Create artifact" }));
+    await waitFor(() => expect(api.createArtifact).toHaveBeenCalledTimes(1));
+    const input = api.createArtifact.mock.calls[0][0];
+    expect(input).toMatchObject({ title: "prototype", type: "file", milestoneId: "m1", issueId: null });
+    expect(input.files.map((entry: File) => entry.name)).toEqual(["prototype.zip"]);
+    await waitFor(() => expect(onCreated).toHaveBeenCalled());
+  });
+
+  it("the same file chosen twice in a row is added twice", async () => {
+    setup({ milestoneId: "m1" });
+    const same = file("notes.txt");
+    await userEvent.upload(picker(), same);
+    expect(picker().value).toBe("");
+    await userEvent.upload(picker(), same);
+    const list = screen.getByRole("list", { name: "Files to attach" });
+    expect(within(list).getAllByText("notes.txt")).toHaveLength(2);
+  });
+
+  it("a chosen file over 25 MB is refused inside the dialog, not by a toast", async () => {
+    const { onToast } = setup({ milestoneId: "m1" });
+    await userEvent.upload(picker(), file("huge.bin", 25 * 1024 * 1024 + 1));
+    expect(screen.getByRole("alert").textContent).toBe("huge.bin is over the 25 MB limit and was not added.");
+    expect(onToast).not.toHaveBeenCalled();
+    expect(screen.queryByRole("list", { name: "Files to attach" })).toBeNull();
+  });
+
+  it("a later accepted file clears the refusal", async () => {
+    setup({ milestoneId: "m1" });
+    await userEvent.upload(picker(), file("huge.bin", 25 * 1024 * 1024 + 1));
+    expect(screen.getByRole("alert")).toBeTruthy();
+    await userEvent.upload(picker(), file("small.txt"));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(within(screen.getByRole("list", { name: "Files to attach" })).getByText("small.txt")).toBeTruthy();
   });
 });
