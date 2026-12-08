@@ -175,6 +175,7 @@ fn flags_replace_what_the_unit_records() {
         listen: None,
         port: Some(9200),
         refresh_path: true,
+        ..Flags::default()
     };
     let wanted = Wanted::resolve(who(), &flags, installed(), "/shell/bin".into());
     assert_eq!(

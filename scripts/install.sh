@@ -9,7 +9,8 @@
 # HULAHOOP_VERSION picks a release (v0.3.0), else the latest one is taken.
 # HULAHOOP_RELEASE_URL names a directory holding the release assets instead,
 # such as file:///tmp/dist for a build under test. Arguments are passed to
-# `hulahoop install` (--listen ADDR, --port N, --refresh-path).
+# `hulahoop install` (--listen ADDR, --port N, --refresh-path,
+# --install-packages, --sandbox narrow|wide, --prerequisites-by-hand).
 #
 # The whole body is in `main`, called on the last line, so a download cut off
 # half way runs nothing.

@@ -74,22 +74,59 @@ logged() {
 }
 
 install_script() {
-  HULAHOOP_RELEASE_URL="file://$DIST" bash "$ROOT/scripts/install.sh"
+  HULAHOOP_RELEASE_URL="file://$DIST" bash "$ROOT/scripts/install.sh" "$@"
+}
+
+PROFILE=/etc/apparmor.d/hulahoop-bwrap
+SYSCTL_FILE=/etc/sysctl.d/60-hulahoop-userns.conf
+SETTING=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+
+sandbox_starts() { bwrap --ro-bind / / --unshare-pid true; }
+
+# The fake agent the service runs, named before the service first starts.
+service_env() {
+  mkdir -p "$HOME/.config/hulahoop"
+  echo "HULAHOOP_FAKE_SCRIPT=$ROOT/tests/e2e/fake_agent.sh" >"$HOME/.config/hulahoop/service.env"
+}
+
+# The flag that changes nothing: the install explains, prints the package
+# command, ends with an error and leaves the machine's prerequisites alone.
+by_hand() {
+  local code=0
+  install_script --prerequisites-by-hand >"$LOGS/by-hand.log" 2>&1 || code=$?
+  cat "$LOGS/by-hand.log"
+  [ "$code" -ne 0 ] || fail "an install by hand on a machine without bubblewrap exited 0"
+  grep -q 'sudo apt-get install -y bubblewrap' "$LOGS/by-hand.log" || fail "the by-hand install printed no package command"
+  if command -v bwrap >/dev/null 2>&1; then fail "the by-hand install installed bubblewrap"; fi
+  [ ! -e "$PROFILE" ] || fail "the by-hand install wrote $PROFILE"
+  [ ! -e "$SYSCTL_FILE" ] || fail "the by-hand install wrote $SYSCTL_FILE"
 }
 
 # Done when 2: the download script leaves Hulahoop running as a service for
 # this user, from the build under test.
 first_install() {
   if command -v nix >/dev/null 2>&1; then fail "this machine has nix at $(command -v nix)"; fi
-  mkdir -p "$HOME/.config/hulahoop"
-  echo "HULAHOOP_FAKE_SCRIPT=$ROOT/tests/e2e/fake_agent.sh" >"$HOME/.config/hulahoop/service.env"
-  logged install-1 install_script
+  logged install-1 install_script --install-packages --sandbox narrow
   grep -q '^sudo ' "$LOGS/install-1.log" || fail "the first install printed no sudo command"
   [ "$(systemctl is-active "$UNIT")" = active ] || fail "$UNIT is not active"
   [ "$(systemctl is-enabled "$UNIT")" = enabled ] || fail "$UNIT is not enabled"
   [ "$(systemctl show -p User --value "$UNIT")" = "$(id -un)" ] || fail "$UNIT does not run as $(id -un)"
   [ -f "$CONN" ] || fail "no $CONN"
   curl -sf "$(url)/health" >/dev/null || fail "$(url)/health does not answer"
+  command -v bwrap >/dev/null || fail "the install did not install bubblewrap"
+  [ -f "$PROFILE" ] || fail "the install did not write $PROFILE"
+  [ "$(cat "$SETTING")" = 1 ] || fail "the narrow way changed the machine-wide setting"
+  [ ! -e "$SYSCTL_FILE" ] || fail "the narrow way wrote $SYSCTL_FILE"
+  sandbox_starts || fail "no sandbox starts after the narrow way"
+}
+
+# Done when 3: the profile is loaded at every start, as the boot-time loader
+# reads the same directory a reload does.
+survives_a_reload() {
+  sudo apparmor_parser -R "$PROFILE"
+  if sandbox_starts 2>/dev/null; then fail "a sandbox starts without the profile, so this proves nothing"; fi
+  sudo systemctl reload apparmor.service
+  sandbox_starts || fail "the profile was not loaded again by apparmor.service"
 }
 
 # Done when 3: doctor passes, finds the bundled jj, and asks for nothing only
@@ -267,7 +304,10 @@ remove() {
 }
 
 main() {
+  service_env
+  by_hand
   first_install
+  survives_a_reload
   assert_doctor doctor-1
   finish_a_task
   assert_doctor doctor-2

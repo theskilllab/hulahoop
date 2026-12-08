@@ -110,6 +110,23 @@ fn help_lists_the_install_command() {
     );
 }
 
+/// The flags that answer the prerequisite questions ahead, or decline them.
+#[test]
+fn help_lists_the_prerequisite_flags() {
+    let output = Command::new(env!("CARGO_BIN_EXE_hulahoop"))
+        .arg("help")
+        .output()
+        .expect("run hulahoop help");
+    let out = text(&output);
+    for flag in [
+        "--install-packages",
+        "--sandbox narrow|wide",
+        "--prerequisites-by-hand",
+    ] {
+        assert!(out.contains(flag), "help mentions {flag}:\n{out}");
+    }
+}
+
 /// `install` is a known command: it never falls through to "unknown command".
 #[test]
 fn install_is_a_command_the_binary_knows() {

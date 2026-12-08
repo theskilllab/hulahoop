@@ -5,25 +5,64 @@ is for Ubuntu 24.04; another Linux with systemd works the same way. On NixOS,
 use the module instead (see [NixOS](#nixos) below). On a Mac, the app carries
 its own server.
 
-## What you need first
+## What the install asks, and why
 
-- `bubblewrap`, `git` and `curl`:
+You need `curl` to fetch the install script, and nothing else first. Before
+it changes anything, `hulahoop install` checks for three things a run needs.
+For each one missing it says what is missing, why Hulahoop needs it and the
+exact command it would run, then asks `[y/N]`. On a yes it prints the command
+and runs it with `sudo`; on a no it runs nothing, prints the command again for
+later and says what will not work until then. A machine that has everything is
+asked nothing.
 
-  ```sh
-  sudo apt-get install -y bubblewrap git curl
-  ```
+- **`git`.** Hulahoop fetches your repositories and pushes each task's branch
+  with git.
+- **`bubblewrap`.** Every agent run happens inside a sandbox, so an agent can
+  touch only the files of its own task. bubblewrap (the bwrap program) is what
+  builds that sandbox.
 
-- Unprivileged user namespaces, which the sandbox needs and Ubuntu 23.10 and
-  later refuse by default. [SANDBOX.md](SANDBOX.md#known-limits) says why. Allow
-  them with `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, and
-  keep that across restarts by putting
-  `kernel.apparmor_restrict_unprivileged_userns=0` in
-  `/etc/sysctl.d/60-hulahoop-userns.conf` and running `sudo sysctl --system`.
-  The setting is machine-wide: it applies to every program, not only to
-  Hulahoop.
+  Both are one question and one command,
+  `sudo apt-get install -y bubblewrap git`, naming only what is missing.
+- **A sandbox that starts.** The sandbox is built from a Linux feature called
+  user namespaces, which lets an ordinary program give what it starts a
+  private view of the machine. Ubuntu 23.10 and later refuse that to any
+  program without an AppArmor profile that allows it.
 
-The install checks all three at the end and says what is missing. It changes
-none of them itself.
+  This is asked on its own, and only when bubblewrap cannot start a sandbox
+  (older Ubuntu and Debian are asked nothing). There are two ways, and the
+  narrow one is offered first:
+
+  1. **Allow bubblewrap only (recommended).** A small AppArmor profile,
+     `/etc/apparmor.d/hulahoop-bwrap`, lets the `bwrap` program the service
+     runs create user namespaces; it is loaded now and at every start.
+     Ubuntu's protection stays on for every other program. What it opens:
+     bubblewrap is a general tool, so another program on this machine could
+     run it to the same effect.
+  2. **Switch the protection off for the whole machine.** Offered when the
+     narrow way is declined, cannot be applied or does not make the sandbox
+     start. It writes `/etc/sysctl.d/60-hulahoop-userns.conf` with
+     `kernel.apparmor_restrict_unprivileged_userns=0`. What it opens: every
+     program on this machine may create user namespaces, as on Ubuntu before
+     23.10 and on Debian.
+
+  After either, the install starts a real sandbox to prove it works. If the
+  narrow way does not help, it takes the profile back before offering the
+  wide one.
+
+The questions are read from the terminal, so they work with `curl … | bash`.
+To answer ahead, or where there is no terminal, pass:
+
+- `--install-packages`: yes to the package question;
+- `--sandbox narrow` or `--sandbox wide`: the way to let the sandbox start
+  (`narrow` never falls back to `wide` by itself);
+- `--prerequisites-by-hand`: change none of it; the install still explains
+  and prints the commands, so you can run them yourself (see
+  [By hand](#by-hand)).
+
+Without a terminal and without these flags, the install changes none of it,
+says what is missing, sets up the service and ends with an error. On a
+distribution without `apt-get`, it says what is missing and why, gives no
+package command, and leaves the packages to you.
 
 Nothing has to be added to the repository you work on, not even a line in its
 `.gitignore`: the runner keeps its own files out of commits by itself.
@@ -68,6 +107,33 @@ What goes where:
 
 To pin a version, set `HULAHOOP_VERSION` (for example `v0.3.0`) for `bash`:
 `curl -fsSL <address> | HULAHOOP_VERSION=v0.3.0 bash`.
+
+## By hand
+
+What the install does, for a person who wants to run it themselves
+(`--prerequisites-by-hand`):
+
+```sh
+sudo apt-get install -y bubblewrap git
+```
+
+The narrow way, for the `bwrap` the service runs:
+
+```sh
+bwrap="$(readlink -f "$(command -v bwrap)")"
+printf 'abi <abi/4.0>,\ninclude <tunables/global>\n\nprofile hulahoop-bwrap %s flags=(unconfined) {\n  userns,\n}\n' "$bwrap" \
+  | sudo tee /etc/apparmor.d/hulahoop-bwrap
+sudo apparmor_parser -r /etc/apparmor.d/hulahoop-bwrap
+```
+
+Or the wide way:
+
+```sh
+echo kernel.apparmor_restrict_unprivileged_userns=0 | sudo tee /etc/sysctl.d/60-hulahoop-userns.conf
+sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+```
+
+`bwrap --ro-bind / / --unshare-pid true` succeeds once a sandbox can start.
 
 ## The address and the first owner
 
@@ -136,5 +202,9 @@ rm -rf ~/.local/share/hulahoop ~/.config/hulahoop
 ```
 <!-- removal:end -->
 
-The settings for user namespaces and the `bubblewrap`, `git` and `curl`
-packages stay; undo them yourself if nothing else needs them.
+The `bubblewrap` and `git` packages and the way the sandbox was let start
+stay; undo them yourself if nothing else needs them. The narrow way:
+`sudo apparmor_parser -R /etc/apparmor.d/hulahoop-bwrap` then
+`sudo rm /etc/apparmor.d/hulahoop-bwrap`. The wide way:
+`sudo rm /etc/sysctl.d/60-hulahoop-userns.conf` then
+`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1`.

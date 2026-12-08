@@ -30,11 +30,12 @@ fn temp_dir(tag: &str) -> PathBuf {
 }
 
 /// Stand-ins for `names` in `bin`, each logging its name to `log` and
-/// answering with a version.
+/// answering with a version. `git` and `bwrap` are always given: doctor asks
+/// for them on Linux whatever the repositories use.
 fn stand_ins(bin: &Path, log: &Path, names: &[&str]) {
     use std::os::unix::fs::PermissionsExt;
     fs::create_dir_all(bin).unwrap();
-    for name in names {
+    for name in names.iter().chain(&["git", "bwrap"]) {
         let path = bin.join(name);
         fs::write(
             &path,

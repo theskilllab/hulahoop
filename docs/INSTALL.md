@@ -79,7 +79,7 @@ translocated path such as `~/Downloads`, or a VPN is handling the traffic first.
 
 A host needs no nix when none of its repositories uses a flake, and on Ubuntu
 one command installs Hulahoop as a service that runs as you. [UBUNTU.md](UBUNTU.md)
-says what it needs first, what it puts where, and how to remove it again.
+says what the install asks, what it puts where, and how to remove it again.
 
 ## Installing with Nix
 

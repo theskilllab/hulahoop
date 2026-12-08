@@ -1,4 +1,3 @@
-use crate::install::needs::{sandbox_need, userns_message};
 use crate::install::{refusal, shell_words, Machine};
 
 fn ubuntu() -> Machine {
@@ -74,24 +73,6 @@ fn nixos_is_refused_before_a_missing_systemd_or_home() {
     assert!(
         reason.contains("services.hulahoop") && reason.contains("docs/INSTALL.md"),
         "{reason}"
-    );
-}
-
-#[test]
-fn the_user_namespace_message_gives_both_commands_and_changes_nothing() {
-    let message = userns_message();
-    assert!(message.contains("sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0"));
-    assert!(message.contains("/etc/sysctl.d/60-hulahoop-userns.conf"));
-    assert!(message.contains("sudo sysctl --system"));
-    assert!(message.contains("machine-wide"));
-}
-
-#[test]
-fn a_missing_bubblewrap_names_the_ubuntu_package() {
-    let need = sandbox_need("/nonexistent", "1").expect("no bwrap on that PATH");
-    assert!(
-        need.contains("sudo apt-get install -y bubblewrap"),
-        "{need}"
     );
 }
 

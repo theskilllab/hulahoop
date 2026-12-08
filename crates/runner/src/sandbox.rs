@@ -512,7 +512,7 @@ pub fn check_tool(program: &str) -> Result<()> {
             })?;
         if !probe.status.success() {
             bail!(
-                "bubblewrap could not start a sandbox: {}. If this is Ubuntu 24.04 or later, user namespaces are restricted: run `sysctl kernel.apparmor_restrict_unprivileged_userns=0`. Or set HULAHOOP_AGENT_SANDBOX=off to run without the sandbox",
+                "bubblewrap could not start a sandbox: {}. Run `hulahoop install` again to set it up, or see docs/SANDBOX.md, \"Known limits\". Or set HULAHOOP_AGENT_SANDBOX=off to run without the sandbox",
                 String::from_utf8_lossy(&probe.stderr).trim()
             );
         }
