@@ -126,3 +126,83 @@ async fn a_parent_counts_its_sub_tasks_and_lists_the_unstarted_ones() {
     .await;
     assert_eq!(links.sub_task_standing(parent).await.unwrap(), (0, 2));
 }
+
+/// A run on `issue` in `status`, claimed (`started_at` set) or not.
+async fn run_on(db: &Db, workspace: Uuid, issue: Uuid, status: &str, claimed: bool) {
+    let (agent, run) = (Uuid::now_v7(), Uuid::now_v7());
+    sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?,?,'pi','m',?,?)")
+        .bind(agent).bind(workspace).bind(agent.to_string()).bind(AT).bind(AT)
+        .execute(&db.pool).await.unwrap();
+    sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, created_at, started_at) values (?,?,null,?,1,'','prompt','/tmp',?,'m',?,?)")
+        .bind(run).bind(issue).bind(agent).bind(status).bind(AT).bind(claimed.then_some(AT))
+        .execute(&db.pool).await.unwrap();
+}
+
+/// A family is underway once a sub-task was worked on: a claimed run, or
+/// merged or Done. A queued run alone does not count, every queued sub-task
+/// has one.
+#[tokio::test]
+async fn a_family_is_underway_once_a_sub_task_was_worked_on() {
+    let (db, workspace) = TestDb::new("holds").await;
+    let links = IssueLinkService::new(&db);
+    let parent = task(&db, workspace, 1, "todo").await;
+    let first = task(&db, workspace, 2, "todo").await;
+    let second = task(&db, workspace, 3, "todo").await;
+    let dropped = task(&db, workspace, 4, "cancelled").await;
+    let alone = task(&db, workspace, 5, "todo").await;
+    for child in [first, second, dropped] {
+        links.place_under(child, parent, AT).await.unwrap();
+    }
+    run_on(&db, workspace, first, "queued", false).await;
+    assert!(
+        !links.family_underway(parent).await.unwrap(),
+        "a queued run is not work done, nor a sub-task cancelled before any run"
+    );
+    assert!(!links.family_underway(alone).await.unwrap(), "no family");
+
+    run_on(&db, workspace, second, "running", true).await;
+    assert!(
+        links.family_underway(parent).await.unwrap(),
+        "a claimed run"
+    );
+}
+
+#[tokio::test]
+async fn a_merged_or_done_sub_task_makes_its_family_underway_until_the_parent_finishes() {
+    let (db, workspace) = TestDb::new("holds").await;
+    let links = IssueLinkService::new(&db);
+    let parent = task(&db, workspace, 1, "todo").await;
+    let merged = task(&db, workspace, 2, "in_review").await;
+    let other_parent = task(&db, workspace, 3, "in_progress").await;
+    let done = task(&db, workspace, 4, "done").await;
+    links.place_under(merged, parent, AT).await.unwrap();
+    links.place_under(done, other_parent, AT).await.unwrap();
+    assert!(!links.family_underway(parent).await.unwrap());
+    assert!(links.family_underway(other_parent).await.unwrap(), "Done");
+
+    set(
+        &db,
+        "update issues set merged_at = '2026-12-01T13:00:00+00:00' where id = ?",
+        merged,
+    )
+    .await;
+    assert!(links.family_underway(parent).await.unwrap(), "merged");
+
+    set(
+        &db,
+        "update issues set status = 'done' where id = ?",
+        parent,
+    )
+    .await;
+    assert!(!links.family_underway(parent).await.unwrap(), "parent Done");
+    set(
+        &db,
+        "update issues set status = 'cancelled' where id = ?",
+        other_parent,
+    )
+    .await;
+    assert!(
+        !links.family_underway(other_parent).await.unwrap(),
+        "parent Cancelled"
+    );
+}

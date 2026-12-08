@@ -922,6 +922,10 @@ pub fn dir_size(path: &Path) -> u64 {
 mod memory_tests;
 
 #[cfg(test)]
+#[path = "resources/tests/rank.rs"]
+mod rank_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[cfg(target_os = "linux")]

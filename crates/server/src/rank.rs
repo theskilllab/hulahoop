@@ -217,5 +217,6 @@ mod tests {
             serde_json::to_value(standing(IssueStatus::Todo, "low", None, 5).to_rank()).unwrap();
         assert!(json.get("dueDay").is_none());
         assert_eq!(json["tier"], 2);
+        assert_eq!(json["family"], 1, "no family underway");
     }
 }

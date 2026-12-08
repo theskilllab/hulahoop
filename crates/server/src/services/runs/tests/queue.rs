@@ -1,5 +1,6 @@
 use super::*;
-use crate::services::runs::Resources;
+use crate::services::runs::{QueuedTask, Resources};
+use crate::services::IssueLinkService;
 
 /// A second task in the workspace of `like`.
 async fn another_task(db: &Db, like: Uuid) -> Uuid {
@@ -228,4 +229,56 @@ async fn only_the_same_agents_failed_attempt_just_before_is_carried_on_from() {
         .unwrap();
     let seventh = run(&db, issue, other, 7, "queued", None).await;
     assert_eq!(before(&db, seventh).await, None);
+}
+
+/// Files a task under `parent` with `status` and `priority`.
+async fn sub_task(db: &Db, parent: Uuid, number: i64, status: &str, priority: &str) -> Uuid {
+    let id = Uuid::now_v7();
+    sqlx::query("insert into issues (id, workspace_id, issue_key, number, title, status, priority, created_at, updated_at) select ?, workspace_id, ?, ?, 'Part', ?, ?, created_at, updated_at from issues where id = ?")
+        .bind(id).bind(format!("TSK-{number}")).bind(number).bind(status).bind(priority).bind(parent)
+        .execute(&db.pool).await.unwrap();
+    IssueLinkService::new(db)
+        .place_under(id, parent, "2026-12-01T12:00:00+00:00")
+        .await
+        .unwrap();
+    id
+}
+
+/// A queued sub-task carries its parent's priority and whether its family is
+/// underway; a task with no parent carries neither.
+#[tokio::test]
+async fn a_queued_sub_task_carries_its_parents_priority_and_its_family() {
+    let (db, parent, agent) = task().await;
+    sqlx::query("update issues set priority = 'low' where id = ?")
+        .bind(parent)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let next = sub_task(&db, parent, 3, "todo", "high").await;
+    let alone = another_task(&db, parent).await;
+    let next_run = run(&db, next, agent, 1, "queued", None).await;
+    let alone_run = run(&db, alone, agent, 2, "queued", None).await;
+    let runs = RunService::new(&db);
+
+    let find = |tasks: &[QueuedTask], id: Uuid| {
+        let task = tasks.iter().find(|task| task.run_id == id).unwrap();
+        (
+            task.priority.clone(),
+            task.parent_priority.clone(),
+            task.family_underway,
+        )
+    };
+    let tasks = runs.queued_tasks().await.unwrap();
+    assert_eq!(
+        find(&tasks, next_run),
+        ("high".to_string(), Some("low".to_string()), false),
+        "its own queued run does not make the family underway"
+    );
+    assert_eq!(find(&tasks, alone_run).1, None);
+    assert!(!find(&tasks, alone_run).2);
+
+    sub_task(&db, parent, 4, "done", "medium").await;
+    let tasks = runs.queued_tasks().await.unwrap();
+    assert!(find(&tasks, next_run).2, "a Done sibling");
+    assert!(!find(&tasks, alone_run).2);
 }
