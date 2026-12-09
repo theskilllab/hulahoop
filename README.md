@@ -212,6 +212,7 @@ tests/e2e/loop.sh       # a whole task through the workflow with a scripted agen
 | [docs/SANDBOX.md](docs/SANDBOX.md) | What a run can read and write |
 | [docs/AUTH.md](docs/AUTH.md) | Users, sign-in and tokens |
 | [docs/CONNECTORS.md](docs/CONNECTORS.md) | GitHub, agent logins and the decision model |
+| [docs/DECISION-INVENTORY.md](docs/DECISION-INVENTORY.md) | Every decision made by keyword, marker or fixed rule, and which ones go to the decision model |
 | [docs/DATA-MODEL.md](docs/DATA-MODEL.md) | Workspaces, projects, repositories and where a run works |
 | [AGENTS.md](AGENTS.md) and [docs/CODE-STANDARDS.md](docs/CODE-STANDARDS.md) | The rules for changing this code, and the reason for each |
 
