@@ -39,6 +39,8 @@
   --toolbar-h: 44px;
   --sidebar-w: 232px;
   --panel-dock-w: 460px;
+  /* The room the Ask Lumi pill takes at the bottom right: its width and its offset. */
+  --lumi-clear: 200px;
 
   --r-xs: 4px;
   --r-sm: 6px;
