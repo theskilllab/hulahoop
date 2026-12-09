@@ -969,6 +969,74 @@ async fn read_run_gives_the_reason_a_run_failed() {
     assert_eq!(read["reason"]["category"], "runner", "{read}");
 }
 
+/// Lumi's "why did this fail" repeats the decision model's reading of the
+/// run, which `read_run` gives under `reason.reading`.
+#[tokio::test]
+async fn read_run_gives_the_decision_models_reading_of_a_failed_run() {
+    let f = fixture().await;
+    let token = f.person_token().await;
+    let run = f
+        .engine
+        .start_run(f.tasks[1], Some(f.developer), None)
+        .await
+        .unwrap()
+        .id;
+    f.complete(run, json!({"status": "failed", "error": HOST_FAILURE}))
+        .await;
+    let quote = "CONFLICT (content): Merge conflict in Cargo.lock";
+    sqlx::query("insert into run_readings (run_id, cause, quote, quote_from, action, model, probability, created_at) values (?, 'conflict', ?, 'setup_log', 'resume', 'typesafe/jev-1.14', 0.91, ?)")
+        .bind(run)
+        .bind(quote)
+        .bind(Utc::now().to_rfc3339())
+        .execute(&f.engine.db.pool)
+        .await
+        .unwrap();
+
+    let read = f
+        .ok(&token, "read_run", json!({"run": run.to_string()}))
+        .await;
+
+    assert_eq!(read["reason"]["error"], HOST_FAILURE, "{read}");
+    assert_eq!(
+        read["reason"]["reading"],
+        json!({
+            "cause": "conflict",
+            "text": "A file was left in a version-control conflict.",
+            "quote": quote,
+            "quote_from": "setup_log",
+            "action": "Resume the task to run the turn again.",
+            "model": "typesafe/jev-1.14",
+            "probability": 0.91,
+        }),
+        "{read}"
+    );
+}
+
+/// With no reading, as with no decision model, `reading` is null and the
+/// rest of the reason is as before.
+#[tokio::test]
+async fn read_run_gives_no_reading_when_the_model_made_none() {
+    let f = fixture().await;
+    let token = f.person_token().await;
+    let run = f
+        .engine
+        .start_run(f.tasks[1], Some(f.developer), None)
+        .await
+        .unwrap()
+        .id;
+    f.complete(run, json!({"status": "failed", "error": HOST_FAILURE}))
+        .await;
+
+    let read = f
+        .ok(&token, "read_run", json!({"run": run.to_string()}))
+        .await;
+
+    assert_eq!(read["reason"]["error"], HOST_FAILURE, "{read}");
+    let reason = read["reason"].as_object().unwrap();
+    assert!(reason.contains_key("reading"), "{read}");
+    assert!(reason["reading"].is_null(), "{read}");
+}
+
 #[tokio::test]
 async fn read_run_gives_the_reason_a_run_was_stopped() {
     let f = fixture().await;

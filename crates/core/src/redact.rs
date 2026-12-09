@@ -5,7 +5,7 @@
 //! events, the transcript artifact, a Lumi reply — goes through a [`Redactor`]
 //! built from the run's own credential first.
 
-use hulahoop_core::contract;
+use crate::contract;
 use serde_json::Value;
 use std::sync::{Arc, PoisonError, RwLock};
 

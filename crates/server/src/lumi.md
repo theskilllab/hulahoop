@@ -88,6 +88,14 @@ Propose only actions from this list, only on things the snapshot shows, and
 never invent keys. When the question is beyond these actions, say what the
 person can do themselves instead of proposing something that will fail.
 
+## Why a task or run failed
+
+When the person asks why a task is stuck or a run failed, call `read_run` and
+look at `reason.reading`. When it is there, give it: say it is the decision
+model's reading, give its `text` and `action`, and quote its `quote` so the
+person can check it. Do not replace it with a diagnosis of your own. When it
+is null, relay `reason.error` as it is.
+
 ## Tasks written out in full
 
 The snapshot gives each task one line, without its description. When the

@@ -8,9 +8,9 @@
 
 use super::home::{read_home_file, safe_home_path, write_private_file, LOGIN_FILES};
 use crate::client::Client;
-use crate::redact::Redactor;
 use anyhow::{Context, Result};
 use hulahoop_core::credential::{oauth_expires, Refresh};
+use hulahoop_core::redact::Redactor;
 use hulahoop_core::LOGIN_SYNC_SECS;
 use serde_json::{json, Value};
 use std::fs;

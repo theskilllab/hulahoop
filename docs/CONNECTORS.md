@@ -19,7 +19,10 @@ person to look, and the task waits for that person whatever the model says. A ve
 or question comes only from the turn's own tool calls. A failure's reading is acted on
 at or above 0.8. Every answer is kept in `decisions` with its probability, used or not.
 Without a connector, or when the model is slow (10 s), wrong or unsure, Hulahoop reads
-failures as it always has.
+failures as it always has. When a failed run is handed to a person, the model is also
+asked why, in three closed questions (the cause, the line of the output that shows it,
+and what to do; see [DECISION-INVENTORY.md](DECISION-INVENTORY.md)). That reading is
+shown on top of the failure note and in the Inbox, and nothing acts on it.
 
 The model is served from one of two places, chosen on its card. A connected OpenCode Go
 key can serve it with no key of its own: Hulahoop offers the models OpenCode Go's listing

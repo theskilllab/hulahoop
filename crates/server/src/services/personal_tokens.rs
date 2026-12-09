@@ -95,6 +95,16 @@ impl<'a> PersonalTokenService<'a> {
             .await?;
         Ok(done.rows_affected() > 0)
     }
+
+    /// Every stored token, sealed, whoever owns it: what must never be shown
+    /// to anything outside.
+    pub async fn all_sealed(&self) -> Result<Vec<String>> {
+        Ok(
+            sqlx::query_scalar("select secret_ciphertext from personal_tokens")
+                .fetch_all(&self.db.pool)
+                .await?,
+        )
+    }
 }
 
 #[cfg(test)]

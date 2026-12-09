@@ -21,7 +21,7 @@ export default function InboxList({
 }) {
   return (
     <div className="inbox-rows">
-      {items.map(({ issue, kind, raisedBy, since }) => (
+      {items.map(({ issue, kind, raisedBy, since, reason }) => (
         <button
           key={issue.id}
           type="button"
@@ -35,6 +35,11 @@ export default function InboxList({
           <span className="inbox-item-main">
             <span className="mono inbox-item-key">{issue.key}</span>
             <span className="inbox-item-title clamp-2">{issue.title}</span>
+            {reason ? (
+              <span className="inbox-item-reason" title={`Read by ${reason.reader}`}>
+                {reason.text} <span className="mono">{reason.quote}</span>
+              </span>
+            ) : null}
             <span className="inbox-item-meta">
               <span>{KIND[kind].label}</span>
               {raisedBy ? <span>{raisedBy}</span> : null}

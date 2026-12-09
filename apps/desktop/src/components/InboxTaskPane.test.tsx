@@ -90,6 +90,7 @@ const item = (kind: InboxItem["kind"], issue: IssueSummary = asking): InboxItem 
   kind,
   raisedBy: "Developer",
   since: "2026-12-07T12:00:00Z",
+  reason: null,
 });
 
 beforeEach(() => {

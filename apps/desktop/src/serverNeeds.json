@@ -449,6 +449,13 @@
         "projectPrefix": {},
         "runCount": {},
         "status": {},
+        "stuckReason": {
+          "fields": {
+            "quote": {},
+            "reader": {},
+            "text": {}
+          }
+        },
         "subTasks": {
           "fields": {
             "assignee": {
@@ -2400,6 +2407,13 @@
         "projectPrefix": {},
         "runCount": {},
         "status": {},
+        "stuckReason": {
+          "fields": {
+            "quote": {},
+            "reader": {},
+            "text": {}
+          }
+        },
         "subTasks": {
           "fields": {
             "assignee": {

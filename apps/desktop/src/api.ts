@@ -157,6 +157,19 @@ export interface IssueStats {
   activeMinutes: number;
 }
 
+/** The decision model's reading of a failed run. The list query asks only for `text`, `quote` and `reader`. */
+export interface StuckReason {
+  /** What happened, in Hulahoop's words. */
+  text: string;
+  /** The line of the run's output it relied on, verbatim. */
+  quote: string;
+  /** The model's short name, such as "Jev". */
+  reader: string;
+  quoteFrom?: string;
+  action?: string | null;
+  probability?: number;
+}
+
 export interface Issue {
   id: string;
   /** `BAL-15`: the project's prefix and the number inside it. */
@@ -184,6 +197,8 @@ export interface Issue {
   pinnedComment?: Comment | null;
   /** When the task last changed; every status move sets it. */
   updatedAt: string;
+  /** Why a blocked task's failed run failed, as the decision model read it; null without a reading. */
+  stuckReason?: StuckReason | null;
   /** Set when the task is blocked, naming what it waits for. */
   blockedBy: string | null;
   projectName: string | null;
@@ -598,6 +613,7 @@ export const ISSUE_SUMMARY_FIELDS = `
   assignee { type id name }
   moves updatedAt
   pinnedComment { id author authorType body pinned createdAt }
+  stuckReason { text quote reader }
   currentRun { id agentId status waitReason }
   parent { id key priority }
   subTasks { id key title status assignee { type id name } currentRun { id agentId status waitReason } }

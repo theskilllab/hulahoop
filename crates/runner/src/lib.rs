@@ -7,7 +7,6 @@ pub mod environment;
 mod exec;
 mod live;
 mod reclaim;
-mod redact;
 mod resources;
 mod sandbox;
 #[cfg(test)]

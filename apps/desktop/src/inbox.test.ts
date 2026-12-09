@@ -148,3 +148,30 @@ describe("selectionAfter", () => {
     expect(selectionAfter([], "t1", 0)).toBeNull();
   });
 });
+
+describe("inboxItems: why a stopped task is stuck", () => {
+  const stuckReason = {
+    text: "A file was left in a version-control conflict.",
+    quote: "CONFLICT (content): Merge conflict in Cargo.lock",
+    quoteFrom: "setup_log",
+    action: "Resume the task to run the turn again.",
+    reader: "Jev",
+    probability: 0.91,
+  };
+
+  it("gives a stopped item the decision model's reason", () => {
+    const issue = task(1, { status: "blocked", pinnedComment: pin("server"), stuckReason } as Partial<IssueSummary>);
+    const [item] = inboxItems([issue]);
+    expect(item.kind).toBe("stopped");
+    expect(item.reason).toEqual({ text: stuckReason.text, quote: stuckReason.quote, reader: "Jev" });
+  });
+
+  it("gives no reason to a stopped item without one, or to a question", () => {
+    const stopped = task(1, { status: "blocked", pinnedComment: pin("server"), stuckReason: null } as Partial<IssueSummary>);
+    const question = task(2, { status: "blocked", pinnedComment: pin("agent"), stuckReason } as Partial<IssueSummary>);
+    expect(inboxItems([stopped, question]).map((item) => [item.kind, item.reason])).toEqual([
+      ["question", null],
+      ["stopped", null],
+    ]);
+  });
+});
