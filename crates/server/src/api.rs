@@ -20,6 +20,7 @@ use crate::services::{
     RepoService, ReviewService, RunService, RunnerJobService,
 };
 use crate::skills::TOOLS_SKILL;
+use axum::extract::rejection::JsonRejection;
 use axum::extract::DefaultBodyLimit;
 use axum::extract::{Path, Query, State};
 use axum::http::header::AUTHORIZATION;
@@ -51,6 +52,7 @@ use uuid::Uuid;
 mod login_sync;
 mod missing_key;
 mod part_of;
+mod refused_report;
 mod repository;
 mod sub_tasks_input;
 
@@ -394,9 +396,19 @@ async fn complete_run(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
-    Json(body): Json<RunCompletion>,
-) -> ApiResult<Value> {
-    authorize(&state, &headers).map_err(|s| fail(s, "bad token"))?;
+    body: Result<Json<RunCompletion>, JsonRejection>,
+) -> Response {
+    if let Err(status) = authorize(&state, &headers) {
+        return fail(status, "bad token").into_response();
+    }
+    match body {
+        Ok(Json(body)) => finish_run(&state, id, body).await.into_response(),
+        Err(rejection) => refused_report::refuse(&state.engine, id, rejection).await,
+    }
+}
+
+/// Ends the run with the report its runner sent.
+async fn finish_run(state: &ApiState, id: Uuid, body: RunCompletion) -> ApiResult<Value> {
     let run = match state.engine.complete_run(id, body).await {
         Ok(run) => run,
         Err(error) => {

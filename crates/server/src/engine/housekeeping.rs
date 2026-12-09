@@ -29,27 +29,35 @@ impl Engine {
             if let Some(pgid) = run.pgid {
                 kill_process_group(pgid as i32);
             }
+            let reason = dead_reason(run);
             // A runner that died after streaming its transcript still spent what
             // the stream says, so the row carries those tokens rather than zero.
             let usage = self.run_usage(run, None).await;
             let (tokens_in, tokens_out) = (usage.input_total(), usage.output);
             RunService::new(&self.db)
-                .end_without_report(
-                    run.id,
-                    "failed",
-                    "the runner stopped heartbeating, so the run was declared dead",
-                    Some((tokens_in, tokens_out)),
-                )
+                .end_without_report(run.id, "failed", &reason, Some((tokens_in, tokens_out)))
                 .await?;
-            persist_run_metrics(
-                &self.db,
-                run,
-                &usage,
-                Some("the runner stopped heartbeating"),
-            )
-            .await?;
+            persist_run_metrics(&self.db, run, &usage, Some(&reason)).await?;
             self.publish_diff(run.id);
+            // Started again, the run would be refused the same way, so it
+            // goes to a person rather than to the sweep.
+            if run.report_refused.is_some() {
+                if let Err(error) = self.hand_failure_to_person(run.id, Ended::default()).await {
+                    tracing::warn!(run = %run.id, "handing a refused run to a person: {error:#}");
+                }
+            }
         }
         Ok(dead)
+    }
+}
+
+/// Why a silent run was declared dead: the report of its end the server
+/// refused, when there was one, else the runner's silence.
+fn dead_reason(run: &Run) -> String {
+    match &run.report_refused {
+        Some(refusal) => format!(
+            "the server refused the runner's report of how this run ended ({refusal}), so the run was declared dead"
+        ),
+        None => "the runner stopped heartbeating, so the run was declared dead".to_string(),
     }
 }

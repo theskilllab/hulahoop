@@ -302,10 +302,9 @@ impl Executor {
                 let _ = self
                     .post_completion(
                         &run.run_id,
-                        run.watch.meter.attach(json!({
-                            "status": "failed",
-                            "error": "the runner failed while executing the run",
-                        })),
+                        run.watch.meter.attach(ended_before_agent(
+                            "the runner failed while executing the run",
+                        )),
                     )
                     .await;
             }
@@ -326,13 +325,8 @@ impl Executor {
             .event(run_id, "stderr", json!({ "line": error }))
             .await
             .ok();
-        self.post_completion(
-            run_id,
-            watch
-                .meter
-                .attach(json!({ "status": "failed", "error": error })),
-        )
-        .await
+        self.post_completion(run_id, watch.meter.attach(ended_before_agent(error)))
+            .await
     }
 
     /// A job on a thread of its own: jobs block on jj, git, the dev shell and

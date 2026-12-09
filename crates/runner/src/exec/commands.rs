@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::environment::{Environment, Tools};
+use hulahoop_core::SETUP_FAILURE_OPENING;
 use std::fs;
 
 /// What the envelope's `repository` section says: the environment the
@@ -42,6 +43,27 @@ impl Recorded {
     }
 }
 
+/// How a setup command failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SetupFailure {
+    /// Why, opening with `SETUP_FAILURE_OPENING` and ending with the last
+    /// lines of its log where there is one.
+    pub reason: String,
+    /// Whether a change to the tree could make it pass. A missing program
+    /// or a setup that ran out of time is the machine's or the repository's
+    /// problem, not the tree's.
+    pub repairable: bool,
+}
+
+impl SetupFailure {
+    fn outside_the_tree(reason: String) -> Self {
+        SetupFailure {
+            reason,
+            repairable: false,
+        }
+    }
+}
+
 /// The exit code of a shell that did not find a command.
 const NOT_FOUND: i64 = 127;
 
@@ -66,10 +88,10 @@ pub(super) struct InTree<'a> {
 
 impl InTree<'_> {
     /// Runs the setup command, the only one allowed to need the network.
-    /// `None` when it succeeded or there is none, else why the run fails.
+    /// `None` when it succeeded or there is none, else how it failed.
     /// It runs as `sh -e`, so a line that fails stops it; a failure inside
     /// an `a && b` or `a || b` chain does not, as in any shell.
-    pub fn setup(&self, command: &str) -> Result<Option<String>> {
+    pub fn setup(&self, command: &str) -> Result<Option<SetupFailure>> {
         if command.trim().is_empty() {
             return Ok(None);
         }
@@ -77,9 +99,9 @@ impl InTree<'_> {
         let outcome = self.run(command, &log)?;
         let minutes = hulahoop_core::SETUP_WALL_CLOCK_MINUTES;
         if outcome.timed_out {
-            return Ok(Some(format!(
-                "The repository's setup command did not finish within {minutes} minutes: `{command}`"
-            )));
+            return Ok(Some(SetupFailure::outside_the_tree(format!(
+                "{SETUP_FAILURE_OPENING} did not finish within {minutes} minutes: `{command}`"
+            ))));
         }
         if outcome.exit_code == Some(0) {
             return Ok(None);
@@ -87,20 +109,23 @@ impl InTree<'_> {
         if outcome.exit_code == Some(NOT_FOUND) {
             let missing = self.missing_programs(command);
             if !missing.is_empty() {
-                return Ok(Some(format!(
-                    "The repository's setup command needs {}, which is not on this run's PATH. Install it on this machine, or record the folder it is in for this repository.\n{}",
+                return Ok(Some(SetupFailure::outside_the_tree(format!(
+                    "{SETUP_FAILURE_OPENING} needs {}, which is not on this run's PATH. Install it on this machine, or record the folder it is in for this repository.\n{}",
                     missing.join(", "),
                     log_tail(&log, 20)
-                )));
+                ))));
             }
         }
         let exit = outcome
             .exit_code
             .map_or_else(|| "no code".to_string(), |code| code.to_string());
-        Ok(Some(format!(
-            "The repository's setup command failed (exit {exit}): `{command}`. This is a problem of the repository's setup, not of the task.\n{}",
-            log_tail(&log, 20)
-        )))
+        Ok(Some(SetupFailure {
+            reason: format!(
+                "{SETUP_FAILURE_OPENING} failed (exit {exit}): `{command}`. This is a problem of the repository's setup, not of the task.\n{}",
+                log_tail(&log, 20)
+            ),
+            repairable: true,
+        }))
     }
 
     /// The programs `command`'s lines start with that the run cannot find,

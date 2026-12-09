@@ -132,6 +132,22 @@ When the setup command exits 127, the runner asks the run's shell, in the
 same sandbox, for the first word of each of its lines; the run's failure then
 names the programs it does not find.
 
+The setup command runs on every turn, conflicts or not. When it fails, an
+agent can repair only what is in the tree, so:
+
+| Setup ended with | Checkout | Agent |
+|---|---|---|
+| the time limit | any | not started |
+| exit 127, a program it needs not on the PATH | any | not started |
+| any other failure | has conflicts, or differs from the landing base | started, and told |
+| any other failure | identical to the landing base | not started |
+
+Whether the checkout differs is measured before setup runs, so what setup
+writes is not taken for the task's work. An agent that starts is told, after
+the conflict note, the command and its output, to resolve conflicts first and
+run setup itself afterwards. A run that ends before its agent reports at once,
+with the setup's output as its error, and the task's note quotes it.
+
 ## The GitHub token
 
 An agent's `GITHUB_TOKEN` is an installation token requested with
