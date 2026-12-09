@@ -35,7 +35,7 @@ import {
 } from "../components/TaskBits";
 import { milestoneChoices } from "../milestoneChoices";
 import { useRunnerOnline } from "../runnerCapacity";
-import { doneWithOpen } from "../subTaskPanel";
+import { parentMoved } from "../subTaskPanel";
 import { concerns, touches, useReloadOnChange } from "../changes";
 
 /** The tables behind what one open task draws. */
@@ -171,7 +171,7 @@ export default function IssueDetail({
   const drag = useFileDragOver();
 
   /** Runs an action, refreshes, and says whether the action went through. */
-  async function run(label: string, action: () => Promise<unknown>, saved?: string): Promise<boolean> {
+  async function run(label: string, action: () => Promise<unknown>, saved?: Saved): Promise<boolean> {
     setBusy(label);
     try {
       await action();
@@ -182,7 +182,7 @@ export default function IssueDetail({
     }
     try {
       await onChanged();
-      if (saved) onSaved(saved);
+      if (saved) onSaved(typeof saved === "function" ? saved() : saved);
     } catch (cause) {
       onError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -427,7 +427,9 @@ function DescriptionField({
   );
 }
 
-type RunAction = (label: string, action: () => Promise<unknown>, saved?: string) => Promise<boolean>;
+/** What to say once an action is saved; a function when the words depend on what the action returned. */
+type Saved = string | (() => string);
+type RunAction = (label: string, action: () => Promise<unknown>, saved?: Saved) => Promise<boolean>;
 
 function Properties({
   issue,
@@ -451,9 +453,18 @@ function Properties({
   onOpen: (id: string) => void;
 }) {
   const title = (status: string) => columns.find((column) => column.status === status)?.title ?? status.replace(/_/g, " ");
-  // A parent can be finished by hand while sub-tasks are open; the toast says so and the move still goes through.
-  const movedMessage = (status: string) =>
-    (status === "done" ? doneWithOpen(issue.key, issue.subTasks ?? []) : null) ?? `Moved to ${title(status)}`;
+  // A parent's move moves its sub-tasks, and the toast says where that left the parent.
+  const move = (status: string) => {
+    let saved = `Moved to ${title(status)}`;
+    void run(
+      "move",
+      async () => {
+        const moved = await moveIssue(issue.id, status);
+        if (issue.subTasks?.length) saved = parentMoved(issue.key, status, moved.status, title);
+      },
+      () => saved,
+    );
+  };
   const moves = (issue.moves ?? []).filter((status) => status !== issue.status);
   const milestoneSelect = milestoneChoices(milestones, issue.projectId, issue.milestoneId);
   // The server only moves a task between projects while no run is live: a run
@@ -478,7 +489,7 @@ function Properties({
           options={[issue.status, ...moves].map((status) => ({ value: status, label: title(status) }))}
           disabled={busy !== null || moves.length === 0}
           title={moves.length ? undefined : "The workflow declares no moves from here"}
-          onChange={(status) => void run("move", () => moveIssue(issue.id, status), movedMessage(status))}
+          onChange={move}
         />
       </dd>
 

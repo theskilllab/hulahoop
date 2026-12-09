@@ -1990,9 +1990,7 @@ impl Mutation {
         ctx: &Context<'_>,
         issue_id: Uuid,
     ) -> async_graphql::Result<Issue> {
-        Ok(engine(ctx)
-            .transition_as(issue_id, hulahoop_core::IssueEvent::Reopen, actor(ctx))
-            .await?)
+        Ok(engine(ctx).reopen_as(issue_id, actor(ctx)).await?)
     }
 
     /// The move a person makes by hand, as the document declares it: a blocked
@@ -2017,14 +2015,7 @@ impl Mutation {
         issue_id: Uuid,
         planned: bool,
     ) -> async_graphql::Result<Issue> {
-        let event = if planned {
-            hulahoop_core::IssueEvent::Plan
-        } else {
-            hulahoop_core::IssueEvent::Unplan
-        };
-        Ok(engine(ctx)
-            .transition_as(issue_id, event, actor(ctx))
-            .await?)
+        Ok(engine(ctx).plan_as(issue_id, planned, actor(ctx)).await?)
     }
 
     async fn add_comment(
@@ -2278,11 +2269,19 @@ impl Issue {
 
     /// The places this task may go, as the workflow document declares them for the
     /// status it sits in. A blocked task shows exactly these exits, so a person
-    /// moves it where the document says and nowhere else.
+    /// moves it where the document says and nowhere else. A parent that has not
+    /// finished goes where moving its sub-tasks can take it, which may be the
+    /// status it shows.
     async fn moves(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<String>> {
-        Ok(engine(ctx)
-            .workflow_moves(self.workspace_id, self.status_enum())
-            .await?
+        let engine = engine(ctx);
+        let moves = if engine.moves_as_parent(self).await? {
+            engine.parent_moves(self).await?
+        } else {
+            engine
+                .workflow_moves(self.workspace_id, self.status_enum())
+                .await?
+        };
+        Ok(moves
             .into_iter()
             .map(|status| status.as_str().to_string())
             .collect())

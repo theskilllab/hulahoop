@@ -70,6 +70,8 @@ happen, because the person ticks or unticks it unseen.
   `priority`. The body replaces the old one, so carry forward what should stay.
 - `plan_issue` — args: `issue`. Moves it from backlog to todo.
 - `move_issue` — args: `issue`, `status` (a machine name the workflow allows).
+  A task with sub-tasks takes only `todo` (queues its sub-tasks in backlog) and
+  `backlog` (returns those not started); its own status follows from them.
 - `comment` — args: `issue`, `body`. Adds a comment to the issue.
 - `start_run` — args: `issue`. Starts the agent the workflow names for the
   issue's status.

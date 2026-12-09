@@ -118,6 +118,51 @@ Rounds: 2
 Nothing else is needed: no handoff marker, no assignment screen. Edit the
 document and the execution changes with it.
 
+## A parent's status
+
+A task with sub-tasks is a parent. It never runs (except the planning turn
+`plan_again` starts), and nobody sets its status: the server works it out from
+its sub-tasks and stores it after every change that can alter it (a sub-task
+moved, its run claimed by a runner, a sub-task added, linked, detached or
+cancelled, a split accepted) and once at every start. Cancelled sub-tasks are
+left out. A sub-task is *finished* when it is Done, and has *started* when a
+runner claimed one of its runs or its status is In progress, In review,
+Blocked or Done. "Every" counts the sub-tasks that are not finished. The first
+rule that fits:
+
+| The sub-tasks | The parent |
+| --- | --- |
+| None left once the cancelled are put aside | stays where it is |
+| Every one finished | **Done** (with `merged_at`, as a merge) |
+| Every unfinished one Blocked | **Blocked** |
+| Every unfinished one In review | **In review** |
+| At least one has started | **In progress** |
+| At least one in To do | **To do** |
+| All in Backlog | **Backlog** |
+
+So three Done and one In review is In review, one In review and one running is
+In progress, and some Done with the rest in Backlog is In progress. A parent
+In progress with a blocked sub-task carries a red marker naming it, on its card
+and in its panel.
+
+A parent blocked on its own account (an open split, its planning turn's
+question, a failed planning run, the turn cap) keeps that block until it is
+answered; its Blocked remembers the status it left, where a derived Blocked
+remembers none and is not resumed by an answer on the parent. A parent a
+person cancelled stays cancelled.
+
+Moving a parent by hand moves its sub-tasks, through every way in (the board,
+the list, the panel, the Inbox, `move_task` and Lumi):
+
+- **To do** moves every sub-task in Backlog to To do, in order; the usual holds
+  still start them one after another.
+- **Backlog** returns every sub-task in To do that no runner took, cancelling
+  its queued run, and leaves the others where they are, so the parent may stay
+  In progress, and the person is told so.
+- **In progress, In review, Blocked or Done** are refused: they follow from the
+  sub-tasks. A Done parent is reopened through a sub-task, and Cancel takes its
+  unstarted sub-tasks with it, as before.
+
 ## Which queued run goes first
 
 When queued runs compete for the machine, the server ranks them in this order:

@@ -55,6 +55,7 @@ impl Engine {
         let issue = IssueService::new(&self.db).get(issue_id).await?;
         self.retire_checkout_when_finished(&issue, from).await;
         self.after_finish(&issue, from).await;
+        self.follow_family(issue_id).await;
         // A run that failed or was cancelled leaves the task where it is, for a
         // person to decide: starting the next attempt here retried at once, and a
         // broken host (a full disk) burned a run every second.
@@ -199,6 +200,9 @@ impl Engine {
         actor: Option<Uuid>,
     ) -> Result<Issue> {
         let issue = IssueService::new(&self.db).get(issue_id).await?;
+        if self.moves_as_parent(&issue).await? {
+            return Ok(self.move_parent_as(&issue, target, actor).await?.parent);
+        }
         let moves = self
             .workflow_moves(issue.workspace_id, issue.status_enum())
             .await?;
@@ -327,6 +331,7 @@ impl Engine {
         self.retire_checkout_when_finished(&issue, issue_before.status_enum())
             .await;
         self.after_finish(&issue, issue_before.status_enum()).await;
+        self.follow_family(issue_id).await;
         // In review is where a person reads the work, and they read it on the
         // pull request, whoever made the move: an agent's handover or a person.
         // A parent has no pull request: its sub-tasks have one each.

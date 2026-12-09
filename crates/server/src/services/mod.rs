@@ -45,7 +45,7 @@ pub use connectors::ConnectorService;
 pub use costs::CostService;
 pub use decisions::DecisionService;
 pub use invites::InviteService;
-pub use issue_links::IssueLinkService;
+pub use issue_links::{IssueLinkService, SubStanding};
 pub use issues::IssueService;
 pub use lumi_messages::LumiMessageService;
 pub use mcp_calls::McpCallService;

@@ -388,6 +388,19 @@ impl IssueService<'_> {
         Ok(())
     }
 
+    /// Forget that a task merged: a parent that leaves Done because one of
+    /// its sub-tasks is open again.
+    pub async fn clear_merged(&self, id: Uuid) -> Result<()> {
+        sqlx::query(
+            "update issues set merged_at = null, merge_revision = null, updated_at = ? where id = ?",
+        )
+        .bind(now_rfc3339())
+        .bind(id)
+        .execute(&self.db.pool)
+        .await?;
+        Ok(())
+    }
+
     /// The tasks that have sat untouched since `settled` with no run live and
     /// none finished since then, longest untouched first. Blocked, done and
     /// cancelled tasks are left out: they can never take a turn.

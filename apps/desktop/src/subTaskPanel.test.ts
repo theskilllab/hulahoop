@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { IssueSummary, SubTaskSummary } from "./api";
-import { doneWithOpen, moveTo, suggestions } from "./subTaskPanel";
+import { moveTo, parentMoveLabel, parentMoved, suggestions } from "./subTaskPanel";
 
 const task = (over: Partial<IssueSummary> & { id: string; key: string }): IssueSummary =>
   ({
@@ -114,19 +114,28 @@ describe("moveTo", () => {
   });
 });
 
-describe("doneWithOpen", () => {
-  it("says nothing when every sub-task is done or cancelled, or there are none", () => {
-    expect(doneWithOpen("HUL-1", [])).toBeNull();
-    expect(doneWithOpen("HUL-1", [{ status: "done" }, { status: "cancelled" }])).toBeNull();
+describe("parentMoved", () => {
+  const titles: Record<string, string> = { todo: "To do", backlog: "Backlog", in_progress: "In progress" };
+  const title = (status: string) => titles[status] ?? status;
+
+  it("says the sub-tasks moved when the parent reached the status asked for", () => {
+    expect(parentMoved("HUL-1", "todo", "todo", title)).toBe("HUL-1: sub-tasks moved to To do");
   });
 
-  it("counts one open sub-task in the singular", () => {
-    expect(doneWithOpen("HUL-1", [{ status: "done" }, { status: "in_progress" }])).toBe("HUL-1 is done, but 1 sub-task is still open");
-  });
-
-  it("counts several open sub-tasks in the plural", () => {
-    expect(doneWithOpen("HUL-1", [{ status: "todo" }, { status: "blocked" }, { status: "cancelled" }])).toBe(
-      "HUL-1 is done, but 2 sub-tasks are still open",
+  it("says where the parent stays when started sub-tasks kept it there", () => {
+    expect(parentMoved("HUL-1", "backlog", "in_progress", title)).toBe(
+      "HUL-1 stays In progress: its sub-tasks that have started were left where they are",
     );
+  });
+});
+
+describe("parentMoveLabel", () => {
+  it("names what a parent's two moves do to its sub-tasks", () => {
+    expect(parentMoveLabel("todo")).toBe("Move sub-tasks to To do");
+    expect(parentMoveLabel("backlog")).toBe("Return unstarted sub-tasks to Backlog");
+  });
+
+  it("has nothing for a move a parent does not have", () => {
+    expect(parentMoveLabel("in_progress")).toBeNull();
   });
 });

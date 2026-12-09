@@ -416,8 +416,7 @@ impl Engine {
             }
             "plan_issue" => {
                 let issue = self.lumi_issue(workspace_id, args).await?;
-                self.transition(issue.id, hulahoop_core::IssueEvent::Plan)
-                    .await?;
+                self.plan_as(issue.id, true, None).await?;
             }
             "move_issue" => {
                 let issue = self.lumi_issue(workspace_id, args).await?;

@@ -847,7 +847,10 @@ impl Engine {
         if !RunService::new(&self.db).claim(run_id, runner_id).await? {
             return Ok(None);
         }
-        RunService::new(&self.db).get(run_id).await.map(Some)
+        let run = RunService::new(&self.db).get(run_id).await?;
+        // A claimed run is work begun, which a parent's status reads.
+        self.follow_family(run.issue_id).await;
+        Ok(Some(run))
     }
 
     /// What the runner last reported, with the runs going and waiting now;

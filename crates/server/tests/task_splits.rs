@@ -879,8 +879,8 @@ async fn a_two_repository_task_ends_planning_as_a_parent_of_one_sub_task_per_rep
     let origin = IssueService::new(&f.engine.db).get(task).await.unwrap();
     assert_eq!(origin.repo_id, None, "the parent works in no repository");
     assert_eq!(
-        origin.status, "in_progress",
-        "the handover went on as usual"
+        origin.status, "todo",
+        "a parent follows its sub-tasks: queued, none claimed yet"
     );
 
     let created = f.others_than(task).await;
@@ -1538,7 +1538,10 @@ async fn a_planning_turn_proposes_sub_tasks_and_a_person_accepts_them() {
 
     let accepted = f.accept(task).await;
     let parent = IssueService::new(&f.engine.db).get(task).await.unwrap();
-    assert_eq!(parent.status, "in_progress", "{accepted}");
+    assert_eq!(
+        parent.status, "todo",
+        "a parent follows its sub-tasks, none of which has a claimed run: {accepted}"
+    );
     assert_eq!(parent.pinned_comment_id, None, "the question is settled");
     assert_eq!(parent.repo_id, None);
     assert!(f.live_run(task).await.is_none(), "a parent gets no run");

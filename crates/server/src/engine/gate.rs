@@ -2,8 +2,9 @@
 
 use super::*;
 use crate::db;
+use crate::parents::blocked_on_its_own;
 use crate::services::comments::NewComment;
-use crate::services::{CommentService, IssueService, MemoryService, RunService};
+use crate::services::{CommentService, IssueLinkService, IssueService, MemoryService, RunService};
 use crate::split_proposals::SplitAnswer;
 
 /// What an answer did: the task as it now stands, and, when the question
@@ -62,6 +63,7 @@ impl Engine {
         if issue.status_enum() != IssueStatus::Blocked {
             bail!("the issue is {}, not blocked", issue.status_enum());
         }
+        self.check_not_blocked_by_sub_tasks(&issue).await?;
         let pinned_comment = match issue.pinned_comment_id {
             Some(id) => CommentService::new(&self.db).find(id).await?,
             None => None,
@@ -114,6 +116,7 @@ impl Engine {
             IssueService::new(&self.db)
                 .set_status(issue_id, restored.as_str(), None, &db::now_rfc3339())
                 .await?;
+            self.follow_family(issue_id).await;
             if let Err(error) = self.run_failed_turn_again(issue_id, failed).await {
                 self.transition(issue_id, IssueEvent::Blocked).await?;
                 return Err(error);
@@ -144,6 +147,7 @@ impl Engine {
         IssueService::new(&self.db)
             .set_status(issue_id, restored.as_str(), None, &db::now_rfc3339())
             .await?;
+        self.follow_family(issue_id).await;
         if failed_run.is_some() {
             return IssueService::new(&self.db).get(issue_id).await;
         }
@@ -169,6 +173,26 @@ impl Engine {
                 .await;
         }
         IssueService::new(&self.db).get(issue_id).await
+    }
+
+    /// Refuses to resume a parent whose Blocked is derived from its
+    /// sub-tasks: the answers it waits for are theirs.
+    async fn check_not_blocked_by_sub_tasks(&self, issue: &Issue) -> Result<()> {
+        if blocked_on_its_own(issue) || !self.is_parent(issue.id).await? {
+            return Ok(());
+        }
+        let blocked: Vec<String> = IssueLinkService::new(&self.db)
+            .sub_task_standings(issue.id)
+            .await?
+            .into_iter()
+            .filter(|sub| sub.status == IssueStatus::Blocked.as_str())
+            .map(|sub| sub.issue_key)
+            .collect();
+        bail!(
+            "{} is blocked because its sub-tasks are: answer {}.",
+            issue.issue_key,
+            blocked.join(", ")
+        )
     }
 
     /// The person's answer as a comment that names the comment it answers, so

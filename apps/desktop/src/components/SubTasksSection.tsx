@@ -6,6 +6,7 @@ import { errorText, moveTo, undoThen } from "../subTaskPanel";
 import { rollUp } from "../subTasks";
 import ContextMenu, { type MenuItem } from "./ContextMenu";
 import SubTaskAdd from "./SubTaskAdd";
+import SubTaskBlocked from "./SubTaskBlocked";
 import { Avatar, PriorityIcon, StatusIcon } from "./TaskBits";
 import type { Column } from "./TaskBoard";
 import "./SubTasksSection.css";
@@ -147,6 +148,7 @@ export default function SubTasksSection({ issue, issues, columns, projects, onOp
         <h3 id="sub-tasks-head">
           Sub-tasks{roll.total ? <span className="dim"> · {roll.done} of {roll.total} done</span> : null}
         </h3>
+        <SubTaskBlocked issue={issue} />
       </div>
       {roll.total ? (
         <>

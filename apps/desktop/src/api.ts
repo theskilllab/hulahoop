@@ -777,11 +777,13 @@ export async function updateIssue(
   }
 }
 
-export async function moveIssue(issueId: string, status: string): Promise<void> {
-  await gql(`mutation ($issueId: UUID!, $status: String!) { moveIssue(issueId: $issueId, status: $status) { id } }`, {
-    issueId,
-    status,
-  });
+/** Moves a task; the status it ends in, which for a parent is the one its sub-tasks give it. */
+export async function moveIssue(issueId: string, status: string): Promise<{ id: string; status: IssueStatus }> {
+  const data = await gql<{ moveIssue: { id: string; status: IssueStatus } }>(
+    `mutation ($issueId: UUID!, $status: String!) { moveIssue(issueId: $issueId, status: $status) { id status } }`,
+    { issueId, status },
+  );
+  return data.moveIssue;
 }
 
 export async function addComment(issueId: string, body: string): Promise<void> {

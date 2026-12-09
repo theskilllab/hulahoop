@@ -22,6 +22,7 @@ pub mod mcp;
 pub mod mentions;
 pub mod model;
 pub mod models;
+pub mod parents;
 pub mod proposals;
 pub mod pulls;
 pub mod rank;
@@ -250,6 +251,9 @@ pub async fn serve(args: Vec<String>) -> anyhow::Result<()> {
     // Runs created from here on end only through the tools; see
     // `Engine::legacy_marker_run`.
     engine.record_marker_cutover().await?;
+    // A parent's status is derived from its sub-tasks; parents that predate
+    // the rule, or that a crash left behind, are put right at every start.
+    engine.follow_all_parents().await?;
 
     // A runner that dies leaves runs `running`; the reaper is the only place
     // that can tell a dead run from a slow one.
