@@ -101,6 +101,7 @@ impl Engine {
         let open = |field| Self::open_field(&vault, &row.secret_ciphertext, field);
         Ok(Some(Secrets {
             row: row.id,
+            version: row.login_version,
             secret: open("secret"),
             token: open("token"),
             contents: open("contents"),

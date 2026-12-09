@@ -7,6 +7,7 @@
 
 use hulahoop_core::contract;
 use serde_json::Value;
+use std::sync::{Arc, PoisonError, RwLock};
 
 /// What a redacted secret reads as.
 const REDACTED: &str = "[redacted]";
@@ -18,10 +19,12 @@ const MIN_SECRET: usize = 8;
 /// still goes.
 const MIN_TOKEN_PIECE: usize = 20;
 
+/// Clones share one set of secrets, so a token the login watcher learns
+/// mid-run is redacted from the output loop's lines too.
 #[derive(Debug, Default, Clone)]
 pub struct Redactor {
     /// Longest first, so a secret that contains another is replaced whole.
-    secrets: Vec<String>,
+    secrets: Arc<RwLock<Vec<String>>>,
 }
 
 impl Redactor {
@@ -59,7 +62,21 @@ impl Redactor {
     }
 
     fn from_values(values: Vec<String>) -> Self {
-        let mut secrets = Vec::new();
+        let redactor = Redactor::default();
+        redactor.add(values);
+        redactor
+    }
+
+    /// Redact every string in `value` from now on: a sign-in a harness
+    /// refreshed mid-run, which the spec could not name.
+    pub fn learn(&self, value: &Value) {
+        let mut found = Vec::new();
+        strings_in(value, &mut found);
+        self.add(found);
+    }
+
+    fn add(&self, values: Vec<String>) {
+        let mut secrets = self.secrets.write().unwrap_or_else(PoisonError::into_inner);
         for value in values {
             let value = value.trim();
             if value.len() >= MIN_SECRET {
@@ -74,13 +91,13 @@ impl Redactor {
         }
         secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         secrets.dedup();
-        Redactor { secrets }
     }
 
     /// The line with every known secret replaced.
     pub fn redact(&self, line: &str) -> String {
         let mut line = line.to_string();
-        for secret in &self.secrets {
+        let secrets = self.secrets.read().unwrap_or_else(PoisonError::into_inner);
+        for secret in secrets.iter() {
             if line.contains(secret.as_str()) {
                 line = line.replace(secret.as_str(), REDACTED);
             }

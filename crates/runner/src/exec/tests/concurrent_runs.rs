@@ -102,7 +102,7 @@ pub(super) async fn fake_server_with_status(
 }
 
 /// A repo-less run of the fake adapter, as a claim hands it out.
-fn envelope(root: &Path, run_id: &str) -> Value {
+pub(super) fn envelope(root: &Path, run_id: &str) -> Value {
     json!({
         "run": { "id": run_id },
         "spec": {
@@ -185,9 +185,9 @@ async fn serve_with_mcp(envelopes: Vec<Value>, mcp: (u16, Value)) -> (String, Se
     .await
 }
 
-const TOOLS_SKILL: &str =
+pub(super) const TOOLS_SKILL: &str =
     "---\nname: hulahoop\ndescription: test copy\n---\n\nEnd with `record_verdict`.\n";
-const RUN_TOKEN: &str = "hrt_0123456789abcdef_run_token";
+pub(super) const RUN_TOKEN: &str = "hrt_0123456789abcdef_run_token";
 
 /// The agent finds the MCP endpoint at the runner's own server address,
 /// its run token beside it, and in its home the settings that name the
@@ -301,7 +301,7 @@ async fn harness_turn(
 
 /// [`harness_turn`], with `prepare` given the test's root, the envelope
 /// about to be handed out and the environment, before the run is claimed.
-async fn harness_turn_with(
+pub(super) async fn harness_turn_with(
     tag: &str,
     adapter: &str,
     script: &str,
@@ -1357,7 +1357,7 @@ struct CheckoutTurn {
 }
 
 /// The agent's passes, from the `pass=` lines it printed to stdout.
-fn passes_of(events: &[Value]) -> Vec<String> {
+pub(super) fn passes_of(events: &[Value]) -> Vec<String> {
     events
         .iter()
         .filter(|event| event["kind"] == "stdout")

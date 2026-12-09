@@ -12,7 +12,7 @@ use chrono::{Duration, Utc};
 use std::time::Duration as StdDuration;
 use uuid::Uuid;
 
-use crate::engine::Engine;
+use crate::engine::{Ended, Engine};
 use crate::services::{IssueService, RunService};
 use std::sync::Arc;
 use tokio::time;
@@ -101,7 +101,8 @@ impl Engine {
                     // Two in a row is not a passing fault of the host: a
                     // person hears of it.
                     if let Some(run) = RunService::new(&self.db).newest_of_issue(issue_id).await? {
-                        self.hand_failure_to_person(run.id, false).await?;
+                        self.hand_failure_to_person(run.id, Ended::default())
+                            .await?;
                     }
                     return Ok(false);
                 }

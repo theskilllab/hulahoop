@@ -28,6 +28,10 @@ pub const CONTRACT_VERSION: &str = "26.11";
 /// Default caps. Every one of these is a constant in code, never a setting.
 pub const HEARTBEAT_INTERVAL_SECS: i64 = 5;
 pub const HEARTBEAT_DEAD_SECS: i64 = 30;
+/// How often a live run syncs its subscription sign-in with the server: often
+/// enough that a refresh one run's harness made reaches the others before
+/// their own access token runs out.
+pub const LOGIN_SYNC_SECS: u64 = 2;
 /// One agent turn. A careful review (tests, lint, reading the prototype) on a
 /// slower model ran past 30 minutes without being stuck, so the cap is generous;
 /// a hung agent is still stopped, just later.

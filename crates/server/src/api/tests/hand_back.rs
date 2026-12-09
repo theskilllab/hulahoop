@@ -22,19 +22,19 @@ use uuid::Uuid;
 
 const HOUR_MS: i64 = 60 * 60 * 1000;
 
-fn login(access: &str, hours: i64) -> Value {
+pub(super) fn login(access: &str, hours: i64) -> Value {
     json!({"type": "oauth", "access": access, "refresh": format!("{access}-r"),
                "expires": Utc::now().timestamp_millis() + hours * HOUR_MS})
 }
 
-struct Fixture {
-    state: Arc<ApiState>,
-    directory: PathBuf,
+pub(super) struct Fixture {
+    pub(super) state: Arc<ApiState>,
+    pub(super) directory: PathBuf,
     workspace: Uuid,
     repo: Uuid,
 }
 
-async fn fixture() -> Fixture {
+pub(super) async fn fixture() -> Fixture {
     let directory = env::temp_dir().join(format!("hulahoop-handback-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
@@ -72,7 +72,7 @@ fn headers() -> HeaderMap {
 
 /// A running run of a Pi agent on `model`, queued with `chosen` as the
 /// agent's connector.
-async fn running_run(fixture: &Fixture, model: &str, chosen: Option<&str>) -> Uuid {
+pub(super) async fn running_run(fixture: &Fixture, model: &str, chosen: Option<&str>) -> Uuid {
     let pool = &fixture.state.engine.db.pool;
     let (agent, issue, run) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
     let now = Utc::now() - Duration::seconds(3);
@@ -95,7 +95,7 @@ async fn running_run(fixture: &Fixture, model: &str, chosen: Option<&str>) -> Uu
     run
 }
 
-async fn claim(fixture: &Fixture, run_id: Uuid) -> (Value, Run) {
+pub(super) async fn claim(fixture: &Fixture, run_id: Uuid) -> (Value, Run) {
     let pool = &fixture.state.engine.db.pool;
     let run: Run = sqlx::query_as("select * from runs where id = ?")
         .bind(run_id)
@@ -124,7 +124,7 @@ async fn hand_back_run(fixture: &Fixture, run: Uuid, body: Value) -> bool {
     answer["stored"].as_bool().unwrap()
 }
 
-async fn stored_access(fixture: &Fixture) -> Value {
+pub(super) async fn stored_access(fixture: &Fixture) -> Value {
     let entry = connectors::entry("codex-sub").unwrap();
     let secrets = fixture.state.engine.secrets(entry).await.unwrap().unwrap();
     serde_json::from_str::<Value>(&secrets.oauth.unwrap()).unwrap()["access"].clone()
@@ -313,7 +313,7 @@ async fn a_host_login_run_records_no_connector_and_keeps_the_choice() {
     let _ = fs::remove_dir_all(&fixture.directory);
 }
 
-async fn job(fixture: &Fixture, kind: &str, payload: Value) -> RunnerJob {
+pub(super) async fn job(fixture: &Fixture, kind: &str, payload: Value) -> RunnerJob {
     let pool = &fixture.state.engine.db.pool;
     let id = Uuid::now_v7();
     sqlx::query("insert into runner_jobs (id, repo_id, kind, payload, status, created_at) values (?,?,?,?,'running',?)")

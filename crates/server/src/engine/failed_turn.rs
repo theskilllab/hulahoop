@@ -9,10 +9,36 @@ use super::*;
 use crate::resume;
 use crate::services::{IssueService, RunService};
 
+/// How the runner says a failed turn ended, beyond its error.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Ended {
+    /// The runner started the turn once more in its session after the
+    /// harness quit.
+    pub tried_again: bool,
+    /// The harness's last ending was its own expired-session error, after
+    /// the runner's try on the current sign-in.
+    pub session_expired: bool,
+}
+
+impl RunCompletion {
+    /// How the runner says the turn ended.
+    pub(super) fn ended(&self) -> Ended {
+        Ended {
+            tried_again: self.tried_again,
+            session_expired: self.session_expired,
+        }
+    }
+}
+
 /// What a person is told to do about a failure, by its category. Nothing for
 /// a category whose reason already says it.
-fn advice(category: Option<&str>, login: Option<&str>) -> Option<String> {
+fn advice(category: Option<&str>, login: Option<&str>, ended: Ended) -> Option<String> {
     let login = login.unwrap_or("agent's");
+    if ended.session_expired {
+        return Some(format!(
+            "The {login} sign-in expired and could not be renewed. Sign in again in Connectors, then resume."
+        ));
+    }
     match category? {
         "auth" => Some(format!(
             "The {login} login was refused. Check it in Connectors before resuming."
@@ -32,13 +58,13 @@ fn advice(category: Option<&str>, login: Option<&str>) -> Option<String> {
 }
 
 /// The note pinned on a task whose turn failed.
-pub(super) fn failure_note(agent: &str, run: &Run, tried_again: bool) -> String {
+pub(super) fn failure_note(agent: &str, run: &Run, ended: Ended) -> String {
     let reason = match run.error.as_deref().and_then(|error| error.lines().next()) {
         Some(line) if !line.trim().is_empty() => line.trim().to_string(),
         _ if run.status == RunStatus::TimedOut.as_str() => "it ran out of time".to_string(),
         _ => "it left no reason".to_string(),
     };
-    let again = if tried_again {
+    let again = if ended.tried_again {
         ", and failed again when the runner started it once more in the same session"
     } else {
         ""
@@ -47,6 +73,7 @@ pub(super) fn failure_note(agent: &str, run: &Run, tried_again: bool) -> String 
     if let Some(advice) = advice(
         run.failure_category.as_deref(),
         run.credential_source.as_deref(),
+        ended,
     ) {
         note.push_str(&advice);
         note.push(' ');
@@ -62,14 +89,9 @@ impl Engine {
     ///
     /// A run the host cut short is left for the sweep, which tries it once
     /// more by itself (`resume_owed_turns`). Any other goes to a person.
-    pub(super) async fn after_unfinished_run(
-        &self,
-        run: &Run,
-        error: Option<&str>,
-        tried_again: bool,
-    ) {
+    pub(super) async fn after_unfinished_run(&self, run: &Run, error: Option<&str>, ended: Ended) {
         if !error.is_some_and(resume::host_lost) {
-            match self.hand_failure_to_person(run.id, tried_again).await {
+            match self.hand_failure_to_person(run.id, ended).await {
                 Ok(()) => return,
                 Err(error) => {
                     tracing::warn!(run = %run.id, "handing a failed run to a person: {error:#}");
@@ -81,11 +103,7 @@ impl Engine {
 
     /// Block the task of a failed run, with the reason pinned and tied to the
     /// run: the run is what [`Self::run_failed_turn_again`] starts again.
-    pub(crate) async fn hand_failure_to_person(
-        &self,
-        run_id: Uuid,
-        tried_again: bool,
-    ) -> Result<()> {
+    pub(crate) async fn hand_failure_to_person(&self, run_id: Uuid, ended: Ended) -> Result<()> {
         let run = RunService::new(&self.db).get(run_id).await?;
         // Checked before the note is written: a task that cannot be blocked
         // must not collect a note each time this is tried.
@@ -103,7 +121,7 @@ impl Engine {
             run.issue_id,
             hulahoop_core::AuthorType::Server,
             None,
-            &failure_note(&agent, &run, tried_again),
+            &failure_note(&agent, &run, ended),
             true,
             Some(run.id),
         )

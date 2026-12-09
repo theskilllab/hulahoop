@@ -2,11 +2,12 @@
 //! what it says, and the reminder when a turn owes a tool call.
 
 use super::commands::{InTree, Recorded};
+use super::login_sync::LoginSync;
 use super::*;
 use crate::environment::{self, Machine};
 use crate::live;
 use crate::live::LiveDiffSource;
-use hulahoop_core::diff;
+use hulahoop_core::{credential, diff};
 use std::fs;
 use std::fs::OpenOptions;
 use std::io::BufWriter;
@@ -55,6 +56,8 @@ pub(super) struct ReminderPass<'a> {
     changed: bool,
     /// What the live diff of a second try reads, when git can read the checkout.
     live_diff: Option<LiveDiffSource>,
+    /// The watcher of the home's sign-in, when the run holds one that refreshes.
+    login_sync: Option<&'a LoginSync>,
 }
 
 /// Whether a turn ended cleanly enough to be asked for a call it owed.
@@ -214,6 +217,15 @@ impl Executor {
             Err(error) => return self.stop_without_tools(run_id, watch, &error).await,
         };
         let redactor = Redactor::new(spec, &env);
+        // Stopped before the hand-back, so it never writes a login file back
+        // after the hand-back read it or `LoginFiles` removed it.
+        let login_sync = LoginSync::spawn(
+            self.client.clone(),
+            format!("runs/{run_id}"),
+            spec,
+            &home,
+            redactor.clone(),
+        );
         self.write_skills(spec, &scratch)?;
         write_memories(spec, &scratch)?;
         let agent_name = spec["agent_name"].as_str().unwrap_or_default();
@@ -271,10 +283,14 @@ impl Executor {
                 started,
                 changed: false,
                 live_diff: None,
+                login_sync: login_sync.as_ref(),
             };
             self.try_again_if_cut_off(run_id, watch, outcome, &pass)
                 .await;
             self.remind_if_owed(run_id, watch, outcome, pass).await;
+        }
+        if let Some(login_sync) = login_sync {
+            login_sync.stop().await;
         }
         self.hand_back(&format!("runs/{run_id}"), spec, &home).await;
         if let Some(host_login) = &host_login {
@@ -298,6 +314,7 @@ impl Executor {
                 "body": outcome.final_text,
                 "reminded": outcome.reminded,
                 "tried_again": outcome.tried_again,
+                "session_expired": outcome.session_expired,
                 "plan": read_plan(&artifact_dir),
                 "artifact_limit_hit": artifact_limit_hit,
                 "transcript": transcript_tail(&outcome),
@@ -586,6 +603,15 @@ impl Executor {
             }
         };
         let redactor = Redactor::new(spec, &env);
+        // Stopped before the hand-back, so it never writes a login file back
+        // after the hand-back read it or `LoginFiles` removed it.
+        let login_sync = LoginSync::spawn(
+            self.client.clone(),
+            format!("runs/{run_id}"),
+            spec,
+            &home,
+            redactor.clone(),
+        );
         self.write_skills(spec, &checkout)?;
         write_memories(spec, &checkout)?;
         let agent_name = spec["agent_name"].as_str().unwrap_or_default();
@@ -682,6 +708,7 @@ impl Executor {
                 started,
                 changed: false,
                 live_diff,
+                login_sync: login_sync.as_ref(),
             };
             self.try_again_if_cut_off(run_id, watch, outcome, &pass)
                 .await;
@@ -696,6 +723,9 @@ impl Executor {
             };
             let pass = ReminderPass { changed, ..pass };
             self.remind_if_owed(run_id, watch, outcome, pass).await;
+        }
+        if let Some(login_sync) = login_sync {
+            login_sync.stop().await;
         }
         self.hand_back(&format!("runs/{run_id}"), spec, &home).await;
         if let Some(host_login) = &host_login {
@@ -839,6 +869,7 @@ impl Executor {
                 "body": outcome.final_text,
                 "reminded": outcome.reminded,
                 "tried_again": outcome.tried_again,
+                "session_expired": outcome.session_expired,
                 "plan": read_plan(&artifact_dir),
                 "artifact_limit_hit": artifact_limit_hit,
                 "commit_name": commit_name,
@@ -1090,6 +1121,7 @@ impl Executor {
                 .map(String::as_str)
                 .collect();
             outcome.quit = true;
+            outcome.session_expired = tail.iter().any(|line| credential::session_expired(line));
             outcome.error = Some(format!(
                 "the agent exited with {:?}.\n{}",
                 outcome.exit_code,
