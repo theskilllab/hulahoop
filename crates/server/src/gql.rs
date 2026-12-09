@@ -61,6 +61,7 @@ use splits::SplitCard;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
+use stuck::StuckReason;
 use tokio::fs;
 use tokio::time;
 use tokio::time::Instant;
@@ -2222,6 +2223,12 @@ impl Issue {
         splits::proposal(ctx, self).await
     }
 
+    /// Why the task is stuck, as the decision model read its failed run;
+    /// none unless it is blocked on that run's note.
+    async fn stuck_reason(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<StuckReason>> {
+        stuck::reason(ctx, self).await
+    }
+
     /// The task this one is a sub-task of.
     async fn parent(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<Issue>> {
         links::parent(ctx, self.id).await
@@ -2664,6 +2671,7 @@ mod link_loader;
 mod links;
 mod repository;
 mod splits;
+mod stuck;
 mod tool_folders;
 
 #[cfg(test)]

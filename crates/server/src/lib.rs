@@ -35,6 +35,7 @@ pub mod signin;
 pub mod skills;
 pub mod split_proposals;
 pub mod splits;
+pub mod stuck;
 pub mod sub_tasks;
 pub mod tasks;
 pub mod tenancy;

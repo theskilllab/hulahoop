@@ -25,3 +25,4 @@
 .inbox-item-title { font-weight: 550; }
 .inbox-item-meta { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s2); font-size: var(--fs-xs); color: var(--muted); }
 .inbox-item-age { font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; }
+.inbox-item-reason { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); color: var(--muted); }

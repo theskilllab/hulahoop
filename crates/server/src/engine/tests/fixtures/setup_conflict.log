@@ -1,0 +1,16 @@
+$ just setup
+Rebasing the task's change onto main
+Rebased 3 commits onto destination
+CONFLICT (content): Merge conflict in Cargo.lock
+New conflicts appeared in these commits:
+  qzlmnwtv 7e1c04aa Add the reading table (conflict)
+cargo fetch --locked
+error: failed to parse lock file at: /work/checkout/Cargo.lock
+
+Caused by:
+  TOML parse error at line 1204, column 1
+       |
+  1204 | <<<<<<< Conflict 1 of 1
+       | ^
+  invalid key
+error: Recipe `setup` failed on line 4 with exit code 101

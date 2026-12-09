@@ -10,6 +10,7 @@ pub mod environment;
 pub mod lumi_reply;
 pub mod memory;
 pub mod pricing;
+pub mod redact;
 pub mod runspec;
 pub mod transcript;
 pub mod usage;

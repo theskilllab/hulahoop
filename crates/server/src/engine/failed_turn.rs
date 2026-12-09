@@ -8,6 +8,7 @@
 use super::*;
 use crate::resume;
 use crate::services::{IssueService, RunService};
+use crate::stuck;
 use hulahoop_core::SETUP_FAILURE_OPENING;
 
 /// How the runner says a failed turn ended, beyond its error.
@@ -139,11 +140,16 @@ impl Engine {
         let agent = self
             .author_name("agent", Some(&run.agent_id.to_string()))
             .await?;
+        let mut note = failure_note(&agent, &run, ended);
+        // Read before the note is written, so the note is written once.
+        if let Some(reading) = self.read_stuck(&run).await {
+            note.insert_str(0, &stuck::head(&reading));
+        }
         self.comment_on_run(
             run.issue_id,
             hulahoop_core::AuthorType::Server,
             None,
-            &failure_note(&agent, &run, ended),
+            &note,
             true,
             Some(run.id),
         )

@@ -595,7 +595,7 @@ shows, split by project as well. A `spend` object is `{"runs", "succeeded",
 {
   "id", "task": "<key>", "agent": "<name> | null", "status", "attempt",
   "started_at", "finished_at", "summary": "<closing message> | null",
-  "reason": {"category", "error"} | null,
+  "reason": {"category", "error", "reading"} | null,
   "turns", "tool_calls",
   "tokens": {"in", "out", "cache_read", "cache_write"},
   "model": "<the model that answered, else the one asked for>",
@@ -607,6 +607,13 @@ shows, split by project as well. A `spend` object is `{"runs", "succeeded",
   `cancelled`: `category` is the failure category the server recorded (such
   as `runner` or `auth`), or null, and `error` what the run or the person
   stopping it said (`cancelled by a human`).
+- `reason.reading` is the decision model's reading of why the run failed, or
+  null when it made none (no model connected, or it was not sure):
+  `{"cause", "text", "quote", "quote_from", "action", "model", "probability"}`.
+  `cause` is a `stuck_cause` key and `text` its sentence; `quote` the line of
+  the run's output it relied on, redacted, and `quote_from` where that line
+  was (`error`, `setup_log` or `output`); `action` what a person can do, or
+  null when the model was not sure. It is shown only; nothing acts on it.
 - `cost.source` is how the cost was found. `estimated` is false for a cost a
   harness `reported` (or `never_started`), true for any other source, and null
   when the run has none.

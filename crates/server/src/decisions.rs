@@ -1164,7 +1164,13 @@ mod tests {
 
         assert_eq!(run.status, "failed");
         assert_eq!(run.failure_category.as_deref(), Some("auth"));
-        let decisions = stage.decisions().await;
+        // The run is also read for why it is stuck; those answers are their own kinds.
+        let decisions: Vec<Decision> = stage
+            .decisions()
+            .await
+            .into_iter()
+            .filter(|decision| !decision.kind.starts_with("stuck_"))
+            .collect();
         assert_eq!(decisions.len(), 1);
         assert_eq!(decisions[0].kind, "failure");
         assert_eq!(decisions[0].marker.as_deref(), Some("artifact_limit"));

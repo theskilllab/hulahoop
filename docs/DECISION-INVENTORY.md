@@ -719,7 +719,7 @@ person sees, or the input is a fixed format. Wrong how often: not recorded.
 | `crates/server/src/branches.rs`, `default_name` | The task key and title | A branch name a person can change. |
 | `crates/core/src/diff.rs`, `classify` | Paths in a diff | Flags are stored; nothing enforces them. |
 | `crates/server/src/repo_choice.rs`, `crates/server/src/splits.rs` | Repository and task names | Names are matched, not read. |
-| `crates/runner/src/redact.rs` | Variable names with `KEY` or `TOKEN` | Hides values in logs; a miss shows a secret, never decides a step. |
+| `crates/core/src/redact.rs` | Variable names with `KEY` or `TOKEN` | Hides values in logs; a miss shows a secret, never decides a step. |
 | `crates/runner/src/tools.rs`, `parse_claude_mcp_list` | `Connected` on the `hulahoop:` line of `claude mcp list` | The harness's own fixed output; a miss stops the run before the agent starts, with the reason (A1 files it `runner`). |
 | The runner's preflight and sandbox probes | Exit statuses | Structured. |
 | `crates/cli/src/prerequisites/machine.rs` | `y` or `yes` | A person's own answer at a prompt. |
@@ -760,6 +760,30 @@ tests with and without a model.
 | M6 | A failed Lumi job is read like a failed run | The same question and answers as sub-task 1's failure reading; the runner's keyword line stays as the fallback. Only after sub-task 1. | A message only. |
 | M7 | A change asked for on GitHub hands the task back | Needs a person's yes first: new behaviour. Per unresolved comment on the head: `asks_change` / `remark` / `unclear`. A `CHANGES_REQUESTED` review on the head, or an `asks_change` → In review to In progress and one rework. Needs something that looks at GitHub without a person; today nothing does. | Once per head commit; nothing is written to GitHub. |
 | M8 | Candidates, not yet tasks | Which `Next:` to take when a status has several (D3); whether two notes are the same fact (F-3). File one only when a real case shows the fixed rule wrong. | — |
+
+## Why a task is stuck (sub-task 4)
+
+When a failed run is handed to a person (`hand_failure_to_person`, the one
+place a failure note is pinned), the server asks the connected model three
+choice questions in one request about the run's error, the last lines of its
+setup log and of its output (`crates/server/src/stuck/`). The model cannot
+write text, so it only chooses; the sentences are Hulahoop's.
+
+| Question (decision kind) | Answers | What follows |
+|---|---|---|
+| `stuck_cause` | `conflict`, `setup`, `missing_program`, `auth`, `rate_limit`, `quota`, `wrong_model`, `out_of_memory`, `timeout`, `test_failure`, `network`, `disk_full`, `other` | The cause's fixed sentence is shown. |
+| `stuck_line` | One key per line it was shown (`e`, `s01`…, `o01`…) and `none` | The chosen line is quoted verbatim. |
+| `stuck_action` | `resume`, `sign_in_again`, `fix_setup`, `edit_task`, `wait` | The action's sentence is shown, only when it is at or above 0.8. |
+
+- **Shown only.** A reading exists when the cause and the line are each at or
+  above 0.8, the line is not `none` and was offered. It goes on top of the
+  failure note, in the Inbox row (`Issue.stuckReason`) and in `read_run`'s
+  `reason.reading`, and is kept in `run_readings`. Nothing in the engine reads
+  it; the three decisions are never marked `used`.
+- **No secret is sent.** Every line passes through the runner's redactor,
+  built from every connector secret and personal token the server stores.
+- **With no model,** or an unsure, failing or slow one, the note is today's.
+- A run is read once; handing it over again reuses its reading.
 
 ## Defects found on the way
 

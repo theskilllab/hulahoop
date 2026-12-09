@@ -181,6 +181,17 @@ the work became.
   base, which has moved on since) and never asks about that task again; a
   task GitHub could not be asked about is asked at the next start.
 
+## Why a run failed, as the decision model read it
+
+`run_readings` holds one row per failed run the decision model read surely
+when the run was handed to a person: `cause` (a `stuck_cause` key), `quote`
+(the line it chose, redacted, as sent), `quote_from` (`error`, `setup_log` or
+`output`), `action` (a `stuck_action` key, or null when it was unsure),
+`model`, `probability` (the lower of the cause's and the line's) and
+`created_at`. The sentences shown are worded from `cause` and `action` when
+read, not stored. A run has at most one row; nothing in the engine reads it
+to decide anything.
+
 ## A repository's tools
 
 A repository in the `host` environment records what its runs need from the

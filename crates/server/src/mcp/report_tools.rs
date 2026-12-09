@@ -8,7 +8,9 @@ use crate::cost;
 use crate::effort::Effort;
 use crate::engine::Engine;
 use crate::model::Run;
-use crate::services::{AgentService, IssueService, RunService};
+use crate::services::run_readings::RunReading;
+use crate::services::{AgentService, IssueService, RunReadingService, RunService};
+use crate::stuck;
 use crate::tasks::IssueStats;
 use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
@@ -195,13 +197,32 @@ async fn read_run(
         .find(run.agent_id)
         .await?
         .map(|agent| agent.name);
-    Ok(run_json(&run, &issue.issue_key, agent))
+    let reading = RunReadingService::new(&engine.db).of_run(run.id).await?;
+    Ok(run_json(&run, &issue.issue_key, agent, reading.as_ref()))
 }
 
-fn run_json(run: &Run, task: &str, agent: Option<String>) -> Value {
-    let reason = ENDED_BADLY
-        .contains(&run.status.as_str())
-        .then(|| json!({ "category": run.failure_category, "error": run.error }));
+/// The decision model's reading of why the run failed, worded as the app
+/// shows it, so Lumi repeats it instead of reading the error again.
+fn reading_json(reading: &RunReading) -> Value {
+    json!({
+        "cause": reading.cause,
+        "text": stuck::cause_sentence(&reading.cause),
+        "quote": reading.quote,
+        "quote_from": reading.quote_from,
+        "action": reading.action.as_deref().and_then(stuck::action_sentence),
+        "model": reading.model,
+        "probability": reading.probability,
+    })
+}
+
+fn run_json(run: &Run, task: &str, agent: Option<String>, reading: Option<&RunReading>) -> Value {
+    let reason = ENDED_BADLY.contains(&run.status.as_str()).then(|| {
+        json!({
+            "category": run.failure_category,
+            "error": run.error,
+            "reading": reading.map(reading_json),
+        })
+    });
     let estimated = run
         .cost_source
         .as_deref()

@@ -3,6 +3,14 @@ import type { IssueSummary, PullRequest } from "./api";
 /** Why an item waits for a person. */
 export type InboxKind = "question" | "stopped" | "review";
 
+/** Why a stopped task is stuck, as the decision model read its failed run. */
+export interface InboxReason {
+  text: string;
+  quote: string;
+  /** Who read it, such as "Jev". */
+  reader: string;
+}
+
 /** One task waiting for a person, as the Inbox lists it. */
 export interface InboxItem {
   issue: IssueSummary;
@@ -11,6 +19,8 @@ export interface InboxItem {
   raisedBy: string | null;
   /** Since when it has waited. */
   since: string;
+  /** The decision model's reading, for a stopped task that has one. */
+  reason: InboxReason | null;
 }
 
 const KIND_ORDER: InboxKind[] = ["question", "stopped", "review"];
@@ -28,12 +38,20 @@ function raisedBy(issue: IssueSummary, kind: InboxKind): string | null {
   return issue.assignee?.name ?? null;
 }
 
+function reasonOf(issue: IssueSummary, kind: InboxKind): InboxReason | null {
+  const reason = issue.stuckReason;
+  if (kind !== "stopped" || !reason) return null;
+  return { text: reason.text, quote: reason.quote, reader: reason.reader };
+}
+
 /** What waits for a person, in the order the Inbox lists it. */
 export function inboxItems(issues: IssueSummary[]): InboxItem[] {
   const items: InboxItem[] = [];
   for (const issue of issues) {
     const kind = kindOf(issue);
-    if (kind) items.push({ issue, kind, raisedBy: raisedBy(issue, kind), since: issue.updatedAt });
+    if (kind) {
+      items.push({ issue, kind, raisedBy: raisedBy(issue, kind), since: issue.updatedAt, reason: reasonOf(issue, kind) });
+    }
   }
   return items.sort(
     (a, b) =>
