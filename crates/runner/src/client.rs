@@ -2,6 +2,7 @@
 
 use anyhow::{Context, Result};
 use hulahoop_core::contract;
+use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -73,11 +74,14 @@ pub enum LiveDiffSent {
 }
 
 /// What became of a completion the server was sent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompletionSent {
     Sent,
     /// The server refused the body as too large; a smaller one may be taken.
     TooLarge,
+    /// The server could not read the body; its text names what it refused.
+    /// A report in another shape may be taken.
+    Refused(String),
 }
 
 /// What a run's agent told the server through its MCP tools during the turn.
@@ -230,8 +234,13 @@ impl Client {
             .send()
             .await
             .with_context(|| format!("POST {path}"))?;
-        if response.status() == reqwest::StatusCode::PAYLOAD_TOO_LARGE {
+        let status = response.status();
+        if status == StatusCode::PAYLOAD_TOO_LARGE {
             return Ok(CompletionSent::TooLarge);
+        }
+        if is_unreadable(status) {
+            let text = response.text().await.unwrap_or_default();
+            return Ok(CompletionSent::Refused(format!("{status}: {text}")));
         }
         self.decode(&path, response).await?;
         Ok(CompletionSent::Sent)
@@ -272,4 +281,15 @@ impl Client {
         .await?;
         Ok(())
     }
+}
+
+/// Whether the server answered that it could not read a body it was sent,
+/// rather than that it could not act on it.
+fn is_unreadable(status: StatusCode) -> bool {
+    matches!(
+        status,
+        StatusCode::BAD_REQUEST
+            | StatusCode::UNSUPPORTED_MEDIA_TYPE
+            | StatusCode::UNPROCESSABLE_ENTITY
+    )
 }

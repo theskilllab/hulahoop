@@ -37,6 +37,9 @@ pub const LOGIN_SYNC_SECS: u64 = 2;
 /// a hung agent is still stopped, just later.
 pub const AGENT_WALL_CLOCK_MINUTES: i64 = 120;
 pub const SETUP_WALL_CLOCK_MINUTES: i64 = 20;
+/// How every reason a failed setup command gives opens, so the server can
+/// tell a setup failure from the run's other errors.
+pub const SETUP_FAILURE_OPENING: &str = "The repository's setup command";
 /// A Lumi answer is one model call, not a work session.
 pub const LUMI_WALL_CLOCK_MINUTES: i64 = 10;
 pub const RUNS_PER_ISSUE: i64 = 12;

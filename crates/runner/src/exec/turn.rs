@@ -17,6 +17,9 @@ use tokio::task::JoinHandle;
 use tokio::{task, time};
 
 mod again;
+mod setup;
+
+use setup::SetupTurn;
 
 /// The turn's plan: `plan.md` in the artifact directory, when it is there, not
 /// blank and not oversized.
@@ -100,15 +103,13 @@ impl Executor {
         }
         if let Err(error) = &result {
             tracing::error!(%error, run_id, "run failed to execute");
-            let _ = self
-                .post_completion(
-                    &run_id,
-                    watch.meter.attach(json!({
-                        "status": "failed",
-                        "error": format!("the runner could not execute the run: {error}"),
-                    })),
-                )
-                .await;
+            let reason = format!("the runner could not execute the run: {error}");
+            if let Err(error) = self
+                .post_completion(&run_id, watch.meter.attach(ended_before_agent(&reason)))
+                .await
+            {
+                tracing::error!(%error, run_id, "the run's last report was not taken");
+            }
         }
         result.map(|_| ())
     }
@@ -551,27 +552,30 @@ impl Executor {
             &recorded,
         )?;
         let vcs = vcs.confined(confine.clone());
-        let setup = InTree {
+        let in_tree = InTree {
             checkout: &checkout,
             artifact_dir: &artifact_dir,
             watch,
             confine: confine.as_ref(),
             env: tree_env,
-        }
-        .setup(&recorded.setup)?;
-        watch.go_on()?;
-        if let Some(failure) = setup {
-            if let Some(merge) = scaffold.take() {
-                let _turn = mirror_turn.lock().await;
-                let _ = mirror.abandon(&merge);
-            }
-            self.post_completion(
-                run_id,
-                meter.attach(json!({ "status": "failed", "error": failure })),
-            )
-            .await?;
+        };
+        let conflicts = carried.as_ref().map_or(&[][..], |c| &c.conflicts[..]);
+        let setup_turn = SetupTurn {
+            run_id,
+            spec,
+            watch,
+            command: &recorded.setup,
+            conflicts,
+            checkout: &checkout,
+            vcs: &vcs,
+            start: &base,
+            mirror: &mirror,
+            mirror_turn: &mirror_turn,
+            scaffold,
+        };
+        let Some(setup_note) = self.run_setup(&in_tree, setup_turn).await? else {
             return Ok(());
-        }
+        };
 
         // Its login files go however this function ends, after the hand-back has
         // read them.
@@ -619,16 +623,13 @@ impl Executor {
         if resumed {
             message.push_str(unfinished_note());
         }
-        if let Some(conflicts) = carried
-            .as_ref()
-            .map(|c| &c.conflicts)
-            .filter(|c| !c.is_empty())
-        {
+        if !conflicts.is_empty() {
             message.push_str(&conflict_note(
                 spec["repo_base_bookmark"].as_str().unwrap_or("main"),
                 conflicts,
             ));
         }
+        message.push_str(&setup_note);
 
         // Every adapter goes through the same spawn path, the fake one included:
         // a test that does not exercise the real plumbing proves nothing about it.

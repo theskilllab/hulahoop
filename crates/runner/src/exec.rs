@@ -344,24 +344,58 @@ impl Executor {
 
     /// Posts a run's completion, trimmed to the limits the server's route is
     /// built for. A completion still refused as too large is posted once more
-    /// in minimal form, so the run's end is never lost to the size of the rest.
+    /// in minimal form, so the run's end is never lost to the size of the rest;
+    /// one the server could not read is posted once more bare, so the run ends
+    /// with its own reason and is not left for the heartbeat check.
     pub async fn post_completion(&self, run_id: &str, completion: Value) -> Result<()> {
         let trimmed = trim_completion(completion);
-        if self.client.complete_run(run_id, &trimmed).await? == CompletionSent::Sent {
-            return Ok(());
-        }
-        tracing::warn!(
+        let refusal = match self.client.complete_run(run_id, &trimmed).await? {
+            CompletionSent::Sent => return Ok(()),
+            CompletionSent::Refused(refusal) => refusal,
+            CompletionSent::TooLarge => {
+                tracing::warn!(
+                    run_id,
+                    "completion refused as too large, posting a minimal one"
+                );
+                match self
+                    .client
+                    .complete_run(run_id, &minimal_completion(&trimmed))
+                    .await?
+                {
+                    CompletionSent::Sent => return Ok(()),
+                    CompletionSent::Refused(refusal) => refusal,
+                    CompletionSent::TooLarge => bail!(
+                        "the server refused even the minimal completion of run {run_id} as too large"
+                    ),
+                }
+            }
+        };
+        self.post_bare_completion(run_id, &trimmed, &refusal).await
+    }
+
+    /// Posts the bare form of a report the server could not read.
+    async fn post_bare_completion(
+        &self,
+        run_id: &str,
+        completion: &Value,
+        refusal: &str,
+    ) -> Result<()> {
+        tracing::error!(
             run_id,
-            "completion refused as too large, posting a minimal one"
+            refusal,
+            "the server refused the run's report, posting a bare one"
         );
         match self
             .client
-            .complete_run(run_id, &minimal_completion(&trimmed))
+            .complete_run(run_id, &bare_report(completion, refusal))
             .await?
         {
             CompletionSent::Sent => Ok(()),
             CompletionSent::TooLarge => Err(anyhow!(
-                "the server refused even the minimal completion of run {run_id} as too large"
+                "the server refused the report of run {run_id} ({refusal}) and its bare form as too large"
+            )),
+            CompletionSent::Refused(again) => Err(anyhow!(
+                "the server refused the report of run {run_id} ({refusal}) and its bare form ({again})"
             )),
         }
     }

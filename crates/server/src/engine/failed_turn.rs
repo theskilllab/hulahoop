@@ -8,6 +8,7 @@
 use super::*;
 use crate::resume;
 use crate::services::{IssueService, RunService};
+use hulahoop_core::SETUP_FAILURE_OPENING;
 
 /// How the runner says a failed turn ended, beyond its error.
 #[derive(Debug, Clone, Copy, Default)]
@@ -70,7 +71,11 @@ pub(super) fn failure_note(agent: &str, run: &Run, ended: Ended) -> String {
         ""
     };
     let mut note = format!("{agent}'s run failed{again}:\n\n> {reason}\n\n");
-    if let Some(advice) = advice(
+    if let Some(output) = run.error.as_deref().and_then(setup_output) {
+        note.push_str(&format!(
+            "```\n{output}\n```\n\nFix the repository's setup command in its settings, or what it needs, then resume. "
+        ));
+    } else if let Some(advice) = advice(
         run.failure_category.as_deref(),
         run.credential_source.as_deref(),
         ended,
@@ -82,6 +87,23 @@ pub(super) fn failure_note(agent: &str, run: &Run, ended: Ended) -> String {
         "Resume runs {agent} again; the run's output is in its log."
     ));
     note
+}
+
+/// How many lines of a setup command's output the note quotes, as many as
+/// the runner sends.
+const SETUP_OUTPUT_LINES: usize = 20;
+
+/// The output a failed setup command left, when `error` is the reason the
+/// runner gives for one and there is output after its first line.
+fn setup_output(error: &str) -> Option<String> {
+    if !error.starts_with(SETUP_FAILURE_OPENING) {
+        return None;
+    }
+    let lines: Vec<&str> = error.lines().skip(1).collect();
+    let output = lines[lines.len().saturating_sub(SETUP_OUTPUT_LINES)..].join("\n");
+    // A fence inside the output would end the code block early.
+    let output = output.replace("```", "'''");
+    (!output.trim().is_empty()).then_some(output)
 }
 
 impl Engine {

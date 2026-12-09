@@ -109,7 +109,8 @@ async fn turn(
     fs::create_dir_all(&artifacts).unwrap();
     let agent = root.join("agent");
     fs::create_dir_all(&agent).unwrap();
-    let ran = agent.join("ran");
+    // The agent writes where its sandbox lets it and the diff does not see.
+    let ran = artifacts.join("ran");
     let script = agent.join("fake-agent.sh");
     executable(
         &script,

@@ -200,12 +200,19 @@ pub(super) fn trim_completion(mut completion: Value) -> Value {
         ("error", trim_tail, COMPLETION_TEXT_LIMIT),
         ("transcript", trim_tail, COMPLETION_TEXT_LIMIT),
     ];
+    // `get_mut`, not indexing: indexing a missing key inserts `null`, which
+    // the server cannot read where it expects a list.
     for (field, trim, limit) in fields {
-        if let Some(text) = completion[field].as_str() {
-            completion[field] = Value::String(trim(text, limit));
+        if let Some(value) = completion.get_mut(field) {
+            if let Some(text) = value.as_str() {
+                *value = Value::String(trim(text, limit));
+            }
         }
     }
-    if let Some(paths) = completion["changed_paths"].as_array_mut() {
+    if let Some(paths) = completion
+        .get_mut("changed_paths")
+        .and_then(Value::as_array_mut)
+    {
         paths.truncate(COMPLETION_PATHS_LIMIT);
     }
     completion
@@ -247,6 +254,44 @@ pub(super) fn minimal_completion(completion: &Value) -> Value {
         );
     }
     minimal
+}
+
+/// The report of a run that ended before its agent started: failed, with
+/// `error` as the reason, and every list and text the server defaults given,
+/// so no field reaches it as `null`.
+pub(super) fn ended_before_agent(error: &str) -> Value {
+    json!({ "status": "failed", "error": error, "diff": "", "changed_paths": [] })
+}
+
+/// What a report keeps when the server could not read it: its status and
+/// reason, and nothing the server could refuse again. A refused success
+/// cannot stand, since its work was not recorded, so it arrives as a failure.
+/// `refusal` is the server's text.
+pub(super) fn bare_report(completion: &Value, refusal: &str) -> Value {
+    let status = completion["status"].as_str().unwrap_or("failed");
+    let error = completion["error"].as_str().unwrap_or_default();
+    let (status, error) = if status == "succeeded" {
+        (
+            "failed".to_string(),
+            format!(
+                "the server refused this run's report, so its work was not recorded: {refusal}"
+            ),
+        )
+    } else {
+        let error = hulahoop_core::trim_text(error, MINIMAL_BODY_CHARS);
+        (
+            status.to_string(),
+            format!("{error}\nThe server refused the full report of this run: {refusal}")
+                .trim_start()
+                .to_string(),
+        )
+    };
+    let mut bare = ended_before_agent(&error);
+    bare["status"] = json!(status);
+    if let Some(code) = completion.get("exit_code").filter(|code| code.is_i64()) {
+        bare["exit_code"] = code.clone();
+    }
+    bare
 }
 
 /// The last lines of the agent's stream, for the server to diagnose a turn

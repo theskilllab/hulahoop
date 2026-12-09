@@ -375,6 +375,10 @@ pub struct Run {
     pub disk_growth_bytes: Option<i64>,
     /// Why a queued run has not started yet; null once it is claimed.
     pub wait_reason: Option<String>,
+    /// What the server answered to a report of the run's end it could not
+    /// read, while the run was still running.
+    #[graphql(skip)]
+    pub report_refused: Option<String>,
     pub created_at: DateTime<Utc>,
 }
 

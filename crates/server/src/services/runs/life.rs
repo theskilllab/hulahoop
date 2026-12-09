@@ -223,6 +223,17 @@ impl RunService<'_> {
         Ok(())
     }
 
+    /// Keep the server's text for a report of the run's end it could not
+    /// read. Only a run still running keeps one; an ended run's reason stands.
+    pub async fn note_refused_report(&self, id: Uuid, refusal: &str) -> Result<()> {
+        sqlx::query("update runs set report_refused = ? where id = ? and status = 'running'")
+            .bind(refusal)
+            .bind(id)
+            .execute(&self.db.pool)
+            .await?;
+        Ok(())
+    }
+
     /// Record what a run used and cost.
     pub async fn record_metrics(&self, id: Uuid, metrics: RunMetrics<'_>) -> Result<()> {
         sqlx::query(

@@ -27,12 +27,15 @@ mod housekeeping;
 mod issues;
 mod login_sync;
 mod next_agent;
+mod null_default;
 mod onboarding;
 mod pi_key;
 mod runner_api;
 mod runs;
 mod tool_folders;
 mod turn_line;
+
+use null_default::null_as_default;
 
 use crate::capacity::Report;
 #[cfg(test)]
@@ -590,7 +593,9 @@ async fn persist_run_metrics(
         // First: the runner's reason may itself say the endpoint timed out,
         // and a run stopped before its agent started is the host's failure.
         // The phrase is `hulahoop_runner::tools::UNREACHABLE`.
-        if reason.contains("could not reach Hulahoop's tools") {
+        if reason.contains("could not reach Hulahoop's tools")
+            || reason.contains("refused the runner's report")
+        {
             "runner"
         } else if reason.contains("timed out") {
             "timeout"
@@ -638,9 +643,9 @@ pub struct RunCompletion {
     pub exit_code: Option<i64>,
     #[serde(default)]
     pub error: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub diff: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub changed_paths: Vec<String>,
     #[serde(default)]
     pub commit: Option<String>,
@@ -653,24 +658,24 @@ pub struct RunCompletion {
     /// Legacy, as `question`.
     #[serde(default)]
     pub verdict: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub body: String,
     /// The runner asked the turn once more, in the same session, to make the
     /// tool call it owed.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub reminded: bool,
     /// The runner started the turn once more, in the same session, after its
     /// harness quit on an error.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub tried_again: bool,
     /// The harness's last ending was its own expired-session error, which
     /// the runner recognised from the harness's output.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub session_expired: bool,
     /// The text of `plan.md` the turn left in its artifact directory.
     #[serde(default)]
     pub plan: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub artifact_limit_hit: bool,
     /// The last lines the agent wrote, so a failure can quote the adapter instead of
     /// saying "it exited".
@@ -706,7 +711,7 @@ pub struct RunCompletion {
     pub sandbox: Option<String>,
     /// The files that define the repository's environment, as the runner's
     /// environment names them. A diff that changes one is flagged.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub environment_files: Vec<String>,
     /// The lines the uncut diff adds and removes, as the runner counted them.
     /// Absent from an older runner.
