@@ -65,13 +65,22 @@ jobs:
       - name: desktop shell compiles
         if: matrix.os == 'ubuntu-latest'
         run: nix develop --command just shell-check
+      # GitHub's artifact storage timing out says nothing about the code, so the
+      # upload cannot turn the job red; the step after it says so instead.
       - name: junit
+        id: junit
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: junit-${{ matrix.os }}
           path: .hulahoop/junit.xml
           if-no-files-found: ignore
+      - name: say the test report was not stored
+        if: always() && steps.junit.outcome == 'failure'
+        run: |
+          echo "::warning::The test report junit-${{ matrix.os }} was not stored: its upload failed."
+          echo "The test report \`junit-${{ matrix.os }}\` was not stored: its upload failed. The job's result is that of its tests." >> "$GITHUB_STEP_SUMMARY"
 
   # Hulahoop on a machine with no nix: the binary a release ships, installed as a
   # service the way docs/UBUNTU.md says, a repository with no flake, the sandbox
@@ -117,13 +126,21 @@ jobs:
           PATH="/usr/local/libexec/hulahoop-ci/tools:$PATH" HULAHOOP_BIN=/usr/local/libexec/hulahoop-ci/hulahoop bash tests/e2e/environments.sh host
       # A failed loop keeps its work directory; its server and runner logs say
       # why a task stopped.
+      # The job is already red here; a failed upload must not hide why.
       - name: the loop's logs
+        id: logs
         if: failure()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: without-nix-logs
           path: /tmp/hulahoop-env.*/*.log
           if-no-files-found: ignore
+      - name: say the loop's logs were not stored
+        if: always() && steps.logs.outcome == 'failure'
+        run: |
+          echo "::warning::The loop's logs without-nix-logs were not stored: their upload failed."
+          echo "The loop's logs \`without-nix-logs\` were not stored: their upload failed." >> "$GITHUB_STEP_SUMMARY"
 
   # Nothing else builds the nix package for aarch64-linux.
   nix-build-arm64:
