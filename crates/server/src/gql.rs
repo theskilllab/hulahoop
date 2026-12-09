@@ -57,6 +57,7 @@ use futures::{future, stream};
 use link_loader::LinkLoader;
 use links::SubTaskLinked;
 use repository::EnvironmentChoice;
+use splits::SplitCard;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -940,7 +941,7 @@ impl Mutation {
         owner_only(ctx).await?;
         let items: Vec<usize> = items.iter().map(|i| *i as usize).collect();
         engine(ctx)
-            .apply_lumi_proposal(message_id, &items)
+            .apply_lumi_proposal(message_id, &items, actor(ctx))
             .await
             .map_err(|e| async_graphql::Error::new(e.to_string()))
     }
@@ -2080,6 +2081,25 @@ impl Mutation {
             .await?)
     }
 
+    /// Accept the split the task waits on: its sub-tasks are filed in order.
+    async fn accept_split(
+        &self,
+        ctx: &Context<'_>,
+        issue_id: Uuid,
+    ) -> async_graphql::Result<Issue> {
+        splits::accept(ctx, issue_id).await
+    }
+
+    /// Reject the split the task waits on; the next planning turn reads why.
+    async fn reject_split(
+        &self,
+        ctx: &Context<'_>,
+        issue_id: Uuid,
+        reason: Option<String>,
+    ) -> async_graphql::Result<Issue> {
+        splits::reject(ctx, issue_id, reason).await
+    }
+
     async fn request_changes(
         &self,
         ctx: &Context<'_>,
@@ -2204,6 +2224,11 @@ impl Issue {
     /// The other tasks of its split, in merge order.
     async fn siblings(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Sibling>> {
         Ok(engine(ctx).split_of(self.id).await?.1)
+    }
+
+    /// The split the task waits on, while it is blocked on its question.
+    async fn split_proposal(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<SplitCard>> {
+        splits::proposal(ctx, self).await
     }
 
     /// The task this one is a sub-task of.
@@ -2641,6 +2666,7 @@ async fn set_issue_project(
 mod link_loader;
 mod links;
 mod repository;
+mod splits;
 mod tool_folders;
 
 #[cfg(test)]

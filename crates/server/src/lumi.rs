@@ -21,6 +21,7 @@ use crate::services::{
 
 mod answer;
 mod named_tasks;
+mod split_actions;
 mod task_files;
 
 use task_files::JobFiles;
@@ -158,6 +159,7 @@ impl Engine {
             issue.priority,
             issue.body.trim()
         );
+        brief.push_str(&self.lumi_split_line(&issue).await?);
         if !comments.is_empty() {
             brief.push_str("\n### Recent comments\n");
             for comment in comments {
@@ -302,10 +304,12 @@ impl Engine {
 
     /// Run the ticked items of a proposal, in order, and stop at the first
     /// failure so the person sees exactly what happened and what did not.
+    /// `by` is the person applying it, for the actions that name who decided.
     pub async fn apply_lumi_proposal(
         &self,
         message_id: Uuid,
         items: &[usize],
+        by: Option<Uuid>,
     ) -> Result<LumiMessage> {
         let messages = LumiMessageService::new(&self.db);
         let message = messages.get(message_id).await?;
@@ -323,7 +327,7 @@ impl Engine {
             let item = all
                 .get(*index)
                 .ok_or_else(|| anyhow!("the proposal has no item {index}"))?;
-            self.apply_lumi_item(message.workspace_id, item)
+            self.apply_lumi_item(message.workspace_id, item, by)
                 .await
                 .map_err(|error| {
                     anyhow!(
@@ -347,9 +351,18 @@ impl Engine {
 
     /// One proposal item. The vocabulary is deliberately the same set of moves
     /// a person has on the screen — Lumi gets no door a human lacks.
-    async fn apply_lumi_item(&self, workspace_id: Uuid, item: &Value) -> Result<()> {
+    async fn apply_lumi_item(
+        &self,
+        workspace_id: Uuid,
+        item: &Value,
+        by: Option<Uuid>,
+    ) -> Result<()> {
         let args = &item["args"];
         match item["action"].as_str().unwrap_or_default() {
+            action @ ("accept_split" | "reject_split") => {
+                self.apply_lumi_split(workspace_id, action, args, by)
+                    .await?;
+            }
             "create_issue" => {
                 let title = args["title"]
                     .as_str()

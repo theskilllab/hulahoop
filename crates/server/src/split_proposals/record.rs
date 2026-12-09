@@ -19,6 +19,13 @@ pub(crate) struct ProposedEntry {
     pub after: Option<String>,
 }
 
+/// What `propose_split` recorded.
+pub(crate) struct Recorded {
+    pub sub_tasks: usize,
+    /// Said when these are the sub-tasks a person just rejected.
+    pub warning: Option<String>,
+}
+
 /// What the entries are checked against.
 pub(super) struct Context<'a> {
     /// The project's repositories.
@@ -127,14 +134,14 @@ fn after(kept: &[Issue], position: usize, text: &str) -> Result<Vec<After>> {
 
 impl Engine {
     /// `propose_split`: checks the split and records it on `run`, replacing
-    /// one recorded before. Returns how many sub-tasks it proposes.
+    /// one recorded before.
     pub(crate) async fn record_split(
         &self,
         run: &Run,
         issue: &Issue,
         reason: &str,
         entries: &[ProposedEntry],
-    ) -> Result<usize> {
+    ) -> Result<Recorded> {
         let Some(reason) = one_line_reason(reason) else {
             bail!("give a one-line reason");
         };
@@ -160,7 +167,10 @@ impl Engine {
         RunService::new(&self.db)
             .record_split(run.id, &serde_json::to_string(&proposed)?)
             .await?;
-        Ok(proposed.entries.len())
+        Ok(Recorded {
+            sub_tasks: proposed.entries.len(),
+            warning: self.repeat_warning(issue.id, &proposed.entries).await?,
+        })
     }
 
     /// Refuses a task that cannot be split now: a sub-task, and one whose work

@@ -29,6 +29,11 @@ pub struct SplitProposal {
     pub decided_by: Option<Uuid>,
     pub decided_at: Option<String>,
     pub created_at: String,
+    /// When a typed answer was read as neither yes nor no; the person is
+    /// told so once.
+    pub unclear_at: Option<String>,
+    /// When a person rejected it, as against it being replaced or set aside.
+    pub rejected_at: Option<String>,
 }
 
 /// A proposal to file.
@@ -129,6 +134,38 @@ impl<'a> SplitProposalService<'a> {
         .bind(decided_by)
         .bind(now_rfc3339())
         .bind(dismiss_reason)
+        .bind(id)
+        .execute(&self.db.pool)
+        .await?;
+        Ok(updated.rows_affected() > 0)
+    }
+
+    /// A person rejects an open proposal, with their reason. `false` when it
+    /// was no longer open.
+    pub async fn reject(&self, id: Uuid, by: Option<Uuid>, reason: &str) -> Result<bool> {
+        let now = now_rfc3339();
+        let updated = sqlx::query(
+            "update split_proposals set state = 'dismissed', decided_by = ?, decided_at = ?,
+                    dismiss_reason = ?, rejected_at = ?
+              where id = ? and state = 'open'",
+        )
+        .bind(by)
+        .bind(&now)
+        .bind(reason)
+        .bind(&now)
+        .bind(id)
+        .execute(&self.db.pool)
+        .await?;
+        Ok(updated.rows_affected() > 0)
+    }
+
+    /// Note that a typed answer decided nothing. `true` the first time, when
+    /// the person is to be told.
+    pub async fn mark_unclear(&self, id: Uuid) -> Result<bool> {
+        let updated = sqlx::query(
+            "update split_proposals set unclear_at = ? where id = ? and unclear_at is null",
+        )
+        .bind(now_rfc3339())
         .bind(id)
         .execute(&self.db.pool)
         .await?;

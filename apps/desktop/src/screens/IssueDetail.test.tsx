@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ISSUE_DETAIL_FIELDS, ISSUE_SUMMARY_FIELDS, type Agent, type Artifact, type Issue, type Milestone, type Project } from "../api";
@@ -590,5 +590,62 @@ describe("the task panel's Artifacts section", () => {
     expect(dropBox()).not.toBeNull();
     fireEvent.dragLeave(panel, { dataTransfer: { types: ["Files"], files: [] }, relatedTarget: document.body });
     expect(dropBox()).toBeNull();
+  });
+});
+
+// Done when 5: Accept on the task's card files the sub-tasks, and the panel shows them once the
+// task it is handed is reloaded, with no reload of the app.
+describe("accepting a proposed split from the task panel", () => {
+  const question = {
+    id: "q1",
+    author: "Architect",
+    authorType: "agent",
+    body: "I propose splitting this task into 2 sub-tasks.",
+    pinned: true,
+    createdAt: "2026-12-08T10:00:00Z",
+    mentions: [],
+  };
+  const split = {
+    id: "sp1",
+    reason: "The parts ship apart.",
+    proposedBy: "Architect",
+    createdAt: "2026-12-08T10:00:00Z",
+    subTasks: [
+      { position: 1, title: "Add the column", plan: "Add it.", repository: null, after: [] },
+      { position: 2, title: "Document the column", plan: "Say so.", repository: null, after: [] },
+    ],
+    keeps: [],
+    replaces: [],
+    askedAgain: false,
+    readsAnswers: true,
+  };
+
+  it("sends acceptSplit, asks for the task again, and the Sub-tasks section lists them", async () => {
+    api.gql.mockImplementation(async (query: string) => {
+      if (query.includes("splitProposal")) return { issue: { id: "i1", splitProposal: split } };
+      if (query.includes("acceptSplit")) return { acceptSplit: { id: "i1", status: "in_progress" } };
+      return {};
+    });
+    const blocked = issue({ status: "blocked", parent: null, subTasks: [], pinnedCommentId: "q1", comments: [question] } as never);
+    const { onChanged } = setup(blocked);
+    await userEvent.click(await screen.findByRole("button", { name: "Accept split" }));
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+    expect(api.gql.mock.calls.some(([query]) => String(query).includes("acceptSplit"))).toBe(true);
+
+    const filed = issue({
+      status: "in_progress",
+      parent: null,
+      pinnedCommentId: null,
+      comments: [question],
+      subTasks: [
+        { id: "s1", key: "EX-4", title: "Add the column", status: "todo", priority: "medium", assignee: null, currentRun: null },
+        { id: "s2", key: "EX-5", title: "Document the column", status: "todo", priority: "medium", assignee: null, currentRun: null },
+      ],
+    } as never);
+    cleanup();
+    setup(filed);
+    expect(screen.getByText("Add the column")).toBeTruthy();
+    expect(screen.getByText("Document the column")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Accept split" })).toBeNull();
   });
 });

@@ -18,6 +18,23 @@
         "UUID"
       ]
     },
+    "acceptSplit": {
+      "args": {
+        "issueId": {}
+      },
+      "fields": {
+        "id": {},
+        "status": {}
+      },
+      "screens": [
+        "Inbox",
+        "Issue detail",
+        "Tasks"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
     "addArtifactFile": {
       "args": {
         "artifactId": {},
@@ -966,6 +983,25 @@
         "UUID"
       ]
     },
+    "rejectSplit": {
+      "args": {
+        "issueId": {},
+        "reason": {}
+      },
+      "fields": {
+        "id": {},
+        "status": {}
+      },
+      "screens": [
+        "Inbox",
+        "Issue detail",
+        "Tasks"
+      ],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    },
     "removeArtifactFile": {
       "args": {
         "id": {}
@@ -1074,7 +1110,8 @@
         "issueId": {}
       },
       "fields": {
-        "id": {}
+        "id": {},
+        "status": {}
       },
       "screens": [
         "Inbox",
@@ -2183,6 +2220,27 @@
         },
         "runsExcludedFromCap": {},
         "runsSinceCap": {},
+        "splitProposal": {
+          "fields": {
+            "askedAgain": {},
+            "createdAt": {},
+            "id": {},
+            "keeps": {},
+            "proposedBy": {},
+            "readsAnswers": {},
+            "reason": {},
+            "replaces": {},
+            "subTasks": {
+              "fields": {
+                "after": {},
+                "plan": {},
+                "position": {},
+                "repository": {},
+                "title": {}
+              }
+            }
+          }
+        },
         "stats": {
           "fields": {
             "activeMinutes": {},
@@ -2273,6 +2331,7 @@
         "turnNumber": {}
       },
       "screens": [
+        "Inbox",
         "Issue detail",
         "Tasks"
       ],

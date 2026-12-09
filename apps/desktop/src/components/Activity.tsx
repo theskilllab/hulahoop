@@ -3,12 +3,14 @@ import { addComment, gql, type Agent, type Comment, type Issue, type Run } from 
 import { shownRuns, taskOfRun, useRollMode } from "../effortRoll";
 import { answerText, commentRoles, type CommentRole } from "../questionAnswer";
 import { useRunnerOnline } from "../runnerCapacity";
+import { useSplitProposal } from "../splitApi";
 import EffortRoll from "./EffortRoll";
 import type { MentionCandidate } from "./MentionEditor";
 import { MarkdownView, MentionEditor } from "./prose";
 import { Stat } from "./PullRequestChips";
 import { QaComment, QaHead } from "./QuestionAnswer";
 import Seg from "./Seg";
+import SplitCard from "./SplitCard";
 import { Avatar, RunStatusChip, fmtDuration, fmtTokens, fmtUsd, fmtWhen, isLiveRun, plural, waitingFor } from "./TaskBits";
 
 function commentKind(comment: Comment): "agent" | "lumi" | "server" | "human" {
@@ -247,6 +249,7 @@ export function BlockedQuestion({ issue, question, onChanged, onError }: {
   const [answer, setAnswer] = useState("");
   const [busy, setBusy] = useState(false);
   const asked = question?.authorType === "agent";
+  const split = useSplitProposal(issue.id, asked && question ? question.id : null);
   async function resume() {
     if (asked && !answer.trim()) return;
     setBusy(true);
@@ -262,6 +265,9 @@ export function BlockedQuestion({ issue, question, onChanged, onError }: {
     } finally {
       setBusy(false);
     }
+  }
+  if (split && question) {
+    return <SplitCard issueId={issue.id} question={question} proposal={split} onChanged={onChanged} onError={onError} />;
   }
   return (
     <div

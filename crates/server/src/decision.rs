@@ -399,6 +399,27 @@ pub fn failure_questions() -> Value {
     })
 }
 
+/// How a person's typed answer to a proposed split is read. Only `accept`
+/// files sub-tasks; anything the model is unsure of decides nothing.
+pub const SPLIT_ANSWERS: [&str; 4] = ["accept", "accept_with_change", "reject", "unclear"];
+
+/// The question asked about an answer to a split question. The state is the
+/// question followed by the person's answer.
+pub fn split_answer_questions() -> Value {
+    json!({
+        "split_answer": {
+            "type": "choice",
+            "instructions": "An agent proposed splitting a task into sub-tasks and asked a person to decide. The text is the proposal, then the person's answer. What does the answer decide?",
+            "criteria": {
+                "accept": "The person agrees to the split exactly as proposed, in any language. A bare yes, ok, go ahead or accept counts.",
+                "accept_with_change": "The person agrees to split, but wants something different: the order, the number of sub-tasks or what they contain.",
+                "reject": "The person does not want this split: they want one task, or another approach.",
+                "unclear": "The answer does not say whether to split: a question back, another subject, or too vague to tell."
+            }
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -461,6 +482,13 @@ mod tests {
         let turn = turn_questions(0);
         for ending in ENDINGS {
             assert!(turn["ending"]["criteria"][ending].is_string(), "{ending}");
+        }
+        let split = split_answer_questions();
+        for option in SPLIT_ANSWERS {
+            assert!(
+                split["split_answer"]["criteria"][option].is_string(),
+                "{option}"
+            );
         }
         let failure = failure_questions();
         for category in FAILURES {

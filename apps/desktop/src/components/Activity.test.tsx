@@ -273,8 +273,9 @@ describe("a blocked task", () => {
     expect(button.disabled).toBe(true);
     fireEvent.change(screen.getByRole("textbox", { name: "Your answer" }), { target: { value: " Postgres " } });
     fireEvent.click(button);
-    await vi.waitFor(() => expect(vi.mocked(gql)).toHaveBeenCalled());
-    expect(vi.mocked(gql).mock.calls[0][1]).toEqual({ id: "i1", answer: "Postgres" });
+    const resumed = () => vi.mocked(gql).mock.calls.filter(([query]) => query.includes("resumeIssue"));
+    await vi.waitFor(() => expect(resumed().length).toBe(1));
+    expect(resumed()[0][1]).toEqual({ id: "i1", answer: "Postgres" });
   });
 });
 

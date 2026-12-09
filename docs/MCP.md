@@ -471,9 +471,14 @@ judged nothing, the split becomes a proposal: it is posted as the agent's
 pinned question, listing the sub-tasks with their repositories and `after`
 links (and, on a parent, what is kept and what is replaced), and the task is
 blocked. Any other turn's split is dropped with a Server comment saying why,
-and the turn hands on as usual. A person accepts with `accept_split`; answering
-the question rejects the split, and the answer reaches the next planning turn
-as `blocked_answer`. Accepted, the sub-tasks are created under the task in
+and the turn hands on as usual. A person accepts with `accept_split` and
+rejects with `reject_split` (or the app's buttons, or Lumi), or answers the
+question in their own words (see `answer_question`); a rejection's reason
+reaches the next planning turn as `blocked_answer`. When the task's newest
+proposal was rejected by a person and the new call has the same sub-tasks, the
+result carries `"warning"` with the rejection's reason. If the turn ends with
+that same split, plans included, no proposal is filed: the agent's pinned
+question asks what should be different instead. Accepted, the sub-tasks are created under the task in
 order with its project, priority and milestone, linked by their `after`, and
 moved to To do, where the usual holds decide which starts; the task goes to In
 progress as their parent, gets no run, and finishes when the last of them
@@ -502,7 +507,7 @@ with a request for the id.
 | `list_runs` | **`task`** | `{"runs": [{"id", "agent", "status", "attempt", "started_at", "finished_at", "summary", "error"}]}`, newest first |
 | `create_task` | **`title`**, `body`, `project` (id), `workspace`, `priority` (`urgent`, `high`, `medium` or `low`; default `medium`) | `{"id", "key", "status": "backlog"}`; without a project, a task with no repository |
 | `comment` | **`task`**, **`body`** | `{"id", "created_at"}`; mentions act as in the desktop |
-| `answer_question` | **`task`**, **`answer`** | `{"key", "status"}`; refused when blank or when the task is not blocked. On a task that waits on a proposed split, the answer rejects the split and is the reason the next planning turn reads |
+| `answer_question` | **`task`**, **`answer`** | `{"key", "status"}`; refused when blank or when the task is not blocked. On a task that waits on a proposed split the result adds `"split": "accepted" \| "rejected" \| "unclear"` and, when the person is told something, `"note"`. The answer is read by the decision model: a sure yes accepts (as `accept_split`); a sure no rejects, and the answer is the reason the next planning turn reads; a yes that asks for a different split rejects with that reason; anything else, or no decision model, or one that does not answer, is `unclear`: nothing changes, the text is kept as a comment and the person is told once per proposal. An answer that is exactly `accept_split` or `reject_split` (backticks and quotes aside, any case) accepts, or rejects with no reason, without being read |
 | `list_notes` | `workspace`, `scope` (`workspace`, `project`, `repository`, `agent` or `person`), `query`, `include_archived` (bool) | `{"notes": [{"id", "scope", "scope_ref", "kind", "title", "body", "archived", "updated_at"}]}` |
 | `archive_note` | **`id`**, `archived` (bool, default true; false brings it back) | `{"id", "archived"}` |
 | `move_task` | **`task`**, **`status`** (`backlog`, `todo`, `in_progress`, `in_review`, `blocked` or `done`) | `{"key", "status", "started": {"run", "agent"} \| null}`; as dragging the card: only a move the workflow allows from where the task is, with the caller recorded on it. `started` names the run the move set off, when the new status belongs to an agent |
@@ -521,6 +526,7 @@ with a request for the id.
 | `remove_after` | **`task`**, **`after`** | `{"key", "comes_after": [<key>]}`; refused when there is no such link |
 | `read_split` | **`task`** | `{"key", "state", "reason", "proposed_by", "dismiss_reason", "sub_tasks": [{"position", "title", "plan", "repository", "after", "task"}]}` for the task's newest split proposal; `state` is `open`, `accepted` or `dismissed`, `after` lists positions and keys, `task` is the sub-task's key once created. "no split was proposed for <KEY>" when there is none |
 | `accept_split` | **`task`** | `{"key", "status", "sub_tasks": [{"key", "title", "status"}], "cancelled": [<key>]}`; the sub-tasks in order, and those of a parent that were replaced because they never started. Refused when no split is open, when the task is no longer blocked on it (the proposal is dismissed: "plan it again"), or when it was decided already |
+| `reject_split` | **`task`**, `reason` | `{"key", "status"}`; rejects the open split and resumes the task, whose next planning turn reads the reason, or "Rejected, with no reason given." when there is none. Refused like `accept_split` when no split is open or the task has moved on |
 | `plan_again` | **`task`** | `{"key", "run", "agent", "status"}`; runs the planning turn again on a parent, by the agent that proposed its split when it is still there. Refused for a task without sub-tasks, a finished one, one with a live run, or one with an open split |
 | `updates` | **`since`** (RFC 3339), `workspace` | below |
 | `update_task` | **`task`**, `title`, `body` (at least one) | `{"key", "title", "body"}`, read back. As editing the task panel: runs of whitespace in `title` become one space and a blank title is refused ("a task needs a title"); `body` is stored as given |

@@ -315,7 +315,7 @@ impl Engine {
 
     /// Asks the connected model about a run. `None` when there is no model or
     /// it gave no usable answer; the reason is stored as a decision of `kind`.
-    async fn ask_decision_model(
+    pub(crate) async fn ask_decision_model(
         &self,
         run: &Run,
         kind: &str,
@@ -352,7 +352,7 @@ impl Engine {
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn store_decision(
+    pub(crate) async fn store_decision(
         &self,
         run: &Run,
         kind: &str,
