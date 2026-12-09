@@ -12,6 +12,7 @@ use crate::changes::WorkspaceChange;
 use crate::decisions::{Decision, DecisionSetup};
 use crate::effort::Effort;
 use crate::engine::Engine;
+use crate::engine::StoppedTurn;
 use crate::engine::{priority as checked_priority, CLEANUP_MOVED};
 use crate::github::{GithubInstallation, GithubRepo};
 use crate::mentions::Mention;
@@ -2082,6 +2083,12 @@ impl Mutation {
         splits::accept(ctx, issue_id).await
     }
 
+    /// Pass a turn the decision model stopped: the task goes on to the next
+    /// agent as if the reading had not stopped it.
+    async fn pass_turn(&self, ctx: &Context<'_>, issue_id: Uuid) -> async_graphql::Result<Issue> {
+        turn_readings::pass(ctx, issue_id).await
+    }
+
     /// Reject the split the task waits on; the next planning turn reads why.
     async fn reject_split(
         &self,
@@ -2227,6 +2234,11 @@ impl Issue {
     /// none unless it is blocked on that run's note.
     async fn stuck_reason(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<StuckReason>> {
         stuck::reason(ctx, self).await
+    }
+
+    /// The turn a decision model's reading stopped, while the task waits on it.
+    async fn stopped_turn(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<StoppedTurn>> {
+        turn_readings::stopped(ctx, self).await
     }
 
     /// The task this one is a sub-task of.
@@ -2673,6 +2685,7 @@ mod repository;
 mod splits;
 mod stuck;
 mod tool_folders;
+mod turn_readings;
 
 #[cfg(test)]
 mod tests;

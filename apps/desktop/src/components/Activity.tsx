@@ -4,13 +4,16 @@ import { shownRuns, taskOfRun, useRollMode } from "../effortRoll";
 import { answerText, commentRoles, type CommentRole } from "../questionAnswer";
 import { useRunnerOnline } from "../runnerCapacity";
 import { useSplitProposal } from "../splitApi";
+import { useStoppedTurn } from "../turnApi";
 import EffortRoll from "./EffortRoll";
 import type { MentionCandidate } from "./MentionEditor";
 import { MarkdownView, MentionEditor } from "./prose";
 import { Stat } from "./PullRequestChips";
 import { QaComment, QaHead } from "./QuestionAnswer";
+import { readingLine } from "./runReading";
 import Seg from "./Seg";
 import SplitCard from "./SplitCard";
+import StoppedTurnCard from "./StoppedTurnCard";
 import { Avatar, RunStatusChip, fmtDuration, fmtTokens, fmtUsd, fmtWhen, isLiveRun, plural, waitingFor } from "./TaskBits";
 
 function commentKind(comment: Comment): "agent" | "lumi" | "server" | "human" {
@@ -159,8 +162,6 @@ export function RunCard({
   // The reason is the first line; what follows is the agent's last output.
   const [reason, ...output] = (run.error ?? "").split("\n");
   const tail = output.join("\n").trim();
-  // Shown only for a reading Hulahoop acted on: who read the turn, and how surely.
-  const read = run.decisions?.find((decision) => decision.used && decision.probability !== null);
   const meta = [
     model || null,
     run.modelTurns ? plural(run.modelTurns, "turn") : null,
@@ -169,7 +170,8 @@ export function RunCard({
     run.tokensIn + run.tokensOut ? `${fmtTokens(run.tokensIn + run.tokensOut)} tokens` : null,
     run.apiEquivalentUsd ? `${fmtUsd(run.apiEquivalentUsd)} at API rates` : null,
     run.credentialSource ? `Credential: ${run.credentialSource}` : null,
-    read ? `Read by ${read.reader} (${(read.probability as number).toFixed(2)})` : null,
+    // Shown only for a reading Hulahoop acted on: who read the turn, and how surely.
+    readingLine(run.decisions),
   ].filter(Boolean);
   const sized = typeof run.additions === "number" && typeof run.deletions === "number";
   return (
@@ -250,6 +252,7 @@ export function BlockedQuestion({ issue, question, onChanged, onError }: {
   const [busy, setBusy] = useState(false);
   const asked = question?.authorType === "agent";
   const split = useSplitProposal(issue.id, asked && question ? question.id : null);
+  const stopped = useStoppedTurn(issue.id, question?.authorType === "server" ? question.id : null);
   async function resume() {
     if (asked && !answer.trim()) return;
     setBusy(true);
@@ -268,6 +271,9 @@ export function BlockedQuestion({ issue, question, onChanged, onError }: {
   }
   if (split && question) {
     return <SplitCard issueId={issue.id} question={question} proposal={split} onChanged={onChanged} onError={onError} />;
+  }
+  if (stopped && question) {
+    return <StoppedTurnCard issueId={issue.id} note={question} stopped={stopped} onChanged={onChanged} onError={onError} />;
   }
   return (
     <div

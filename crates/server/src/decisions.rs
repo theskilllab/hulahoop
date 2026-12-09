@@ -57,12 +57,13 @@ pub struct DecisionSetup {
     pub sources: Vec<DecisionSource>,
 }
 
-/// How a decision model read a closing message.
+/// How a decision model read a closing message. Each answer carries the id
+/// of the decision it is stored as.
 #[derive(Debug, Clone, Default)]
 pub struct TurnReading {
     pub model: String,
-    ending: Option<(Uuid, Reading)>,
-    needs_person: Option<(Uuid, Reading)>,
+    pub(crate) ending: Option<(Uuid, Reading)>,
+    pub(crate) needs_person: Option<(Uuid, Reading)>,
 }
 
 impl TurnReading {
@@ -74,10 +75,9 @@ impl TurnReading {
             .ending
             .as_ref()
             .filter(|(_, reading)| reading.is("asking_a_person"));
-        let needs = self
-            .needs_person
-            .as_ref()
-            .filter(|(_, reading)| reading.is("yes"));
+        let needs = self.needs_person.as_ref().filter(|(_, reading)| {
+            reading.answer != "nothing" && reading.probability >= decision::THRESHOLD
+        });
         ending
             .or(needs)
             .map(|(id, reading)| (*id, reading.probability))
@@ -90,7 +90,7 @@ impl TurnReading {
             || self
                 .needs_person
                 .as_ref()
-                .is_some_and(|(_, reading)| reading.answer == "yes")
+                .is_some_and(|(_, reading)| reading.answer != "nothing")
         {
             return None;
         }
@@ -385,12 +385,15 @@ impl Engine {
     }
 
     /// Reads how a turn ended from its closing message. Both answers are
-    /// stored; the reading is only ever a suggestion shown to a person.
+    /// stored with `marker`, what the turn recorded itself: `done`,
+    /// `approved`, `changes_requested`, `question` or `none`. What the
+    /// reading may change is the caller's to decide.
     pub(crate) async fn read_turn(
         &self,
         run: &Run,
         closing_message: &str,
         changed_files: usize,
+        marker: &str,
     ) -> Option<TurnReading> {
         let asked = self
             .ask_decision_model(
@@ -413,7 +416,7 @@ impl Engine {
                     run,
                     kind,
                     answer,
-                    None,
+                    Some(marker),
                     &asked.model,
                     asked.latency_ms,
                     cost.take(),
@@ -977,7 +980,7 @@ mod tests {
         stage.connect().await;
         stage.answers(json!({
             "ending": choice("asking_a_person", 0.93),
-            "needs_person": { "type": "noul", "noul": 0.97 },
+            "needs_person": choice("a_decision", 0.97),
         }));
 
         let run = stage.finish(asked_in_prose()).await;
@@ -1008,8 +1011,12 @@ mod tests {
         assert!(!decisions[0].used);
         assert_eq!(decisions[0].cost_usd, Some(0.0000168));
         assert_eq!(decisions[1].kind, "needs_person");
-        assert_eq!(decisions[1].answer.as_deref(), Some("yes"));
+        assert_eq!(decisions[1].answer.as_deref(), Some("a_decision"));
         assert!(!decisions[1].used);
+        // A turn that recorded nothing is stored with the marker `none`.
+        assert!(decisions
+            .iter()
+            .all(|decision| decision.marker.as_deref() == Some("none")));
     }
 
     #[tokio::test]
@@ -1018,7 +1025,7 @@ mod tests {
         stage.connect().await;
         stage.answers(json!({
             "ending": choice("asking_a_person", 0.55),
-            "needs_person": { "type": "noul", "noul": 0.6 },
+            "needs_person": choice("a_decision", 0.6),
         }));
 
         stage.finish(asked_in_prose()).await;
@@ -1081,7 +1088,7 @@ mod tests {
         stage.connect().await;
         stage.answers(json!({
             "ending": choice("done", 0.95),
-            "needs_person": { "type": "noul", "noul": 0.03 },
+            "needs_person": choice("nothing", 0.97),
         }));
 
         let run = stage
@@ -1110,7 +1117,7 @@ mod tests {
         stage.connect().await;
         stage.answers(json!({
             "ending": choice("approved", 0.99),
-            "needs_person": { "type": "noul", "noul": 0.02 },
+            "needs_person": choice("nothing", 0.98),
         }));
 
         stage
@@ -1130,11 +1137,16 @@ mod tests {
             .all(|decision| !decision.used));
     }
 
+    /// A turn that recorded its verdict is read too, and the reading is
+    /// stored beside the verdict. Where the two agree nothing changes.
     #[tokio::test]
-    async fn a_recorded_verdict_is_followed_and_the_model_is_not_asked() {
+    async fn a_recorded_verdict_is_read_and_stored_beside_it() {
         let stage = stage("recorded").await;
         stage.connect().await;
-        stage.answers(json!({ "ending": choice("asking_a_person", 0.99) }));
+        stage.answers(json!({
+            "ending": choice("done", 0.95),
+            "needs_person": choice("nothing", 0.95),
+        }));
         stage.record_verdict("done").await;
 
         stage
@@ -1145,7 +1157,20 @@ mod tests {
             }))
             .await;
 
-        assert!(stage.fake.lock().unwrap().asked.is_empty());
+        assert_eq!(stage.fake.lock().unwrap().asked.len(), 1);
+        let decisions = stage.decisions().await;
+        let markers: Vec<(&str, Option<&str>)> = decisions
+            .iter()
+            .map(|decision| (decision.kind.as_str(), decision.marker.as_deref()))
+            .collect();
+        assert_eq!(
+            markers,
+            [
+                ("turn_ending", Some("done")),
+                ("needs_person", Some("done"))
+            ]
+        );
+        assert!(decisions.iter().all(|decision| !decision.used));
         assert_ne!(stage.status().await, "blocked");
     }
 

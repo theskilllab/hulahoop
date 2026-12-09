@@ -4,8 +4,12 @@
 use super::run_tools::{comments_json, task_json};
 use super::tools::Args;
 use super::Touched;
-use super::{change_tools, checklist_tools, link_tools, proposal_tools, report_tools, split_tools};
+use super::{
+    change_tools, checklist_tools, link_tools, proposal_tools, report_tools, split_tools,
+    turn_tools, updates_tools,
+};
 use crate::auth;
+use crate::engine;
 use crate::engine::Engine;
 use crate::model::Issue;
 use crate::parents::ParentMove;
@@ -15,13 +19,9 @@ use crate::services::{
     RunService,
 };
 use crate::tasks::NewIssue;
-use crate::{db, engine};
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
 use uuid::Uuid;
-
-/// How many rows each list in `updates` carries at most.
-const UPDATES_LIMIT: i64 = 100;
 
 pub(super) async fn call(
     engine: &Engine,
@@ -54,7 +54,10 @@ pub(super) async fn call(
         "cancel_run" => cancel_run(engine, user, args, touched).await,
         "retry_run" => retry_run(engine, user, args, touched).await,
         "set_priority" => set_priority(engine, user, args, touched).await,
-        "updates" => updates(engine, workspace(engine, user, args, touched).await?, args).await,
+        "updates" => {
+            let workspace = workspace(engine, user, args, touched).await?;
+            updates_tools::updates(engine, workspace, args).await
+        }
         "read_checklist" => {
             let issue = task(engine, user, args, touched).await?;
             checklist_tools::read(engine, &issue, args).await
@@ -75,6 +78,9 @@ pub(super) async fn call(
         }
         other if split_tools::offers(other) => {
             split_tools::call(engine, user, other, args, touched).await
+        }
+        other if turn_tools::offers(other) => {
+            turn_tools::call(engine, user, other, args, touched).await
         }
         other => bail!("no person tool {other}"),
     }
@@ -443,55 +449,4 @@ async fn archive_note(
         .archive(id, args.flag("archived", true))
         .await?;
     Ok(json!({ "id": note.id, "archived": note.archived_at.is_some() }))
-}
-
-/// What changed in `workspace` since the `since` argument. Moves and finished
-/// runs are deltas; waiting questions and ready pull requests are state.
-async fn updates(engine: &Engine, workspace: Uuid, args: &Args) -> Result<Value> {
-    let since = args.given("since");
-    if chrono::DateTime::parse_from_rfc3339(since).is_err() {
-        bail!("since is an RFC 3339 time, such as 2026-01-31T09:00:00Z");
-    }
-    let now = db::now_rfc3339();
-    let issues = IssueService::new(&engine.db);
-    let moved = issues.moved_since(workspace, since, UPDATES_LIMIT).await?;
-    let finished = RunService::new(&engine.db)
-        .ended_since(workspace, since, UPDATES_LIMIT)
-        .await?;
-    let waiting = issues.waiting_on_a_person(workspace, UPDATES_LIMIT).await?;
-    let ready = issues.ready_for_review(workspace, UPDATES_LIMIT).await?;
-    let after =
-        |at: &Option<String>| -> Result<bool> {
-            let Some(at) = at else { return Ok(false) };
-            Ok(chrono::DateTime::parse_from_rfc3339(at)?
-                > chrono::DateTime::parse_from_rfc3339(since)?)
-        };
-    let mut questions = Vec::new();
-    for (key, id, title, question, asked_at) in waiting {
-        let new = after(&asked_at)?;
-        questions.push(
-            json!({ "key": key, "id": id, "title": title, "question": question,
-                               "asked_at": asked_at, "new": new }),
-        );
-    }
-    let mut pulls = Vec::new();
-    for (key, id, title, number, url, at) in ready {
-        let new = after(&at)?;
-        pulls.push(
-            json!({ "key": key, "id": id, "title": title, "number": number, "url": url,
-                           "since": at, "new": new }),
-        );
-    }
-    Ok(json!({
-        "now": now,
-        "tasks_moved": moved.into_iter().map(|(key, id, title, from, to, actor, at)| {
-            json!({ "key": key, "id": id, "title": title, "from": from, "to": to, "actor": actor, "at": at })
-        }).collect::<Vec<_>>(),
-        "runs_finished": finished.into_iter().map(|(id, task, agent, status, error, finished_at)| {
-            json!({ "id": id, "task": task, "agent": agent, "status": status, "error": error,
-                    "finished_at": finished_at })
-        }).collect::<Vec<_>>(),
-        "questions_waiting": questions,
-        "pull_requests_ready": pulls,
-    }))
 }

@@ -62,16 +62,33 @@ describe("RunCard", () => {
     expect((document.querySelector(".run-tail pre") as HTMLElement).textContent).toBe('{"type":"delta"}');
   });
 
-  it("says which decision model read the turn, only when Hulahoop acted on it", () => {
+  // Done when 5: a turn a reading stopped names the model, what it read and how surely.
+  it("says how the decision model read a turn it stopped, only when Hulahoop acted on it", () => {
     const decision = { kind: "turn_ending", answer: "asking_a_person", probability: 0.93, reader: "Jev" };
     const { unmount } = render(
       <RunCard run={run({ decisions: [{ ...decision, used: true }] })} agentName="Builder" onOpenTranscript={vi.fn()} />,
     );
-    expect(screen.getByText(/Read by Jev \(0\.93\)/)).toBeTruthy();
+    expect(screen.getByText(/Jev read it as asking a person \(0\.93\)/)).toBeTruthy();
+    expect(screen.queryByText(/Read by/)).toBeNull();
     unmount();
 
+    const needs = { kind: "needs_person", answer: "a_secret", probability: 0.8, reader: "Jev", used: true };
+    const second = render(
+      <RunCard run={run({ decisions: [{ ...decision, used: false }, needs] })} agentName="Builder" onOpenTranscript={vi.fn()} />,
+    );
+    expect(screen.getByText(/Jev read it as .*\(0\.80\)/)).toBeTruthy();
+    second.unmount();
+
     render(<RunCard run={run({ decisions: [{ ...decision, used: false }] })} agentName="Builder" onOpenTranscript={vi.fn()} />);
+    expect(screen.queryByText(/read it as/)).toBeNull();
     expect(screen.queryByText(/Read by/)).toBeNull();
+  });
+
+  it("keeps the failure reading's line as it was", () => {
+    const failure = { kind: "failure", answer: "auth", probability: 0.95, reader: "Jev", used: true };
+    render(<RunCard run={run({ status: "failed", decisions: [failure] })} agentName="Builder" onOpenTranscript={vi.fn()} />);
+    expect(screen.getByText(/Read by Jev \(0\.95\)/)).toBeTruthy();
+    expect(screen.queryByText(/read it as/)).toBeNull();
   });
 
   it("starts its meta line with the lines its head adds and removes", () => {
@@ -256,7 +273,8 @@ describe("a blocked task", () => {
     expect(screen.queryByRole("button", { name: "Answer and resume" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Resume" }));
     await vi.waitFor(() => expect(onChanged).toHaveBeenCalled());
-    expect(vi.mocked(gql).mock.calls[0][1]).toEqual({ id: "i1", answer: "" });
+    const resumed = vi.mocked(gql).mock.calls.filter(([query]) => query.includes("resumeIssue"));
+    expect(resumed.map(([, variables]) => variables)).toEqual([{ id: "i1", answer: "" }]);
   });
 
   it("offers Resume alone when a person blocked it without a question", () => {

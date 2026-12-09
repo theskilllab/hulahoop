@@ -2,6 +2,7 @@
 //! completion, and what a completed turn sets off.
 
 use super::diff_size::diff_size;
+use super::turn_reading::turn_marker;
 use super::*;
 use crate::services::reviews::NewReview;
 use crate::services::runs::{DiffSize, Finished};
@@ -222,14 +223,6 @@ impl Engine {
                 None => "the agent changed no files and said nothing. A turn that edits nothing did no work; check its transcript in the run log, then retry.".to_string(),
             });
         }
-        // A decision model connected reads the closing message of a turn that
-        // recorded nothing. Its reading is shown to the person as a
-        // suggestion; it never moves the task.
-        let reading = match summary.as_deref() {
-            Some(text) if parked => self.read_turn(&run, text, changed_paths.len()).await,
-            _ => None,
-        };
-
         if final_status == RunStatus::Succeeded && payload.artifact_limit_hit {
             final_status = RunStatus::Failed;
             error = Some(format!(
@@ -237,6 +230,19 @@ impl Engine {
                 hulahoop_core::ARTIFACT_LIMIT_BYTES / (1024 * 1024)
             ));
         }
+
+        // A decision model connected reads every succeeded turn's closing
+        // message, beside what the turn recorded. On a turn that recorded
+        // nothing the reading is a suggestion in the note; on a work turn
+        // recorded as done a sure reading can send it to a person instead.
+        let reading = match summary.as_deref() {
+            Some(text) if final_status == RunStatus::Succeeded => {
+                let marker = turn_marker(asked, payload.verdict.as_deref());
+                self.read_turn(&run, text, changed_paths.len(), marker)
+                    .await
+            }
+            _ => None,
+        };
 
         let finished = Utc::now().to_rfc3339();
         RunService::new(&self.db)
@@ -462,6 +468,7 @@ impl Engine {
                     let turn = Turn::of_work(planned, changed);
                     if !self.settle_split(&issue, &run, turn).await?
                         || !self.settle_repository(&issue, &run).await?
+                        || self.stop_on_reading(&run, reading.as_ref()).await?
                     {
                         return RunService::new(&self.db).get(run_id).await;
                     }
@@ -534,7 +541,7 @@ impl Engine {
     /// hands over to the next agent it names, or to the first move the document
     /// declares out of it. A handover into review is what earns a pull request,
     /// and the reviewer is shown the run that put it there.
-    async fn advance_after_turn(&self, issue_id: Uuid, agent_id: Uuid) -> Result<()> {
+    pub(super) async fn advance_after_turn(&self, issue_id: Uuid, agent_id: Uuid) -> Result<()> {
         let issue = IssueService::new(&self.db).get(issue_id).await?;
         let _ = self.mark_served(&issue, agent_id).await;
         // A planning turn on a parent hands over to nobody: its status

@@ -12,17 +12,35 @@ your subscription.
 | `opencode_go` | `api_key` | the key | `.pi/agent/auth.json` holding that provider's key |
 | `decision` | `api_key` | an OpenRouter key, and the model chosen (Jev or Clef); not needed when OpenCode Go serves the model | nothing: the server asks the model itself |
 
-The decision model is optional. When one is connected, the server asks it two things:
-how a turn ended, when the turn recorded no verdict or question, and why a run failed.
-For a turn its reading is only a suggestion: it is quoted in the note that asks a
-person to look, and the task waits for that person whatever the model says. A verdict
-or question comes only from the turn's own tool calls. A failure's reading is acted on
-at or above 0.8. Every answer is kept in `decisions` with its probability, used or not.
-Without a connector, or when the model is slow (10 s), wrong or unsure, Hulahoop reads
-failures as it always has. When a failed run is handed to a person, the model is also
-asked why, in three closed questions (the cause, the line of the output that shows it,
-and what to do; see [DECISION-INVENTORY.md](DECISION-INVENTORY.md)). That reading is
-shown on top of the failure note and in the Inbox, and nothing acts on it.
+The decision model is optional. When one is connected, the server asks it about every
+turn that succeeded with a closing message, and about why a run failed.
+
+A turn's closing message gets one request with two questions. `ending`: `done`,
+`handing_over`, `asking_a_person`, `could_not_do`, `approved` or `changes_requested`.
+`needs_person`: `nothing`, `a_decision`, `a_secret`, `access` or `something_else`. Both
+answers are stored beside what the turn recorded itself (`marker`: the verdict, `question`
+when it filed one, `none` when it recorded nothing). A verdict or question still comes
+only from the turn's own tool calls, and no reading ever moves a task forward.
+
+The reading acts in one place: a work turn recorded as `done` that would go on to the
+next agent. When the model reads it at 0.7 or more as saying the work could not be done,
+as asking a person something, or as needing something only a person can give, the task is
+Blocked instead, with a pinned note naming the model, what it read and how surely. The
+bar is lower than elsewhere because a wrong stop costs a person one glance and a wrong
+"done" costs the next agent a whole turn. Answering the note gives the same agent another
+turn from the stopped turn's head; passing the turn (the card's "The turn was finished",
+or `pass_turn`) sends the task on as if nothing had stopped it. The turn an answer starts
+is never stopped by a reading, so one answer leads to at most one stop. Reviews, filed
+questions and turns that recorded nothing are read and stored only; on a turn that
+recorded nothing, a reading at 0.8 or more is quoted in the note as a suggestion.
+
+A failure's reading is acted on at or above 0.8. Every answer is kept in `decisions`
+with its probability, used or not. Without a connector, or when the model is slow (10 s),
+wrong or unsure, turns end and failures are read exactly as they were without one.
+When a failed run is handed to a person, the model is also asked why, in three closed
+questions (the cause, the line of the output that shows it, and what to do; see
+[DECISION-INVENTORY.md](DECISION-INVENTORY.md)). That reading is shown on top of the
+failure note and in the Inbox, and nothing acts on it.
 
 The model is served from one of two places, chosen on its card. A connected OpenCode Go
 key can serve it with no key of its own: Hulahoop offers the models OpenCode Go's listing
