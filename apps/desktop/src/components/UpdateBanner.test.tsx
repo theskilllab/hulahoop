@@ -174,4 +174,14 @@ describe("UpdateBanner.css", () => {
     expect(rule![1]).toMatch(/background:\s*var\(--accent-soft\)/);
     expect(rule![1]).toMatch(/(^|[^-])color:\s*var\(--accent-text\)/);
   });
+
+  it("changes only the colours, so it keeps the connection banner's centred layout", () => {
+    const rule = /\.conn-banner\.update-banner\s*\{([^}]*)\}/.exec(css);
+    const properties = rule![1]
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .split(";")
+      .map((declaration) => declaration.split(":")[0].trim())
+      .filter((property) => property !== "");
+    expect(properties.sort()).toEqual(["background", "color"]);
+  });
 });

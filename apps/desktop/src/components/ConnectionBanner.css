@@ -1,23 +1,30 @@
 /* One compact line along the bottom of the window, under the rail and the page.
-   The text and its action sit at the left, clear of the Lumi pill at the right. */
+   The text and its actions are centred as one group. Both sides keep the Lumi
+   pill's footprint free, so the group stays centred and never sits under it. */
 .conn-banner {
   grid-column: 1 / -1;
   grid-row: 2;
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: var(--s3);
-  height: var(--h-compact);
-  padding: 0 var(--s4);
+  min-height: var(--h-compact);
+  padding: var(--s0) var(--lumi-clear);
   border-top: 1px solid var(--line);
   background: var(--warn-soft);
   color: var(--warn);
   font-size: var(--fs-xs);
+  text-align: center;
   user-select: none;
 }
 
+.conn-banner > span { min-width: 0; }
+
 .conn-banner .linkbtn {
+  flex: none;
   color: inherit;
   font-size: inherit;
+  white-space: nowrap;
 }
 
 /* With the banner there, the rail and the page give it the last row. */
