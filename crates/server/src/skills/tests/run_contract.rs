@@ -89,9 +89,15 @@ fn the_run_contract_tells_the_planning_turn_about_sub_tasks() {
         assert!(lower.contains(phrase), "the plan section misses {phrase:?}");
     }
     assert!(
-        lower.contains("cannot be split"),
-        "says a sub-task cannot be split"
+        !lower.contains("cannot be split"),
+        "a sub-task can be split now"
     );
+    for phrase in ["same parent", "first piece"] {
+        assert!(
+            lower.contains(phrase),
+            "says what a sub-task's split does: {phrase:?}"
+        );
+    }
     assert!(!lower.contains("subtask"), "the word is \"sub-task\"");
 
     let (_, input) = contract
