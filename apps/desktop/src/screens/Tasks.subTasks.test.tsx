@@ -65,7 +65,6 @@ function setup(issues: IssueSummary[], layout: "board" | "list" = "list") {
       agents={[]}
       milestones={[]}
       artifacts={[]}
-      onNewArtifact={() => {}}
       onOpenArtifact={() => {}}
       onOpenAgent={() => {}}
       projectFilter={[]}

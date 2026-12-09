@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { addArtifactFiles, downloadArtifact, moveArtifact, removeArtifactFile, updateArtifact, type Artifact, type IssueSummary, type Milestone, type Project } from "../api";
 import { formatSize, MAX_FILE_BYTES, ownerIds, ownerOf, ownerOptions, typeLabel } from "../artifactBits";
-import { Preview, previewKind } from "../components/FilesSection";
+import { Preview, previewKind } from "../components/FilePreview";
 import { MarkdownView } from "../components/prose";
 import Select from "../components/Select";
 import { StatusIcon } from "../components/TaskBits";

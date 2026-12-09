@@ -1,7 +1,7 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ISSUE_DETAIL_FIELDS, ISSUE_SUMMARY_FIELDS, type Agent, type Issue, type Milestone, type Project } from "../api";
+import { ISSUE_DETAIL_FIELDS, ISSUE_SUMMARY_FIELDS, type Agent, type Artifact, type Issue, type Milestone, type Project } from "../api";
 
 const api = vi.hoisted(() => ({ gql: vi.fn(), updateIssue: vi.fn(), moveIssue: vi.fn() }));
 
@@ -51,11 +51,13 @@ function setup(
   agents: Agent[] = [],
   onOpenLiveView?: (agentId: string) => void,
   milestoneList: Milestone[] = milestones,
+  artifacts: Artifact[] = [],
 ) {
   const onChanged = vi.fn();
   const onClose = vi.fn();
   const onSaved = vi.fn();
   const onOpen = vi.fn();
+  const onOpenArtifact = vi.fn();
   render(
     <IssueDetail
       issue={value}
@@ -66,9 +68,8 @@ function setup(
       projects={projects}
       milestones={milestoneList}
       columns={[]}
-      artifacts={[]}
-      onNewArtifact={() => {}}
-      onOpenArtifact={() => {}}
+      artifacts={artifacts}
+      onOpenArtifact={onOpenArtifact}
       onChanged={onChanged}
       onOpenTranscript={() => {}}
       onSaved={onSaved}
@@ -78,7 +79,7 @@ function setup(
       {...(onOpenLiveView ? { onOpenLiveView } : {})}
     />,
   );
-  return { onChanged, onClose, onSaved, onOpen };
+  return { onChanged, onClose, onSaved, onOpen, onOpenArtifact };
 }
 
 beforeEach(() => {
@@ -328,12 +329,12 @@ describe("a sub-task's panel says what it is part of", () => {
     expect(document.querySelector("[data-sub-task-add]")).not.toBeNull();
   });
 
-  it("the Sub-tasks section sits under Files", () => {
+  it("the Sub-tasks section sits under Artifacts", () => {
     setup(issue({ parent: null, subTasks: [] } as never));
     const field = document.querySelector("[data-sub-task-add]");
     expect(field, "the Sub-tasks section's field").not.toBeNull();
-    const files = screen.getAllByText(/^Files/)[0];
-    expect(files.compareDocumentPosition(field!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const artifacts = screen.getByRole("region", { name: /^Artifacts/ });
+    expect(artifacts.compareDocumentPosition(field!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });
 
@@ -520,5 +521,64 @@ describe("IssueDetail's activity on a parent", () => {
     expect(card).not.toBeNull();
     await userEvent.click(within(card).getByRole("button", { name: "HUL-2" }));
     expect(onOpen).toHaveBeenCalledWith("s1");
+  });
+});
+
+const artifact = (over: Partial<Artifact>): Artifact => ({
+  id: "a1",
+  projectId: "p1",
+  milestoneId: null,
+  issueId: "i1",
+  title: "screenshot.png",
+  createdAt: "2026-01-01T00:00:00Z",
+  type: "file",
+  content: "",
+  files: [{ id: "f1", filename: "screenshot.png", mime: "image/png", size: 3 }],
+  author: "Reza",
+  authorIsAgent: false,
+  updatedAt: "2026-01-01T00:00:00Z",
+  ...over,
+});
+
+// The task panel shows a task's files once: in Artifacts, with no Files section beside it.
+describe("the task panel's Artifacts section", () => {
+  const upload = () => artifact({});
+  const plan = () => artifact({ id: "plan1", title: "Plan", type: "plan", files: [], author: "Architect", authorIsAgent: true });
+
+  it("is the one section of files, and there is no Files section", () => {
+    setup(issue(), [], undefined, milestones, [upload()]);
+    const section = screen.getByRole("region", { name: /^Artifacts/ });
+    expect(section.textContent).toMatch(/Artifacts\s*·\s*1/);
+    expect(screen.queryByText(/^Files/)).toBeNull();
+    expect(screen.queryByRole("region", { name: /^Files/ })).toBeNull();
+    expect(within(section).getAllByRole("listitem")).toHaveLength(1);
+  });
+
+  it("offers Add files and no New button or new-document dialog", async () => {
+    setup(issue(), [], undefined, milestones, [upload()]);
+    const section = screen.getByRole("region", { name: /^Artifacts/ });
+    expect(within(section).getByRole("button", { name: /Add files/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^New$/ })).toBeNull();
+    await userEvent.click(within(section).getByRole("button", { name: /Add files/ }));
+    expect(screen.queryByRole("dialog", { name: /New artifact/ })).toBeNull();
+  });
+
+  it("lists an agent's plan and opens it", async () => {
+    const { onOpenArtifact } = setup(issue(), [], undefined, milestones, [plan()]);
+    const section = screen.getByRole("region", { name: /^Artifacts/ });
+    await userEvent.click(within(section).getByRole("button", { name: /^Plan$/ }));
+    expect(onOpenArtifact).toHaveBeenCalledWith("plan1");
+  });
+
+  it("shows the drop box while a file is dragged anywhere over the panel, and hides it after", () => {
+    setup(issue(), [], undefined, milestones, [upload()]);
+    const dropBox = () => screen.queryByText("Drop files here, or use Add files");
+    expect(dropBox()).toBeNull();
+    const panel = document.querySelector(".tpage")!;
+    const title = document.querySelector(".tpage-title")!;
+    fireEvent.dragEnter(title, { dataTransfer: { types: ["Files"], files: [] } });
+    expect(dropBox()).not.toBeNull();
+    fireEvent.dragLeave(panel, { dataTransfer: { types: ["Files"], files: [] }, relatedTarget: document.body });
+    expect(dropBox()).toBeNull();
   });
 });

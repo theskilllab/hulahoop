@@ -30,7 +30,6 @@ function setup(projectFilter: string[], onProjectFilter = vi.fn(), openId: strin
       agents={[]}
       milestones={[]}
       artifacts={[]}
-      onNewArtifact={() => {}}
       onOpenArtifact={() => {}}
       onOpenAgent={() => {}}
       projectFilter={projectFilter}

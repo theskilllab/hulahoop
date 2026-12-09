@@ -75,7 +75,6 @@ type Props = {
   onOpen: (id: string | null) => void;
   onNew: () => void;
   artifacts: Artifact[];
-  onNewArtifact: (issueId: string) => void;
   onOpenArtifact: (id: string) => void;
   /** Shows this agent's live run on the Agents screen. */
   onOpenAgent: (agentId: string) => void;
@@ -101,7 +100,6 @@ export default function Tasks({
   onOpen,
   onNew,
   artifacts,
-  onNewArtifact,
   onOpenArtifact,
   onOpenAgent,
   onChanged,
@@ -387,7 +385,6 @@ export default function Tasks({
                     milestones={milestones}
                     columns={columns}
                     artifacts={artifacts.filter((artifact) => artifact.issueId === issue.id)}
-                    onNewArtifact={() => onNewArtifact(issue.id)}
                     onOpenArtifact={onOpenArtifact}
                     onChanged={refreshAll}
                     onOpenTranscript={setTranscript}
