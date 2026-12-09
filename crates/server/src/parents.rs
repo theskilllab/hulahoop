@@ -8,6 +8,7 @@ mod follow;
 mod moves;
 
 pub(crate) use follow::blocked_on_its_own;
+pub(crate) use moves::not_by_hand;
 pub use moves::ParentMove;
 
 #[cfg(test)]

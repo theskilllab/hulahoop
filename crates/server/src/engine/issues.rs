@@ -2,6 +2,7 @@
 //! is, their checkout and their comments.
 
 use super::*;
+use crate::finish::Merged;
 use crate::model::Issue;
 use crate::services::comments::NewComment;
 use crate::services::reviews::Judgement;
@@ -203,26 +204,34 @@ impl Engine {
         if self.moves_as_parent(&issue).await? {
             return Ok(self.move_parent_as(&issue, target, actor).await?.parent);
         }
+        if target == IssueStatus::Done {
+            return self.move_to_done_as(&issue, actor).await;
+        }
         let moves = self
             .workflow_moves(issue.workspace_id, issue.status_enum())
             .await?;
         if !moves.contains(&target) {
-            let allowed = match moves.as_slice() {
-                [] => "nothing".to_string(),
-                moves => moves
-                    .iter()
-                    .map(|status| status.title())
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            };
-            bail!(
-                "the document does not move `{}` to {}. It names {}.",
-                issue.status_enum().title(),
-                target.title(),
-                allowed
-            );
+            bail!(Self::undeclared(&issue, target, &moves));
         }
-        self.move_to_as(issue_id, target, actor).await
+        self.move_to_as(issue_id, target, actor, None).await
+    }
+
+    /// The refusal of a move the workflow document does not declare.
+    pub(crate) fn undeclared(issue: &Issue, target: IssueStatus, moves: &[IssueStatus]) -> String {
+        let allowed = match moves {
+            [] => "nothing".to_string(),
+            moves => moves
+                .iter()
+                .map(|status| status.title())
+                .collect::<Vec<_>>()
+                .join(", "),
+        };
+        format!(
+            "the document does not move `{}` to {}. It names {}.",
+            issue.status_enum().title(),
+            target.title(),
+            allowed
+        )
     }
 
     /// The run under review: the one a status handed over when there is one,
@@ -288,14 +297,17 @@ impl Engine {
     /// the shape — clearing a block, dispatching whoever owns the new status —
     /// happens here too, because the workflow is the source of truth.
     pub async fn move_to(&self, issue_id: Uuid, target: IssueStatus) -> Result<Issue> {
-        self.move_to_as(issue_id, target, None).await
+        self.move_to_as(issue_id, target, None, None).await
     }
 
-    async fn move_to_as(
+    /// [`Self::move_to`] on behalf of `actor`. With `merged`, the move is to
+    /// Done and the merge is recorded in the same write as the status.
+    pub(crate) async fn move_to_as(
         &self,
         issue_id: Uuid,
         target: IssueStatus,
         actor: Option<Uuid>,
+        merged: Option<&Merged>,
     ) -> Result<Issue> {
         let issue_before = IssueService::new(&self.db).get(issue_id).await?;
         if issue_before.status_enum() == target {
@@ -305,14 +317,12 @@ impl Engine {
         // answering the block is what sends it back there.
         let status_before = (target == IssueStatus::Blocked)
             .then(|| issue_before.status_enum().as_str().to_string());
-        IssueService::new(&self.db)
-            .set_status(
-                issue_id,
-                target.as_str(),
-                status_before,
-                &Utc::now().to_rfc3339(),
-            )
-            .await?;
+        if !self
+            .write_status(issue_id, target, status_before, merged)
+            .await?
+        {
+            return IssueService::new(&self.db).get(issue_id).await;
+        }
 
         // A blocked task remembers whose turn it was, so an answer can pick up
         // there; any other move starts the status from the top.

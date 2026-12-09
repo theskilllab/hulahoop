@@ -292,7 +292,7 @@ static TOOLS: &[Tool] = &[
         name: "move_task",
         kind: Kind::Person,
         when: When::Always,
-        about: "Move a task to another status, as dragging its card does. Only a move the workflow allows from where the task is. Moving into a status an agent owns starts a run. On a task with sub-tasks only todo and backlog are accepted: they move its sub-tasks, and its own status follows from them.",
+        about: "Move a task to another status, as dragging its card does. Only a move the workflow allows from where the task is. Moving into a status an agent owns starts a run. A move to done checks the pull request and records the merge, as Merge does: it is refused while the pull request is open, and a task whose pull request merged may go to done from any status. On a task with sub-tasks only todo and backlog are accepted: they move its sub-tasks, and its own status follows from them.",
         params: &[
             TASK,
             required("status", Type::OneOf(&STATUSES), "backlog, todo, in_progress, in_review, blocked or done."),

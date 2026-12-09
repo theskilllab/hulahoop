@@ -1172,3 +1172,77 @@ fn the_contributor_notes_carry_the_rule_about_new_actions() {
         "docs/CODE-STANDARDS.md has no Person tools subsection"
     );
 }
+
+/// Puts a task straight into `status`, as a run's handover would leave it.
+async fn put_in(f: &Fixture, task: Uuid, status: &str) {
+    sqlx::query("update issues set status = ? where id = ?")
+        .bind(status)
+        .bind(task)
+        .execute(&f.engine.db.pool)
+        .await
+        .unwrap();
+}
+
+async fn merged_at(f: &Fixture, task: Uuid) -> Option<String> {
+    sqlx::query_scalar("select merged_at from issues where id = ?")
+        .bind(task)
+        .fetch_one(&f.engine.db.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn move_task_to_done_records_the_finish_as_merge_does() {
+    let f = fixture().await;
+    let token = f.person_token().await;
+    put_in(&f, f.tasks[2], "in_review").await;
+
+    let moved = f
+        .ok(
+            &token,
+            "move_task",
+            json!({"task": "TSK-3", "status": "done"}),
+        )
+        .await;
+    assert_eq!(moved["status"], "done", "{moved}");
+    assert!(
+        merged_at(&f, f.tasks[2]).await.is_some(),
+        "a task moved to Done through the tool has no merged_at"
+    );
+}
+
+#[tokio::test]
+async fn move_task_to_done_is_refused_when_the_pull_request_cannot_be_read() {
+    let f = fixture().await;
+    let token = f.person_token().await;
+    let repo = Uuid::now_v7();
+    sqlx::query("insert into repos (id, project_id, name, remote_url, contract_version, created_at) values (?,?,'widgets','https://github.com/acme/widgets.git','1',?)")
+        .bind(repo).bind(f.projects[0]).bind(Utc::now().to_rfc3339())
+        .execute(&f.engine.db.pool).await.unwrap();
+    sqlx::query("update issues set repo_id = ?, pr_number = 5, status = 'in_review' where id = ?")
+        .bind(repo)
+        .bind(f.tasks[3])
+        .execute(&f.engine.db.pool)
+        .await
+        .unwrap();
+
+    // No token and no GitHub App are stored: GitHub cannot be asked.
+    let refused = f
+        .refused(
+            &token,
+            "move_task",
+            json!({"task": "TSK-4", "status": "done"}),
+        )
+        .await;
+    assert!(
+        refused.contains("GitHub could not be asked about pull request #5, so TSK-4 was not moved"),
+        "{refused}"
+    );
+    let status: String = sqlx::query_scalar("select status from issues where id = ?")
+        .bind(f.tasks[3])
+        .fetch_one(&f.engine.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "in_review");
+    assert_eq!(merged_at(&f, f.tasks[3]).await, None);
+}

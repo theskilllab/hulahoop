@@ -50,10 +50,7 @@ impl Engine {
         let moved = match target {
             IssueStatus::Todo => self.queue_sub_tasks(parent, &standings, actor).await?,
             IssueStatus::Backlog => self.return_sub_tasks(parent, &standings, actor).await?,
-            other => bail!(
-                "{key} has sub-tasks, so its status follows from them and it cannot be moved to {} by hand. Move it to To do or Backlog, or move one of its sub-tasks.",
-                other.title()
-            ),
+            other => bail!(not_by_hand(parent, other)),
         };
         self.follow_sub_tasks(parent.id).await?;
         let parent = IssueService::new(&self.db).get(parent.id).await?;
@@ -170,6 +167,15 @@ impl Engine {
         }
         Ok(moved)
     }
+}
+
+/// Why a person cannot move an unfinished parent to `target` themselves.
+pub(crate) fn not_by_hand(parent: &Issue, target: IssueStatus) -> String {
+    format!(
+        "{} has sub-tasks, so its status follows from them and it cannot be moved to {} by hand. Move it to To do or Backlog, or move one of its sub-tasks.",
+        parent.issue_key,
+        target.title()
+    )
 }
 
 /// The sub-tasks a move to To do queues.

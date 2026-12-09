@@ -21,12 +21,12 @@ use std::{env, fs};
 use tokio::net::TcpListener;
 use tokio::time;
 
-const GOOD: &str = "github_pat_goodtoken1234";
+pub(crate) const GOOD: &str = "github_pat_goodtoken1234";
 const ME: &str = "rez";
 
 #[derive(Default)]
-struct Fake {
-    pulls: Vec<Value>,
+pub(crate) struct Fake {
+    pub(crate) pulls: Vec<Value>,
     reviews: HashMap<i64, Vec<Value>>,
     checks: HashMap<String, Vec<Value>>,
     statuses: HashMap<String, Value>,
@@ -35,11 +35,11 @@ struct Fake {
     refuse_reviews: bool,
     refuse_merges: bool,
     /// Pull requests GitHub answers with a server error for.
-    broken: Vec<i64>,
+    pub(crate) broken: Vec<i64>,
     /// Branches still on GitHub.
     branches: Vec<String>,
     /// How often each pull request was read on its own.
-    pull_reads: HashMap<i64, usize>,
+    pub(crate) pull_reads: HashMap<i64, usize>,
     /// Reviewers asked again: `(number, logins)`.
     asked_again: Vec<(i64, Value)>,
     /// Annotations by check run id.
@@ -52,7 +52,7 @@ struct Fake {
     rest_comments: Option<Vec<Value>>,
 }
 
-type Shared = Arc<Mutex<Fake>>;
+pub(crate) type Shared = Arc<Mutex<Fake>>;
 type Reply = (StatusCode, Json<Value>);
 
 fn authorized(headers: &HeaderMap) -> bool {
@@ -398,7 +398,7 @@ async fn fake_github(fake: Shared) -> String {
     format!("http://{address}")
 }
 
-fn pull_json(number: i64, author: &str, sha: &str) -> Value {
+pub(crate) fn pull_json(number: i64, author: &str, sha: &str) -> Value {
     json!({
         "number": number,
         "title": format!("Pull {number}"),
@@ -426,16 +426,16 @@ fn pull_json(number: i64, author: &str, sha: &str) -> Value {
     })
 }
 
-struct World {
-    engine: Arc<Engine>,
-    fake: Shared,
-    repo: Uuid,
-    workspace: Uuid,
-    project: Uuid,
+pub(crate) struct World {
+    pub(crate) engine: Arc<Engine>,
+    pub(crate) fake: Shared,
+    pub(crate) repo: Uuid,
+    pub(crate) workspace: Uuid,
+    pub(crate) project: Uuid,
     directory: PathBuf,
 }
 
-async fn world() -> World {
+pub(crate) async fn world() -> World {
     let directory = env::temp_dir().join(format!("hulahoop-pulls-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
@@ -486,7 +486,7 @@ impl World {
 
     /// A run of this task, `queued` or `running`, with its artifacts in the
     /// world's directory.
-    async fn run(&self, issue: Uuid, status: &str) -> Uuid {
+    pub(crate) async fn run(&self, issue: Uuid, status: &str) -> Uuid {
         let (agent, run) = (Uuid::now_v7(), Uuid::now_v7());
         let now = Utc::now();
         let artifacts = self.directory.join(format!("run-{run}"));

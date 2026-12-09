@@ -315,6 +315,20 @@ impl Fixture {
         .await;
     }
 
+    /// A finished run left a head on `task`, so a move to Done has something
+    /// to land when the project has no pull requests.
+    async fn published(&self, task: Uuid) {
+        let now = Utc::now();
+        sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, summary, head_revision, created_at, finished_at) select ?, id, repo_id, (select id from agents limit 1), 1, 'main', 'prompt', 'runs/dev', 'succeeded', 'model-x', 'Built it.', 'abc123', ?, ? from issues where id = ?")
+            .bind(Uuid::now_v7())
+            .bind(now)
+            .bind(now)
+            .bind(task)
+            .execute(&self.engine.db.pool)
+            .await
+            .unwrap();
+    }
+
     /// Puts a task in a status by SQL alone, so nothing follows: the setup
     /// for a case whose last step is the move under test.
     async fn put(&self, task: Uuid, status: &str) {
@@ -878,6 +892,7 @@ async fn a_sub_task_moved_to_done_by_hand_lets_the_parent_follow() {
     let f = fixture().await;
     let (parent, subs) = f.parent_of("Checkout", &[f.api]).await;
     f.put(subs[0], "in_review").await;
+    f.published(subs[0]).await;
     f.move_issue(subs[0], "done")
         .await
         .unwrap_or_else(|e| panic!("{e}"));

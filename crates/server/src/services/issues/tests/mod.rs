@@ -7,6 +7,8 @@ use crate::services::testing::TestDb;
 use crate::services::{CommentService, IssueLinkService, ProjectService, RepoService};
 use crate::tenancy::PROJECT_COLORS;
 
+mod finish;
+
 /// An empty database with one repository.
 async fn repository() -> (TestDb, Uuid, Uuid) {
     let (db, workspace_id) = TestDb::new("issues").await;

@@ -188,6 +188,8 @@ export default function Tasks({
       await refreshAll();
     } catch (cause) {
       showToast(cause instanceof Error ? cause.message : String(cause), true);
+      // A refused move leaves the task where the server holds it, so the board redraws from there.
+      await refreshAll();
     }
   }
 

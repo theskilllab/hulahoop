@@ -1918,7 +1918,7 @@ impl Mutation {
     /// Reads the merge from GitHub and records it: the revision a merge produced
     /// is GitHub's fact, so pressing the button asks GitHub rather than a person.
     async fn merge_issue(&self, ctx: &Context<'_>, issue_id: Uuid) -> async_graphql::Result<Issue> {
-        Ok(engine(ctx).merge_issue(issue_id).await?)
+        Ok(engine(ctx).merge_issue_as(issue_id, actor(ctx)).await?)
     }
 
     /// Owners only: who may sign up (`closed`, `invite` or `open`).
@@ -2268,18 +2268,16 @@ impl Issue {
     }
 
     /// The places this task may go, as the workflow document declares them for the
-    /// status it sits in. A blocked task shows exactly these exits, so a person
-    /// moves it where the document says and nowhere else. A parent that has not
-    /// finished goes where moving its sub-tasks can take it, which may be the
-    /// status it shows.
+    /// status it sits in, and Done when its pull request merged. A blocked task
+    /// shows exactly these exits, so a person moves it where the server allows.
+    /// A parent that has not finished goes where moving its sub-tasks can take
+    /// it, which may be the status it shows.
     async fn moves(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<String>> {
         let engine = engine(ctx);
         let moves = if engine.moves_as_parent(self).await? {
             engine.parent_moves(self).await?
         } else {
-            engine
-                .workflow_moves(self.workspace_id, self.status_enum())
-                .await?
+            engine.moves_for(self).await?
         };
         Ok(moves
             .into_iter()
