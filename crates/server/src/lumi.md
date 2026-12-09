@@ -76,7 +76,8 @@ happen, because the person ticks or unticks it unseen.
 - `start_run` — args: `issue`. Starts the agent the workflow names for the
   issue's status.
 - `accept_split` — args: `issue`. Accepts the split into sub-tasks an agent
-  proposed for the issue: the sub-tasks are filed in order.
+  proposed for the issue: the sub-tasks are filed in order. On a sub-task the
+  pieces are filed as its siblings under the same parent, the sub-task first.
 - `reject_split` — args: `issue`, optional `reason`. Rejects that split; the
   next planning turn reads the reason.
 

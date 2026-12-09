@@ -363,7 +363,10 @@ recorded through `propose_split` stays). A call is refused, and records nothing
 project, the one this call chooses, or one listed twice; a blank or oversized
 `plan`; a `title` over 200 characters; a wrong shape; or a task that is already
 part of a split ("cannot be split again"; choosing without `others` still
-works).
+works). On a sub-task the refusal says "<KEY> is a sub-task of <PARENT>; to
+split it across repositories call propose_split and name each piece's
+repository": its pieces are filed after it, which a `before` repository cannot
+be.
 
 A choice with `others` is a split into sub-tasks, and goes the way of
 `propose_split`'s: when the turn ends with a verdict and a `plan.md`, a person
@@ -459,12 +462,15 @@ Each `sub_tasks` entry:
 Result: `{"recorded": "split", "sub_tasks": <count>, "takes_effect": "when the
 turn ends with a verdict and a plan.md; a person then accepts or rejects it"}`.
 A later call replaces an earlier one. A call is refused, and records nothing,
-for: another task; a sub-task ("a sub-task cannot be split"); a task with a pull
-request or whose run wrote to a checkout; a task without a project; fewer than
-2 entries (1 on a task that has sub-tasks); more than 8 sub-tasks counting the
-started ones kept; a blank or oversized title or plan; an unknown, missing or
-superfluous repository; an `after` that is not an earlier position or a started
-sub-task.
+for: another task; a task with a pull request or whose run wrote to a
+checkout; a task without a project; fewer than 2 entries (1 on a task that has
+sub-tasks); more than 8 sub-tasks counting the started ones kept; on a
+sub-task, more than its parent has room for ("<PARENT> can have at most 8
+unfinished sub-tasks and has <n> besides <KEY>, so propose at most <room>") or
+a first entry outside the sub-task's repository ("the first piece is <KEY>
+itself, which works in `<repo>`; put the piece for `<repo>` first"); a blank or
+oversized title or plan; an unknown, missing or superfluous repository; an
+`after` that is not an earlier position or a started sub-task.
 
 When the turn ends with a verdict, left a `plan.md`, changed no files and
 judged nothing, the split becomes a proposal: it is posted as the agent's
@@ -484,6 +490,18 @@ moved to To do, where the usual holds decide which starts; the task becomes
 their parent, gets no run, and its status follows from them (`docs/WORKFLOW.md`,
 "A parent's status"), so it finishes when the last of them merges. Completing the same run twice files one proposal, and accepting twice
 creates each sub-task once.
+
+On a sub-task, an accepted split files siblings, never sub-tasks of the
+sub-task. The sub-task is the first piece: it keeps its key, runs, cost and
+plan artifact, a Server comment keeps its old title and description and names
+every piece, and its title and description narrow to entry 1. Entries 2 and on
+are new sub-tasks of the same parent, placed right after it, with the parent's
+priority and a comment naming where they were split from; each waits for what
+the sub-task waited for, and what waited for the sub-task waits for each of
+them. They take the status the sub-task returns to (To do instead of Backlog),
+so the sibling hold runs them in order before the sub-tasks after them. The
+sub-task's planner is resumed with an answer that tells it to plan the first
+piece only. Rejecting changes nothing.
 
 On a parent sent back to planning (`plan_again`), the run's input lists its
 `sub_tasks` with their status and whether each has `started`. An accepted
@@ -525,7 +543,7 @@ with a request for the id.
 | `add_after` | **`task`**, **`after`** | `{"key", "comes_after": [<key>]}`; the task comes after the other. Adding a link that is there changes nothing; one that would close a circle is refused |
 | `remove_after` | **`task`**, **`after`** | `{"key", "comes_after": [<key>]}`; refused when there is no such link |
 | `read_split` | **`task`** | `{"key", "state", "reason", "proposed_by", "dismiss_reason", "sub_tasks": [{"position", "title", "plan", "repository", "after", "task"}]}` for the task's newest split proposal; `state` is `open`, `accepted` or `dismissed`, `after` lists positions and keys, `task` is the sub-task's key once created. "no split was proposed for <KEY>" when there is none |
-| `accept_split` | **`task`** | `{"key", "status", "sub_tasks": [{"key", "title", "status"}], "cancelled": [<key>]}`; the sub-tasks in order, and those of a parent that were replaced because they never started. Refused when no split is open, when the task is no longer blocked on it (the proposal is dismissed: "plan it again"), or when it was decided already |
+| `accept_split` | **`task`** | `{"key", "status", "sub_tasks": [{"key", "title", "status"}], "cancelled": [<key>]}`; the sub-tasks in order, and those of a parent that were replaced because they never started. On a sub-task, `sub_tasks` lists every piece in order, the task first, `cancelled` is empty, and `"part_of"` names the parent. Refused when no split is open, when the task is no longer blocked on it (the proposal is dismissed: "plan it again"), or when it was decided already |
 | `reject_split` | **`task`**, `reason` | `{"key", "status"}`; rejects the open split and resumes the task, whose next planning turn reads the reason, or "Rejected, with no reason given." when there is none. Refused like `accept_split` when no split is open or the task has moved on |
 | `plan_again` | **`task`** | `{"key", "run", "agent", "status"}`; runs the planning turn again on a parent, by the agent that proposed its split when it is still there. Refused for a task without sub-tasks, a finished one, one with a live run, or one with an open split |
 | `updates` | **`since`** (RFC 3339), `workspace` | below |

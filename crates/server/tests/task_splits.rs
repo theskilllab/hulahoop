@@ -837,7 +837,8 @@ async fn a_task_in_a_split_cannot_split_again() {
         json!([{"repository": "web", "plan": WEB_PLAN, "merge": "after"}]),
     )
     .await;
-    // A sub-task whose repository is open again chooses, but cannot split.
+    // A sub-task whose repository is open again chooses, but splits only
+    // through propose_split.
     let web = f.follow_up(task, f.web).await;
     sqlx::query("update issues set repo_id = null where id = ?")
         .bind(web)
@@ -854,7 +855,10 @@ async fn a_task_in_a_split_cannot_split_again() {
         )
         .await
         .expect_err("a second split must be refused");
-    assert!(refusal.contains("already part of a split"), "{refusal}");
+    assert!(
+        refusal.contains("call propose_split and name each piece's repository"),
+        "{refusal}"
+    );
     f.choose_with(run, "web", Value::Null).await.unwrap();
     assert_eq!(
         f.others_than(task).await.len(),

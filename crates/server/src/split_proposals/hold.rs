@@ -99,6 +99,7 @@ impl Engine {
     /// What the call checked that can have changed since.
     async fn check_still_splittable(&self, issue: &Issue, proposed: &Proposed) -> Result<()> {
         self.check_splittable(issue).await?;
+        self.check_sub_task_split(issue, &proposed.entries).await?;
         let kept = self.standing_of(issue.id).await?.kept.len();
         if kept + proposed.entries.len() > SUB_TASKS_MAX {
             bail!("{kept} sub-tasks are kept and {} proposed, more than the {SUB_TASKS_MAX} a task may have", proposed.entries.len());

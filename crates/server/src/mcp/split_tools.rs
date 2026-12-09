@@ -8,7 +8,9 @@ use super::Touched;
 use crate::engine::Engine;
 use crate::model::{Issue, Run};
 use crate::services::split_proposals::SplitProposal;
-use crate::services::{AgentService, IssueService, RepoService, SplitProposalService};
+use crate::services::{
+    AgentService, IssueLinkService, IssueService, RepoService, SplitProposalService,
+};
 use crate::split_proposals::{After, Entry, ProposedEntry};
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
@@ -197,12 +199,19 @@ async fn accept(engine: &Engine, user: Uuid, issue: &Issue) -> Result<Value> {
         .iter()
         .map(|sub| json!({ "key": sub.issue_key, "title": sub.title, "status": sub.status }))
         .collect();
-    Ok(json!({
-        "key": accepted.parent.issue_key,
-        "status": accepted.parent.status,
+    let mut result = json!({
+        "key": accepted.task.issue_key,
+        "status": accepted.task.status,
         "sub_tasks": sub_tasks,
         "cancelled": accepted.cancelled,
-    }))
+    });
+    if let Some(parent) = IssueLinkService::new(&engine.db)
+        .parent_of(accepted.task.id)
+        .await?
+    {
+        result["part_of"] = json!(key_of(engine, parent).await?);
+    }
+    Ok(result)
 }
 
 async fn plan_again(engine: &Engine, user: Uuid, issue: &Issue) -> Result<Value> {

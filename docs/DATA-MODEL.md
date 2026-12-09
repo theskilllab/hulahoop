@@ -103,6 +103,12 @@ sub-tasks. `after` links join any two tasks of a workspace and never form a
 circle. The engine checks these rules (`sub_tasks.rs`); only "one parent" is
 also the database's.
 
+A sub-task's accepted split keeps the one level: its pieces are siblings under
+the same parent. The sub-task stays as the first piece, the others get
+`part_of` rows right after it, and every position of the family is written
+again from 0. Each new piece copies the sub-task's own `after` links, and each
+task `after` the sub-task gets an `after` link to every piece.
+
 A merge order is a chain of `after` links between neighbours; a task's place in
 it is derived by following the links, never stored. A task waits on the tasks
 before it that are neither merged nor cancelled. Sub-tasks have a merge order

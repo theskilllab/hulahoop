@@ -5,7 +5,7 @@ use super::{After, Entry, Proposed, SUB_TASKS_MAX};
 use crate::engine::Engine;
 use crate::model::{Issue, Repo, Run};
 use crate::repo_choice::one_line_reason;
-use crate::services::{IssueLinkService, IssueService, RepoService, RunService};
+use crate::services::{RepoService, RunService};
 use crate::splits::{PLAN_MAX_BYTES, TITLE_MAX};
 use anyhow::{bail, Result};
 
@@ -164,6 +164,7 @@ impl Engine {
             reason,
             entries: checked_entries(&context, entries)?,
         };
+        self.check_sub_task_split(issue, &proposed.entries).await?;
         RunService::new(&self.db)
             .record_split(run.id, &serde_json::to_string(&proposed)?)
             .await?;
@@ -173,17 +174,9 @@ impl Engine {
         })
     }
 
-    /// Refuses a task that cannot be split now: a sub-task, and one whose work
-    /// has started, since only the planning turn splits.
+    /// Refuses a task whose work has started, since only the planning turn
+    /// splits.
     pub(crate) async fn check_splittable(&self, issue: &Issue) -> Result<()> {
-        if let Some(parent) = IssueLinkService::new(&self.db).parent_of(issue.id).await? {
-            let parent = IssueService::new(&self.db).get(parent).await?;
-            bail!(
-                "{} is a sub-task of {}; a sub-task cannot be split",
-                issue.issue_key,
-                parent.issue_key
-            );
-        }
         if issue.pr_number.is_some() {
             bail!(
                 "{} has a pull request: its work has started, so this is not the turn that plans it",

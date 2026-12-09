@@ -108,6 +108,18 @@ impl IssueLinkService<'_> {
         Ok(released)
     }
 
+    /// A parent's sub-tasks that have not finished, in order.
+    pub async fn unfinished_sub_tasks(&self, parent: Uuid) -> Result<Vec<Uuid>> {
+        Ok(sqlx::query_scalar(&format!(
+            "select i.id from issue_links l join issues i on i.id = l.issue_id
+              where l.linked_id = ? and l.kind = 'part_of' and not {FINISHED}
+              order by {ORDER}"
+        ))
+        .bind(parent)
+        .fetch_all(&self.db.pool)
+        .await?)
+    }
+
     /// A parent's sub-tasks that have not finished and never started, in
     /// order.
     pub async fn unstarted_sub_tasks(&self, parent: Uuid) -> Result<Vec<Uuid>> {
