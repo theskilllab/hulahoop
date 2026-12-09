@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, waitFor, within, type RenderResult } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { IssueSummary, SubTaskSummary } from "../api";
@@ -13,8 +13,10 @@ vi.mock("../api", async (importOriginal) => ({
 import Tasks from "./Tasks";
 
 // Contract: the "Done when" list of HUL-121 (sub-tasks on the board and in the
-// list), as the plan's tests 1-6 spell it out. The sample is the prototype's:
-// REL-104 with four sub-tasks, REL-111 to REL-114.
+// list), as the plan's tests 1-6 spell it out, and of the task that draws Parents
+// from the app's one list: no request of its own (`loadBoard` is never called),
+// exactly the top-level tasks, and a sub-task whose parent is not shown as its own
+// card. The sample is the prototype's: REL-104 with four sub-tasks, REL-111 to REL-114.
 
 const running = { id: "r1", agentId: "a1", status: "running", waitReason: null } as SubTaskSummary["currentRun"];
 const ada = { type: "agent", id: "a1", name: "Ada" };
@@ -51,13 +53,9 @@ const children = subs.map((sub) =>
 );
 /** What App loads: every task, sub-tasks included. */
 const flat = [parent, ...children, lone];
-/** What the server answers to `topLevel: true`. */
-const topLevel = [parent, lone];
 
-function setup(issues: IssueSummary[], layout: "board" | "list" = "list") {
-  localStorage.setItem("hulahoop.tasks.layout", layout);
-  const onOpen = vi.fn();
-  render(
+function tasksScreen(issues: IssueSummary[], onOpen: (id: string | null) => void, projectFilter: string[] = []) {
+  return (
     <Tasks
       workspaceId="w1"
       issues={issues}
@@ -67,7 +65,7 @@ function setup(issues: IssueSummary[], layout: "board" | "list" = "list") {
       artifacts={[]}
       onOpenArtifact={() => {}}
       onOpenAgent={() => {}}
-      projectFilter={[]}
+      projectFilter={projectFilter}
       onProjectFilter={() => {}}
       showDone={false}
       onShowDone={() => {}}
@@ -76,8 +74,14 @@ function setup(issues: IssueSummary[], layout: "board" | "list" = "list") {
       onOpen={onOpen}
       onNew={() => {}}
       onChanged={() => {}}
-    />,
+    />
   );
+}
+
+function setup(issues: IssueSummary[], layout: "board" | "list" = "list", projectFilter: string[] = []) {
+  localStorage.setItem("hulahoop.tasks.layout", layout);
+  const onOpen = vi.fn();
+  render(tasksScreen(issues, onOpen, projectFilter));
   return onOpen;
 }
 
@@ -88,7 +92,8 @@ const markerOf = (id: string) => within(row(id)).getByRole("button", { name: /su
 
 beforeEach(() => {
   localStorage.clear();
-  loadBoard.mockResolvedValue(topLevel);
+  // Parents must not ask; were it to, its answer never lands and nothing is drawn.
+  loadBoard.mockReturnValue(new Promise(() => {}));
 });
 
 describe("1. no sub-task in the workspace", () => {
@@ -170,11 +175,10 @@ describe("3. the marker on a parent", () => {
     expect(within(row("id-105")).queryByRole("button", { name: /sub-tasks? done/ })).toBeNull();
   });
 
-  it("counts the parent's nested sub-tasks from the top-level answer", async () => {
-    const answered = task("id-104", "REL-104", "Ship the release", { status: "in_progress", subTasks: subs.slice(0, 2) });
-    loadBoard.mockResolvedValue([answered, lone]);
-    setup(flat);
-    await waitFor(() => expect(markerOf("id-104").textContent).toContain("1/2"));
+  it("counts the sub-tasks the parent carries in the list", () => {
+    const carried = task("id-104", "REL-104", "Ship the release", { status: "in_progress", subTasks: subs.slice(0, 2) });
+    setup([carried, ...children, lone]);
+    expect(markerOf("id-104").textContent).toContain("1/2");
   });
 });
 
@@ -237,26 +241,61 @@ describe("5. the right-click entries", () => {
   });
 });
 
-describe("6. Parents asks the server for top-level tasks", () => {
-  it("calls loadBoard with topLevel and draws exactly its answer", async () => {
-    setup(flat);
-    await waitFor(() => expect(drawnIds().sort()).toEqual(["id-104", "id-105"]));
-    expect(loadBoard).toHaveBeenCalledWith("w1", false, true);
-  });
+describe("6. Parents is drawn from the list", () => {
+  for (const layout of ["list", "board"] as const) {
+    it(`draws exactly the parent and the lone task at once, with no request, in the ${layout}`, () => {
+      setup(flat, layout);
+      expect(drawnIds().sort()).toEqual(["id-104", "id-105"]);
+      expect(loadBoard).not.toHaveBeenCalled();
+    });
+  }
 
-  it("draws no sub-task the answer leaves out, even though the flat list has it", async () => {
-    setup(flat, "board");
-    await waitFor(() => expect(drawnIds()).toContain("id-104"));
-    expect(drawnIds()).not.toContain("id-111");
+  it("draws every task in Flat and never asks the server in either mode", async () => {
+    setup(flat);
     expect(drawnIds().sort()).toEqual(["id-104", "id-105"]);
-  });
-
-  it("asks for all tasks in Flat, with no top-level request", async () => {
-    setup(flat);
-    await waitFor(() => expect(drawnIds()).toContain("id-104"));
-    loadBoard.mockClear();
     await userEvent.click(screen.getByRole("button", { name: "Flat" }));
     expect(drawnIds().sort()).toEqual(flat.map((entry) => entry.id).sort());
+    await userEvent.click(screen.getByRole("button", { name: "Parents" }));
+    expect(drawnIds().sort()).toEqual(["id-104", "id-105"]);
+    expect(loadBoard).not.toHaveBeenCalled();
+  });
+
+  it("is gone as a hook of its own: there is no boardTasks module", () => {
+    expect(Object.keys(import.meta.glob("../boardTasks.{ts,tsx}"))).toEqual([]);
+  });
+});
+
+describe("7. a sub-task whose parent is not shown", () => {
+  // In Active a done parent is not loaded; its open sub-task must not vanish.
+  const orphan = task("id-120", "REL-120", "Tidy the changelog", { parent: { id: "id-119", key: "REL-119" } });
+
+  for (const layout of ["list", "board"] as const) {
+    it(`is its own card when its parent is not loaded, in the ${layout}`, () => {
+      setup([...flat, orphan], layout);
+      expect(drawnIds().sort()).toEqual(["id-104", "id-105", "id-120"]);
+      expect(screen.getByText("Tidy the changelog")).toBeTruthy();
+    });
+  }
+
+  it("is its own card when the project filter leaves its parent out", () => {
+    const inB = (entry: IssueSummary) => ({ ...entry, projectId: "p-b" }) as IssueSummary;
+    const inA = { ...parent, projectId: "p-a" } as IssueSummary;
+    const issues = [inA, inB(children[1]), inB(children[2]), { ...lone, projectId: "p-a" } as IssueSummary];
+    setup(issues, "list", ["p-b"]);
+    expect(drawnIds().sort()).toEqual(["id-112", "id-113"]);
+  });
+});
+
+describe("8. refreshes of the app", () => {
+  it("keep the cards drawn after every new list, with nothing to wait for", () => {
+    localStorage.setItem("hulahoop.tasks.layout", "board");
+    const onOpen = vi.fn();
+    const view: RenderResult = render(tasksScreen([...flat], onOpen));
+    expect(drawnIds().sort()).toEqual(["id-104", "id-105"]);
+    for (let refresh = 0; refresh < 5; refresh += 1) {
+      view.rerender(tasksScreen(flat.map((entry) => ({ ...entry })), onOpen));
+      expect(drawnIds().sort(), `after refresh ${refresh + 1}`).toEqual(["id-104", "id-105"]);
+    }
     expect(loadBoard).not.toHaveBeenCalled();
   });
 });

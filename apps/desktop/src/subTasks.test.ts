@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { IssueSummary, SubTaskSummary } from "./api";
-import { SUBS_KEY, focusSubTaskAdd, hasSubTasks, menuLine, readMode, rollUp } from "./subTasks";
+import { SUBS_KEY, focusSubTaskAdd, hasSubTasks, menuLine, readMode, rollUp, topLevelOf } from "./subTasks";
 
 // Contract (plan HUL-121, `subTasks.ts`): the pure parts of the Parents | Flat
 // switch and of the marker on a parent's card and row.
@@ -44,6 +44,39 @@ describe("hasSubTasks", () => {
 
   it("is true when a task is a sub-task", () => {
     expect(hasSubTasks([task("A-1"), task("A-3", { parent: { id: "A-2", key: "A-2" } })])).toBe(true);
+  });
+});
+
+// Contract (plan: Parents is derived from the app's one list): a task is drawn in
+// Parents when its parent is not among the tasks given, so no open task is hidden.
+describe("topLevelOf", () => {
+  const parent = task("A-1", { subTasks: [sub("A-2", "todo"), sub("A-3", "done")] });
+  const childOf = (key: string, parentKey: string) => task(key, { parent: { id: parentKey, key: parentKey } });
+
+  it("is empty for no tasks", () => {
+    expect(topLevelOf([])).toEqual([]);
+  });
+
+  it("keeps every task, in order, when none has a parent", () => {
+    const issues = [task("A-5"), task("A-1"), task("A-9", { parent: null })];
+    expect(topLevelOf(issues).map((issue) => issue.key)).toEqual(["A-5", "A-1", "A-9"]);
+  });
+
+  it("keeps the parent and drops its sub-tasks, keeping the order of the rest", () => {
+    const issues = [task("A-7"), childOf("A-2", "A-1"), parent, childOf("A-3", "A-1"), task("A-8")];
+    const kept = topLevelOf(issues);
+    expect(kept.map((issue) => issue.key)).toEqual(["A-7", "A-1", "A-8"]);
+    expect(kept[1]).toBe(parent);
+  });
+
+  it("keeps a sub-task whose parent is not in the list", () => {
+    const orphan = childOf("A-4", "A-99");
+    expect(topLevelOf([task("A-7"), orphan])).toEqual([task("A-7"), orphan]);
+  });
+
+  it("looks the parent up by id, not by key", () => {
+    const byKeyOnly = task("B-2", { parent: { id: "elsewhere", key: "A-1" } });
+    expect(topLevelOf([parent, byKeyOnly]).map((issue) => issue.key)).toEqual(["A-1", "B-2"]);
   });
 });
 

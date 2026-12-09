@@ -18,14 +18,15 @@ import Seg from "../components/Seg";
 import SidePanel from "../components/SidePanel";
 import TaskBoard, { FALLBACK_COLUMNS, isDoneStatus, type Column } from "../components/TaskBoard";
 import TaskList from "../components/TaskList";
+import TaskLoadState from "../components/TaskLoadState";
 import { Transcript } from "../components/prose";
 import { useToast } from "../components/Toast";
 import Icon from "../Icon";
 import PageHeader from "../PageHeader";
-import { useBoardTasks } from "../boardTasks";
 import { useRunnerCapacity } from "../runnerCapacity";
 import { doneWithOpen } from "../subTaskPanel";
-import { SUBS_KEY, focusSubTaskAdd, readMode, type SubTaskMode } from "../subTasks";
+import { SUBS_KEY, focusSubTaskAdd, hasSubTasks, readMode, topLevelOf, type SubTaskMode } from "../subTasks";
+import { READY, type TaskLoad } from "../taskLoad";
 import IssueDetail, { useIssueDetail, type DraftUpdate, type TaskDraft } from "./IssueDetail";
 import { subTaskEntry, subTaskMenuItems } from "./taskMenus";
 
@@ -49,6 +50,12 @@ export function capacityLine(capacity: RunnerCapacity): string {
   }
   if (capacity.paused > 0) parts.push(`${capacity.paused} paused for memory`);
   return parts.join(" · ");
+}
+
+/** `N open · capacity`; the count is left out while the list has not landed. */
+function headerLine(openCount: number | null, capacity: RunnerCapacity | null): string | undefined {
+  const parts = [openCount === null ? null : `${openCount} open`, capacity ? capacityLine(capacity) : null];
+  return parts.filter(Boolean).join(" · ") || undefined;
 }
 
 /** The header filter holds project ids and "none" (tasks without a project); [] means all. */
@@ -81,6 +88,10 @@ type Props = {
   onChanged: () => void | Promise<void>;
   /** The open task's key and title once its detail has loaded, for Lumi's context. */
   onDetail?: (detail: { id: string; key: string; title: string } | null) => void;
+  /** Whether `issues` is this workspace's landed list; until it is, the board area says why it is empty. */
+  load?: TaskLoad;
+  /** Loads the list again after a failed first load. */
+  onRetry?: () => Promise<void> | void;
 };
 
 /** Tasks as a board or a list, with the open task in a panel from the right. */
@@ -104,6 +115,8 @@ export default function Tasks({
   onOpenAgent,
   onChanged,
   onDetail,
+  load = READY,
+  onRetry,
 }: Props) {
   const [layout, setLayout] = useState<Layout>(() => (localStorage.getItem(LAYOUT_KEY) === "list" ? "list" : "board"));
   const [docked, setDocked] = useState(() => localStorage.getItem(PANEL_KEY) === "docked");
@@ -112,7 +125,6 @@ export default function Tasks({
   const [mode, setMode] = useState<SubTaskMode>(readMode);
   // The task whose panel should focus its field for adding sub-tasks once it has loaded.
   const [addSubTasksTo, setAddSubTasksTo] = useState<string | null>(null);
-  const board = useBoardTasks(workspaceId, issues, showDone, mode);
   const [transcript, setTranscript] = useState<Run | null>(null);
   const [toast, showToast] = useToast();
   const detail = useIssueDetail(openId);
@@ -157,11 +169,10 @@ export default function Tasks({
     () => issues.filter((issue) => matchesProjectFilter(issue.projectId, projectFilter)),
     [issues, projectFilter],
   );
-  // In Parents the board draws the server's top-level answer, null until it lands.
-  const shown = useMemo(
-    () => board.issues?.filter((issue) => matchesProjectFilter(issue.projectId, projectFilter)) ?? null,
-    [board.issues, projectFilter],
-  );
+  const anySubTasks = hasSubTasks(issues);
+  const parents = mode === "parents" && anySubTasks;
+  // Filtered first, so a sub-task whose parent the filter leaves out is its own card.
+  const shown = useMemo(() => (parents ? topLevelOf(inFilter) : inFilter), [parents, inFilter]);
   const hiddenDone = showDone ? 0 : doneCount;
   // Counts the flat list, so the number does not change with Parents | Flat.
   const openCount = inFilter.filter((issue) => !isDoneStatus(issue.status)).length;
@@ -231,7 +242,7 @@ export default function Tasks({
 
   const opener = () => (openId ? document.querySelector<HTMLElement>(`[data-issue-id="${openId}"]`) : null);
   const issue = detail.issue && detail.issue.id === openId ? detail.issue : null;
-  const summary = shown?.find((entry) => entry.id === openId) ?? issues.find((entry) => entry.id === openId) ?? null;
+  const summary = shown.find((entry) => entry.id === openId) ?? issues.find((entry) => entry.id === openId) ?? null;
   const agentName = (id: string) => agents.find((agent) => agent.id === id)?.name ?? "Agent";
   const onDraft: DraftUpdate = (key, update) => {
     if (issue) updateDraft(issue.id, key, update);
@@ -253,7 +264,7 @@ export default function Tasks({
     <section className="screen fill tasks-screen">
       <PageHeader
         title="Tasks"
-        subtitle={capacity ? `${openCount} open · ${capacityLine(capacity)}` : `${openCount} open`}
+        subtitle={headerLine(load.state === "ready" ? openCount : null, capacity)}
         subtitleHint={capacity && capacity.waiting > 0 ? (capacity.shortReason ?? undefined) : undefined}
         actions={
           <>
@@ -277,7 +288,7 @@ export default function Tasks({
                 { value: "list", label: "List" },
               ]}
             />
-            {board.hasSubTasks ? (
+            {anySubTasks ? (
               <Seg<SubTaskMode>
                 label="Sub-tasks"
                 value={mode}
@@ -313,7 +324,9 @@ export default function Tasks({
       />
 
       <div className="tasks-work">
-        {shown === null ? null : layout === "board" ? (
+        {load.state !== "ready" ? (
+          <TaskLoadState load={load} onRetry={onRetry} />
+        ) : layout === "board" ? (
           <TaskBoard
             issues={shown}
             columns={columns}

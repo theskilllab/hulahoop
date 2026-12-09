@@ -661,7 +661,10 @@ export function fmtGb(bytes: number): string {
 }
 
 /** The workspace's tasks. Done and cancelled ones stay on the server unless asked for;
- *  `topLevel` leaves every sub-task out, so each reads only nested in its parent. */
+ *  `topLevel` leaves every sub-task out, so each reads only nested in its parent.
+ *  The app loads one list and Parents is drawn from it. When the list is paged, that one
+ *  list is the paged one and Parents asks for `topLevel` through it, never in a second
+ *  request beside it. */
 export async function loadBoard(workspaceId: string, includeDone = false, topLevel = false): Promise<IssueSummary[]> {
   const data = await gql<{ issues: IssueSummary[] }>(
     `query ($workspaceId: UUID!, $includeDone: Boolean!, $topLevel: Boolean!) { issues(workspaceId: $workspaceId, includeDone: $includeDone, topLevel: $topLevel) { ${ISSUE_SUMMARY_FIELDS} } }`,
