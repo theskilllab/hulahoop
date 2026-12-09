@@ -11,6 +11,11 @@ export function priorityLabel(priority: string): string {
   return value ? value[0].toUpperCase() + value.slice(1) : "Medium";
 }
 
+/** The priority a task ranks by in the queue: a sub-task's parent's, else its own. */
+export function shownPriority(issue: { priority: string; parent?: { priority?: string } | null }): string {
+  return issue.parent?.priority ?? issue.priority;
+}
+
 /** Urgent is a red warning triangle; the rest are three bars, lit by rank. */
 export function PriorityIcon({ priority }: { priority: string }) {
   const value = priority === "med" ? "medium" : priority;

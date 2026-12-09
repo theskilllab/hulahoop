@@ -193,7 +193,7 @@ export interface Issue {
   mergeBefore: string[];
   /** The task this one is a sub-task of; null for a top-level task. Only the
    *  detail query carries its title. */
-  parent?: { id: string; key: string; title?: string } | null;
+  parent?: { id: string; key: string; title?: string; priority?: string } | null;
   /** Its sub-tasks, in their order; empty when it is not a parent. */
   subTasks?: SubTaskSummary[];
   /** The turn the current status is on; null when no turn line applies. */
@@ -239,8 +239,9 @@ export type IssueSummary = Omit<
   | "subTasks"
 > & {
   currentRun: Pick<Run, "id" | "agentId" | "status" | "waitReason"> | null;
-  /** The task this one is a sub-task of; null for a top-level task. */
-  parent: { id: string; key: string } | null;
+  /** The task this one is a sub-task of, with the priority it ranks by; null
+   *  for a top-level task. */
+  parent: { id: string; key: string; priority?: string } | null;
   /** Its sub-tasks, in their order; empty when it is not a parent. */
   subTasks: SubTaskSummary[];
 };
@@ -251,8 +252,6 @@ export interface SubTaskSummary {
   key: string;
   title: string;
   status: IssueStatus;
-  /** Only the detail query carries it: the parent's Sub-tasks section shows it. */
-  priority?: string;
   assignee: Assignee | null;
   currentRun: Pick<Run, "id" | "agentId" | "status" | "waitReason"> | null;
 }
@@ -600,7 +599,7 @@ export const ISSUE_SUMMARY_FIELDS = `
   moves updatedAt
   pinnedComment { id author authorType body pinned createdAt }
   currentRun { id agentId status waitReason }
-  parent { id key }
+  parent { id key priority }
   subTasks { id key title status assignee { type id name } currentRun { id agentId status waitReason } }
 `;
 
@@ -615,8 +614,8 @@ export const ISSUE_DETAIL_FIELDS = `
   title body status priority dueDate attempt runCount mergeRevision pinnedCommentId
   blockedBy projectName prUrl prNumber fileCount
   mergeAfter mergeBefore
-  parent { id key title }
-  subTasks { id key title status priority assignee { type id name } currentRun { id agentId status waitReason } }
+  parent { id key title priority }
+  subTasks { id key title status assignee { type id name } currentRun { id agentId status waitReason } }
   assignee { type id name }
   stats { ${STATS_FIELDS} }
   effort { total { ${STATS_FIELDS} } tasks { issue { id key title status } stats { ${STATS_FIELDS} } } }

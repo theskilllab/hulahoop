@@ -9,6 +9,8 @@ use std::time::Duration as StdDuration;
 use std::{env, fs};
 use tokio::time;
 
+mod family;
+
 #[test]
 fn the_90th_percentile_is_the_nearest_rank() {
     let ten: Vec<u64> = (1..=10).collect();

@@ -206,6 +206,13 @@ describe("sortTasks", () => {
     ]);
   });
 
+  it("a sub-task sorts and shows by its parent's priority", () => {
+    const sub = task(9, { priority: "urgent", parent: { id: "p", key: "HUL-8", priority: "low" } });
+    expect(sorted({ key: "priority", dir: "asc" }, [sub, task(2, { priority: "medium" })])).toEqual(["HUL-2", "HUL-9"]);
+    setup([sub]);
+    expect(row("HUL-9").querySelector(".task-row-prio")?.textContent).toBe("Low");
+  });
+
   it("milestone titles compare without case (alpha before Beta)", () => {
     expect(sorted({ key: "milestone", dir: "asc" }, [task(1, { milestoneId: "m-beta" }), task(2, { milestoneId: "m-alpha" })])).toEqual([
       "HUL-2",

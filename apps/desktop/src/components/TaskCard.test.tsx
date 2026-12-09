@@ -138,3 +138,17 @@ describe("capacityLine", () => {
     expect(capacityLine({ ...capacity, paused: 1 })).toBe("3 of 4 running · 1 queued · 1 paused for memory");
   });
 });
+
+describe("TaskMeta priority", () => {
+  const prio = () => screen.getByRole("img", { name: /^Priority:/ }).getAttribute("aria-label");
+
+  it("shows a sub-task its parent's priority, not its own", () => {
+    render(<TaskMeta issue={{ ...issue(null), priority: "high", parent: { id: "p", key: "KEP-9", priority: "low" } }} />);
+    expect(prio()).toBe("Priority: Low");
+  });
+
+  it("shows a task with no parent its own priority", () => {
+    render(<TaskMeta issue={{ ...issue(null), priority: "high", parent: null }} />);
+    expect(prio()).toBe("Priority: High");
+  });
+});

@@ -138,7 +138,9 @@ The engine decides this in `waits.rs`; the reads are in
   sub-tasks with no repository count as the same repository. Sub-tasks in
   different repositories run together; in the queue of runs a parent's
   sub-tasks keep the slots the ranking gave them and fill them in position
-  order.
+  order. A sub-task is ranked by its parent's priority, not its own, and once
+  its family is underway it goes before other tasks of that priority
+  (`docs/WORKFLOW.md`, "Which queued run goes first").
 - The server's dispatch and Lumi's `start_run` do not start a held task; the
   dispatch is silent (a log line names the holder), Lumi's is refused. A
   person's Start (`startRun`, `retry_run`) passes the hold.

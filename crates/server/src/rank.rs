@@ -1,5 +1,6 @@
 //! Which queued run goes first when runs compete for the machine: the task
-//! closest to done, then the earliest milestone date, then the priority, then
+//! closest to done, then the earliest milestone date, then the priority (a
+//! sub-task's is its parent's), then a task whose family is underway, then
 //! the oldest run. A run that has waited too long goes before all of those, so
 //! low-ranked work is never starved.
 
@@ -23,6 +24,9 @@ pub struct Standing {
     pub status: IssueStatus,
     /// The parent the task is a sub-task of, and its position there.
     pub part_of: Option<(Uuid, i64)>,
+    /// The task is a sub-task and one of its family was worked on: it goes
+    /// before others of the same priority, so a started family is finished.
+    pub family_underway: bool,
 }
 
 impl Standing {
@@ -54,6 +58,7 @@ impl Standing {
             key,
             status,
             part_of: None,
+            family_underway: false,
         }
     }
 
@@ -72,6 +77,7 @@ impl Standing {
                 .due
                 .map(|due| due.signed_duration_since(epoch).num_days().max(0) as u32),
             priority: self.priority,
+            family: u8::from(!self.family_underway),
             queued_at_ms: self.created_at.timestamp_millis(),
         }
     }
@@ -86,6 +92,8 @@ pub struct Rank {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub due_day: Option<u32>,
     pub priority: u8,
+    /// 0 when the task's family is underway, 1 when not.
+    pub family: u8,
     pub queued_at_ms: i64,
 }
 
@@ -99,7 +107,7 @@ pub fn order<T>(
     items.sort_by_key(|(standing, _)| {
         let aged = (now - standing.created_at).num_seconds() > ageing_secs;
         if aged {
-            (false, 0, true, None, 0, standing.created_at)
+            (false, 0, true, None, 0, false, standing.created_at)
         } else {
             (
                 true,
@@ -107,6 +115,7 @@ pub fn order<T>(
                 standing.due.is_none(),
                 standing.due,
                 standing.priority,
+                !standing.family_underway,
                 standing.created_at,
             )
         }
@@ -217,5 +226,6 @@ mod tests {
             serde_json::to_value(standing(IssueStatus::Todo, "low", None, 5).to_rank()).unwrap();
         assert!(json.get("dueDay").is_none());
         assert_eq!(json["tier"], 2);
+        assert_eq!(json["family"], 1, "no family underway");
     }
 }

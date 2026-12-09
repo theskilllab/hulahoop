@@ -18,6 +18,7 @@ import Activity from "../components/Activity";
 import AgentBox from "../components/AgentBox";
 import ArtifactsSection from "../components/ArtifactsSection";
 import PartOf from "../components/PartOf";
+import PriorityField from "../components/PriorityField";
 import { MarkdownView, RichText } from "../components/prose";
 import Select, { type SelectOption } from "../components/Select";
 import SubTasksSection from "../components/SubTasksSection";
@@ -30,7 +31,6 @@ import {
   assigneeKey,
   isLiveRun,
   parseAssigneeKey,
-  priorityChoices,
   waitingFor,
 } from "../components/TaskBits";
 import { milestoneChoices } from "../milestoneChoices";
@@ -248,6 +248,7 @@ export default function IssueDetail({
           busy={busy}
           run={run}
           save={save}
+          onOpen={onOpen}
         />
         <AgentBox
           issue={issue}
@@ -437,6 +438,7 @@ function Properties({
   busy,
   run,
   save,
+  onOpen,
 }: {
   issue: Issue;
   agents: Agent[];
@@ -446,6 +448,7 @@ function Properties({
   busy: string | null;
   run: RunAction;
   save: (patch: Parameters<typeof updateIssue>[1], saved?: string) => Promise<boolean>;
+  onOpen: (id: string) => void;
 }) {
   const title = (status: string) => columns.find((column) => column.status === status)?.title ?? status.replace(/_/g, " ");
   // A parent can be finished by hand while sub-tasks are open; the toast says so and the move still goes through.
@@ -481,7 +484,7 @@ function Properties({
 
       <dt>Priority</dt>
       <dd>
-        <Select label="Priority" value={issue.priority} options={priorityChoices} onChange={(priority) => void save({ priority })} />
+        <PriorityField issue={issue} onSave={(priority) => void save({ priority })} onOpen={onOpen} />
       </dd>
 
       <dt>Assignee</dt>

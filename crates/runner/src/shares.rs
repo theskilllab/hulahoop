@@ -709,6 +709,7 @@ mod tests {
             tier,
             due_day: u32::MAX,
             priority: 2,
+            family: 1,
             queued_ms,
         }
     }
@@ -726,6 +727,7 @@ mod tests {
             tier: 1,
             due_day,
             priority,
+            family: 1,
             queued_ms,
         };
         let ranks = [

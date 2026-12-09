@@ -185,7 +185,7 @@ export default function SubTasksSection({ issue, issues, columns, projects, onOp
                 <span className="sub-grip" aria-hidden="true">
                   <Icon name="grip" size={12} />
                 </span>
-                <SubTaskRow sub={sub} statusTitle={statusTitle(sub.status)} onOpen={() => onOpen(sub.id)} />
+                <SubTaskRow sub={sub} priority={issue.priority} statusTitle={statusTitle(sub.status)} onOpen={() => onOpen(sub.id)} />
                 <button
                   type="button"
                   className="icon-btn"
@@ -222,8 +222,19 @@ export default function SubTasksSection({ issue, issues, columns, projects, onOp
   );
 }
 
-/** A row's main button: everything about the sub-task at a glance; a click opens it. */
-function SubTaskRow({ sub, statusTitle, onOpen }: { sub: SubTaskSummary; statusTitle: string; onOpen: () => void }) {
+/** A row's main button: everything about the sub-task at a glance; a click opens it.
+ *  `priority` is the parent's, the one every sub-task ranks by. */
+function SubTaskRow({
+  sub,
+  priority,
+  statusTitle,
+  onOpen,
+}: {
+  sub: SubTaskSummary;
+  priority: string;
+  statusTitle: string;
+  onOpen: () => void;
+}) {
   return (
     <button
       type="button"
@@ -237,7 +248,7 @@ function SubTaskRow({ sub, statusTitle, onOpen }: { sub: SubTaskSummary; statusT
       <span className="truncate ss-fill">{sub.title}</span>
       {sub.currentRun?.status === "running" ? <span className="pulse sub-live" title="Agent is working" /> : null}
       <span className="muted sub-status">{statusTitle}</span>
-      {sub.priority ? <PriorityIcon priority={sub.priority} /> : null}
+      <PriorityIcon priority={priority} />
       {sub.assignee ? <Avatar name={sub.assignee.name} kind={sub.assignee.type === "agent" ? "agent" : "human"} size="sm" /> : null}
     </button>
   );
