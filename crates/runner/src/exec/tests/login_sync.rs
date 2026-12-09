@@ -402,7 +402,7 @@ esac
 
 /// Done when 4: a turn whose session is still expired after its tries
 /// fails and says so, which is what blocks the task with the sign-in
-/// reason; it is not started more than three times.
+/// reason; it is started three times, no more.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_session_still_expired_after_its_tries_fails_and_says_so() {
     let script = format!("echo '{EXPIRED_LINE}'\nexit 1");
@@ -419,5 +419,68 @@ async fn a_session_still_expired_after_its_tries_fails_and_says_so() {
     assert_eq!(body["status"], "failed", "{body}");
     assert_eq!(body["session_expired"], true, "{body}");
     assert_eq!(body["tried_again"], true, "{body}");
-    assert!((2..=3).contains(&turn.passes.len()), "{:?}", turn.passes);
+    assert_eq!(turn.passes.len(), 3, "{:?}", turn.passes);
+}
+
+/// The watcher writes outside the sandbox into the home the harness reads
+/// inside it, and every real run is sandboxed: a sign-in the server holds
+/// reaches a sandboxed harness's file mid-run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sandboxed_harness_finds_the_synced_sign_in_in_its_home() {
+    let mut test_env = TestEnv::new().await;
+    let root = temp_root("sync-sandboxed");
+    // The program lives beside the data directory: the sandbox shows a
+    // program's directory, and that must not be the data's.
+    let (tools, data) = (root.join("tools"), root.join("data"));
+    fs::create_dir_all(&tools).unwrap();
+    let run = Uuid::now_v7().to_string();
+    let artifacts = data.join("runs").join(&run);
+    let script = tools.join("fake-agent.sh");
+    executable(
+        &script,
+        &format!(
+            r#"#!/bin/sh
+auth="$HOME/.pi/agent/auth.json"
+i=0
+until grep -q stored-access "$auth"; do i=$((i+1)); [ $i -gt 150 ] && break; sleep 0.1; done
+cp "$auth" '{}/auth-seen.json'
+echo done
+"#,
+            artifacts.display()
+        ),
+    );
+    test_env.set("HULAHOOP_FAKE_SCRIPT", &script);
+    let mut handed = envelope(&data, &run);
+    handed["spec"]["credential"] = credential(&Uuid::now_v7().to_string());
+    let newer = json!({"type": "oauth", "access": "stored-access-0123456789",
+                       "refresh": "stored-refresh-0123456789", "expires": 5_000});
+    let stored: Stored = Arc::new(Mutex::new((1, newer)));
+    let (queue, keep) = (Arc::new(Mutex::new(vec![handed].into_iter())), stored);
+    let (base, seen) = fake_server_with_status(move |path, body| match path {
+        "/internal/runs/claim" => (200, queue.lock().unwrap().next().unwrap_or(Value::Null)),
+        "/internal/jobs/claim" => (200, Value::Null),
+        path if path.ends_with("/credential/sync") => (200, sync_answer(&keep, body)),
+        _ => (200, json!({})),
+    })
+    .await;
+    let client = Client::new(&Connection::remote(&base, "token", data.clone())).unwrap();
+    let executor = Executor::new(client, data.clone());
+    let mut live: Vec<LiveRun> = Vec::new();
+    assert!(executor.tick("runner", &mut live, 4).await.unwrap());
+    until_finished(&live, 60).await;
+
+    let body = posted_to(&seen, &format!("/internal/runs/{run}/complete"));
+    let body = body.first().expect("the run completed");
+    assert_eq!(body["status"], "succeeded", "{body}");
+    let sandbox = body["sandbox"].as_str().unwrap_or_default();
+    assert!(
+        sandbox.starts_with("bwrap:") || sandbox.starts_with("seatbelt:"),
+        "{body}"
+    );
+    let seen_file = fs::read_to_string(artifacts.join("auth-seen.json")).unwrap_or_default();
+    let entry = &serde_json::from_str::<Value>(&seen_file).unwrap_or_default()["openai-codex"];
+    assert_eq!(entry["access"], "stored-access-0123456789", "{seen_file}");
+    assert_eq!(entry["refresh"], "stored-refresh-0123456789", "{seen_file}");
+    drop(test_env);
+    let _ = fs::remove_dir_all(root);
 }
