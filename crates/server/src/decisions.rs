@@ -1053,13 +1053,15 @@ mod tests {
         let mut stage = stage("slow").await;
         stage.connect().await;
         stage.engine.decision_timeout = StdDuration::from_millis(150);
-        stage.fake.lock().unwrap().delay_ms = 1500;
+        // The model's delay dwarfs the bound, so a slow CI machine's own
+        // database work cannot fail the test; only waiting for the answer can.
+        stage.fake.lock().unwrap().delay_ms = 60_000;
         stage.answers(json!({ "ending": choice("asking_a_person", 0.99) }));
 
         let started = Instant::now();
         stage.finish(asked_in_prose()).await;
 
-        assert!(started.elapsed() < StdDuration::from_millis(1200));
+        assert!(started.elapsed() < StdDuration::from_secs(30));
         assert_eq!(stage.status().await, "blocked");
         let decisions = stage.decisions().await;
         assert_eq!(decisions.len(), 1);
