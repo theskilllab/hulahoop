@@ -18,9 +18,11 @@ mod plan_file;
 mod pull_text;
 mod reclaim;
 mod recorded_commands;
+mod refused_report;
 mod remote;
 mod scratch;
 mod second_try;
+mod setup_failure;
 #[cfg(unix)]
 mod stop;
 mod tool_folders;
