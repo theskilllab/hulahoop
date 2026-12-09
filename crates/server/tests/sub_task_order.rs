@@ -588,10 +588,13 @@ async fn a_parent_gets_no_run_from_the_server_or_a_person() {
 async fn a_parent_is_done_when_its_last_sub_task_merges() {
     let f = fixture().await;
     let (parent, subs) = f.parent_of("Checkout", &[f.api, f.web]).await;
-    f.to_do(parent).await;
 
     f.merge(subs[0]).await;
-    assert_eq!(f.status(parent).await, "todo", "one sub-task is still open");
+    assert_eq!(
+        f.status(parent).await,
+        "in_progress",
+        "one sub-task is still open"
+    );
     assert!(f.issue(parent).await.merged_at.is_none());
 
     f.merge(subs[1]).await;
@@ -626,7 +629,12 @@ async fn a_parent_with_one_merged_and_one_cancelled_sub_task_is_done() {
 async fn a_parent_whose_sub_tasks_were_all_cancelled_stays_where_it_is() {
     let f = fixture().await;
     let (parent, subs) = f.parent_of("Checkout", &[f.api, f.web]).await;
-    f.to_do(parent).await;
+    // Stored by SQL: a parent's status otherwise follows its sub-tasks.
+    sqlx::query("update issues set status = 'todo' where id = ?")
+        .bind(parent)
+        .execute(&f.engine.db.pool)
+        .await
+        .unwrap();
     for sub in subs {
         f.engine
             .abandon_issue_as(sub, "not needed", None)

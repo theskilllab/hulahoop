@@ -444,7 +444,8 @@ impl Fixture {
         .await
     }
 
-    /// The parent is In progress with its two sub-tasks, in order.
+    /// The parent follows its two sub-tasks, in order: they are queued and no
+    /// run is claimed yet, so it is To do.
     async fn assert_accepted(&self, task: Uuid) {
         assert_eq!(
             self.sub_tasks(task).await,
@@ -452,7 +453,7 @@ impl Fixture {
             "{:?}",
             self.comments(task).await
         );
-        assert_eq!(self.status(task).await, "in_progress");
+        assert_eq!(self.status(task).await, "todo");
         assert!(self.live_run(task).await.is_none(), "the parent waits");
         assert_eq!(self.proposals(task).await[0].0, "accepted");
     }
@@ -716,7 +717,7 @@ async fn graphql_shows_the_proposal_and_its_buttons_decide_it() {
         ))
         .await
         .unwrap();
-    assert_eq!(data["acceptSplit"]["status"], "in_progress", "{data}");
+    assert_eq!(data["acceptSplit"]["status"], "todo", "{data}");
     f.assert_accepted(task).await;
     let data = f
         .gql(format!(

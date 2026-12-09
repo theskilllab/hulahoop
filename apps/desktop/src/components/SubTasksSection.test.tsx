@@ -424,3 +424,18 @@ describe("a sub-task row with a long title", () => {
     expect(input.placeholder).toBe("Add or link a sub-task");
   });
 });
+
+// Plan "A parent's status follows its sub-tasks", Done when 2: the panel
+// carries the same marker as the card when a sub-task is blocked.
+describe("the Sub-tasks section marks a blocked sub-task", () => {
+  it("names the blocked sub-task beside the heading", () => {
+    setup(parentIssue([sub("s1", "HUL-2", "First step", "in_progress"), sub("s2", "HUL-3", "Second step", "blocked")]));
+    const marker = document.querySelector<HTMLElement>(".sub-blocked");
+    expect(marker?.textContent).toBe("Blocked: HUL-3");
+  });
+
+  it("has no marker when no sub-task is blocked", () => {
+    setup();
+    expect(document.querySelector(".sub-blocked")).toBeNull();
+  });
+});
