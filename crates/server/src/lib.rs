@@ -15,6 +15,7 @@ pub mod decisions;
 pub mod effort;
 pub mod engine;
 pub mod event_archive;
+mod finish;
 pub mod github;
 pub mod gql;
 pub mod lumi;
@@ -283,6 +284,15 @@ pub async fn serve(args: Vec<String>) -> anyhow::Result<()> {
 
     // Ended runs' events move out of the database into their folders.
     tokio::spawn(engine.clone().event_archive_loop());
+
+    // Tasks left Done with a merged pull request and no merge recorded are
+    // repaired once; start does not wait on GitHub for it.
+    let repairer = engine.clone();
+    tokio::spawn(async move {
+        if let Err(error) = repairer.repair_missed_merges().await {
+            tracing::warn!("repairing missed merges failed: {error:#}");
+        }
+    });
 
     let connection_path_clone = connection_path.clone();
     let shutdown = async move {

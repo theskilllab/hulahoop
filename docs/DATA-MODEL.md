@@ -157,6 +157,28 @@ The engine decides this in `waits.rs`; the reads are in
 - A sub-task's run input carries the parent's key, title, description and
   plan as `part_of`.
 
+## A task's merge record
+
+`issues.merged_at` dates a finished task's work, and the cost screen and a
+sub-task's "settled" state read it. `issues.merge_revision` names the revision
+the work became.
+
+- Every person's move to Done writes both in the same statement as the
+  status (`IssueService::finish`): dragging the card, the status menu, the
+  Inbox pane, the Merge button, `move_task` and Lumi. A task with a pull
+  request is read from GitHub first and finishes only when it merged; while
+  it is open, or GitHub cannot be asked, the move is refused and nothing is
+  written. A task whose pull request merged may go to Done from any status,
+  unless a run is queued or running on it.
+- A task with no repository, a parent and an onboarding task get `merged_at`
+  and no revision. A task with a repository and no pull request lands the
+  reviewed head and records it as the revision.
+- `issues.merge_checked_at`: when the repair at start got GitHub's answer
+  about a Done task that had a pull request and no `merged_at`. The repair
+  records a merged pull request's time and revision (not the repository's
+  base, which has moved on since) and never asks about that task again; a
+  task GitHub could not be asked about is asked at the next start.
+
 ## A repository's tools
 
 A repository in the `host` environment records what its runs need from the
