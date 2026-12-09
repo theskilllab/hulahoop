@@ -10,6 +10,7 @@ use crate::db;
 use crate::engine::Engine;
 use crate::github::MergeState;
 use crate::model::Issue;
+use crate::parents::not_by_hand;
 use crate::services::{
     IssueService, PullRequestService, RepoService, RunService, RunnerJobService,
 };
@@ -86,7 +87,8 @@ impl Engine {
     }
 
     /// Finishes a task by what it finds, in this order: a finished task is
-    /// left as it is; a parent or an onboarding task closes; a task with no
+    /// left as it is; a parent that has not finished is refused, since its
+    /// sub-tasks decide its status; an onboarding task closes; a task with no
     /// repository closes; a task with nothing published on GitHub lands its
     /// reviewed head; a task with a pull request finishes only when GitHub
     /// says it merged. Every check comes before the one write.
@@ -95,8 +97,12 @@ impl Engine {
         if issue.status_enum().is_terminal() {
             return Ok(issue);
         }
-        if issue.onboards_repo_id.is_some() || self.is_parent(issue.id).await? {
-            // A parent has no pull request of its own: each sub-task has one.
+        if self.is_parent(issue.id).await? {
+            // A parent finishes when its last sub-task does, never by a
+            // person's Merge: closing it here would release what waits on it.
+            bail!(not_by_hand(&issue, IssueStatus::Done));
+        }
+        if issue.onboards_repo_id.is_some() {
             return self
                 .move_to_as(issue.id, IssueStatus::Done, actor, Some(&Merged::now(None)))
                 .await;
@@ -120,6 +126,9 @@ impl Engine {
     ) -> Result<Issue> {
         if issue.status_enum() == IssueStatus::Done {
             return Ok(issue.clone());
+        }
+        if self.moves_as_parent(issue).await? {
+            bail!(not_by_hand(issue, IssueStatus::Done));
         }
         let moves = self
             .workflow_moves(issue.workspace_id, issue.status_enum())

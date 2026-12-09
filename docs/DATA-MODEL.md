@@ -170,8 +170,10 @@ the work became.
   it is open, or GitHub cannot be asked, the move is refused and nothing is
   written. A task whose pull request merged may go to Done from any status,
   unless a run is queued or running on it.
-- A task with no repository, a parent and an onboarding task get `merged_at`
-  and no revision. A task with a repository and no pull request lands the
+- A task with no repository and an onboarding task get `merged_at` and no
+  revision. A parent's status follows its sub-tasks: a move to Done or Merge
+  on a parent that has not finished is refused, and its `merged_at` is
+  written only when its last sub-task finishes. A task with a repository and no pull request lands the
   reviewed head and records it as the revision.
 - `issues.merge_checked_at`: when the repair at start got GitHub's answer
   about a Done task that had a pull request and no `merged_at`. The repair

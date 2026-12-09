@@ -1,6 +1,7 @@
 //! Done-when 4: a sub-task moved to Done this way settles, lets the next
 //! sub-task start and, as the last, finishes its parent; and a parent that
-//! has not finished is not moved to Done by hand, since its sub-tasks decide.
+//! has not finished is not moved to Done by hand or by Merge, since its
+//! sub-tasks decide.
 
 use super::*;
 use crate::services::IssueLinkService;
@@ -70,4 +71,35 @@ async fn a_parent_moved_to_done_by_hand_is_refused_without_asking_github() {
         world.fake.lock().unwrap().pull_reads.is_empty(),
         "a parent has no pull request to read"
     );
+}
+
+#[tokio::test]
+async fn merge_on_a_parent_that_has_not_finished_is_refused_and_releases_nothing() {
+    let world = signed_in().await;
+    let parent = task(&world, "in_review", None).await;
+    let open = task(&world, "in_progress", Some(34)).await;
+    let waiting = task(&world, "todo", None).await;
+    let links = IssueLinkService::new(&world.engine.db);
+    let now = Utc::now().to_rfc3339();
+    links.place_under(open, parent, &now).await.unwrap();
+    links.add_after(waiting, parent, &now).await.unwrap();
+    let jobs_before = jobs(&world).await.len();
+
+    let refused = world.engine.merge_issue(parent).await.unwrap_err();
+    assert!(
+        refused.to_string().contains("its status follows from them"),
+        "{refused}"
+    );
+    assert_nothing_written(&world, parent, "in_review", jobs_before).await;
+    let moves_to_done: i64 = sqlx::query_scalar(
+        "select count(*) from issue_events where issue_id = ? and to_status = 'done'",
+    )
+    .bind(parent)
+    .fetch_one(&world.engine.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(moves_to_done, 0, "the parent never passed through Done");
+    let waiting = get(&world, waiting).await;
+    assert!(world.engine.held_by(&waiting).await.unwrap().is_some());
+    assert!(world.fake.lock().unwrap().pull_reads.is_empty());
 }
