@@ -99,12 +99,13 @@ impl Engine {
         let cancelled = self.replace_unstarted(parent, &created).await?;
         self.tell_about_accept(parent, &created, linked, by).await?;
         IssueService::new(&self.db).unpin_comment(parent.id).await?;
-        self.move_to(parent.id, IssueStatus::InProgress).await?;
         for sub in &created {
             if sub.status_enum() == IssueStatus::Backlog {
                 self.transition(sub.id, IssueEvent::Plan).await?;
             }
         }
+        // With its question settled, the parent follows its sub-tasks.
+        self.follow_sub_tasks(parent.id).await?;
         let issues = IssueService::new(&self.db);
         let mut sub_tasks = Vec::with_capacity(created.len());
         for sub in &created {

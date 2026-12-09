@@ -147,10 +147,13 @@ The engine decides this in `waits.rs`; the reads are in
 - A **parent** gets no run, from anyone, and no pull request. A task with a
   pull request or a live run cannot be given sub-tasks.
 - When a task becomes Done or Cancelled, the tasks with an `after` link to it
-  and its siblings are dispatched again. A parent whose sub-tasks have all
-  finished, at least one of them Done, gets `merged_at` and moves to Done;
-  one whose sub-tasks were all cancelled stays where it is. Cancelling a
-  parent cancels its sub-tasks that have not started and leaves the others.
+  and its siblings are dispatched again. Cancelling a parent cancels its
+  sub-tasks that have not started and leaves the others.
+- A parent's `status` is derived from its sub-tasks and stored by the server
+  (`parents/`): Done, with `merged_at`, once every one has finished, and
+  otherwise what the rule in `docs/WORKFLOW.md` ("A parent's status") gives.
+  A derived Blocked has no `status_before_blocked`; a parent blocked on its
+  own question keeps it and is left alone.
 - A sub-task's run input carries the parent's key, title, description and
   plan as `part_of`.
 

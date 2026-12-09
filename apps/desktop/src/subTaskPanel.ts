@@ -43,11 +43,18 @@ export function moveTo(ids: string[], id: string, to: number): string[] {
   return [...rest.slice(0, at), id, ...rest.slice(at)];
 }
 
-/** The toast for a parent moved to Done while some of its sub-tasks are open; null when none are. */
-export function doneWithOpen(key: string, subTasks: { status: string }[]): string | null {
-  const open = subTasks.filter((sub) => isOpen(sub.status)).length;
-  if (open === 0) return null;
-  return open === 1 ? `${key} is done, but 1 sub-task is still open` : `${key} is done, but ${open} sub-tasks are still open`;
+/** The toast for a parent moved to `target`, which moves its sub-tasks: the parent ends in `now`, the
+ *  status they give it, and falls short of `target` when some of them had started. */
+export function parentMoved(key: string, target: string, now: string, title: (status: string) => string): string {
+  if (now === target) return `${key}: sub-tasks moved to ${title(target)}`;
+  return `${key} stays ${title(now)}: its sub-tasks that have started were left where they are`;
+}
+
+/** The menu's wording for a parent's move, which moves its sub-tasks; null for a move a parent does not have. */
+export function parentMoveLabel(status: string): string | null {
+  if (status === "todo") return "Move sub-tasks to To do";
+  if (status === "backlog") return "Return unstarted sub-tasks to Backlog";
+  return null;
 }
 
 /** The sentence to show for a failure: the server's refusal, or whatever was thrown. */

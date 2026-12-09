@@ -191,9 +191,11 @@ impl<'a> IssueLinkService<'a> {
 }
 
 mod holds;
+mod standing;
 mod sub_tasks;
 
 pub(crate) use holds::FAMILY_UNDERWAY;
+pub use standing::SubStanding;
 
 #[cfg(test)]
 mod tests;

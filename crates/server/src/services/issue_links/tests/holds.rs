@@ -91,7 +91,7 @@ async fn a_sibling_holds_only_in_its_repository_when_started_or_earlier_and_out_
 }
 
 #[tokio::test]
-async fn a_parent_counts_its_sub_tasks_and_lists_the_unstarted_ones() {
+async fn a_parent_reads_where_its_sub_tasks_stand_and_lists_the_unstarted_ones() {
     let (db, workspace) = TestDb::new("holds").await;
     let links = IssueLinkService::new(&db);
     let parent = task(&db, workspace, 1, "todo").await;
@@ -109,22 +109,30 @@ async fn a_parent_counts_its_sub_tasks_and_lists_the_unstarted_ones() {
     )
     .await;
     start(&db, workspace, started).await;
-
-    assert_eq!(links.sub_task_standing(parent).await.unwrap(), (2, 0));
     assert_eq!(links.unstarted_sub_tasks(parent).await.unwrap(), [waiting]);
-    set(
-        &db,
-        "update issues set status = 'done' where id = ?",
-        started,
-    )
-    .await;
-    set(
-        &db,
-        "update issues set status = 'done' where id = ?",
-        waiting,
-    )
-    .await;
-    assert_eq!(links.sub_task_standing(parent).await.unwrap(), (0, 2));
+    assert_eq!(links.parents().await.unwrap(), [parent]);
+
+    let standings = |rows: Vec<SubStanding>| -> Vec<(String, String, bool)> {
+        rows.into_iter()
+            .map(|row| (row.issue_key, row.status, row.worked))
+            .collect()
+    };
+    let row = |key: &str, status: &str, worked: bool| (key.to_string(), status.to_string(), worked);
+    assert_eq!(
+        standings(links.sub_task_standings(parent).await.unwrap()),
+        [
+            row("TSK-2", "in_review", false),
+            row("TSK-3", "todo", false),
+            row("TSK-4", "backlog", false),
+            row("TSK-5", "cancelled", false),
+        ],
+        "a queued run is not work"
+    );
+    run_on(&db, workspace, waiting, "running", true).await;
+    assert!(
+        links.sub_task_standings(parent).await.unwrap()[2].worked,
+        "a claimed run is"
+    );
 }
 
 /// A run on `issue` in `status`, claimed (`started_at` set) or not.

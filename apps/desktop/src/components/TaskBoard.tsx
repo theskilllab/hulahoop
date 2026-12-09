@@ -16,6 +16,8 @@ export const FALLBACK_COLUMNS: Column[] = [
   { status: "done", title: "Done", owner: "human" },
 ];
 
+const isParent = (issue: IssueSummary) => (issue.subTasks?.length ?? 0) > 0;
+
 export function isDoneStatus(status: string): boolean {
   return status === "done" || status === "cancelled";
 }
@@ -23,7 +25,7 @@ export function isDoneStatus(status: string): boolean {
 /**
  * Columns from the workflow, cards inside. A dragged card only lights up and
  * drops on the columns its status declares as moves (the server checks them
- * again). Cancelled tasks sit in the Done column, the way the Active/All count
+ * again); a parent's card drops on any column but its own. Cancelled tasks sit in the Done column, the way the Active/All count
  * already counts them.
  */
 export default function TaskBoard({
@@ -54,8 +56,10 @@ export default function TaskBoard({
   const doneColumn = columns.find((column) => column.status === "done")?.status ?? null;
   const columnOf = (status: IssueStatus): IssueStatus =>
     doneColumn && isDoneStatus(status) && !columns.some((column) => column.status === status) ? doneColumn : status;
+  // A parent's own status follows its sub-tasks, so any column but its own is
+  // asked of the server, which moves the sub-tasks or says why it cannot.
   const accepts = (issue: IssueSummary | null, status: IssueStatus) =>
-    Boolean(issue && issue.status !== status && issue.moves?.includes(status));
+    Boolean(issue && issue.status !== status && (isParent(issue) || issue.moves?.includes(status)));
 
   return (
     <div className="task-board" role="list" aria-label="Board">

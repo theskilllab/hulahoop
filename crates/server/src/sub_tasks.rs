@@ -51,6 +51,7 @@ impl Engine {
         IssueLinkService::new(&self.db)
             .place_under(issue.id, parent.id, &db::now_rfc3339())
             .await?;
+        self.follow_sub_tasks(parent.id).await?;
         Ok(issue)
     }
 
@@ -81,6 +82,10 @@ impl Engine {
             None => None,
         };
         self.start_sub_tasks_if_free(parent.id).await?;
+        self.follow_sub_tasks(parent.id).await?;
+        if let Some(old) = &moved_from {
+            self.follow_sub_tasks(old.id).await?;
+        }
         Ok(Linked { issue, moved_from })
     }
 
@@ -93,6 +98,7 @@ impl Engine {
         };
         self.start_if_free(&[issue.id]).await;
         self.start_sub_tasks_if_free(parent).await?;
+        self.follow_sub_tasks(parent).await?;
         Ok(Detached {
             issue,
             was_part_of: issues.get(parent).await?,

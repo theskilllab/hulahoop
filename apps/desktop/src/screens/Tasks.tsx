@@ -24,7 +24,7 @@ import { useToast } from "../components/Toast";
 import Icon from "../Icon";
 import PageHeader from "../PageHeader";
 import { useRunnerCapacity } from "../runnerCapacity";
-import { doneWithOpen } from "../subTaskPanel";
+import { parentMoveLabel, parentMoved } from "../subTaskPanel";
 import { SUBS_KEY, focusSubTaskAdd, hasSubTasks, readMode, topLevelOf, type SubTaskMode } from "../subTasks";
 import { READY, type TaskLoad } from "../taskLoad";
 import IssueDetail, { useIssueDetail, type DraftUpdate, type TaskDraft } from "./IssueDetail";
@@ -183,9 +183,8 @@ export default function Tasks({
 
   async function move(issue: IssueSummary, status: IssueStatus) {
     try {
-      await moveIssue(issue.id, status);
-      // Moving a parent to Done is never stopped; the toast says what is still open under it.
-      showToast((status === "done" ? doneWithOpen(issue.key, issue.subTasks) : null) ?? `${issue.key} → ${title(status)}`);
+      const moved = await moveIssue(issue.id, status);
+      showToast(issue.subTasks.length ? parentMoved(issue.key, status, moved.status, title) : `${issue.key} → ${title(status)}`);
       await refreshAll();
     } catch (cause) {
       showToast(cause instanceof Error ? cause.message : String(cause), true);
@@ -218,7 +217,10 @@ export default function Tasks({
   }
 
   function menuItems(issue: IssueSummary): MenuItem[] {
-    const moves = (issue.moves ?? []).filter((status) => status !== issue.status);
+    // A parent's moves move its sub-tasks, so one may name the status it already shows.
+    const parent = issue.subTasks.length > 0;
+    const moves = (issue.moves ?? []).filter((status) => parent || status !== issue.status);
+    const moveLabel = (status: IssueStatus) => (parent ? parentMoveLabel(status) : null) ?? `Move to ${title(status)}`;
     return [
       { label: "Open", hint: "↵", onSelect: () => onOpen(issue.id) },
       {
@@ -232,7 +234,7 @@ export default function Tasks({
       },
       subTaskEntry(issue, onOpen, addSubTasks),
       ...(moves.length ? (["separator"] as MenuItem[]) : []),
-      ...moves.map((status) => ({ label: `Move to ${title(status)}`, onSelect: () => void move(issue, status) })),
+      ...moves.map((status) => ({ label: moveLabel(status), onSelect: () => void move(issue, status) })),
       "separator",
       issue.assignee?.type === "human"
         ? { label: "Unassign", onSelect: () => void assign(issue, false) }

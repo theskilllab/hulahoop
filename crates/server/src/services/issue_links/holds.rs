@@ -1,7 +1,6 @@
-//! What the links hold back: a task that waits for one it comes `after`, a
-//! sub-task that waits for a sibling in its repository, and a parent that
-//! waits for its sub-tasks. The rules are the engine's (`waits.rs`); these
-//! are the reads they need.
+//! What the links hold back: a task that waits for one it comes `after`, and
+//! a sub-task that waits for a sibling in its repository. The rules are the
+//! engine's (`waits.rs`); these are the reads they need.
 
 use super::sub_tasks::ORDER;
 use super::{IssueLinkService, REACH};
@@ -107,18 +106,6 @@ impl IssueLinkService<'_> {
             }
         }
         Ok(released)
-    }
-
-    /// A parent's sub-tasks counted: `(not finished, done)`.
-    pub async fn sub_task_standing(&self, parent: Uuid) -> Result<(i64, i64)> {
-        Ok(sqlx::query_as(&format!(
-            "select coalesce(sum(not {FINISHED}), 0), coalesce(sum(i.status = 'done'), 0)
-               from issue_links l join issues i on i.id = l.issue_id
-              where l.linked_id = ? and l.kind = 'part_of'"
-        ))
-        .bind(parent)
-        .fetch_one(&self.db.pool)
-        .await?)
     }
 
     /// A parent's sub-tasks that have not finished and never started, in

@@ -349,24 +349,36 @@ describe("a sub-task's panel says what it is part of", () => {
 });
 
 // A parent moved to Done while sub-tasks are open is not stopped; the toast says so.
-describe("moving a parent with open sub-tasks to Done", () => {
-  const withOpen = () =>
+describe("moving a parent", () => {
+  const parent = () =>
     issue({
       key: "HUL-1",
-      moves: ["done"],
+      status: "todo",
+      moves: ["backlog"],
       parent: null,
       subTasks: [
-        { id: "s1", key: "HUL-2", title: "One", status: "done", priority: "medium", assignee: null, currentRun: null },
-        { id: "s2", key: "HUL-3", title: "Two", status: "in_progress", priority: "medium", assignee: null, currentRun: null },
+        { id: "s1", key: "HUL-2", title: "One", status: "in_progress", priority: "medium", assignee: null, currentRun: null },
+        { id: "s2", key: "HUL-3", title: "Two", status: "todo", priority: "medium", assignee: null, currentRun: null },
       ],
     } as never);
 
-  it("moves it and says a sub-task is still open", async () => {
-    const { onSaved } = setup(withOpen());
+  it("says where its sub-tasks left it when started ones kept it from the status asked for", async () => {
+    api.moveIssue.mockResolvedValue({ id: "i1", status: "in_progress" });
+    const { onSaved } = setup(parent());
     await userEvent.click(screen.getByRole("button", { name: "Status" }));
-    await userEvent.click(screen.getByRole("option", { name: /done/i }));
-    expect(api.moveIssue).toHaveBeenCalledWith("i1", "done");
-    await waitFor(() => expect(onSaved).toHaveBeenCalledWith("HUL-1 is done, but 1 sub-task is still open"));
+    await userEvent.click(screen.getByRole("option", { name: /backlog/i }));
+    expect(api.moveIssue).toHaveBeenCalledWith("i1", "backlog");
+    await waitFor(() =>
+      expect(onSaved).toHaveBeenCalledWith("HUL-1 stays in progress: its sub-tasks that have started were left where they are"),
+    );
+  });
+
+  it("says the sub-tasks moved when the parent reached the status asked for", async () => {
+    api.moveIssue.mockResolvedValue({ id: "i1", status: "backlog" });
+    const { onSaved } = setup(parent());
+    await userEvent.click(screen.getByRole("button", { name: "Status" }));
+    await userEvent.click(screen.getByRole("option", { name: /backlog/i }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith("HUL-1: sub-tasks moved to backlog"));
   });
 });
 

@@ -4,15 +4,14 @@
 //! A task that has not started is held while a task it comes `after` has not
 //! finished, or while a sibling in its repository has not finished and has
 //! started or comes earlier and is out of Backlog. A person's Start passes
-//! the hold; the server's starts and Lumi's do not. A parent never runs: it
-//! finishes when its last sub-task does. Nothing tells a person what a task
-//! waits for; the log does.
+//! the hold; the server's starts and Lumi's do not. A parent never runs: its
+//! status follows from its sub-tasks (`parents.rs`). Nothing tells a person
+//! what a task waits for; the log does.
 
 use crate::engine::Engine;
 use crate::model::Issue;
 use crate::services::{IssueLinkService, IssueService};
 use anyhow::{bail, Result};
-use chrono::Utc;
 use hulahoop_core::{AuthorType, IssueEvent, IssueStatus};
 use uuid::Uuid;
 
@@ -75,9 +74,9 @@ impl Engine {
     }
 
     /// What follows a task that just became Done or Cancelled: a cancelled
-    /// parent takes its unstarted sub-tasks with it, what waited on the task
-    /// is started, and a parent whose last sub-task this was finishes. Each
-    /// failure is logged; the move that got here already happened.
+    /// parent takes its unstarted sub-tasks with it, and what waited on the
+    /// task is started. Each failure is logged; the move that got here
+    /// already happened.
     pub(crate) async fn after_finish(&self, issue: &Issue, from: IssueStatus) {
         if from.is_terminal() || !issue.status_enum().is_terminal() {
             return;
@@ -92,9 +91,6 @@ impl Engine {
             Err(error) => {
                 tracing::warn!(issue = %issue.id, %error, "could not read what the task held")
             }
-        }
-        if let Err(error) = self.finish_parent_if_last(issue).await {
-            tracing::warn!(issue = %issue.id, %error, "could not finish the parent");
         }
     }
 
@@ -140,36 +136,6 @@ impl Engine {
             .await?;
             Box::pin(self.transition(sub, IssueEvent::Abandon)).await?;
         }
-        Ok(())
-    }
-
-    /// A parent is done when every sub-task has finished and at least one of
-    /// them is done; one whose sub-tasks were all cancelled stays put.
-    async fn finish_parent_if_last(&self, issue: &Issue) -> Result<()> {
-        let links = IssueLinkService::new(&self.db);
-        let Some(parent) = links.parent_of(issue.id).await? else {
-            return Ok(());
-        };
-        let parent = IssueService::new(&self.db).get(parent).await?;
-        if parent.status_enum().is_terminal() {
-            return Ok(());
-        }
-        let (open, done) = links.sub_task_standing(parent.id).await?;
-        if open > 0 || done == 0 {
-            return Ok(());
-        }
-        IssueService::new(&self.db)
-            .set_merged(parent.id, None, &Utc::now().to_rfc3339())
-            .await?;
-        self.comment(
-            parent.id,
-            AuthorType::Server,
-            None,
-            "Done: every sub-task has merged or was cancelled.",
-            false,
-        )
-        .await?;
-        Box::pin(self.move_to(parent.id, IssueStatus::Done)).await?;
         Ok(())
     }
 }

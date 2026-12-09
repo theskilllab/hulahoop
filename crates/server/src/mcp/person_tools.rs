@@ -8,6 +8,7 @@ use super::{change_tools, checklist_tools, link_tools, proposal_tools, report_to
 use crate::auth;
 use crate::engine::Engine;
 use crate::model::Issue;
+use crate::parents::ParentMove;
 use crate::services::issues::TextField;
 use crate::services::{
     AgentService, CommentService, IssueService, MemberService, MemoryService, ProjectService,
@@ -280,6 +281,10 @@ async fn move_task(
     let Some(target) = hulahoop_core::IssueStatus::parse(named) else {
         bail!("`{named}` names no status");
     };
+    if engine.moves_as_parent(&issue).await? {
+        let moved = engine.move_parent_as(&issue, target, Some(user)).await?;
+        return Ok(parent_moved(&moved));
+    }
     if issue.status_enum() == target {
         bail!("{} is already {}", issue.issue_key, target.title());
     }
@@ -297,6 +302,23 @@ async fn move_task(
         .find(|(id, _)| !before.contains(id))
         .map(|(id, agent)| json!({ "run": id, "agent": agent }));
     Ok(json!({ "key": moved.issue_key, "status": moved.status, "started": started }))
+}
+
+/// What moving a parent did: it starts no run itself, and names the
+/// sub-tasks that moved.
+fn parent_moved(moved: &ParentMove) -> Value {
+    let keys: Vec<&str> = moved
+        .moved
+        .iter()
+        .map(|sub| sub.issue_key.as_str())
+        .collect();
+    json!({
+        "key": moved.parent.issue_key,
+        "status": moved.parent.status,
+        "started": null,
+        "sub_tasks": keys,
+        "note": moved.note,
+    })
 }
 
 /// Cancels the task's live run. A run id, when given, must be one of them.

@@ -537,6 +537,12 @@ impl Engine {
     async fn advance_after_turn(&self, issue_id: Uuid, agent_id: Uuid) -> Result<()> {
         let issue = IssueService::new(&self.db).get(issue_id).await?;
         let _ = self.mark_served(&issue, agent_id).await;
+        // A planning turn on a parent hands over to nobody: its status
+        // follows from its sub-tasks.
+        if self.is_parent(issue_id).await? {
+            self.follow_family(issue_id).await;
+            return Ok(());
+        }
         let issue = IssueService::new(&self.db).get(issue_id).await?;
         if let Some(next) = self.next_turn_agent(&issue).await? {
             if let Err(error) = Box::pin(self.dispatch_if_agent_owns(&issue)).await {

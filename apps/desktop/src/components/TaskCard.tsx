@@ -2,6 +2,7 @@ import type { DragEvent, MouseEvent } from "react";
 import type { IssueSummary } from "../api";
 import Icon from "../Icon";
 import { useRunnerOnline } from "../runnerCapacity";
+import SubTaskBlocked from "./SubTaskBlocked";
 import SubTaskMarker from "./SubTaskMarker";
 import { Avatar, PriorityIcon, RunDot, fmtDue, isOverdue, shownPriority } from "./TaskBits";
 
@@ -46,6 +47,7 @@ export function TaskMeta({ issue, withKey = true, onSubTasks }: { issue: IssueSu
       {issue.prNumber ? <span className="task-pr">· PR #{issue.prNumber}</span> : null}
       <MergeOrder issue={issue} />
       {onSubTasks ? <SubTaskMarker issue={issue} onOpen={onSubTasks} /> : null}
+      <SubTaskBlocked issue={issue} />
       {issue.fileCount ? (
         <span className="task-files" title={`${issue.fileCount} attached file${issue.fileCount === 1 ? "" : "s"}`}>
           <Icon name="clip" size={11} />
