@@ -1,4 +1,5 @@
 mod docs;
+mod flags;
 mod refusals;
 mod steps;
 mod unit;

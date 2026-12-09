@@ -159,12 +159,15 @@ reported (`bwrap:<16 hex>` / `seatbelt:<16 hex>`).
   `.envrc` outside the sandbox; only the commands it starts are confined.
 - Ubuntu 23.10 and later, GitHub's Ubuntu runners among them, refuse
   unprivileged user namespaces through AppArmor, and bubblewrap needs them.
-  Allow them once with
-  `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`; this is what
-  the `without-nix` CI job does. To keep it across restarts, put
-  `kernel.apparmor_restrict_unprivileged_userns=0` in
-  `/etc/sysctl.d/60-hulahoop-userns.conf` and run `sudo sysctl --system`. The
-  setting is machine-wide: it applies to every program, not only to Hulahoop.
+  The narrow way, which `hulahoop install` offers first and the `without-nix`
+  CI job uses, allows them to bubblewrap only: an AppArmor profile,
+  `/etc/apparmor.d/hulahoop-bwrap`, for the `bwrap` the runner runs, with
+  `flags=(unconfined)` and `userns,`, loaded at every start. Since bubblewrap
+  is a general tool, another program could run it to the same effect. The
+  wide way, the fallback, switches the protection off for every program:
+  `kernel.apparmor_restrict_unprivileged_userns=0`, kept across restarts in
+  `/etc/sysctl.d/60-hulahoop-userns.conf`. The commands for both are in
+  [UBUNTU.md](UBUNTU.md#by-hand).
 
 ## Tools found writing to unexpected places
 

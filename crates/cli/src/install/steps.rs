@@ -3,6 +3,7 @@
 //! temporary directory and see exactly what would run.
 
 use super::unit::{self, Recorded, UNIT_NAME};
+use crate::prerequisites::Answers;
 use anyhow::{Context, Result};
 use std::collections::HashSet;
 use std::ffi::OsStr;
@@ -58,6 +59,8 @@ pub struct Flags {
     pub port: Option<u16>,
     /// `--refresh-path`: record this shell's PATH again.
     pub refresh_path: bool,
+    /// `--install-packages`, `--sandbox` and `--prerequisites-by-hand`.
+    pub answers: Answers,
 }
 
 /// Whose service this is and where its data lives.

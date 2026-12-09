@@ -37,7 +37,7 @@ fn executable(path: &Path, text: &str) {
 /// to `log` with its argv and `$HULAHOOP_MCP_TOKEN`.
 fn stand_ins(bin: &Path, log: &Path) {
     fs::create_dir_all(bin).unwrap();
-    for name in ["nix", "direnv", "just", "jj"] {
+    for name in ["nix", "direnv", "just", "jj", "git", "bwrap"] {
         executable(&bin.join(name), &format!("#!/bin/sh\necho '{name} 1.0'\n"));
     }
     let log = log.display();

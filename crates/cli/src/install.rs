@@ -1,7 +1,8 @@
 //! `hulahoop install`: sets the release up as one systemd service that runs as
 //! the person who ran it. It runs as that person and asks `sudo` for each
 //! command that needs root, printing the command first. A second run with
-//! nothing to change runs no `sudo` at all.
+//! nothing to change runs no `sudo` at all. Before any of that it guides the
+//! person through what a run needs from the machine (`prerequisites`).
 
 mod needs;
 mod steps;
@@ -11,6 +12,9 @@ mod unit;
 mod tests;
 
 use crate::platform_data_dir;
+use crate::prerequisites::look::Places;
+use crate::prerequisites::machine::ThisMachine;
+use crate::prerequisites::{self, Answers, Packages, Way};
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -35,6 +39,12 @@ pub fn run(args: &[String]) -> Result<()> {
     let exe = env::current_exe().context("locating this executable")?;
     let wanted = wanted(&flags, &layout, &exe)?;
     prepare(&wanted, &layout)?;
+    let path = format!("{}:{}", layout.tools().display(), wanted.path);
+    let mut machine = ThisMachine::new(
+        Places::system(path.clone(), &wanted.home),
+        wanted.data_dir.join("install"),
+    );
+    let unmet = prerequisites::guide(&mut machine, &flags.answers);
     let steps = steps::steps(&wanted, &layout, &exe, service_state())?;
     apply(&steps)?;
     let url = wait_for_server(&wanted.data_dir)?;
@@ -44,8 +54,7 @@ pub fn run(args: &[String]) -> Result<()> {
         "the token: jq -r .token {}",
         wanted.data_dir.join("connection.json").display()
     );
-    let path = format!("{}:{}", layout.tools().display(), wanted.path);
-    let unmet = needs::unmet(&path);
+    let unmet = needs::unmet(&path, &unmet);
     if unmet.is_empty() {
         return Ok(());
     }
@@ -58,6 +67,7 @@ pub fn run(args: &[String]) -> Result<()> {
 
 fn parse(args: &[String]) -> Result<Flags> {
     let mut flags = Flags::default();
+    let mut by_hand = false;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -78,9 +88,28 @@ fn parse(args: &[String]) -> Result<Flags> {
                 );
             }
             "--refresh-path" => flags.refresh_path = true,
+            "--install-packages" => flags.answers.packages = Packages::Yes,
+            "--sandbox" => {
+                index += 1;
+                flags.answers.sandbox = match args.get(index).map(String::as_str) {
+                    Some("narrow") => Way::Narrow,
+                    Some("wide") => Way::Wide,
+                    _ => bail!("--sandbox takes narrow or wide"),
+                };
+            }
+            "--prerequisites-by-hand" => by_hand = true,
             other => bail!("unknown argument {other}"),
         }
         index += 1;
+    }
+    if by_hand {
+        if flags.answers != Answers::default() {
+            bail!("--prerequisites-by-hand changes nothing, so it cannot go with --install-packages or --sandbox");
+        }
+        flags.answers = Answers {
+            packages: Packages::ByHand,
+            sandbox: Way::ByHand,
+        };
     }
     Ok(flags)
 }

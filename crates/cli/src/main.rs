@@ -23,6 +23,7 @@ use tokio::{signal, time};
 mod bundled;
 mod install;
 mod parent;
+mod prerequisites;
 mod requirements;
 
 #[tokio::main]
@@ -65,7 +66,9 @@ async fn main() -> Result<()> {
                  \x20                (token: HULAHOOP_TOKEN; --token T shows in ps)\n  \
                  hulahoop seed --repo URL|PATH [--name NAME]               register a repo\n  \
                  hulahoop doctor                                           check this machine\n  \
-                 hulahoop install [--listen ADDR] [--port N] [--refresh-path]  a service (Linux)"
+                 hulahoop install [--listen ADDR] [--port N] [--refresh-path]  a service (Linux)\n  \
+                 \x20                [--install-packages] [--sandbox narrow|wide]  answer ahead\n  \
+                 \x20                [--prerequisites-by-hand]                change nothing it needs"
             );
             Ok(())
         }

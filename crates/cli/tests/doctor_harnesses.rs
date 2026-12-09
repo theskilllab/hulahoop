@@ -120,7 +120,7 @@ fn without_a_database_only_jj_is_needed() {
     let data = root.join("data");
     fs::create_dir_all(&data).unwrap();
     let bin = root.join("bin");
-    stand_ins(&bin, &["jj"]);
+    stand_ins(&bin, &["jj", "git", "bwrap"]);
 
     let output = doctor(&data, &bin);
     let out = text(&output);
@@ -139,7 +139,7 @@ async fn an_agent_on_claude_code_makes_a_missing_claude_fail() {
     let data = root.join("data");
     with_agents(&data, &["claude_code"], None).await;
     let bin = root.join("bin");
-    stand_ins(&bin, &["jj"]);
+    stand_ins(&bin, &["jj", "git", "bwrap"]);
 
     let output = doctor(&data, &bin);
     let out = text(&output);
@@ -160,7 +160,7 @@ async fn only_fake_agents_need_no_agent_cli() {
     let data = root.join("data");
     with_agents(&data, &["fake", "fake"], None).await;
     let bin = root.join("bin");
-    stand_ins(&bin, &["jj"]);
+    stand_ins(&bin, &["jj", "git", "bwrap"]);
 
     let output = doctor(&data, &bin);
     let out = text(&output);
@@ -178,7 +178,7 @@ async fn lumi_on_pi_makes_a_missing_pi_fail() {
     let data = root.join("data");
     with_agents(&data, &["fake"], Some("pi")).await;
     let bin = root.join("bin");
-    stand_ins(&bin, &["jj"]);
+    stand_ins(&bin, &["jj", "git", "bwrap"]);
 
     let output = doctor(&data, &bin);
     let out = text(&output);
@@ -199,7 +199,7 @@ async fn an_installed_unused_pi_is_still_reported_ok() {
     let data = root.join("data");
     with_agents(&data, &["fake"], None).await;
     let bin = root.join("bin");
-    stand_ins(&bin, &["jj", "pi"]);
+    stand_ins(&bin, &["jj", "git", "bwrap", "pi"]);
 
     let output = doctor(&data, &bin);
     let out = text(&output);

@@ -2,6 +2,7 @@
 //! those of each environment some repository uses, and the CLI of each
 //! harness an agent or Lumi uses.
 
+use crate::prerequisites;
 use hulahoop_core::Adapter;
 use hulahoop_runner::environment::{self, Environment, Requirement};
 use hulahoop_server::db::Db;
@@ -115,6 +116,9 @@ pub fn report(probes: &[Probe]) -> Report {
                 println!("fail  {name:<8} missing — {}", probe.requirement.why);
             }
         }
+    }
+    if cfg!(target_os = "linux") && !prerequisites::doctor::report() {
+        report.ok = false;
     }
     report
 }

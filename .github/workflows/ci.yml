@@ -76,8 +76,11 @@ jobs:
   # Hulahoop on a machine with no nix: the binary a release ships, installed as a
   # service the way docs/UBUNTU.md says, a repository with no flake, the sandbox
   # on. No nix, direnv, just or pnpm is installed, and jj comes in the tarball.
+  # Ubuntu 24.04, not ubuntu-latest: from 25.04 Ubuntu ships an AppArmor
+  # profile that lets bwrap start a sandbox, so the install has nothing to set
+  # up and the narrow way would go untested.
   without-nix:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -85,11 +88,14 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2
-      # The same step a person's Ubuntu machine needs: docs/SANDBOX.md.
-      - name: bubblewrap, and the user namespaces it needs
+      # The install sets these up itself (docs/UBUNTU.md); this makes sure it
+      # has to, and fails loudly if the image stops refusing user namespaces.
+      - name: a machine that lacks the pieces
         run: |
-          sudo apt-get install -y bubblewrap
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo apt-get remove -y bubblewrap
+          if command -v bwrap; then exit 1; fi
+          test "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1
+          test -z "$(find /etc/apparmor.d -maxdepth 1 -type f -exec grep -l /usr/bin/bwrap {} +)"
       # Built as release.yml's headless job builds it, with the SHA256SUMS a
       # release publishes, so the download script can take it as a release.
       - name: the binary a release ships
