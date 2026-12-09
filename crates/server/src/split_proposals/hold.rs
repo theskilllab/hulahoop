@@ -73,7 +73,9 @@ impl Engine {
             self.drop_split(issue, run, &error.to_string()).await?;
             return Ok(hands_on);
         }
-        self.file_split(issue, run, &proposed).await?;
+        if !self.ask_instead_of_repeating(issue, run, &proposed).await? {
+            self.file_split(issue, run, &proposed).await?;
+        }
         Ok(false)
     }
 
@@ -177,12 +179,6 @@ impl Engine {
             .iter()
             .map(|sub| (sub.id, sub.issue_key.clone()))
             .collect();
-        Ok(question(
-            &issue.issue_key,
-            proposed,
-            &repo_names,
-            &task_keys,
-            &standing,
-        ))
+        Ok(question(proposed, &repo_names, &task_keys, &standing))
     }
 }

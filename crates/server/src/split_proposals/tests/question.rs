@@ -45,7 +45,7 @@ async fn the_question_lists_the_sub_tasks_in_order_with_their_repository_and_lin
         kept: vec![kept],
         replaced: vec![replaced],
     };
-    let text = question("SHP-1", &split, &names, &keys, &standing);
+    let text = question(&split, &names, &keys, &standing);
     assert_eq!(
         text,
         "I propose splitting this task into 3 sub-tasks, started in this order:\n\n\
@@ -54,7 +54,7 @@ async fn the_question_lists_the_sub_tasks_in_order_with_their_repository_and_lin
          3. **Document it** · `api` · after 1, SHP-4\n\n\
          Why: The parts ship apart.\n\n\
          Keeps: SHP-4 (in progress). Replaces: SHP-5 (not started).\n\n\
-         Accept it with `accept_split` (ask Lumi to accept the split on SHP-1). Answering this question rejects the split: your answer is the reason the next planning turn reads."
+         You can accept this split, reject it, or say what should change."
     );
 }
 
@@ -68,11 +68,8 @@ fn a_project_with_one_repository_and_no_sub_tasks_shows_neither() {
         kept: vec![],
         replaced: vec![],
     };
-    let text = question("SOL-1", &split, &HashMap::new(), &HashMap::new(), &standing);
+    let text = question(&split, &HashMap::new(), &HashMap::new(), &standing);
     assert!(text.contains("1. **First**\n2. **Second**\n"), "{text}");
     assert!(!text.contains("Keeps"), "{text}");
-    assert!(
-        !text.contains('`') || text.contains("`accept_split`"),
-        "{text}"
-    );
+    assert!(!text.contains('`'), "no tool is named: {text}");
 }

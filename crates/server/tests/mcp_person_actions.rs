@@ -444,6 +444,7 @@ async fn a_run_token_neither_lists_nor_calls_the_new_tools() {
         ("accept_split", json!({"task": "TSK-1"})),
         ("plan_again", json!({"task": "TSK-1"})),
         ("read_split", json!({"task": "TSK-1"})),
+        ("reject_split", json!({"task": "TSK-1"})),
     ];
     for (tool, args) in calls {
         let result = f.call(&token, tool, args).await;

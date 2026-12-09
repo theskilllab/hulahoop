@@ -1,7 +1,6 @@
 //! The tools for a split into sub-tasks. The planning turn proposes one; a
-//! person reads it, accepts it, or sends a parent back to planning. Rejecting
-//! is answering the task's question (`answer_question`). The rules and
-//! refusals are the engine's (`split_proposals.rs`).
+//! person reads it, accepts or rejects it, or sends a parent back to
+//! planning. The rules and refusals are the engine's (`split_proposals.rs`).
 
 use super::person_tools::task;
 use super::tools::{optional, required, Args, Kind, Param, Tool, Type, When, OWN_TASK, TASK};
@@ -46,8 +45,15 @@ pub(super) static TOOLS: &[Tool] = &[
         name: "accept_split",
         kind: Kind::Person,
         when: When::Always,
-        about: "Accept the split into sub-tasks proposed for a task. The sub-tasks are created under it in order and start by their rules; sub-tasks that had not started are replaced. The task gets no run and finishes when its last sub-task merges. To reject the split, answer the task's question instead.",
+        about: "Accept the split into sub-tasks proposed for a task. The sub-tasks are created under it in order and start by their rules; sub-tasks that had not started are replaced. The task gets no run and finishes when its last sub-task merges. `reject_split` rejects it.",
         params: &[TASK],
+    },
+    Tool {
+        name: "reject_split",
+        kind: Kind::Person,
+        when: When::Always,
+        about: "Reject the split into sub-tasks proposed for a task. The task resumes and its next planning turn reads the reason; with none it reads that no reason was given.",
+        params: &[TASK, optional("reason", Type::Text, "Why, or what should be different.")],
     },
     Tool {
         name: "plan_again",
@@ -83,14 +89,18 @@ pub(super) async fn propose(
             after: item.text("after").map(str::to_string),
         })
         .collect();
-    let count = engine
+    let recorded = engine
         .record_split(run, &issue, args.given("reason"), &entries)
         .await?;
-    Ok(json!({
+    let mut result = json!({
         "recorded": "split",
-        "sub_tasks": count,
+        "sub_tasks": recorded.sub_tasks,
         "takes_effect": "when the turn ends with a verdict and a plan.md; a person then accepts or rejects it",
-    }))
+    });
+    if let Some(warning) = recorded.warning {
+        result["warning"] = json!(warning);
+    }
+    Ok(result)
 }
 
 pub(super) async fn call(
@@ -104,6 +114,12 @@ pub(super) async fn call(
     match tool {
         "read_split" => read(engine, &issue).await,
         "accept_split" => accept(engine, user, &issue).await,
+        "reject_split" => {
+            let resumed = engine
+                .reject_split(issue.id, args.text("reason"), user)
+                .await?;
+            Ok(json!({ "key": resumed.issue_key, "status": resumed.status }))
+        }
         "plan_again" => plan_again(engine, user, &issue).await,
         other => bail!("no split tool {other}"),
     }

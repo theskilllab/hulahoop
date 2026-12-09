@@ -5,6 +5,7 @@ use crate::services::IssueService;
 use chrono::Utc;
 
 mod question;
+mod repeat;
 
 fn repo(name: &str) -> Repo {
     Repo {

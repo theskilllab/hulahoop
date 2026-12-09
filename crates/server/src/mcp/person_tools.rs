@@ -251,8 +251,15 @@ async fn answer_question(
     if answer.is_empty() {
         bail!("an answer needs words");
     }
-    let resumed = engine.resume_issue_as(issue.id, answer, Some(user)).await?;
-    Ok(json!({ "key": resumed.issue_key, "status": resumed.status }))
+    let answered = engine.answer_as(issue.id, answer, Some(user)).await?;
+    let mut result = json!({ "key": answered.issue.issue_key, "status": answered.issue.status });
+    if let Some(split) = answered.split {
+        result["split"] = json!(split.word());
+        if let Some(note) = split.note() {
+            result["note"] = json!(note);
+        }
+    }
+    Ok(result)
 }
 
 /// The task's queued or running runs, newest first, each with its agent's name.

@@ -263,7 +263,7 @@ static TOOLS: &[Tool] = &[
         name: "answer_question",
         kind: Kind::Person,
         when: When::Always,
-        about: "Answer the question a blocked task waits on, which resumes it. On a task that waits on a proposed split, the answer rejects the split and is the reason the next planning turn reads.",
+        about: "Answer the question a blocked task waits on, which resumes it. On a task that waits on a proposed split, the answer is read for what it decides: `split` says whether it was accepted, rejected (the answer is the reason the next planning turn reads) or unclear (nothing changed), and `note` says what the person is told.",
         params: &[TASK, required("answer", Type::Text, "The answer.")],
     },
     Tool {

@@ -4,6 +4,14 @@ use super::*;
 use crate::db;
 use crate::services::comments::NewComment;
 use crate::services::{CommentService, IssueService, MemoryService, RunService};
+use crate::split_proposals::SplitAnswer;
+
+/// What an answer did: the task as it now stands, and, when the question
+/// proposed a split, what the answer did to it.
+pub struct Answered {
+    pub issue: Issue,
+    pub split: Option<SplitAnswer>,
+}
 
 impl Engine {
     pub async fn resume_issue(&self, issue_id: Uuid, answer: &str) -> Result<Issue> {
@@ -12,6 +20,39 @@ impl Engine {
 
     /// [`Self::resume_issue`] on behalf of a person, who is named on the answer.
     pub async fn resume_issue_as(
+        &self,
+        issue_id: Uuid,
+        answer: &str,
+        actor: Option<Uuid>,
+    ) -> Result<Issue> {
+        self.answer_as(issue_id, answer, actor)
+            .await
+            .map(|answered| answered.issue)
+    }
+
+    /// A person's answer to a blocked task. An answer to a proposed split is
+    /// read first: it can accept the split, reject it, or leave it open.
+    pub async fn answer_as(
+        &self,
+        issue_id: Uuid,
+        answer: &str,
+        actor: Option<Uuid>,
+    ) -> Result<Answered> {
+        let issue = IssueService::new(&self.db).get(issue_id).await?;
+        let split = match answer.trim() {
+            "" => None,
+            said => self.answer_split(&issue, said, actor).await?,
+        };
+        let issue = match split {
+            Some(_) => IssueService::new(&self.db).get(issue_id).await?,
+            None => self.resume_answered(issue_id, answer, actor).await?,
+        };
+        Ok(Answered { issue, split })
+    }
+
+    /// Resumes a blocked task with `answer`, which is not read for meaning:
+    /// a split its question proposed is rejected with it as the reason.
+    pub(crate) async fn resume_answered(
         &self,
         issue_id: Uuid,
         answer: &str,
@@ -61,10 +102,10 @@ impl Engine {
         .ok_or_else(|| {
             anyhow!("this task has no status to return to; move it where it should go instead")
         })?;
-        // A split proposed as the question is rejected by any answer, which
-        // is the reason the next planning turn reads.
+        // An answer that reaches here rejects a split proposed as the
+        // question; it is the reason the next planning turn reads.
         if asked {
-            self.close_split_on_answer(issue_id, answer, actor).await?;
+            self.reject_split_on_answer(issue_id, answer, actor).await?;
         }
         if let Some(failed) = failed_run {
             // The agent is started before anything is written: a start that is
@@ -132,7 +173,7 @@ impl Engine {
 
     /// The person's answer as a comment that names the comment it answers, so
     /// the pair survives later comments.
-    async fn write_answer(
+    pub(crate) async fn write_answer(
         &self,
         issue_id: Uuid,
         question: &str,

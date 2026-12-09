@@ -1,5 +1,5 @@
-//! A person decides a proposed split: accepting files the sub-tasks under the
-//! task, answering its question rejects it.
+//! A person accepts a proposed split, which files the sub-tasks under the
+//! task, or rejects it, which resumes the task with the reason.
 
 use super::{After, Entry};
 use crate::db;
@@ -68,8 +68,9 @@ impl Engine {
     }
 
     /// Rejects the split the task's pinned question proposes, with the
-    /// person's answer as the reason. Nothing else is open to reject.
-    pub(crate) async fn close_split_on_answer(
+    /// answer the task resumes with as the reason. Nothing else is open to
+    /// reject.
+    pub(crate) async fn reject_split_on_answer(
         &self,
         issue_id: Uuid,
         answer: &str,
@@ -81,9 +82,7 @@ impl Engine {
             return Ok(());
         };
         if open.comment_id.is_some() && open.comment_id == issue.pinned_comment_id {
-            splits
-                .decide(open.id, "dismissed", by, Some(answer))
-                .await?;
+            splits.reject(open.id, by, answer).await?;
         }
         Ok(())
     }

@@ -5,16 +5,20 @@
 //! `others`); nothing exists yet. When the turn ends having left `plan.md`,
 //! changed no files and judged nothing, the split becomes an open proposal,
 //! pinned on the task as the agent's question, and the task is blocked. A
-//! person accepts it (`accept_split`), which files the sub-tasks in order, or
-//! answers the question, which rejects it and gives the planner the reason.
+//! person accepts it, which files the sub-tasks in order, or rejects it,
+//! which gives the planner the reason: with a button, a tool, Lumi, or an
+//! answer the decision model reads.
 //!
 //! The split is stored in one shape whichever tool recorded it, in
 //! `run_turn_results.split` and, its entries only, in
 //! `split_proposals.entries`.
 
 mod accept;
+mod answer;
 mod hold;
 mod record;
+mod reject;
+mod repeat;
 mod replan;
 
 use crate::engine::Engine;
@@ -28,6 +32,7 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 pub use accept::AcceptedSplit;
+pub use answer::SplitAnswer;
 pub(crate) use hold::Turn;
 pub(crate) use record::ProposedEntry;
 
@@ -165,9 +170,8 @@ impl Standing {
 }
 
 /// The question a person answers: the sub-tasks in order, why, what is kept
-/// and replaced, and how to accept or reject.
+/// and replaced, and what the person can do.
 pub(crate) fn question(
-    key: &str,
     proposed: &Proposed,
     repo_names: &HashMap<Uuid, String>,
     task_keys: &HashMap<Uuid, String>,
@@ -189,9 +193,7 @@ pub(crate) fn question(
         text.push_str(&standing_line(standing));
         text.push_str("\n\n");
     }
-    text.push_str(&format!(
-        "Accept it with `accept_split` (ask Lumi to accept the split on {key}). Answering this question rejects the split: your answer is the reason the next planning turn reads."
-    ));
+    text.push_str("You can accept this split, reject it, or say what should change.");
     text
 }
 

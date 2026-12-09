@@ -1508,7 +1508,10 @@ async fn a_planning_turn_proposes_sub_tasks_and_a_person_accepts_them() {
     let (question, author) = f.pinned(task).await.expect("the proposal is pinned");
     assert_eq!(author, "agent", "the planner asks");
     assert!(question.contains("sub-task"), "{question}");
-    assert!(question.contains("accept_split"), "{question}");
+    assert!(
+        question.ends_with("You can accept this split, reject it, or say what should change."),
+        "{question}"
+    );
     let positions = [
         at(&question, "Add the column"),
         at(&question, "Fill the column"),
@@ -1582,11 +1585,10 @@ async fn a_planning_turn_proposes_sub_tasks_and_a_person_accepts_them() {
     );
 }
 
-/// Done when 3: answering the question rejects the split. Nothing is created,
-/// the proposal keeps the answer as its reason, and the planner's next turn
-/// is given it.
+/// Done when 3: a person rejects the split. Nothing is created, the proposal
+/// keeps the reason, and the planner's next turn is given it.
 #[tokio::test]
-async fn answering_the_question_rejects_the_split_and_the_next_planning_turn_reads_why() {
+async fn rejecting_the_split_lets_the_next_planning_turn_read_why() {
     let f = fixture().await;
     let task = f.file("Store the plus sign", "").await;
     let first = f.propose_and_plan(task, three_parts()).await;
@@ -1594,8 +1596,8 @@ async fn answering_the_question_rejects_the_split_and_the_next_planning_turn_rea
     let person = f.person_token().await;
     f.ok(
         &person,
-        "answer_question",
-        json!({"task": f.key(task).await, "answer": reason}),
+        "reject_split",
+        json!({"task": f.key(task).await, "reason": reason}),
     )
     .await;
 

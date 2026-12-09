@@ -8,7 +8,9 @@
 
 use super::task_files::JobFiles;
 use super::Engine;
+use crate::model::Issue;
 use crate::services::IssueService;
+use crate::split_proposals::Entry;
 use anyhow::Result;
 use uuid::Uuid;
 
@@ -112,5 +114,18 @@ impl Engine {
             ));
         }
         Ok(written)
+    }
+
+    /// A line for a written-out task that waits on a proposed split, so Lumi
+    /// knows there is one to accept or reject. Empty otherwise.
+    pub(super) async fn lumi_split_line(&self, issue: &Issue) -> Result<String> {
+        let Some(open) = self.split_waited_on(issue).await? else {
+            return Ok(String::new());
+        };
+        let entries: Vec<Entry> = serde_json::from_str(&open.entries)?;
+        Ok(format!(
+            "\nProposed split: waiting for a person to accept or reject it ({} sub-tasks).\n",
+            entries.len()
+        ))
     }
 }

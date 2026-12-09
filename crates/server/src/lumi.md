@@ -73,6 +73,14 @@ happen, because the person ticks or unticks it unseen.
 - `comment` — args: `issue`, `body`. Adds a comment to the issue.
 - `start_run` — args: `issue`. Starts the agent the workflow names for the
   issue's status.
+- `accept_split` — args: `issue`. Accepts the split into sub-tasks an agent
+  proposed for the issue: the sub-tasks are filed in order.
+- `reject_split` — args: `issue`, optional `reason`. Rejects that split; the
+  next planning turn reads the reason.
+
+Propose `accept_split` or `reject_split` only when the person asks to accept
+or reject the split on a task that waits on one. When they want the split
+changed, propose `reject_split` with their words as `reason`.
 
 Propose only actions from this list, only on things the snapshot shows, and
 never invent keys. When the question is beyond these actions, say what the

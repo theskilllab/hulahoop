@@ -260,7 +260,7 @@ impl Fixture {
             .bind(message).bind(self.workspace).bind(proposal.to_string()).bind(Utc::now().to_rfc3339())
             .execute(&self.engine.db.pool).await.unwrap();
         self.engine
-            .apply_lumi_proposal(message, &[0])
+            .apply_lumi_proposal(message, &[0], None)
             .await
             .map(|_| ())
             .map_err(|e| e.to_string())

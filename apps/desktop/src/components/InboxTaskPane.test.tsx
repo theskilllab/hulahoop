@@ -13,6 +13,9 @@ const folders = vi.hoisted(() => ({
 
 vi.mock("../toolFolders", () => folders);
 
+const api = vi.hoisted(() => ({ gql: vi.fn() }));
+vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), ...api }));
+
 import InboxTaskPane from "./InboxTaskPane";
 
 const question: Comment = {
@@ -91,6 +94,7 @@ const item = (kind: InboxItem["kind"], issue: IssueSummary = asking): InboxItem 
 
 beforeEach(() => {
   for (const mutation of Object.values(folders)) mutation.mockReset();
+  api.gql.mockReset().mockResolvedValue({ issue: { id: "t12", splitProposal: null } });
 });
 
 describe("InboxTaskPane tool folders (R9)", () => {
@@ -129,5 +133,39 @@ describe("InboxTaskPane tool folders (R9)", () => {
   it("shows nothing on a task in review", () => {
     show(item("review", { ...asking, status: "in_review" } as IssueSummary), [projectWith([folder({})])]);
     expect(screen.queryByText("Tool folders")).toBeNull();
+  });
+});
+
+// Done when 5: the Inbox shows a proposed split as the same card, and Accept decides it.
+describe("InboxTaskPane with a proposed split", () => {
+  const split = {
+    id: "sp1",
+    reason: "The column and its docs ship apart.",
+    proposedBy: "Architect",
+    createdAt: "2026-12-08T10:00:00Z",
+    subTasks: [
+      { position: 1, title: "Add the column", plan: "Add it.", repository: null, after: [] },
+      { position: 2, title: "Document the column", plan: "Say so.", repository: null, after: [] },
+    ],
+    keeps: [],
+    replaces: [],
+    askedAgain: false,
+    readsAnswers: false,
+  };
+
+  it("shows the sub-tasks with Accept split and Reject, and Accept sends acceptSplit", async () => {
+    api.gql.mockImplementation(async (query: string) => {
+      if (query.includes("splitProposal")) return { issue: { id: "t12", splitProposal: split } };
+      return { acceptSplit: { id: "t12", status: "in_progress" } };
+    });
+    show(item("question"), [projectWith([])]);
+    const accept = await screen.findByRole("button", { name: "Accept split" });
+    expect(screen.getByRole("button", { name: "Reject" })).toBeTruthy();
+    expect(screen.getByText(/Add the column/)).toBeTruthy();
+    expect(screen.getByText(/Document the column/)).toBeTruthy();
+    await userEvent.click(accept);
+    const accepted = api.gql.mock.calls.filter(([query]) => String(query).includes("acceptSplit"));
+    expect(accepted.length).toBe(1);
+    expect(Object.values(accepted[0][1] as Record<string, unknown>)).toContain("t12");
   });
 });
