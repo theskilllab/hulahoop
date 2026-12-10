@@ -1,0 +1,38 @@
+/* What Lumi is doing while an answer is owed: a small spinner and a line of text. */
+.as-read {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: 22px;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+
+.as-spin {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--line);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: asspin 0.8s linear infinite;
+}
+
+@keyframes asspin {
+  to { transform: rotate(360deg); }
+}
+
+/* The text already says what is happening, so a still ring loses nothing. */
+@media (prefers-reduced-motion: reduce) {
+  .as-spin { animation: none; }
+}
+
+/* The tasks an answer was read from; the links keep .linkbtn's own size. */
+.as-src {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s1) var(--s3);
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}

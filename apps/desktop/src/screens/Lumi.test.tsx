@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import css from "../styles.css?raw";
@@ -14,6 +14,7 @@ vi.mock("../api", () => api);
 
 import Lumi from "./Lumi";
 import { publishTaskLinks } from "../taskLinks";
+import { announce } from "../changes";
 
 /** The declarations of every rule whose selector list is exactly `selector`. */
 function rulesFor(selector: string): string[] {
@@ -62,10 +63,14 @@ function message(id: string, role: "user" | "lumi", body: string) {
     proposal: null,
     proposalState: null,
     createdAt: "2026-12-04T10:00:00Z",
+    askedBy: null,
+    reading: null as { issueId: string; key: string; title: string } | null,
+    sources: [] as { issueId: string; key: string; title: string }[],
   };
 }
 
 function renderLumi(onOpenTask = vi.fn()) {
+  const onOpenIssue = vi.fn();
   publishTaskLinks({ keys: ["HUL-3", "HUL-4"], open: onOpenTask });
   const { container } = render(
     <Lumi
@@ -75,9 +80,10 @@ function renderLumi(onOpenTask = vi.fn()) {
       onToggle={() => {}}
       onApplied={() => {}}
       onOpenSettings={() => {}}
+      onOpenIssue={onOpenIssue}
     />,
   );
-  return { container, onOpenTask };
+  return { container, onOpenTask, onOpenIssue };
 }
 
 beforeEach(() => {
@@ -144,6 +150,62 @@ describe("Lumi's reply", () => {
     expect(keys).not.toContain("ABC-9");
     expect(keys).not.toContain("UNKNOWN-7");
     expect(bot.querySelector("code [data-task-key]")).toBeNull();
+  });
+});
+
+const EX3 = { issueId: "i3", key: "EX-3", title: "Paint the shed before the rain" };
+const EX7 = { issueId: "i7", key: "EX-7", title: "Count the garden gnomes" };
+
+describe("Lumi's reading state", () => {
+  it("shows Thinking… as a status while an answer is owed and nothing is read yet", async () => {
+    api.loadLumiMessages.mockResolvedValue([message("q", "user", "why did it fail?")]);
+    renderLumi();
+    const status = await screen.findByRole("status");
+    expect(status.textContent).toContain("Thinking…");
+  });
+
+  it("names the task Lumi is reading", async () => {
+    const question = { ...message("q", "user", "why did it fail?"), reading: EX3 };
+    api.loadLumiMessages.mockResolvedValue([question]);
+    renderLumi();
+    const status = await screen.findByRole("status");
+    expect(status.textContent).toContain("Reading EX-3…");
+    expect(status.textContent).not.toContain("Thinking…");
+    expect(status.querySelector('.as-spin[aria-hidden="true"]')).not.toBeNull();
+  });
+
+  it("reloads the panel when Lumi makes a tool call", async () => {
+    renderLumi();
+    await screen.findByText(/waits on review/);
+    const before = api.loadLumiMessages.mock.calls.length;
+    await act(async () => {
+      announce({ tables: ["mcp_calls"], issueIds: [], runIds: [], reloadAll: false });
+    });
+    expect(api.loadLumiMessages.mock.calls.length).toBeGreaterThan(before);
+  });
+});
+
+describe("Lumi's sources", () => {
+  it("lists the tasks an answer read and opens one on click", async () => {
+    const answer = { ...message("a", "lumi", "It failed on the lint."), sources: [EX3, EX7] };
+    api.loadLumiMessages.mockResolvedValue([message("q", "user", "why?"), answer]);
+    const { container, onOpenIssue } = renderLumi();
+    await screen.findByText("It failed on the lint.");
+    const box = container.querySelector<HTMLElement>(".as-m.bot .as-src");
+    if (!box) throw new Error("no sources rendered");
+    expect(within(box).getByText("Sources:")).toBeTruthy();
+    const links = within(box).getAllByRole("button");
+    expect(links.map((link) => link.textContent)).toEqual(["EX-3", "EX-7"]);
+    expect(links.every((link) => link.classList.contains("linkbtn"))).toBe(true);
+    expect(links[0].getAttribute("title")).toBe(EX3.title);
+    await userEvent.click(links[1]);
+    expect(onOpenIssue).toHaveBeenCalledWith("i7");
+  });
+
+  it("shows no Sources line for an answer that read nothing", async () => {
+    renderLumi();
+    await screen.findByText(/waits on review/);
+    expect(screen.queryByText("Sources:")).toBeNull();
   });
 });
 

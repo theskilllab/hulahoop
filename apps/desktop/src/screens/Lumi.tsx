@@ -9,6 +9,7 @@ import {
   type Workspace,
 } from "../api";
 import Icon from "../Icon";
+import LumiSources, { LumiReading } from "../components/LumiSources";
 import { MarkdownView } from "../components/prose";
 import { touches, useReloadOnChange } from "../changes";
 
@@ -28,6 +29,7 @@ export default function Lumi({
   onToggle,
   onApplied,
   onOpenSettings,
+  onOpenIssue,
 }: {
   workspace: Workspace;
   /** What the person is looking at: "Task HUL-3", "the board", a screen name. */
@@ -37,6 +39,8 @@ export default function Lumi({
   /** An applied proposal changed tasks, so the board behind the panel reloads. */
   onApplied: () => void;
   onOpenSettings: () => void;
+  /** Opens a task Lumi names as a source. */
+  onOpenIssue: (id: string) => void;
 }) {
   const [messages, setMessages] = useState<LumiMessage[]>([]);
   const [wide, setWide] = useState(false);
@@ -61,7 +65,10 @@ export default function Lumi({
     void refresh();
   }, [refresh]);
   // A question is stored as a message and answered by a job; either one changing is news here.
-  useReloadOnChange(refresh, (change) => touches(change, ["lumi_messages", "runner_jobs"]));
+  // Each lookup Lumi makes is a recorded call, and the reading state follows them.
+  useReloadOnChange(refresh, (change) =>
+    touches(change, ["lumi_messages", "runner_jobs", "mcp_calls"]),
+  );
 
   /** The server stores the question at once; a trailing user row means Lumi owes an answer. */
   const thinking = messages.length > 0 && messages[messages.length - 1].role === "user";
@@ -223,6 +230,7 @@ export default function Lumi({
               </span>
               <div className="as-c">
                 <MarkdownView className="as-md" value={message.body} mentions={[]} />
+                <LumiSources sources={message.sources} onOpen={onOpenIssue} />
                 <Proposal
                   message={message}
                   skipped={unticked[message.id] ?? []}
@@ -251,7 +259,9 @@ export default function Lumi({
             <span className="av bot">
               <Icon name="spark" size={14} />
             </span>
-            <div className="as-c muted">Thinking…</div>
+            <div className="as-c">
+              <LumiReading task={messages[messages.length - 1].reading} />
+            </div>
           </div>
         ) : null}
         {failure ? <p className="error">{failure}</p> : null}

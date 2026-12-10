@@ -345,6 +345,13 @@ export interface LumiProposal {
   items: LumiProposalItem[];
 }
 
+/** A task Lumi read while answering. */
+export interface LumiSource {
+  issueId: string;
+  key: string;
+  title: string;
+}
+
 /** One turn of the Lumi conversation. A `lumi` row may carry a proposal. */
 export interface LumiMessage {
   id: string;
@@ -355,6 +362,12 @@ export interface LumiMessage {
   proposal: string | null;
   proposalState: "open" | "applied" | "dismissed" | null;
   createdAt: string;
+  /** Who asked; null on Lumi's rows and on questions older than the field. */
+  askedBy: string | null;
+  /** On a question Lumi is still answering: the task it last read. Null otherwise. */
+  reading: LumiSource | null;
+  /** On an answer: the tasks Lumi read for it, first read first, at most 8. */
+  sources: LumiSource[];
 }
 
 export type WorkflowSection = {
@@ -1250,7 +1263,7 @@ export async function updateWorkspace(
   return data.updateWorkspace;
 }
 
-const LUMI_FIELDS = `id role body context proposal proposalState createdAt`;
+const LUMI_FIELDS = `id role body context proposal proposalState createdAt askedBy reading { issueId key title } sources { issueId key title }`;
 
 export async function loadLumiMessages(workspaceId: string): Promise<LumiMessage[]> {
   const data = await gql<{ lumiMessages: LumiMessage[] }>(
