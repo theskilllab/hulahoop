@@ -1,8 +1,10 @@
-//! Contract for `hulahoop_core::read_lumi_answer`: Lumi's `{reply, proposal}`
-//! comes out of every shape a model writes it in, and a text with no answer
+//! Contract for `hulahoop_core::read_lumi_answer`: Lumi's `{reply, chips,
+//! skipped}` comes out of every shape a model writes it in, and a text with no answer
 //! object falls back to itself, never to raw JSON. The texts are the runner's
 //! fixtures, so both crates test the same words.
-use hulahoop_core::{read_lumi_answer, LumiAnswer, LumiFormat};
+use hulahoop_core::{
+    lumi_chips, lumi_skipped, read_lumi_answer, LumiAnswer, LumiFormat, LumiSkipped,
+};
 use serde_json::{json, Value};
 
 macro_rules! fixture {
@@ -40,9 +42,10 @@ fn assert_fallback(name: &str, answer: &LumiAnswer) {
         matches!(answer.format, LumiFormat::Text),
         "{name}: a text with no answer object is read as text"
     );
+    assert!(answer.chips.is_empty(), "{name}: a fallback has no chips");
     assert!(
-        answer.proposal.is_none(),
-        "{name}: a fallback has no proposal"
+        answer.skipped.is_empty(),
+        "{name}: a fallback skips nothing"
     );
     assert!(
         !answer.reply.trim_start().starts_with("{\"reply\""),
@@ -61,11 +64,8 @@ fn every_shape_gives_the_canonical_answer() {
             "{name}: read as an object"
         );
         assert_eq!(answer.reply, canonical["reply"], "{name}: reply");
-        assert_eq!(
-            answer.proposal.as_ref(),
-            Some(&canonical["proposal"]),
-            "{name}: proposal"
-        );
+        assert!(answer.chips.is_empty(), "{name}: chips");
+        assert!(answer.skipped.is_empty(), "{name}: skipped");
     }
 }
 
@@ -108,16 +108,6 @@ fn the_pi_deepseek_example_is_read_as_an_object() {
         .contains("\"Write down what the import must keep."));
     assert!(answer.reply.ends_with("Nothing moves until you tick."));
     assert!(!answer.reply.contains("\"proposal\":"));
-    let proposal = answer.proposal.expect("a proposal");
-    assert_eq!(proposal["title"], "Example: start the import work");
-    let items = proposal["items"].as_array().expect("items");
-    assert_eq!(items.len(), 2);
-    assert_eq!(items[0]["action"], "comment");
-    assert_eq!(items[1]["args"], json!({"issue": "EX-4"}));
-    assert!(items[0]["args"]["body"]
-        .as_str()
-        .unwrap()
-        .contains("(`tests/parse.rs`).\n\nIf that is all"));
 }
 
 /// Valid JSON that is not an answer is shown as code, not as a reply.
@@ -138,15 +128,158 @@ fn a_reply_that_mentions_json_is_not_unwrapped() {
     let answer = read_lumi_answer(&text);
     assert!(matches!(answer.format, LumiFormat::Object));
     assert_eq!(answer.reply, reply);
-    assert!(answer.proposal.is_none(), "a null proposal is no proposal");
 }
 
-/// A proposal that is not an object is dropped; the reply stays.
+/// An old answer with a proposal still gives its reply; the proposal is not
+/// read, whatever its shape.
 #[test]
-fn a_proposal_that_is_not_an_object_is_dropped() {
-    let text = json!({ "reply": "Done.", "proposal": "plan HUL-4" }).to_string();
-    let answer = read_lumi_answer(&text);
+fn an_old_answer_with_a_proposal_still_gives_its_reply() {
+    for proposal in [
+        json!({"title": "Plan EX-4", "items": []}),
+        json!("plan EX-4"),
+    ] {
+        let text = json!({ "reply": "Done.", "proposal": proposal }).to_string();
+        let answer = read_lumi_answer(&text);
+        assert!(matches!(answer.format, LumiFormat::Object), "{text}");
+        assert_eq!(answer.reply, "Done.");
+        assert!(answer.chips.is_empty() && answer.skipped.is_empty());
+    }
+    // An answer that is only a proposal is still an answer object.
+    let only = json!({ "proposal": {"title": "Plan EX-4", "items": []} }).to_string();
+    let answer = read_lumi_answer(&only);
+    assert!(matches!(answer.format, LumiFormat::Object), "{only}");
+    assert_eq!(answer.reply, "");
+}
+
+fn skipped(task: Option<&str>, reason: &str) -> LumiSkipped {
+    LumiSkipped {
+        task: task.map(str::to_string),
+        reason: reason.to_string(),
+    }
+}
+
+#[test]
+fn chips_and_skipped_are_read_from_the_answer() {
+    let text = json!({
+        "reply": "Moved EX-3 to todo.",
+        "chips": ["Start EX-3", "Plan EX-4"],
+        "skipped": [
+            {"task": "EX-5", "reason": "It is waiting on a person."},
+            {"reason": "There was nothing else to move."}
+        ]
+    })
+    .to_string();
+    let answer = read_lumi_answer(&format!("Here it is:\n```json\n{text}\n```"));
     assert!(matches!(answer.format, LumiFormat::Object));
-    assert_eq!(answer.reply, "Done.");
-    assert!(answer.proposal.is_none());
+    assert_eq!(answer.reply, "Moved EX-3 to todo.");
+    assert_eq!(answer.chips, ["Start EX-3", "Plan EX-4"]);
+    assert_eq!(
+        answer.skipped,
+        [
+            skipped(Some("EX-5"), "It is waiting on a person."),
+            skipped(None, "There was nothing else to move.")
+        ]
+    );
+}
+
+#[test]
+fn chips_are_trimmed_and_capped_and_bad_ones_dropped() {
+    let long = "x".repeat(61);
+    let sixty = "y".repeat(60);
+    let value = json!({"chips": [
+        "  Start EX-3  ", "", "   ", long, 7, null, {"text": "EX-4"}, sixty,
+        "Plan EX-4", "Cancel EX-5", "Fifth one"
+    ]});
+    assert_eq!(
+        lumi_chips(&value),
+        [
+            "Start EX-3".to_string(),
+            sixty,
+            "Plan EX-4".into(),
+            "Cancel EX-5".into()
+        ],
+        "empty, over 60 characters and non-strings are dropped; the first 4 kept"
+    );
+    assert!(lumi_chips(&json!({"chips": "Start EX-3"})).is_empty());
+    assert!(lumi_chips(&json!({"reply": "no chips"})).is_empty());
+}
+
+#[test]
+fn skipped_entries_are_capped_and_malformed_ones_dropped() {
+    let value = json!({"skipped": [
+        {"task": "EX-3", "reason": "r".repeat(250)},
+        {"task": "EX-4", "reason": ""},
+        {"task": "EX-4"},
+        {"task": "EX-4", "reason": 5},
+        "EX-4: a bare string",
+        {"task": "", "reason": "An empty task is no task."},
+        {"task": "t".repeat(41), "reason": "A long task is no task."},
+        {"task": 9, "reason": "A number is no task."},
+        {"task": "EX-6", "reason": "Kept."}
+    ]});
+    let read = lumi_skipped(&value);
+    assert_eq!(
+        read,
+        [
+            skipped(Some("EX-3"), &"r".repeat(200)),
+            skipped(None, "An empty task is no task."),
+            skipped(None, "A long task is no task."),
+            skipped(None, "A number is no task."),
+            skipped(Some("EX-6"), "Kept."),
+        ]
+    );
+
+    let many: Vec<Value> = (0..25)
+        .map(|n| json!({"task": format!("EX-{n}"), "reason": "Not asked."}))
+        .collect();
+    let read = lumi_skipped(&json!({ "skipped": many }));
+    assert_eq!(read.len(), 20, "the first 20 are kept");
+    assert_eq!(read[19].task.as_deref(), Some("EX-19"));
+    assert!(lumi_skipped(&json!({"skipped": {"reason": "x"}})).is_empty());
+}
+
+#[test]
+fn a_skipped_entry_round_trips_through_serde() {
+    let entry = skipped(Some("EX-3"), "Not asked.");
+    let text = serde_json::to_string(&entry).unwrap();
+    assert_eq!(serde_json::from_str::<LumiSkipped>(&text).unwrap(), entry);
+    let bare: LumiSkipped = serde_json::from_value(json!({"reason": "Not asked."})).unwrap();
+    assert_eq!(bare, skipped(None, "Not asked."));
+}
+
+/// A reply that holds another answer object: its lists win when not empty.
+#[test]
+fn the_inner_answer_lists_win_when_not_empty() {
+    let inner = json!({
+        "reply": "Inner words.",
+        "chips": ["Inner chip"],
+        "skipped": [{"task": "EX-7", "reason": "Inner reason."}]
+    })
+    .to_string();
+    let outer = json!({
+        "reply": inner,
+        "chips": ["Outer chip"],
+        "skipped": [{"reason": "Outer reason."}]
+    })
+    .to_string();
+    let answer = read_lumi_answer(&outer);
+    assert_eq!(answer.reply, "Inner words.");
+    assert_eq!(answer.chips, ["Inner chip"]);
+    assert_eq!(answer.skipped, [skipped(Some("EX-7"), "Inner reason.")]);
+
+    let inner = json!({"reply": "Inner words."}).to_string();
+    let outer = json!({
+        "reply": inner,
+        "chips": ["Outer chip"],
+        "skipped": [{"reason": "Outer reason."}]
+    })
+    .to_string();
+    let answer = read_lumi_answer(&outer);
+    assert_eq!(answer.reply, "Inner words.");
+    assert_eq!(
+        answer.chips,
+        ["Outer chip"],
+        "an empty inner list keeps the outer one"
+    );
+    assert_eq!(answer.skipped, [skipped(None, "Outer reason.")]);
 }

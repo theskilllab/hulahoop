@@ -1,9 +1,12 @@
 //! `effects.rs` declares, once, what each person tool does: it reads, or it
-//! changes something and says how in a sentence. Lumi is offered only the
-//! tools that read, so a tool missing here would be mistaken for neither.
+//! changes something and says how in a sentence. Lumi's action list is told
+//! from these entries, and an asked-only change is refused to Lumi outside a
+//! conversation (D8).
 
-use crate::mcp::effects::{self, Change, Effect, Undo};
+use crate::mcp::effects::{self, Change, Effect, Undo, ASKED_ONLY};
+use crate::mcp::lumi_caller::{LumiAsk, Origin};
 use crate::mcp::tools::{self, Kind};
+use uuid::Uuid;
 
 /// The person tools that only read (the parent plan's D4).
 const READS: [&str; 15] = [
@@ -50,7 +53,7 @@ const CHANGES: [(&str, &str, &str, bool); 24] = [
     ("set_assignee", "changed who works on", "", true),
     ("abandon_task", "abandoned", "", false),
     ("create_sub_task", "created a sub-task of", "", true),
-    ("link_sub_task", "made a sub-task of {task} from", "", true),
+    ("link_sub_task", "gave", " the sub-task {sub_task}", true),
     ("detach_sub_task", "detached", " from its parent", true),
     ("reorder_sub_tasks", "reordered the sub-tasks of", "", true),
     ("add_after", "queued", " after {after}", true),
@@ -131,4 +134,72 @@ fn an_unlisted_tool_is_a_change_never_a_read() {
     );
     assert!(matches!(change.undo, Undo::WhenOffered));
     assert!(!change.asked_only);
+}
+
+fn ask(origin: Origin) -> LumiAsk {
+    LumiAsk {
+        job: Uuid::now_v7(),
+        workspace: Uuid::now_v7(),
+        origin,
+    }
+}
+
+fn constructed(asked_only: bool) -> Effect {
+    Effect::Changes(Change {
+        verb: "marked ready",
+        rest: "",
+        group: None,
+        undo: Undo::WhenOffered,
+        asked_only,
+    })
+}
+
+/// D8: an asked-only change is refused to Lumi when no person asked for it in
+/// a conversation, and to nobody else.
+#[test]
+fn an_asked_only_change_is_refused_outside_a_conversation() {
+    let routine = ask(Origin::Routine);
+    let conversation = ask(Origin::Conversation);
+    assert_eq!(
+        effects::refusal(&constructed(true), Some(&routine)),
+        Some(ASKED_ONLY)
+    );
+    assert_eq!(
+        ASKED_ONLY,
+        "Lumi does this only when a person asks for it in the conversation."
+    );
+    assert_eq!(
+        effects::refusal(&constructed(true), Some(&conversation)),
+        None
+    );
+    assert_eq!(effects::refusal(&constructed(true), None), None, "a person");
+    assert_eq!(
+        effects::refusal(&constructed(false), Some(&routine)),
+        None,
+        "not asked-only"
+    );
+    assert_eq!(effects::refusal(&Effect::Reads, Some(&routine)), None);
+}
+
+#[test]
+fn no_shipped_tool_is_asked_only_yet() {
+    let routine = ask(Origin::Routine);
+    for tool in person_tools() {
+        assert_eq!(
+            effects::refusal(&effects::effect(&tool), Some(&routine)),
+            None,
+            "{tool}"
+        );
+    }
+}
+
+/// P2: placeholders are only in `rest`, which is dropped whole when it
+/// cannot be filled; a verb with one would show `{name}` to a person.
+#[test]
+fn no_verb_in_the_table_holds_a_placeholder() {
+    for tool in person_tools() {
+        if let Effect::Changes(change) = effects::effect(&tool) {
+            assert!(!change.verb.contains('{'), "{tool}: {}", change.verb);
+        }
+    }
 }

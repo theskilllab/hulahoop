@@ -148,9 +148,12 @@ async fn every_shape_gives_the_same_answer_on_both_harnesses() {
                 result["reply"], canonical["reply"],
                 "{name} on {harness}: reply"
             );
+            let mut keys: Vec<&String> = result.as_object().unwrap().keys().collect();
+            keys.sort();
             assert_eq!(
-                result["proposal"], canonical["proposal"],
-                "{name} on {harness}: proposal"
+                keys,
+                ["chips", "format", "reply", "skipped"],
+                "{name} on {harness}: a result carries no proposal"
             );
         }
         assert_eq!(claude, pi, "{name}: the harnesses agree");
@@ -165,7 +168,10 @@ async fn a_text_with_no_answer_falls_back_without_raw_json() {
         let pi = lumi.answer(&envelope(PI, text)).await;
         for (harness, result) in [("claude", &claude), ("pi", &pi)] {
             assert_eq!(result["format"], "text", "{name} on {harness}: {result}");
-            assert_eq!(result["proposal"], Value::Null, "{name} on {harness}");
+            assert!(
+                result.get("proposal").is_none(),
+                "{name} on {harness}: no proposal in {result}"
+            );
             let reply = result["reply"].as_str().expect("a reply");
             assert!(
                 !reply.trim_start().starts_with('{'),
@@ -181,7 +187,7 @@ async fn a_text_with_no_answer_falls_back_without_raw_json() {
 }
 
 /// An answer in the shape a Lumi on Pi + deepseek flash gives comes out as
-/// its reply and its two-item proposal.
+/// its reply; the proposal it still writes is not passed on.
 #[tokio::test]
 async fn the_pi_deepseek_example_gives_a_readable_reply() {
     let lumi = Lumi::new().await;
@@ -194,8 +200,7 @@ async fn the_pi_deepseek_example_gives_a_readable_reply() {
     );
     assert!(reply.contains('\n'), "the reply keeps its line breaks");
     assert!(!reply.contains("\"proposal\":"), "{reply}");
-    assert_eq!(pi["proposal"]["title"], "Example: start the import work");
-    assert_eq!(pi["proposal"]["items"].as_array().map(Vec::len), Some(2));
+    assert!(pi.get("proposal").is_none(), "{pi}");
     let claude = lumi.answer(&envelope(CLAUDE, EXAMPLE)).await;
     assert_eq!(claude, pi, "the same text reads the same on Claude Code");
 }

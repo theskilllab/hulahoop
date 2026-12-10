@@ -1,13 +1,14 @@
-//! Acceptance tests for "Lumi reads through the person tools" (part 1a): a
-//! Lumi question's job is handed a token `hlt_…` that is the asking person,
-//! marked as Lumi, offered only the person tools that read.
+//! Acceptance tests for Lumi through the person tools: a Lumi question's job
+//! is handed a token `hlt_…` that is the asking person, marked as Lumi,
+//! offered every person tool; what it changes is read back from the record as
+//! `LumiMessage.actions` and `Issue.lumiActions`.
 //!
 //! What these tests fix (see the task's plan, "Contracts / Interfaces"):
 //! - The token is `hlt_<job id, simple hex>_<hex HMAC-SHA256(mcp_run_token_key,
 //!   "lumi:" ++ job id bytes)>`, handed out in the claimed job's spec as
 //!   `mcp_token`, and alive only while the `lumi` job is `running`.
-//! - It lists exactly the fifteen reading person tools; anything else is a
-//!   JSON-RPC `-32602`. It opens nothing but `/mcp`.
+//! - It lists exactly a person's tools; a run tool is a JSON-RPC `-32602`.
+//!   It opens nothing but `/mcp`.
 //! - It reads only where the asker is a member, and a call without
 //!   `workspace` lands in the question's workspace.
 //! - Every call is an `mcp_calls` row with `caller = 'lumi'`, the asker and
@@ -20,7 +21,7 @@
 use async_graphql::Request;
 use chrono::{Duration, Utc};
 use hulahoop_server::api::ApiState;
-use hulahoop_server::auth::CurrentUser;
+use hulahoop_server::auth::{self, CurrentUser};
 use hulahoop_server::db::Db;
 use hulahoop_server::engine::Engine;
 use hulahoop_server::gql;
@@ -56,6 +57,16 @@ const READING_TOOLS: [&str; 15] = [
     "read_split",
     "read_task",
     "updates",
+];
+
+/// Person tools that change something, which part 1 did not offer Lumi.
+const CHANGING_TOOLS: [&str; 6] = [
+    "comment",
+    "create_sub_task",
+    "create_task",
+    "move_task",
+    "retry_run",
+    "cancel_run",
 ];
 
 /// The primary workspace ("Local", the asker its owner), a second workspace
@@ -390,32 +401,31 @@ fn tool_names(body: &Value) -> Vec<String> {
 // --- The token and what it offers --------------------------------------------
 
 #[tokio::test]
-async fn a_lumi_token_lists_exactly_the_reading_person_tools() {
+async fn a_lumi_token_lists_exactly_a_persons_tools() {
     let f = fixture().await;
     let job = f.asked(f.workspace).await;
     let (status, body) = f.rpc(&job.token, "tools/list", json!({})).await;
     assert_eq!(status, 200, "{body}");
     let mut listed = tool_names(&body);
     listed.sort();
-    assert_eq!(listed, READING_TOOLS);
-
-    // A run's tool and a person's changing tool are not this token's.
-    for (tool, args) in [
-        ("record_verdict", json!({"verdict": "done"})),
-        (
-            "move_task",
-            json!({"task": "TSK-2", "status": "todo", "workspace": f.workspace.to_string()}),
-        ),
-    ] {
-        let result = f.call(&job.token, tool, args).await;
-        assert_eq!(result["rpc_error"]["code"], -32602, "{tool}: {result}");
-    }
-    let status: String = sqlx::query_scalar("select status from issues where id = ?")
-        .bind(f.tasks[1])
-        .fetch_one(&f.engine.db.pool)
+    let person = auth::create_api_token(&f.engine.db, f.owner, "mcp")
         .await
-        .unwrap();
-    assert_eq!(status, "backlog");
+        .unwrap()
+        .1;
+    let (_, body) = f.rpc(&person, "tools/list", json!({})).await;
+    let mut persons = tool_names(&body);
+    persons.sort();
+    assert_eq!(listed, persons, "Lumi is offered every person tool");
+    for tool in READING_TOOLS.iter().chain(CHANGING_TOOLS.iter()) {
+        assert!(listed.iter().any(|name| name == tool), "{tool} is missing");
+    }
+    assert!(!listed.iter().any(|name| name == "record_verdict"));
+
+    // A run's tool is not this token's.
+    let result = f
+        .call(&job.token, "record_verdict", json!({"verdict": "done"}))
+        .await;
+    assert_eq!(result["rpc_error"]["code"], -32602, "{result}");
 }
 
 #[tokio::test]
@@ -713,4 +723,442 @@ async fn the_snapshot_is_small_and_the_question_names_its_asker() {
             .unwrap();
     assert_eq!(asked_by, Some(f.owner));
     assert_eq!(answer_job, Some(job));
+}
+
+// --- Acting ------------------------------------------------------------------
+
+/// What every action row is asked for.
+const ACTION_FIELDS: &str =
+    "id state text activity reason group task { issueId key title } undo for forMe createdAt";
+
+/// The five changes of Done when 1, made through `/mcp` with `token`: TSK-2
+/// moved to todo, TSK-1's failed run started again, a comment on TSK-1 that
+/// mentions Lumi, a new task and a sub-task of TSK-2. The new tasks' keys.
+async fn act(f: &Fixture, token: &str) -> (String, String) {
+    let moved = f
+        .ok(
+            token,
+            "move_task",
+            json!({"task": "TSK-2", "status": "todo"}),
+        )
+        .await;
+    assert_eq!(moved["status"], "todo", "{moved}");
+    f.ok(token, "retry_run", json!({"task": "TSK-1"})).await;
+    f.ok(
+        token,
+        "comment",
+        json!({"task": "TSK-1", "body": "@Lumi what is next here?"}),
+    )
+    .await;
+    let created = f
+        .ok(token, "create_task", json!({"title": "Write the parser"}))
+        .await;
+    let sub = f
+        .ok(
+            token,
+            "create_sub_task",
+            json!({"task": "TSK-2", "title": "Read the format"}),
+        )
+        .await;
+    let key = |made: &Value| made["key"].as_str().unwrap().to_string();
+    (key(&created), key(&sub))
+}
+
+impl Fixture {
+    /// Complete `job` with Lumi's answer object as the runner passes it.
+    async fn complete_with(&self, job: Uuid, result: Value) {
+        let (status, body) = self
+            .post(
+                &format!("/internal/jobs/{job}/complete"),
+                SERVER_TOKEN,
+                json!({ "result": result }),
+            )
+            .await;
+        assert_eq!(status, 200, "{body}");
+    }
+
+    /// The newest reply's `actions`, `chips` and `skipped`, as `user` sees it.
+    async fn reply_lists(&self, user: Uuid) -> Value {
+        let query = format!(
+            r#"{{ lumiMessages(workspaceId: "{}") {{ role actions {{ {ACTION_FIELDS} }} chips skipped {{ task {{ issueId key title }} reason }} }} }}"#,
+            self.workspace
+        );
+        let data = self
+            .gql_as(user, &query)
+            .await
+            .unwrap_or_else(|error| panic!("lumiMessages: {error}"));
+        let messages = data["lumiMessages"].as_array().unwrap();
+        let question = messages.iter().rev().find(|m| m["role"] == "user").unwrap();
+        assert_eq!(
+            question["actions"],
+            json!([]),
+            "a question row has no actions"
+        );
+        assert_eq!(question["chips"], json!([]));
+        assert_eq!(question["skipped"], json!([]));
+        messages
+            .iter()
+            .rev()
+            .find(|m| m["role"] == "lumi")
+            .cloned()
+            .unwrap_or_else(|| panic!("no reply: {messages:?}"))
+    }
+
+    async fn task_status(&self, task: Uuid) -> String {
+        sqlx::query_scalar("select status from issues where id = ?")
+            .bind(task)
+            .fetch_one(&self.engine.db.pool)
+            .await
+            .unwrap()
+    }
+
+    async fn task_id(&self, key: &str) -> Uuid {
+        sqlx::query_scalar("select id from issues where issue_key = ?")
+            .bind(key)
+            .fetch_one(&self.engine.db.pool)
+            .await
+            .unwrap()
+    }
+
+    /// The text of a tool's error, after asserting it is one.
+    async fn refused(&self, bearer: &str, tool: &str, arguments: Value) -> String {
+        let result = self.call(bearer, tool, arguments.clone()).await;
+        assert_eq!(result["isError"], true, "{tool} {arguments}: {result}");
+        result["content"][0]["text"].as_str().unwrap().to_string()
+    }
+}
+
+/// Done when 1 and 3: asked to move, start, comment on and create, Lumi's
+/// job does it through the person tools with no Apply step, every change is
+/// a `lumi` row for the person, and the reply lists each action.
+#[tokio::test]
+async fn lumi_acts_through_the_person_tools_and_the_reply_lists_each_action() {
+    let f = fixture().await;
+    let job = f.asked(f.workspace).await;
+    let (created, sub) = act(&f, &job.token).await;
+
+    // Done at once: no proposal, nothing to apply. (TSK-2's own status now
+    // follows its new sub-task, so the move is checked by its answer in `act`.)
+    let live: i64 = f
+        .count(
+            "select count(*) from runs where issue_id = ? and status in ('queued', 'running')",
+            f.tasks[0],
+        )
+        .await;
+    assert_eq!(live, 1, "retry_run started a run");
+    f.task_id(&created).await;
+    let read = f.ok(&job.token, "read_task", json!({"task": sub})).await;
+    assert!(
+        read.to_string().contains("TSK-2"),
+        "{sub} is a sub-task of TSK-2: {read}"
+    );
+
+    // The comment is Lumi's, and `@Lumi` in it asks nothing.
+    let (author_type, author_id): (String, String) = sqlx::query_as(
+        "select author_type, author_id from comments where issue_id = ? and body like '%what is next here%'",
+    )
+    .bind(f.tasks[0])
+    .fetch_one(&f.engine.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (author_type.as_str(), author_id.as_str()),
+        ("server", "lumi")
+    );
+    let lumi_jobs: i64 = sqlx::query_scalar("select count(*) from runner_jobs where kind = 'lumi'")
+        .fetch_one(&f.engine.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(lumi_jobs, 1, "Lumi's own @Lumi queues no question");
+
+    // Every change is a `lumi` row with the asker and the job.
+    type Row = (String, String, Option<Uuid>, Option<Uuid>, bool);
+    let rows: Vec<Row> = sqlx::query_as(
+        "select caller, tool, user_id, lumi_job_id, ok from mcp_calls where tool != 'read_task' order by created_at, rowid",
+    )
+    .fetch_all(&f.engine.db.pool)
+    .await
+    .unwrap();
+    let tools: Vec<&str> = rows.iter().map(|row| row.1.as_str()).collect();
+    assert_eq!(
+        tools,
+        [
+            "move_task",
+            "retry_run",
+            "comment",
+            "create_task",
+            "create_sub_task"
+        ]
+    );
+    for (caller, tool, user, lumi_job, ok) in &rows {
+        assert_eq!(caller, "lumi", "{tool}");
+        assert_eq!(*user, Some(f.owner), "{tool}");
+        assert_eq!(*lumi_job, Some(job.id), "{tool}");
+        assert!(ok, "{tool}");
+    }
+
+    f.complete_with(
+        job.id,
+        json!({
+            "reply": "Done: TSK-2 is in todo and TSK-1 runs again.",
+            "chips": ["Start TSK-2", "Plan the parser"],
+            "skipped": [
+                {"task": "TSK-1", "reason": "Its run is already going."},
+                {"task": "NOPE-9", "reason": "There is no such task."}
+            ],
+            "format": "object"
+        }),
+    )
+    .await;
+
+    let reply = f.reply_lists(f.owner).await;
+    let actions = reply["actions"].as_array().unwrap();
+    let texts: Vec<&str> = actions
+        .iter()
+        .map(|a| a["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "Moved TSK-2 to todo".to_string(),
+            "Started TSK-1".into(),
+            "Commented on TSK-1".into(),
+            format!("Created {created}"),
+            "Created a sub-task of TSK-2".into(),
+        ]
+    );
+    let activities: Vec<&str> = actions
+        .iter()
+        .map(|a| a["activity"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        activities,
+        [
+            "moved this task to todo",
+            "started this task",
+            "commented on this task",
+            "created this task",
+            "created a sub-task of this task"
+        ]
+    );
+    for action in actions {
+        assert_eq!(action["state"], "done", "{action}");
+        assert_eq!(action["for"], "Rosa Park", "{action}");
+        assert_eq!(action["forMe"], true, "{action}");
+        assert!(action["reason"].is_null(), "{action}");
+        assert!(action["createdAt"].is_string(), "{action}");
+    }
+    assert_eq!(actions[0]["task"], f.source(f.tasks[1], "TSK-2"));
+    assert_eq!(actions[0]["undo"], "none");
+    assert_eq!(actions[1]["undo"], "never", "retry_run can never be undone");
+    assert!(actions[3]["group"].is_null());
+    assert_eq!(actions[4]["group"], "New sub-tasks");
+    assert_eq!(actions[4]["task"], f.source(f.tasks[1], "TSK-2"));
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "select id from mcp_calls where tool != 'read_task' order by created_at, rowid",
+    )
+    .fetch_all(&f.engine.db.pool)
+    .await
+    .unwrap();
+    let listed: Vec<String> = actions
+        .iter()
+        .map(|a| a["id"].as_str().unwrap().to_string())
+        .collect();
+    let ids: Vec<String> = ids.iter().map(Uuid::to_string).collect();
+    assert_eq!(listed, ids, "an action is its mcp_calls row");
+
+    // Done when 2: what Lumi skipped is stored with its reason (P7).
+    assert_eq!(reply["chips"], json!(["Start TSK-2", "Plan the parser"]));
+    assert_eq!(
+        reply["skipped"],
+        json!([
+            {"task": f.source(f.tasks[0], "TSK-1"), "reason": "Its run is already going."},
+            {"task": null, "reason": "NOPE-9: There is no such task."}
+        ])
+    );
+}
+
+/// Seen by another member of the workspace, the actions are for Rosa, not
+/// for them.
+#[tokio::test]
+async fn for_me_is_false_for_another_member() {
+    let f = fixture().await;
+    let job = f.asked(f.workspace).await;
+    f.ok(
+        &job.token,
+        "move_task",
+        json!({"task": "TSK-2", "status": "todo"}),
+    )
+    .await;
+    f.complete(job.id).await;
+    let other = Uuid::now_v7();
+    sqlx::query(
+        "insert into users (id, name, email, created_at) values (?, 'Amy', 'amy@example.test', ?)",
+    )
+    .bind(other)
+    .bind(Utc::now().to_rfc3339())
+    .execute(&f.engine.db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into workspace_members (workspace_id, user_id, role) values (?, ?, 'member')",
+    )
+    .bind(f.workspace)
+    .bind(other)
+    .execute(&f.engine.db.pool)
+    .await
+    .unwrap();
+    let reply = f.reply_lists(other).await;
+    let action = &reply["actions"][0];
+    assert_eq!(action["text"], "Moved TSK-2 to todo", "{reply}");
+    assert_eq!(action["for"], "Rosa Park");
+    assert_eq!(action["forMe"], false);
+    assert_eq!(
+        reply["chips"],
+        json!([]),
+        "an answer with no lists has none"
+    );
+    assert_eq!(reply["skipped"], json!([]));
+}
+
+/// Done when 2: a refused action is listed with its reason. A reading call is
+/// not an action; `cancel_run` can never be undone.
+#[tokio::test]
+async fn a_refused_action_is_listed_with_its_reason() {
+    let f = fixture().await;
+    let job = f.asked(f.workspace).await;
+    let token = &job.token;
+
+    // The workflow does not declare Backlog → In review.
+    let undeclared = f
+        .refused(
+            token,
+            "move_task",
+            json!({"task": "TSK-2", "status": "in_review"}),
+        )
+        .await;
+    assert_eq!(f.task_status(f.tasks[1]).await, "backlog");
+
+    // A sub-task is not broken down further.
+    let sub = f
+        .ok(
+            token,
+            "create_sub_task",
+            json!({"task": "TSK-2", "title": "Read the format"}),
+        )
+        .await;
+    let sub = sub["key"].as_str().unwrap().to_string();
+    let nested = f
+        .refused(
+            token,
+            "create_sub_task",
+            json!({"task": sub, "title": "Too deep"}),
+        )
+        .await;
+
+    f.ok(token, "read_task", json!({"task": "TSK-1"})).await;
+    f.ok(token, "retry_run", json!({"task": "TSK-1"})).await;
+    f.ok(token, "cancel_run", json!({"task": "TSK-1"})).await;
+    f.complete(job.id).await;
+
+    let reply = f.reply_lists(f.owner).await;
+    let actions = reply["actions"].as_array().unwrap();
+    let rows: Vec<(&str, &str, &str)> = actions
+        .iter()
+        .map(|a| {
+            (
+                a["state"].as_str().unwrap(),
+                a["text"].as_str().unwrap(),
+                a["undo"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    let created_sub = "Created a sub-task of TSK-2".to_string();
+    let nested_text = format!("Created a sub-task of {sub}");
+    assert_eq!(
+        rows,
+        [
+            ("refused", "Moved TSK-2 to in_review", "none"),
+            ("done", created_sub.as_str(), "none"),
+            ("refused", nested_text.as_str(), "none"),
+            ("done", "Started TSK-1", "never"),
+            ("done", "Cancelled the run on TSK-1", "never"),
+        ],
+        "a reading call is not an action"
+    );
+    assert_eq!(actions[0]["reason"], undeclared.as_str());
+    assert_eq!(actions[2]["reason"], nested.as_str());
+    assert!(actions[1]["reason"].is_null());
+
+    // The refusals are failed `lumi` rows for the person.
+    let refused: Vec<(String, Option<Uuid>, Option<String>)> = sqlx::query_as(
+        "select caller, user_id, error from mcp_calls where ok = 0 order by created_at, rowid",
+    )
+    .fetch_all(&f.engine.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        refused,
+        [
+            ("lumi".to_string(), Some(f.owner), Some(undeclared)),
+            ("lumi".to_string(), Some(f.owner), Some(nested)),
+        ]
+    );
+}
+
+/// `Issue.lumiActions`: the task's changes by Lumi, with the person's name;
+/// Lumi's comment and a person's own call are left out.
+#[tokio::test]
+async fn a_tasks_lumi_actions_list_its_changes_for_the_person() {
+    let f = fixture().await;
+    let job = f.asked(f.workspace).await;
+    let token = &job.token;
+    f.ok(
+        token,
+        "comment",
+        json!({"task": "TSK-1", "body": "Starting it again."}),
+    )
+    .await;
+    f.ok(token, "retry_run", json!({"task": "TSK-1"})).await;
+    f.refused(
+        token,
+        "move_task",
+        json!({"task": "TSK-1", "status": "done"}),
+    )
+    .await;
+    f.ok(
+        token,
+        "set_priority",
+        json!({"task": "TSK-2", "priority": "high"}),
+    )
+    .await;
+    let person = auth::create_api_token(&f.engine.db, f.owner, "mcp")
+        .await
+        .unwrap()
+        .1;
+    f.ok(
+        &person,
+        "set_priority",
+        json!({"task": "TSK-1", "priority": "low"}),
+    )
+    .await;
+
+    let query = format!(
+        r#"{{ issue(id: "{}") {{ lumiActions {{ {ACTION_FIELDS} }} }} }}"#,
+        f.tasks[0]
+    );
+    let data = f
+        .gql_as(f.owner, &query)
+        .await
+        .unwrap_or_else(|error| panic!("lumiActions: {error}"));
+    let actions = data["issue"]["lumiActions"].as_array().unwrap();
+    assert_eq!(actions.len(), 1, "only the run Lumi started: {actions:?}");
+    let action = &actions[0];
+    assert_eq!(action["state"], "done");
+    assert_eq!(action["text"], "Started TSK-1");
+    assert_eq!(action["activity"], "started this task");
+    assert_eq!(action["for"], "Rosa Park");
+    assert_eq!(action["forMe"], true);
+    assert_eq!(action["undo"], "never");
+    assert_eq!(action["task"], f.source(f.tasks[0], "TSK-1"));
 }
