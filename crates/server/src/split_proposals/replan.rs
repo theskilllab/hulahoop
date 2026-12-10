@@ -46,7 +46,7 @@ impl Engine {
         };
         let previous = runs.newest_succeeded(issue.id, false, None).await?;
         let run = self
-            .start_run_spending(issue.id, agent, previous, false, Asked::PlanAgain)
+            .start_run_spending(issue.id, agent, previous, false, Asked::PlanAgain, None)
             .await?;
         let person = self.author_name("human", Some(&by.to_string())).await?;
         self.comment(

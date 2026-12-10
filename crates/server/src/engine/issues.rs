@@ -459,7 +459,7 @@ impl Engine {
         // The turn is spent with the run that takes it, in one write: a start
         // the server refused (no preflight yet, the run cap) costs the task
         // nothing, and a run that fails at once refunds a turn already spent.
-        self.start_run_spending(issue.id, agent, parent, true, Asked::Server)
+        self.start_run_spending(issue.id, agent, parent, true, Asked::Server, None)
             .await?;
         Ok(())
     }
@@ -558,6 +558,9 @@ impl Engine {
             .end_without_report(run_id, "failed", &message, None)
             .await?;
         persist_run_metrics(&self.db, &run, &usage, Some(&message)).await?;
+        // Read so the failure is on record beside the others; what follows a
+        // server error does not change with the reading.
+        self.read_failed_run(&run, Ended::default()).await;
         self.publish_diff(run_id);
         self.comment(
             issue_id,

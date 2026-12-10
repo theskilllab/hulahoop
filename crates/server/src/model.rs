@@ -379,10 +379,24 @@ pub struct Run {
     /// read, while the run was still running.
     #[graphql(skip)]
     pub report_refused: Option<String>,
+    /// A run held in the queue: no runner claims it before this time.
+    #[graphql(skip)]
+    pub not_before: Option<String>,
+    /// The least memory the run is admitted with, above its prediction.
+    #[graphql(skip)]
+    pub memory_floor_bytes: Option<i64>,
     pub created_at: DateTime<Utc>,
 }
 
 impl Run {
+    /// Whether the run is held in the queue until after `now`.
+    pub fn held_at(&self, now: DateTime<Utc>) -> bool {
+        self.not_before
+            .as_deref()
+            .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+            .is_some_and(|at| at > now)
+    }
+
     pub fn status_enum(&self) -> hulahoop_core::RunStatus {
         hulahoop_core::RunStatus::parse(&self.status).unwrap_or(hulahoop_core::RunStatus::Queued)
     }

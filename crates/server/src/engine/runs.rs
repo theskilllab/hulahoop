@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::models;
-use crate::services::runs::NewRun;
+use crate::services::runs::{Hold, NewRun};
 use crate::services::{AgentService, IssueService, RepoService, RunService, RunnerJobService};
 use crate::waits::Asked;
 use std::fs;
@@ -14,19 +14,26 @@ impl Engine {
         agent_id: Option<Uuid>,
         parent_run_id: Option<Uuid>,
     ) -> Result<Run> {
-        self.start_run_spending(issue_id, agent_id, parent_run_id, false, Asked::Person)
-            .await
+        self.start_run_spending(
+            issue_id,
+            agent_id,
+            parent_run_id,
+            false,
+            Asked::Person,
+            None,
+        )
+        .await
     }
 
     /// Starts the next turn on a task as the server would: a held task is
     /// refused, where a person's [`Engine::start_run`] passes the hold.
     pub async fn start_run_if_free(&self, issue_id: Uuid) -> Result<Run> {
-        self.start_run_spending(issue_id, None, None, false, Asked::Server)
+        self.start_run_spending(issue_id, None, None, false, Asked::Server, None)
             .await
     }
 
     /// [`Engine::start_run`], spending one of the task's turns with the run
-    /// when `spend_turn` is set.
+    /// when `spend_turn` is set, and queued under `hold` when one is given.
     #[expect(
         clippy::too_many_lines,
         reason = "longer than the limit when it was set; split it"
@@ -38,6 +45,7 @@ impl Engine {
         parent_run_id: Option<Uuid>,
         spend_turn: bool,
         asked: Asked,
+        hold: Option<Hold>,
     ) -> Result<Run> {
         let issue = IssueService::new(&self.db).get(issue_id).await?;
         // A task with no repository still runs: the agent works in an empty
@@ -209,6 +217,9 @@ impl Engine {
                 // The parent is how the next turn reads the one before it (a review's
                 // findings, a handover); dropping it left reworks without the review.
                 parent_run_id,
+                not_before: hold.as_ref().and_then(|hold| hold.not_before),
+                memory_floor_bytes: hold.as_ref().and_then(|hold| hold.memory_floor_bytes),
+                wait_reason: hold.as_ref().and_then(|hold| hold.wait_reason.as_deref()),
             },
         )
         .await?;

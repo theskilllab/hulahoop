@@ -434,47 +434,10 @@ impl Engine {
         }
         Some(reading)
     }
-
-    /// Reads why a run failed from its error. Returns the category to store
-    /// when the model is sure; `keyword` is what Hulahoop's own match said.
-    pub(crate) async fn read_failure(
-        &self,
-        run: &Run,
-        error: &str,
-        keyword: Option<&str>,
-    ) -> Option<String> {
-        let asked = self
-            .ask_decision_model(run, "failure", error, decision::failure_questions())
-            .await?;
-        let answer = asked.answers.get("failure");
-        let id = self
-            .store_decision(
-                run,
-                "failure",
-                answer,
-                keyword,
-                &asked.model,
-                asked.latency_ms,
-                asked.cost_usd,
-                answer
-                    .is_none()
-                    .then_some("the model did not answer this question"),
-            )
-            .await
-            .ok()?;
-        let answer = answer?;
-        if answer.probability < decision::THRESHOLD
-            || !decision::FAILURES.contains(&answer.answer.as_str())
-        {
-            return None;
-        }
-        self.use_decision(id).await;
-        Some(answer.answer.clone())
-    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::db::Db;
     use crate::engine::RunCompletion;
@@ -496,14 +459,14 @@ mod tests {
 
     /// What the fake Decisions API answers, and what it was asked.
     #[derive(Default)]
-    struct Fake {
+    pub(crate) struct Fake {
         /// The answer to each question key.
-        answers: Value,
+        pub(crate) answers: Value,
         /// A status other than 200 to answer with.
-        fails_with: Option<u16>,
+        pub(crate) fails_with: Option<u16>,
         /// How long it takes to answer.
-        delay_ms: u64,
-        asked: Vec<Value>,
+        pub(crate) delay_ms: u64,
+        pub(crate) asked: Vec<Value>,
     }
 
     async fn decisions_api(fake: Arc<Mutex<Fake>>) -> String {
@@ -570,7 +533,7 @@ mod tests {
         format!("http://{address}")
     }
 
-    fn choice(winner: &str, probability: f64) -> Value {
+    pub(crate) fn choice(winner: &str, probability: f64) -> Value {
         json!({
             "type": "choice",
             "choice": winner,
@@ -579,13 +542,13 @@ mod tests {
         })
     }
 
-    struct Stage {
-        directory: PathBuf,
-        engine: Engine,
-        fake: Arc<Mutex<Fake>>,
-        issue: Uuid,
+    pub(crate) struct Stage {
+        pub(crate) directory: PathBuf,
+        pub(crate) engine: Engine,
+        pub(crate) fake: Arc<Mutex<Fake>>,
+        pub(crate) issue: Uuid,
         /// A Developer run that is running.
-        run: Uuid,
+        pub(crate) run: Uuid,
     }
 
     impl Drop for Stage {
@@ -596,7 +559,7 @@ mod tests {
 
     /// A task in progress with a Developer run running, and a fake Decisions
     /// API the engine points at. No decision model is connected yet.
-    async fn stage(tag: &str) -> Stage {
+    pub(crate) async fn stage(tag: &str) -> Stage {
         let directory = env::temp_dir().join(format!("hulahoop-decision-{tag}-{}", Uuid::now_v7()));
         let db = Db::open(&directory).await.unwrap();
         let workspace = db.seed_local().await.unwrap();
@@ -646,7 +609,7 @@ mod tests {
     }
 
     impl Stage {
-        async fn connect(&self) {
+        pub(crate) async fn connect(&self) {
             self.engine
                 .set_agent_key(decision::ENTRY, KEY)
                 .await
@@ -654,11 +617,11 @@ mod tests {
             self.fake.lock().unwrap().asked.clear();
         }
 
-        fn answers(&self, answers: Value) {
+        pub(crate) fn answers(&self, answers: Value) {
             self.fake.lock().unwrap().answers = answers;
         }
 
-        async fn finish(&self, completion: Value) -> Run {
+        pub(crate) async fn finish(&self, completion: Value) -> Run {
             let completion: RunCompletion = serde_json::from_value(completion).unwrap();
             self.engine
                 .complete_run(self.run, completion)
@@ -666,7 +629,7 @@ mod tests {
                 .unwrap()
         }
 
-        async fn status(&self) -> String {
+        pub(crate) async fn status(&self) -> String {
             IssueService::new(&self.engine.db)
                 .get(self.issue)
                 .await
@@ -674,7 +637,7 @@ mod tests {
                 .status
         }
 
-        async fn last_note(&self) -> Option<(String, bool)> {
+        pub(crate) async fn last_note(&self) -> Option<(String, bool)> {
             sqlx::query_as(
                 "select body, pinned from comments where issue_id = ? and author_type = 'server' order by rowid desc limit 1",
             )
@@ -684,7 +647,7 @@ mod tests {
             .unwrap()
         }
 
-        async fn decisions(&self) -> Vec<Decision> {
+        pub(crate) async fn decisions(&self) -> Vec<Decision> {
             DecisionService::new(&self.engine.db)
                 .of_run(self.run)
                 .await
@@ -1216,6 +1179,13 @@ mod tests {
             .await;
 
         assert_eq!(run.failure_category.as_deref(), Some("runner"));
+        // The model is still asked, so the two readings can be compared; the
+        // runner's own report is the reading acted on, not the model's.
+        let decisions = stage.decisions().await;
+        assert_eq!(decisions.len(), 1);
+        assert_eq!(decisions[0].kind, "failure");
+        assert_eq!(decisions[0].marker.as_deref(), Some("out_of_memory"));
+        assert!(!decisions[0].used);
     }
 
     #[tokio::test]

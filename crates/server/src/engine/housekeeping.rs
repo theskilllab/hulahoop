@@ -40,11 +40,14 @@ impl Engine {
             persist_run_metrics(&self.db, run, &usage, Some(&reason)).await?;
             self.publish_diff(run.id);
             // Started again, the run would be refused the same way, so it
-            // goes to a person rather than to the sweep.
+            // goes to a person rather than to the sweep, whatever the reading.
             if run.report_refused.is_some() {
+                self.read_failed_run(run, Ended::default()).await;
                 if let Err(error) = self.hand_failure_to_person(run.id, Ended::default()).await {
                     tracing::warn!(run = %run.id, "handing a refused run to a person: {error:#}");
                 }
+            } else {
+                self.settle_failure(run, Ended::default()).await;
             }
         }
         Ok(dead)

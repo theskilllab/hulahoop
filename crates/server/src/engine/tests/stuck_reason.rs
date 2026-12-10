@@ -245,7 +245,7 @@ impl Stage {
             .get(self.run.id)
             .await
             .unwrap();
-        failure_note("Developer", &run, Ended::default())
+        failure_note("Developer", &run, Ended::default(), None)
     }
 
     async fn decisions(&self) -> Vec<Decision> {

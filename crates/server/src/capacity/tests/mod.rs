@@ -10,6 +10,7 @@ use std::{env, fs};
 use tokio::time;
 
 mod family;
+mod held;
 
 #[test]
 fn the_90th_percentile_is_the_nearest_rank() {
