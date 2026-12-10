@@ -1,8 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
+import "./ContextMenu.css";
 
+/**
+ * One entry of a menu. On an action, `lead` is text drawn before the label that
+ * is never cut (a sub-task's key and status), while a long label shrinks with an
+ * ellipsis; `title` is the row's tooltip, for a label that may be cut.
+ */
 export type MenuItem =
-  | { label: string; onSelect: () => void; hint?: string; disabled?: boolean; danger?: boolean }
+  | { label: string; onSelect: () => void; lead?: string; title?: string; hint?: string; disabled?: boolean; danger?: boolean }
   | { heading: string }
   | "separator";
 
@@ -92,7 +98,8 @@ export default function ContextMenu({
           <button
             type="button"
             role="menuitem"
-            key={item.label}
+            key={`${item.lead ?? ""}${item.label}`}
+            title={item.title}
             disabled={item.disabled}
             className={item.danger ? "danger" : undefined}
             onClick={() => {
@@ -101,7 +108,10 @@ export default function ContextMenu({
               item.onSelect();
             }}
           >
-            <span>{item.label}</span>
+            <span className="ctx-text">
+              {item.lead ? <span className="ctx-lead">{item.lead}</span> : null}
+              <span className="ctx-label">{item.label}</span>
+            </span>
             {item.hint ? <kbd>{item.hint}</kbd> : null}
           </button>
         ),

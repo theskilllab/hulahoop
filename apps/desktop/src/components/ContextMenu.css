@@ -1,0 +1,33 @@
+/* A long label ends in an ellipsis; the lead before it is never cut. */
+.ctx-menu {
+  max-width: min(480px, calc(100vw - 8px));
+}
+
+/* `pre` keeps the lead's trailing space, which a flex item would drop, and keeps the row on one line. */
+.ctx-text {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: pre;
+}
+
+.ctx-lead {
+  flex: none;
+}
+
+.ctx-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ctx-menu kbd {
+  flex: none;
+  white-space: nowrap;
+}
+
+.ctx-head {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
