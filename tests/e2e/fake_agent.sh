@@ -6,6 +6,7 @@ set -euo pipefail
 # A Lumi turn carries no agent name and no checkout: the question arrives as
 # `--message`, and the answer is one JSON object on a plain line. The line is
 # prefixed so the transcript keeps it as text rather than as an unknown event.
+# Lumi acts through the person tools, as the asking person, before it answers.
 if [ -z "${HULAHOOP_AGENT:-}" ]; then
   message=""
   while [ $# -gt 0 ]; do
@@ -16,7 +17,12 @@ if [ -z "${HULAHOOP_AGENT:-}" ]; then
   done
   case "$message" in
     *follow-up*)
-      echo 'LUMI {"reply":"One thing is missing: nothing says what subtract does below zero.","proposal":{"title":"File the follow-up","items":[{"group":"Tasks","text":"Create a task to decide what subtract does below zero","action":"create_issue","args":{"title":"decide what subtract does below zero","project":"Bali","body":"subtract(3, 5) has a decided answer"}}]}}'
+      curl -sf -X POST "${HULAHOOP_MCP_URL:?Lumi was given no tools}" \
+        -H "Authorization: Bearer ${HULAHOOP_MCP_TOKEN:?Lumi was given no token}" \
+        -H 'Content-Type: application/json' \
+        -H 'Accept: application/json, text/event-stream' \
+        -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"create_task","arguments":{"title":"decide what subtract does below zero","body":"subtract(3, 5) has a decided answer"}}}' >/dev/null
+      echo 'LUMI {"reply":"Filed it: nothing said what subtract does below zero.","chips":["Plan it now"],"skipped":[{"task":"EX-404","reason":"no such task to link"}]}'
       ;;
     *)
       echo 'LUMI {"reply":"The board looks healthy."}'
