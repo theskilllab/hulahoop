@@ -175,6 +175,7 @@ fn main() {
             start_drag,
             set_traffic_lights,
             open_url,
+            sound::play_sound,
             menu::set_theme_menu,
             tray::set_status,
             update_check,

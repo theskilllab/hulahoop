@@ -57,6 +57,7 @@ import { commandForKey, GO_VIEWS, hasShell, syncThemeMenu, type MenuCommand } fr
 import { inboxItems } from "./inbox";
 import { statusTarget } from "./statusMenu";
 import { useStatusMenu } from "./useStatusMenu";
+import { useSounds } from "./useSounds";
 import { applyTheme, THEMES } from "./theme";
 
 /** The tables behind what the rail and the board draw: tasks, runs, shelves and counts. */
@@ -305,6 +306,11 @@ export default function App() {
     runs: runners,
     agents,
     milestones,
+  });
+  useSounds({
+    workspaceId: connected && view.name !== "connect" && listFor === workspaceId ? workspaceId : null,
+    issues,
+    onInbox: view.name === "inbox",
   });
 
   /**

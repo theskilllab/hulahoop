@@ -13,6 +13,7 @@ import {
 import { Avatar, fmtWhen } from "../components/TaskBits";
 import ApiTokens from "./ApiTokens";
 import Members from "./Members";
+import SoundSetting from "./SoundSetting";
 import { applyTheme, resolvedTheme, savedPalette, THEME_GROUPS, THEMES } from "../theme";
 import { closeModal } from "../useModal";
 
@@ -302,6 +303,7 @@ export default function Settings({ workspace, initialTab, onChanged, onClose }: 
             <GithubAccountBlock />
             <ApiTokens />
             <Themes />
+            <SoundSetting />
           </>
         ) : (
           <>
