@@ -89,6 +89,62 @@ the queued run; nothing further starts.
 
 ## How a turn ended (`turn_ending`, `needs_person`)
 
-Asked when a turn recorded no verdict or question. The reading is only a
-suggestion quoted in the note that asks a person to look (see
+Asked about every turn that succeeded with a closing message, in one request
+with two questions (code: `crates/server/src/decision/turn.rs`). Both answers
+are stored with `marker`, what the turn recorded itself: its verdict,
+`question` when it filed one, `none` when it recorded nothing.
+
+`ending`, how the turn ended:
+
+| Answer | Means |
+| --- | --- |
+| `done` | The agent says its own work is complete; a caveat does not change this. |
+| `handing_over` | It did part and passes the rest to the next agent. |
+| `asking_a_person` | It puts a question to a person and will not go on until it is answered. |
+| `could_not_do` | It did not do the work this turn was for, or cannot go on. |
+| `approved` | It reviewed someone else's work and accepts it. |
+| `changes_requested` | It reviewed someone else's work and wants it changed. |
+
+`needs_person`, what the work must wait for a person for:
+
+| Answer | Stops | Means |
+| --- | --- | --- |
+| `nothing` | no | It reports the work and asks for nothing. |
+| `a_warning` | no | It warns of a risk or a limit and the work goes on. |
+| `unverified` | no | It could not check or try something and reports it or passes it on. |
+| `for_later` | no | Something only a person can look at or do later, which the work does not wait for. |
+| `an_answer` | yes | A question or decision the agent cannot go on without. |
+| `an_overrule` | yes | A choice the agent made and says the person may want to reject. |
+| `a_secret` | yes | A key, password, token or sign-in the work cannot proceed without. |
+| `access` | yes | A permission, an account or a system the work cannot proceed without. |
+
+What follows acts only on a work turn recorded as `done` that would go on to
+the next agent. It waits for a person instead when, weighed in this order at
+0.7 or more (`decision::STOP_THRESHOLD`):
+
+1. `needs_person` is one of the four that stop;
+2. else `ending` is `could_not_do`;
+3. else `ending` is `asking_a_person`, unless `needs_person` is one of the four
+   that go on at 0.7 or more.
+
+The decision that stopped the turn is the one marked `used`, and the pinned
+note names the reason: "unable to go on …" or "having made a choice you may
+want to overrule". A review, a filed question and a turn that recorded nothing
+are read and stored only; on a turn that recorded nothing, a reading at 0.8 or
+more is quoted as a suggestion in the note that asks a person to look (see
 `docs/CONNECTORS.md`).
+
+Retired answers: before v0.1.4, `needs_person` offered `nothing`, `a_decision`,
+`a_secret`, `access` and `something_else`, with `a_secret` and `access` meaning
+anything a person must supply rather than what the work cannot proceed
+without. Rows stored then keep their answers as they are; `a_decision` and
+`something_else` are never offered now and never stop a fresh reading, but a
+task still blocked on such a stop keeps its words. Counts of `needs_person`
+across the change are not comparable.
+
+How the wording reads on real messages is tried by an ignored test that calls
+a real model:
+
+```sh
+HULAHOOP_DECISION_LIVE_KEY=… cargo test -p hulahoop-server --test turn_wording_live -- --ignored --nocapture
+```

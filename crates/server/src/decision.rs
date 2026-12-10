@@ -18,6 +18,12 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use std::env;
 
+mod turn;
+
+pub use turn::{
+    need_blocks, reads_as_stop, turn_questions, BLOCKING_NEEDS, ENDINGS, NEEDS, STOP_THRESHOLD,
+};
+
 /// The connector's provider name in the `connectors` table.
 pub const PROVIDER: &str = "decision";
 /// The connector's id on the Connectors screen.
@@ -331,57 +337,6 @@ fn reading(answer: &Value) -> Option<Reading> {
     }
 }
 
-/// How an agent's turn ended, read from its closing message.
-pub const ENDINGS: [&str; 6] = [
-    "done",
-    "handing_over",
-    "asking_a_person",
-    "could_not_do",
-    "approved",
-    "changes_requested",
-];
-
-/// What a closing message needs from a person before work can go on.
-/// `nothing` is the only answer that needs no person.
-pub const NEEDS: [&str; 5] = [
-    "nothing",
-    "a_decision",
-    "a_secret",
-    "access",
-    "something_else",
-];
-
-/// The two questions asked about a closing message.
-pub fn turn_questions(changed_files: usize) -> Value {
-    json!({
-        "ending": {
-            "type": "choice",
-            "instructions": format!(
-                "This is the closing message of a coding agent's turn on a task. The turn changed {changed_files} file(s). How did the turn end?"
-            ),
-            "criteria": {
-                "done": "The agent says its own work on the task is complete.",
-                "handing_over": "The agent did part of the work and passes the rest to the next agent, without asking anyone anything.",
-                "asking_a_person": "The agent cannot go on until a person answers a question or makes a decision.",
-                "could_not_do": "The agent says it could not do the work this turn was for, or cannot go on.",
-                "approved": "The agent reviewed someone else's work and accepts it.",
-                "changes_requested": "The agent reviewed someone else's work and wants it changed before it is accepted."
-            }
-        },
-        "needs_person": {
-            "type": "choice",
-            "instructions": "What does this message need from a person before work on the task can continue?",
-            "criteria": {
-                "nothing": "Work can continue without a person.",
-                "a_decision": "A choice or an answer only a person can give.",
-                "a_secret": "A key, password, token or sign-in.",
-                "access": "A permission, an account or a system the agent cannot reach.",
-                "something_else": "Anything else only a person can supply."
-            }
-        }
-    })
-}
-
 /// Why a run failed, in the categories Cost control ranks.
 pub const FAILURES: [&str; 13] = [
     "auth",
@@ -525,60 +480,5 @@ mod tests {
                 "{category}"
             );
         }
-    }
-
-    #[test]
-    fn the_needs_are_four_that_go_on_then_four_that_stop() {
-        assert_eq!(
-            NEEDS,
-            [
-                "nothing",
-                "a_warning",
-                "unverified",
-                "for_later",
-                "an_answer",
-                "an_overrule",
-                "a_secret",
-                "access",
-            ]
-        );
-        for need in BLOCKING_NEEDS {
-            assert!(NEEDS.contains(&need), "{need}");
-            assert!(need_blocks(need), "{need}");
-        }
-        for need in [
-            "nothing",
-            "a_warning",
-            "unverified",
-            "for_later",
-            "a_decision",
-            "something_else",
-        ] {
-            assert!(!need_blocks(need), "{need}");
-        }
-    }
-
-    #[test]
-    fn the_stop_rule_names_the_kind_that_stops() {
-        let read = |answer: &str, probability: f64| Reading {
-            answer: answer.to_string(),
-            probability,
-        };
-        let overrule = reads_as_stop(
-            Some(&read("handing_over", 0.61)),
-            Some(&read("an_overrule", 0.78)),
-        );
-        assert_eq!(overrule, Some(("needs_person", 0.78)));
-        let asking = reads_as_stop(
-            Some(&read("asking_a_person", 0.75)),
-            Some(&read("nothing", 0.6)),
-        );
-        assert_eq!(asking, Some(("turn_ending", 0.75)));
-        let not_tried = reads_as_stop(
-            Some(&read("asking_a_person", 0.71)),
-            Some(&read("for_later", 0.91)),
-        );
-        assert_eq!(not_tried, None);
-        assert_eq!(STOP_THRESHOLD, 0.7);
     }
 }

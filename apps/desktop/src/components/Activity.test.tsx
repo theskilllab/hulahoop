@@ -68,7 +68,7 @@ describe("RunCard", () => {
     const { unmount } = render(
       <RunCard run={run({ decisions: [{ ...decision, used: true }] })} agentName="Builder" onOpenTranscript={vi.fn()} />,
     );
-    expect(screen.getByText(/Jev read it as asking a person \(0\.93\)/)).toBeTruthy();
+    expect(screen.getByText(/Jev read it as unable to go on until a person answers \(0\.93\)/)).toBeTruthy();
     expect(screen.queryByText(/Read by/)).toBeNull();
     unmount();
 

@@ -48,8 +48,9 @@ stored. Only `read_failure` stores Hulahoop's own reading beside the model's
 (`decisions.marker`); for every other entry the answer is "not recorded:
 nothing stores this reading". The parent's measured figures (2026-12-08): the
 model was asked 10 times in 10 days, all of kind `failure`, all ten right;
-28 runs failed in that time, so 18 were never read; the kinds `turn_ending`
-and `needs_person` have never been recorded on the live server.
+28 runs failed in that time, so 18 were never read. The kinds `turn_ending`
+and `needs_person` are recorded since every succeeded turn is read
+(2026-12-09); see B4 for their figures.
 
 ## A. Why a run failed
 
@@ -274,12 +275,22 @@ and `needs_person` have never been recorded on the live server.
 - **Place:** `crates/server/src/decisions.rs`, `read_turn`,
   `TurnReading::asks` and `TurnReading::finished`;
   `crates/server/src/engine.rs`, `waiting_note`.
-- **Today:** the model is asked for `ending` (5 options) and `needs_person`;
-  the answer only adds a sentence to the pinned note. `finished()` drops the
-  reading when `needs_person` is `yes` at any probability (no threshold).
-- **Wrong how often:** not recorded: the two kinds have never been stored on
-  the live server.
-- **A wrong answer costs:** nothing today: the reading is not acted on.
+- **Today:** every succeeded turn with a closing message is read for `ending`
+  (6 options) and `needs_person` (8 options: `nothing`, `a_warning`,
+  `unverified`, `for_later` go on; `an_answer`, `an_overrule`, `a_secret`,
+  `access` stop). A work turn recorded as done waits for a person when, at
+  0.7 or more, the need is one that stops; else the ending is `could_not_do`;
+  else the ending is `asking_a_person` and the need is not surely one that
+  goes on. On a parked turn the reading only adds a sentence to the pinned
+  note; `asks()` and `finished()` count only the needs that stop.
+- **Wrong how often:** 2026-12-10, under the old question (five needs, the
+  ending weighed first): about 21 turns read, 5 stopped: 1 rightly, 2 for
+  something worth knowing but not worth stopping for, 2 wrongly. The question
+  was changed for v0.1.4 so that a caveat has answers that do not stop.
+- **A wrong answer costs:** a wrong stop costs a person a resume and the agent
+  an empty turn, which on HUL-193 turned a caveat into a second
+  interruption; a missed stop costs the next agent a turn built on a choice
+  the person would have rejected.
 - **Ruling:** Decision model, already planned (sub-task 3). A limit for that
   task: `approved` is never taken from the model (it opens a pull request and
   pushes), and no ending read by the model may publish; it may run the

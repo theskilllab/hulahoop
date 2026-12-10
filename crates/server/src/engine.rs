@@ -36,8 +36,9 @@ mod tool_folders;
 mod turn_line;
 mod turn_reading;
 
+pub use crate::decision::STOP_THRESHOLD;
 use null_default::null_as_default;
-pub use turn_reading::{StoppedTurn, STOP_THRESHOLD};
+pub use turn_reading::StoppedTurn;
 
 use crate::capacity::Report;
 #[cfg(test)]

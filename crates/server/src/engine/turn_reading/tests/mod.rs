@@ -1,4 +1,5 @@
 use super::*;
+use crate::decision::Reading;
 
 fn read_as(ending: Option<(&str, f64)>, needs: Option<(&str, f64)>) -> TurnReading {
     let answer = |(answer, probability): (&str, f64)| {
