@@ -37,6 +37,7 @@ async fn call(db: &Db, job: Uuid, tool: &str, issue: Option<Uuid>, error: Option
             tool,
             arguments: "{}",
             error,
+            undo: None,
         })
         .await
         .unwrap();

@@ -4,11 +4,11 @@
 use super::lumi_caller::LumiAsk;
 use super::run_tools::{comments_json, task_json};
 use super::tools::Args;
-use super::Touched;
 use super::{
     change_tools, checklist_tools, link_tools, proposal_tools, report_tools, split_tools,
     turn_tools, updates_tools,
 };
+use super::{undo, Touched};
 use crate::auth;
 use crate::engine;
 use crate::engine::Engine;
@@ -328,6 +328,7 @@ async fn move_task(
         .into_iter()
         .find(|(id, _)| !before.contains(id))
         .map(|(id, agent)| json!({ "run": id, "agent": agent }));
+    touched.undo = undo::moved(engine, &issue, target, started.is_some()).await?;
     Ok(json!({ "key": moved.issue_key, "status": moved.status, "started": started }))
 }
 
@@ -428,6 +429,7 @@ async fn set_priority(
     IssueService::new(&engine.db)
         .set_text(issue.id, TextField::Priority, priority)
         .await?;
+    touched.undo = Some(undo::priority(&issue));
     Ok(json!({ "key": issue.issue_key, "priority": priority }))
 }
 
@@ -466,8 +468,10 @@ async fn archive_note(
         bail!("no such note: {id}");
     };
     touched.workspace = Some(workspace);
-    let note = MemoryService::new(&engine.db)
-        .archive(id, args.flag("archived", true))
-        .await?;
+    let notes = MemoryService::new(&engine.db);
+    let was_archived = notes.get(id).await?.archived_at.is_some();
+    let archived = args.flag("archived", true);
+    let note = notes.archive(id, archived).await?;
+    touched.undo = undo::note(id, archived, was_archived);
     Ok(json!({ "id": note.id, "archived": note.archived_at.is_some() }))
 }

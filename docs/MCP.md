@@ -80,6 +80,43 @@ person taken out of a workspace mid-question is refused on the next call.
   `/artifacts/*` answer `401`. Before its job is claimed and once it has
   finished, it is unknown (`401`).
 
+### Undo
+
+A change Lumi made can be put back when its tool offered an Undo: the inverse
+person tool call, stored with the call's record. Everything in it is named by
+id, never by key, so it cannot land on a task of another workspace.
+
+| Tool | Undo |
+| --- | --- |
+| `set_priority` | `set_priority` with the priority it had |
+| `update_task` | `update_task` with the title and body it had (only the ones changed) |
+| `set_milestone` | `set_milestone` with the milestone it had, or `none` |
+| `set_assignee` | `set_assignee` with the agent id it had, `me` for a person, or `none` |
+| `move_task` | `move_task` back to the status it had |
+| `add_after` / `remove_after` | the other one, same two tasks |
+| `archive_note` | `archive_note` with the opposite `archived` |
+
+No other tool offers one; a tool whose changes are never undone
+(`cancel_run`, `retry_run`, `answer_question` and the like) reads `never`.
+An Undo is offered only when the call changed something it can restore:
+
+- `move_task`: not when the move started a run, not from or to `done` (a
+  finish and a merge are not put back by a move), not for a parent, and only
+  when the workflow declares the move back.
+- `add_after`: only when the link was not there before.
+- `remove_after`: not when the removal started a run.
+- `archive_note`: only when the note's archived state changed.
+
+`undoLumiAction(callId: UUID!): LumiAction!` runs the stored call as the
+person who presses Undo, who must be a member of the call's workspace; a call
+that is not Lumi's, or in a workspace they are not in, is "no such action".
+The inverse goes through the same path as that person's own MCP call, with the
+same refusals, and leaves a `person` row. A second Undo is "this action was
+already undone", and an action with none is "this action has no Undo". When
+the tool refuses (the workflow changed since, say), the refusal is the
+mutation's error and the action stays available. Undoing after a later change
+writes the old value over the newer one, as doing it by hand would.
+
 ## What a run is handed
 
 The runner sets both or neither of these on every agent it starts:
@@ -720,7 +757,14 @@ reads what Lumi is reading and an answer's sources from those rows
 read from the same rows: `LumiMessage.actions` lists a reply's job's changing
 calls, done or refused with the call's error as the reason, and
 `Issue.lumiActions` the changes Lumi made on a task (its comments left out),
-each with the person it acted for. A person reads the calls through GraphQL:
+each with the person it acted for.
+
+A call that worked and can be put back stores its inverse in `undo`, as JSON
+`{"tool", "arguments"}` with ids, never cut; `undone_at` is when a person ran
+it. `LumiAction.undo` is `none` on a refused row, else `never` for a tool
+whose changes are never undone, `undone` once undone, `available` when an
+Undo is stored, and `none` otherwise. `Issue.lumiActions` leaves out a change
+that was undone. A person reads the calls through GraphQL:
 
 ```graphql
 mcpCalls(issueId: UUID, runId: UUID, limit: Int = 100): [McpCall!]!

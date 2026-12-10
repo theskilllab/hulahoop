@@ -1171,3 +1171,614 @@ async fn a_tasks_lumi_actions_list_its_changes_for_the_person() {
     assert_eq!(action["undo"], "never");
     assert_eq!(action["task"], f.source(f.tasks[0], "TSK-1"));
 }
+
+// Undo (part 2b, the parent's D7 with P9 and P11 to P19): a change Lumi made
+// offers the inverse person tool call, and `undoLumiAction` runs it as the
+// person who presses Undo.
+
+/// The fixture's workflow with the moves back an Undo needs declared (To do →
+/// Backlog, In progress → To do), and In progress the Developer's, so that a
+/// move into it starts a run (on a task with no repository, which needs no
+/// preflight).
+const UNDO_WORKFLOW: &str = "# Workflows\n\nTurns: 6\n\n## Backlog\n\nUsers: human\n\nNext: To do\n\n## To do\n\nUsers: human\n\nNext: In progress\n\nNext: Backlog\n\n## In progress\n\nUsers: @Developer\n\nNext: In review\n\nNext: To do\n\n## Blocked\n\nUsers: human\n\nNext: In progress\n\n## In review\n\nUsers: human\n\nNext: Done\n\n## Done\n\nUsers: human\n\nNext: none\n";
+
+/// What an Undo test needs beyond the fixture.
+struct Undoable {
+    /// TSK-3 in backlog, TSK-4 in todo, TSK-5 in todo; none in a repository.
+    tasks: [Uuid; 3],
+    /// A milestone TSK-2 starts in, and another one.
+    milestones: [Uuid; 2],
+    /// The Developer agent, which TSK-1 starts assigned to.
+    agent: Uuid,
+    /// A workspace note, not archived.
+    note: Uuid,
+}
+
+async fn seed_milestone(db: &Db, workspace: Uuid, title: &str) -> Uuid {
+    let id = Uuid::now_v7();
+    let now = Utc::now().to_rfc3339();
+    sqlx::query("insert into milestones (id, workspace_id, project_id, title, body, status, target_date, created_at, updated_at) values (?,?,null,?,'','open',null,?,?)")
+        .bind(id).bind(workspace).bind(title).bind(&now).bind(&now)
+        .execute(&db.pool).await.unwrap();
+    id
+}
+
+async fn seed_note(db: &Db, workspace: Uuid) -> Uuid {
+    let id = Uuid::now_v7();
+    let now = Utc::now().to_rfc3339();
+    sqlx::query("insert into memories (id, workspace_id, scope, scope_ref, kind, title, body, created_at, updated_at) values (?,?,'workspace','','gotcha','Install jj first','The mirror needs jj.',?,?)")
+        .bind(id).bind(workspace).bind(&now).bind(&now)
+        .execute(&db.pool).await.unwrap();
+    id
+}
+
+impl Fixture {
+    /// The Undo workflow, three more tasks, two milestones, a note; TSK-2
+    /// with a body longer than the 4,096 bytes an argument is cut to (P11),
+    /// in the first milestone; TSK-1 assigned to the Developer.
+    async fn undoable(&self) -> Undoable {
+        let db = &self.engine.db;
+        self.engine
+            .set_workflow(self.workspace, UNDO_WORKFLOW)
+            .await
+            .unwrap();
+        let project: Uuid = sqlx::query_scalar("select project_id from repos where name = 'alpha'")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        let tasks = [
+            seed_task(db, self.workspace, Some(project), "TSK-3", "backlog").await,
+            seed_task(db, self.workspace, Some(project), "TSK-4", "todo").await,
+            seed_task(db, self.workspace, Some(project), "TSK-5", "todo").await,
+        ];
+        let milestones = [
+            seed_milestone(db, self.workspace, "First release").await,
+            seed_milestone(db, self.workspace, "Second release").await,
+        ];
+        sqlx::query("update issues set body = ?, milestone_id = ? where id = ?")
+            .bind(long_body())
+            .bind(milestones[0])
+            .bind(self.tasks[1])
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let agent: Uuid = sqlx::query_scalar("select id from agents where name = 'Developer'")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        sqlx::query("update issues set assignee_type = 'agent', assignee_id = ? where id = ?")
+            .bind(agent.to_string())
+            .bind(self.tasks[0])
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let note = seed_note(db, self.workspace).await;
+        Undoable {
+            tasks,
+            milestones,
+            agent,
+            note,
+        }
+    }
+
+    /// `undoLumiAction` as `user`: the action it returns, or the error.
+    async fn undo(&self, user: Uuid, call: Uuid) -> Result<Value, String> {
+        let mutation =
+            format!(r#"mutation {{ undoLumiAction(callId: "{call}") {{ id state undo }} }}"#);
+        self.gql_as(user, &mutation)
+            .await
+            .map(|data| data["undoLumiAction"].clone())
+    }
+
+    /// The newest call to `tool` by `caller`.
+    async fn newest_call(&self, caller: &str, tool: &str) -> Uuid {
+        sqlx::query_scalar(
+            "select id from mcp_calls where caller = ? and tool = ? order by created_at desc, rowid desc limit 1",
+        )
+        .bind(caller)
+        .bind(tool)
+        .fetch_one(&self.engine.db.pool)
+        .await
+        .unwrap_or_else(|error| panic!("no {caller} call to {tool}: {error}"))
+    }
+
+    /// Each action of the newest reply: its id and `undo`.
+    async fn undo_words(&self) -> Vec<(String, String)> {
+        let reply = self.reply_lists(self.owner).await;
+        reply["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| {
+                let word = |field: &str| a[field].as_str().unwrap().to_string();
+                (word("id"), word("undo"))
+            })
+            .collect()
+    }
+
+    /// The word `undo` reads for the call `id` in the newest reply.
+    async fn undo_word(&self, id: Uuid) -> String {
+        let words = self.undo_words().await;
+        words
+            .iter()
+            .find(|(action, _)| *action == id.to_string())
+            .map(|(_, word)| word.clone())
+            .unwrap_or_else(|| panic!("{id} is not an action of the reply: {words:?}"))
+    }
+
+    /// The ids `Issue.lumiActions` lists for `task`.
+    async fn task_action_ids(&self, task: Uuid) -> Vec<String> {
+        let query = format!(r#"{{ issue(id: "{task}") {{ lumiActions {{ id undo }} }} }}"#);
+        let data = self
+            .gql_as(self.owner, &query)
+            .await
+            .unwrap_or_else(|error| panic!("lumiActions: {error}"));
+        data["issue"]["lumiActions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["id"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// What the Undo table changes and reads back, all in one value.
+    async fn undoable_state(&self, u: &Undoable) -> Value {
+        let pool = &self.engine.db.pool;
+        type Text = (String, String, String, Option<Uuid>);
+        let (priority, title, body, milestone): Text =
+            sqlx::query_as("select priority, title, body, milestone_id from issues where id = ?")
+                .bind(self.tasks[1])
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        let assignee: (Option<String>, Option<String>) =
+            sqlx::query_as("select assignee_type, assignee_id from issues where id = ?")
+                .bind(self.tasks[0])
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        let links: i64 = sqlx::query_scalar(
+            "select count(*) from issue_links where issue_id = ? and linked_id = ? and kind = 'after'",
+        )
+        .bind(u.tasks[1])
+        .bind(self.tasks[0])
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let archived: bool =
+            sqlx::query_scalar("select archived_at is not null from memories where id = ?")
+                .bind(u.note)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        json!({
+            "priority": priority,
+            "title": title,
+            "body": body,
+            "milestone": milestone,
+            "assignee": [assignee.0, assignee.1],
+            "status": self.task_status(u.tasks[0]).await,
+            "after": links,
+            "note archived": archived,
+        })
+    }
+
+    async fn live_runs(&self, task: Uuid) -> i64 {
+        self.count(
+            "select count(*) from runs where issue_id = ? and status in ('queued', 'running')",
+            task,
+        )
+        .await
+    }
+
+    /// A person in no workspace the fixture made.
+    async fn outsider(&self) -> Uuid {
+        let id = Uuid::now_v7();
+        sqlx::query("insert into users (id, name, email, created_at) values (?, 'Bo', 'bo@example.test', ?)")
+            .bind(id)
+            .bind(Utc::now().to_rfc3339())
+            .execute(&self.engine.db.pool)
+            .await
+            .unwrap();
+        id
+    }
+}
+
+fn long_body() -> String {
+    format!("The old body. {}", "x".repeat(6000))
+}
+
+/// One reversible change of the Undo table: the Lumi call that makes it, the
+/// inverse tool a person row is left for, and what it changes in
+/// `undoable_state`.
+struct Reversible {
+    tool: &'static str,
+    arguments: Value,
+    inverse: &'static str,
+    changes: &'static [&'static str],
+}
+
+fn reversible(u: &Undoable) -> Vec<Reversible> {
+    let change = |tool, arguments, inverse, changes| Reversible {
+        tool,
+        arguments,
+        inverse,
+        changes,
+    };
+    vec![
+        change(
+            "set_priority",
+            json!({"task": "TSK-2", "priority": "urgent"}),
+            "set_priority",
+            &["priority"],
+        ),
+        change(
+            "update_task",
+            json!({"task": "TSK-2", "title": "Parse the format", "body": "A short body."}),
+            "update_task",
+            &["title", "body"],
+        ),
+        change(
+            "set_milestone",
+            json!({"task": "TSK-2", "milestone": u.milestones[1].to_string()}),
+            "set_milestone",
+            &["milestone"],
+        ),
+        change(
+            "set_assignee",
+            json!({"task": "TSK-1", "assignee": "me"}),
+            "set_assignee",
+            &["assignee"],
+        ),
+        change(
+            "move_task",
+            json!({"task": "TSK-3", "status": "todo"}),
+            "move_task",
+            &["status"],
+        ),
+        change(
+            "add_after",
+            json!({"task": "TSK-4", "after": "TSK-1"}),
+            "remove_after",
+            &["after"],
+        ),
+        change(
+            "archive_note",
+            json!({"id": u.note.to_string()}),
+            "archive_note",
+            &["note archived"],
+        ),
+    ]
+}
+
+/// Done when 1 (B8): each reversible change Lumi makes offers Undo, and
+/// `undoLumiAction` puts it back through the same person tool a person would
+/// call, as the person who pressed it. The row then reads `undone` and a
+/// task's `lumiActions` leaves it out.
+#[tokio::test]
+async fn undo_puts_each_reversible_change_back_through_the_person_tool() {
+    let f = fixture().await;
+    let u = f.undoable().await;
+    assert_eq!(u.agent.to_string().len(), 36);
+    let original = f.undoable_state(&u).await;
+    assert_eq!(original["body"], long_body());
+    let job = f.asked(f.workspace).await;
+    let cases = reversible(&u);
+    let mut calls = Vec::new();
+    for case in &cases {
+        let before = f.undoable_state(&u).await;
+        f.ok(&job.token, case.tool, case.arguments.clone()).await;
+        let after = f.undoable_state(&u).await;
+        for field in case.changes {
+            assert_ne!(before[field], after[field], "{} changes {field}", case.tool);
+        }
+        calls.push(f.newest_call("lumi", case.tool).await);
+    }
+    f.complete(job.id).await;
+    assert_undo_is_stored_by_id(&f, &calls).await;
+    for (case, call) in cases.iter().zip(&calls) {
+        assert_eq!(f.undo_word(*call).await, "available", "{}", case.tool);
+    }
+    assert!(f
+        .task_action_ids(f.tasks[1])
+        .await
+        .contains(&calls[0].to_string()));
+
+    for (case, call) in cases.iter().zip(&calls) {
+        let undone = f
+            .undo(f.owner, *call)
+            .await
+            .unwrap_or_else(|error| panic!("undo {}: {error}", case.tool));
+        assert_eq!(undone["id"], call.to_string(), "{}", case.tool);
+        assert_eq!(undone["state"], "done", "{}", case.tool);
+        assert_eq!(undone["undo"], "undone", "{}", case.tool);
+        assert_eq!(f.undo_word(*call).await, "undone", "{}", case.tool);
+    }
+
+    assert_eq!(
+        f.undoable_state(&u).await,
+        original,
+        "every change is put back, the long body whole"
+    );
+    for task in [f.tasks[0], f.tasks[1], u.tasks[0], u.tasks[1]] {
+        let listed = f.task_action_ids(task).await;
+        assert!(
+            calls.iter().all(|call| !listed.contains(&call.to_string())),
+            "an undone change is left out of Issue.lumiActions: {listed:?}"
+        );
+    }
+    assert_each_inverse_is_a_person_row(&f, &cases).await;
+}
+
+/// The stored undo names things by id, never by key (P11), and keeps the long
+/// body whole.
+async fn assert_undo_is_stored_by_id(f: &Fixture, calls: &[Uuid]) {
+    for call in calls {
+        let stored: Option<String> = sqlx::query_scalar("select undo from mcp_calls where id = ?")
+            .bind(call)
+            .fetch_one(&f.engine.db.pool)
+            .await
+            .unwrap();
+        let stored = stored.unwrap_or_else(|| panic!("{call} stores no undo"));
+        let undo: Value = serde_json::from_str(&stored).unwrap();
+        assert!(undo["tool"].is_string(), "{undo}");
+        assert!(undo["arguments"].is_object(), "{undo}");
+        for name in ["task", "after", "id"] {
+            if let Some(named) = undo["arguments"].get(name) {
+                let named = named.as_str().unwrap_or_default();
+                assert!(Uuid::try_parse(named).is_ok(), "ids, not keys: {undo}");
+            }
+        }
+    }
+    let update: String = sqlx::query_scalar("select undo from mcp_calls where id = ?")
+        .bind(calls[1])
+        .fetch_one(&f.engine.db.pool)
+        .await
+        .unwrap();
+    assert!(update.contains(&long_body()), "the old body is not cut");
+}
+
+/// Each inverse ran as the owner and left a working `person` row (P13).
+async fn assert_each_inverse_is_a_person_row(f: &Fixture, cases: &[Reversible]) {
+    let rows: Vec<(String, Option<Uuid>, bool)> = sqlx::query_as(
+        "select tool, user_id, ok from mcp_calls where caller = 'person' order by created_at, rowid",
+    )
+    .fetch_all(&f.engine.db.pool)
+    .await
+    .unwrap();
+    let tools: Vec<&str> = rows.iter().map(|row| row.0.as_str()).collect();
+    let inverses: Vec<&str> = cases.iter().map(|case| case.inverse).collect();
+    assert_eq!(tools, inverses);
+    for (tool, user, ok) in &rows {
+        assert_eq!(*user, Some(f.owner), "{tool}");
+        assert!(ok, "{tool}");
+    }
+}
+
+/// B9: an action is undone once; a second Undo is refused.
+#[tokio::test]
+async fn a_second_undo_is_refused() {
+    let f = fixture().await;
+    f.undoable().await;
+    let job = f.asked(f.workspace).await;
+    f.ok(
+        &job.token,
+        "set_priority",
+        json!({"task": "TSK-2", "priority": "urgent"}),
+    )
+    .await;
+    f.complete(job.id).await;
+    let call = f.newest_call("lumi", "set_priority").await;
+    f.undo(f.owner, call).await.unwrap();
+    let again = f.undo(f.owner, call).await;
+    assert_eq!(again, Err("this action was already undone".to_string()));
+    let priority: String = sqlx::query_scalar("select priority from issues where id = ?")
+        .bind(f.tasks[1])
+        .fetch_one(&f.engine.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(priority, "medium");
+    let inverses: i64 =
+        sqlx::query_scalar("select count(*) from mcp_calls where caller = 'person'")
+            .fetch_one(&f.engine.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(inverses, 1, "the second Undo ran nothing");
+}
+
+/// B9 (P12, P16): a change that cannot be put back by a call offers no
+/// Undo: a move that started a run, an `add_after` on a link that was there,
+/// a `remove_after` that started a run.
+#[tokio::test]
+async fn a_change_that_started_a_run_or_added_nothing_offers_no_undo() {
+    let f = fixture().await;
+    let u = f.undoable().await;
+    let pool = &f.engine.db.pool;
+    // TSK-4 already comes after TSK-1.
+    sqlx::query(
+        "insert into issue_links (issue_id, linked_id, kind, created_at) values (?, ?, 'after', ?)",
+    )
+    .bind(u.tasks[1])
+    .bind(f.tasks[0])
+    .bind(Utc::now().to_rfc3339())
+    .execute(pool)
+    .await
+    .unwrap();
+    let job = f.asked(f.workspace).await;
+
+    let moved = f
+        .ok(
+            &job.token,
+            "move_task",
+            json!({"task": "TSK-5", "status": "in_progress"}),
+        )
+        .await;
+    assert!(
+        moved["started"].is_object(),
+        "the move started a run: {moved}"
+    );
+    let move_call = f.newest_call("lumi", "move_task").await;
+
+    f.ok(
+        &job.token,
+        "add_after",
+        json!({"task": "TSK-4", "after": "TSK-1"}),
+    )
+    .await;
+    let add_call = f.newest_call("lumi", "add_after").await;
+
+    // TSK-3, in the Developer's status, waits on TSK-2 and so has no run.
+    sqlx::query("update issues set status = 'in_progress' where id = ?")
+        .bind(u.tasks[0])
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "insert into issue_links (issue_id, linked_id, kind, created_at) values (?, ?, 'after', ?)",
+    )
+    .bind(u.tasks[0])
+    .bind(f.tasks[1])
+    .bind(Utc::now().to_rfc3339())
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(f.live_runs(u.tasks[0]).await, 0);
+    f.ok(
+        &job.token,
+        "remove_after",
+        json!({"task": "TSK-3", "after": "TSK-2"}),
+    )
+    .await;
+    assert_eq!(
+        f.live_runs(u.tasks[0]).await,
+        1,
+        "the removal started a run"
+    );
+    let remove_call = f.newest_call("lumi", "remove_after").await;
+    f.complete(job.id).await;
+
+    assert_eq!(
+        f.undo_word(move_call).await,
+        "none",
+        "a run is not put back"
+    );
+    assert_eq!(
+        f.undo_word(add_call).await,
+        "none",
+        "Undo would remove a link Lumi did not add"
+    );
+    assert_eq!(f.undo_word(remove_call).await, "none", "P16");
+    let refused = f.undo(f.owner, move_call).await;
+    assert_eq!(refused, Err("this action has no Undo".to_string()));
+}
+
+/// Done when 1 and B9: a cancelled run offers no Undo, and pressing it is
+/// refused.
+#[tokio::test]
+async fn a_cancelled_run_offers_no_undo() {
+    let f = fixture().await;
+    let job = f.asked(f.workspace).await;
+    f.ok(&job.token, "retry_run", json!({"task": "TSK-1"}))
+        .await;
+    f.ok(&job.token, "cancel_run", json!({"task": "TSK-1"}))
+        .await;
+    let cancel = f.newest_call("lumi", "cancel_run").await;
+    f.complete(job.id).await;
+    assert_eq!(f.undo_word(cancel).await, "never");
+    let refused = f.undo(f.owner, cancel).await;
+    assert_eq!(refused, Err("this action has no Undo".to_string()));
+    assert_eq!(f.undo_word(cancel).await, "never");
+}
+
+/// Done when 2 (B9): an Undo the workflow refuses, because the document
+/// changed between the move and the Undo, says why and leaves the action
+/// available.
+#[tokio::test]
+async fn an_undo_the_workflow_refuses_leaves_the_action_available() {
+    let f = fixture().await;
+    let u = f.undoable().await;
+    let job = f.asked(f.workspace).await;
+    f.ok(
+        &job.token,
+        "move_task",
+        json!({"task": "TSK-3", "status": "todo"}),
+    )
+    .await;
+    let call = f.newest_call("lumi", "move_task").await;
+    f.complete(job.id).await;
+    assert_eq!(f.undo_word(call).await, "available");
+
+    // The fixture's workflow does not declare To do → Backlog.
+    f.engine.set_workflow(f.workspace, WORKFLOW).await.unwrap();
+    let refused = f
+        .undo(f.owner, call)
+        .await
+        .expect_err("the workflow no longer declares the move back");
+    assert_eq!(f.task_status(u.tasks[0]).await, "todo");
+    assert_eq!(
+        f.undo_word(call).await,
+        "available",
+        "released for another try"
+    );
+    assert!(f
+        .task_action_ids(u.tasks[0])
+        .await
+        .contains(&call.to_string()));
+
+    // The refusal is the one the person tool gives a person making the move.
+    let person = auth::create_api_token(&f.engine.db, f.owner, "mcp")
+        .await
+        .unwrap()
+        .1;
+    let by_hand = f
+        .refused(
+            &person,
+            "move_task",
+            json!({"task": "TSK-3", "status": "backlog"}),
+        )
+        .await;
+    assert_eq!(refused, by_hand);
+}
+
+/// B9 (P13): Undo is only for Lumi's calls, pressed by a member of the
+/// call's workspace; anything else is "no such action".
+#[tokio::test]
+async fn undo_by_an_outsider_or_on_a_persons_call_is_no_such_action() {
+    let f = fixture().await;
+    let job = f.asked(f.workspace).await;
+    f.ok(
+        &job.token,
+        "set_priority",
+        json!({"task": "TSK-2", "priority": "urgent"}),
+    )
+    .await;
+    let lumi = f.newest_call("lumi", "set_priority").await;
+    f.complete(job.id).await;
+
+    let outsider = f.outsider().await;
+    assert_eq!(
+        f.undo(outsider, lumi).await,
+        Err("no such action".to_string())
+    );
+    assert_eq!(f.undo_word(lumi).await, "available", "nothing was claimed");
+
+    let person = auth::create_api_token(&f.engine.db, f.owner, "mcp")
+        .await
+        .unwrap()
+        .1;
+    f.ok(
+        &person,
+        "set_priority",
+        json!({"task": "TSK-1", "priority": "low"}),
+    )
+    .await;
+    let own = f.newest_call("person", "set_priority").await;
+    assert_eq!(
+        f.undo(f.owner, own).await,
+        Err("no such action".to_string())
+    );
+    assert_eq!(
+        f.undo(f.owner, Uuid::now_v7()).await,
+        Err("no such action".to_string())
+    );
+}

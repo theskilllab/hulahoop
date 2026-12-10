@@ -27,6 +27,9 @@ pub struct NewMcpCall<'a> {
     pub arguments: &'a str,
     /// Why the call failed. `None` for a call that worked.
     pub error: Option<&'a str>,
+    /// The inverse person tool call as JSON `{"tool", "arguments"}`, never
+    /// cut; only on a call that worked and can be put back.
+    pub undo: Option<&'a str>,
 }
 
 /// Reads and writes of the call log. It holds the database.
@@ -42,8 +45,8 @@ impl<'a> McpCallService<'a> {
     /// Add a call to the log.
     pub async fn record(&self, call: NewMcpCall<'_>) -> Result<()> {
         sqlx::query(
-            "insert into mcp_calls (id, workspace_id, run_id, issue_id, user_id, lumi_job_id, caller, tool, arguments, ok, error, created_at)
-             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "insert into mcp_calls (id, workspace_id, run_id, issue_id, user_id, lumi_job_id, caller, tool, arguments, ok, error, undo, created_at)
+             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(Uuid::now_v7())
         .bind(call.workspace_id)
@@ -56,6 +59,7 @@ impl<'a> McpCallService<'a> {
         .bind(call.arguments)
         .bind(call.error.is_none())
         .bind(call.error)
+        .bind(call.undo)
         .bind(now_rfc3339())
         .execute(&self.db.pool)
         .await?;

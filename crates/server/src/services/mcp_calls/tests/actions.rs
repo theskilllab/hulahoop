@@ -26,6 +26,7 @@ struct Call<'a> {
     tool: &'a str,
     issue: Option<Uuid>,
     error: Option<&'a str>,
+    undo: Option<&'a str>,
 }
 
 async fn record(db: &Db, user: Uuid, call: Call<'_>) {
@@ -40,6 +41,7 @@ async fn record(db: &Db, user: Uuid, call: Call<'_>) {
             tool: call.tool,
             arguments: "{}",
             error: call.error,
+            undo: call.undo,
         })
         .await
         .unwrap();
@@ -60,6 +62,7 @@ async fn a_jobs_calls_come_oldest_first_with_their_task_and_person() {
             tool,
             issue,
             error,
+            undo: None,
         };
         record(&db, person, call).await;
     }
@@ -98,6 +101,7 @@ async fn a_tasks_actions_are_lumis_working_calls_other_than_comments() {
             tool,
             issue: Some(issue),
             error,
+            undo: None,
         };
         record(&db, person, call).await;
     }
@@ -109,4 +113,75 @@ async fn a_tasks_actions_are_lumis_working_calls_other_than_comments() {
     let tools: Vec<&str> = listed.iter().map(|call| call.tool.as_str()).collect();
     assert_eq!(tools, ["retry_run", "set_priority"]);
     assert!(listed.iter().all(|call| call.ok));
+}
+
+/// The inverse call is stored as given, never cut, so an old body comes back
+/// whole (P11).
+const UNDO: &str = r#"{"tool":"set_priority","arguments":{"task":"x","priority":"low"}}"#;
+
+async fn newest_call(db: &Db) -> Uuid {
+    sqlx::query_scalar("select id from mcp_calls order by created_at desc, rowid desc limit 1")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_lumi_call_is_read_by_id_with_its_caller_and_undo() {
+    let (db, workspace) = TestDb::new("mcp-calls-actions-lumi-call").await;
+    let (issue, person) = (task(&db, workspace, "A-1").await, user(&db).await);
+    let long = format!(
+        r#"{{"tool":"update_task","arguments":{{"task":"x","body":"{}"}}}}"#,
+        "b".repeat(6000)
+    );
+    let call = Call {
+        job: Some(Uuid::now_v7()),
+        tool: "update_task",
+        issue: Some(issue),
+        error: None,
+        undo: Some(&long),
+    };
+    record(&db, person, call).await;
+    let id = newest_call(&db).await;
+
+    let calls = McpCallService::new(&db);
+    let read = calls.lumi_call(id).await.unwrap().expect("the call");
+    assert_eq!(read.caller, "lumi");
+    assert_eq!(read.undo.as_deref(), Some(long.as_str()), "never cut");
+    assert!(read.undone_at.is_none());
+    assert!(calls.lumi_call(Uuid::now_v7()).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn an_undo_is_claimed_once_and_released_on_a_refusal() {
+    let (db, workspace) = TestDb::new("mcp-calls-actions-claim").await;
+    let (issue, person) = (task(&db, workspace, "A-1").await, user(&db).await);
+    let call = Call {
+        job: Some(Uuid::now_v7()),
+        tool: "set_priority",
+        issue: Some(issue),
+        error: None,
+        undo: Some(UNDO),
+    };
+    record(&db, person, call).await;
+    let id = newest_call(&db).await;
+    let calls = McpCallService::new(&db);
+
+    assert!(calls.claim_undo(id).await.unwrap(), "the first claim wins");
+    assert!(!calls.claim_undo(id).await.unwrap(), "a second claim loses");
+    let claimed = calls.lumi_call(id).await.unwrap().unwrap();
+    assert!(claimed.undone_at.is_some());
+    assert!(
+        calls.actions_on_task(issue).await.unwrap().is_empty(),
+        "a task's actions leave out an undone change"
+    );
+
+    calls.release_undo(id).await.unwrap();
+    let released = calls.lumi_call(id).await.unwrap().unwrap();
+    assert!(released.undone_at.is_none());
+    assert_eq!(calls.actions_on_task(issue).await.unwrap().len(), 1);
+    assert!(
+        calls.claim_undo(id).await.unwrap(),
+        "released, it can be claimed again"
+    );
 }

@@ -22,6 +22,7 @@ mod run_tools;
 mod split_tools;
 mod tools;
 mod turn_tools;
+pub(crate) mod undo;
 mod updates_tools;
 
 #[cfg(test)]
@@ -49,9 +50,11 @@ use ring::hmac;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tools::{Args, Kind};
+use undo::UndoCall;
 use uuid::Uuid;
 
 pub use lumi_caller::lumi_token;
+pub(crate) use undo::call_as_person;
 
 const RUN_TOKEN_PREFIX: &str = "hrt_";
 const RUN_TOKEN_KEY: &str = "mcp_run_token_key";
@@ -83,6 +86,8 @@ impl Caller {
 pub(crate) struct Touched {
     pub workspace: Option<Uuid>,
     pub issue: Option<Uuid>,
+    /// The call that would put the change back, when the handler knows one.
+    pub undo: Option<UndoCall>,
 }
 
 pub fn router(state: Arc<ApiState>) -> Router {
@@ -359,6 +364,11 @@ async fn record(
         }
         arguments.truncate(cut);
     }
+    let undo = touched
+        .undo
+        .as_ref()
+        .filter(|_| error.is_none())
+        .map(UndoCall::to_json);
     McpCallService::new(&engine.db)
         .record(NewMcpCall {
             workspace_id: touched.workspace,
@@ -370,6 +380,7 @@ async fn record(
             tool,
             arguments: &arguments,
             error,
+            undo: undo.as_deref(),
         })
         .await
 }
