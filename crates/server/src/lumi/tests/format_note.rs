@@ -26,7 +26,13 @@ async fn answer(
         .unwrap()
         .unwrap();
     engine
-        .ask_lumi_about(workspace, "what next?", Some("Task HUL-94"), Some(issue.id))
+        .ask_lumi_about(
+            workspace,
+            "what next?",
+            Some("Task HUL-94"),
+            Some(issue.id),
+            engine.db.local_user_id().await.unwrap(),
+        )
         .await
         .unwrap();
     let job: Uuid = sqlx::query_scalar(

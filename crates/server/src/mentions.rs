@@ -182,7 +182,7 @@ impl Engine {
         }
         for mention in &mentions {
             let note = match mention.kind.as_str() {
-                "lumi" => self.mention_lumi(&issue, body).await,
+                "lumi" => self.mention_lumi(&issue, body, author).await,
                 _ => self.mention_agent(issue_id, mention).await?,
             };
             if let Some(note) = note {
@@ -195,13 +195,30 @@ impl Engine {
 
     /// `@Lumi`: queue the question with the task attached. When Lumi cannot
     /// answer at all, the reason is the note, so the person is not left
-    /// waiting for a reply that will never come.
-    async fn mention_lumi(&self, issue: &Issue, body: &str) -> Option<String> {
+    /// waiting for a reply that will never come. Lumi asks as the comment's
+    /// author, or as the local user when the comment has none.
+    async fn mention_lumi(
+        &self,
+        issue: &Issue,
+        body: &str,
+        author: Option<Uuid>,
+    ) -> Option<String> {
         let context = format!("Task {}", issue.issue_key);
-        match self
-            .ask_lumi_about(issue.workspace_id, body, Some(&context), Some(issue.id))
+        let asked = async {
+            let asked_by = match author {
+                Some(author) => author,
+                None => self.db.local_user_id().await?,
+            };
+            self.ask_lumi_about(
+                issue.workspace_id,
+                body,
+                Some(&context),
+                Some(issue.id),
+                asked_by,
+            )
             .await
-        {
+        };
+        match asked.await {
             Ok(_) => None,
             Err(error) => Some(format!("Lumi can't answer here: {error}")),
         }

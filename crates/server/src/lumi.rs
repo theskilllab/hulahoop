@@ -10,17 +10,17 @@ use uuid::Uuid;
 
 use crate::engine;
 use crate::engine::Engine;
-use crate::model::{Agent, Issue, LumiMessage, Workspace};
+use crate::model::{Issue, LumiMessage, Workspace};
 use crate::services::comments::NewComment;
 use crate::services::issues::{IssueRecord, TextField};
 use crate::services::{
-    AgentService, CommentService, IssueService, LumiMessageService, MemoryService,
-    MilestoneService, ProjectService, RepoService, RunService, RunnerJobService,
-    TaskProposalService, WorkspaceService,
+    CommentService, IssueService, LumiMessageService, ProjectService, RepoService,
+    RunnerJobService, WorkspaceService,
 };
 
 mod answer;
 mod named_tasks;
+mod snapshot;
 mod split_actions;
 mod task_files;
 
@@ -36,10 +36,6 @@ pub const LUMI_PROMPT: &str = include_str!("lumi.md");
 /// How many conversation turns ride along with a question. Enough to follow a
 /// thread, small enough that the snapshot stays the biggest part.
 const LUMI_HISTORY: i64 = 12;
-/// How many of the newest memories Lumi's snapshot carries.
-const LUMI_MEMORIES: usize = 40;
-/// How many of the newest open proposals Lumi's snapshot carries.
-const LUMI_PROPOSALS: usize = 20;
 
 impl Engine {
     pub async fn set_workspace_lumi(
@@ -62,27 +58,31 @@ impl Engine {
             .await
     }
 
-    /// Store the question and queue the job that answers it. The job needs a
-    /// repository only for a dev shell to find the harness CLI in, so the
-    /// workspace's first one serves.
+    /// Store `asked_by`'s question and queue the job that answers it. The job
+    /// needs a repository only for a dev shell to find the harness CLI in, so
+    /// the workspace's first one serves.
     pub async fn ask_lumi(
         &self,
         workspace_id: Uuid,
         text: &str,
         context: Option<&str>,
+        asked_by: Uuid,
     ) -> Result<LumiMessage> {
-        self.ask_lumi_about(workspace_id, text, context, None).await
+        self.ask_lumi_about(workspace_id, text, context, None, asked_by)
+            .await
     }
 
     /// Ask Lumi with a task in hand. `@Lumi` in a task's comments comes here:
     /// the question carries the task itself, and the job remembers the task
-    /// so the answer is posted back on it as well as in the panel.
+    /// so the answer is posted back on it as well as in the panel. Lumi reads
+    /// as `asked_by`: its token is that person's.
     pub async fn ask_lumi_about(
         &self,
         workspace_id: Uuid,
         text: &str,
         context: Option<&str>,
         issue_id: Option<Uuid>,
+        asked_by: Uuid,
     ) -> Result<LumiMessage> {
         let workspace = WorkspaceService::new(&self.db).get(workspace_id).await?;
         let (Some(harness), Some(model)) = (workspace.lumi_harness, workspace.lumi_model) else {
@@ -95,11 +95,16 @@ impl Engine {
             bail!("Lumi runs inside a repository's dev shell, and this workspace has none. Add a repository to a project first.");
         };
 
+        // The job's id comes first: the question names it, and its folder is
+        // where the task's files go.
+        let job_id = Uuid::now_v7();
         let messages = LumiMessageService::new(&self.db);
         let history = messages.latest(workspace_id, LUMI_HISTORY).await?;
-        let id = messages.ask(workspace_id, text, context).await?;
+        let id = messages
+            .ask(workspace_id, text, context, asked_by, job_id)
+            .await?;
 
-        let snapshot = self.lumi_snapshot(workspace_id).await?;
+        let snapshot = self.lumi_snapshot(workspace_id, asked_by).await?;
         let system_prompt = format!(
             "{LUMI_PROMPT}\n\n## Workspace snapshot\n\n```json\n{}\n```\n",
             serde_json::to_string_pretty(&snapshot)?
@@ -108,8 +113,6 @@ impl Engine {
             .iter()
             .map(|m| json!({ "role": m.role, "text": m.body }))
             .collect();
-        // The job's id comes first: its folder is where the task's files go.
-        let job_id = Uuid::now_v7();
         let mut files = JobFiles::new(&self.db.data_dir, job_id);
         let message = match self
             .lumi_message(workspace_id, text, context, issue_id, &mut files)
@@ -135,6 +138,7 @@ impl Engine {
                     "message": message,
                     "history": conversation,
                     "issue_id": issue_id,
+                    "asked_by": asked_by,
                 }),
             )
             .await;
@@ -175,73 +179,6 @@ impl Engine {
             brief.push_str(&format!("\n{section}"));
         }
         Ok(brief)
-    }
-
-    /// What Lumi knows: the open work, the people and agents around it, and the
-    /// workflow document. Assembled server-side so the model never touches the
-    /// database.
-    pub async fn lumi_snapshot(&self, workspace_id: Uuid) -> Result<Value> {
-        let issues = IssueService::new(&self.db)
-            .recent(workspace_id, 200)
-            .await?;
-        let issue_rows: Vec<Value> = issues
-            .iter()
-            .map(|issue| {
-                json!({
-                    "key": issue.issue_key,
-                    "title": issue.title,
-                    "status": issue.status,
-                    "priority": issue.priority,
-                    "due_date": issue.due_date,
-                    "has_description": !issue.body.trim().is_empty(),
-                    "milestone_id": issue.milestone_id,
-                    "pr_number": issue.pr_number,
-                })
-            })
-            .collect();
-        let milestones = MilestoneService::new(&self.db).list(workspace_id).await?;
-        let agents = AgentService::new(&self.db).list(workspace_id).await?;
-        let mut agent_rows = Vec::new();
-        for Agent {
-            id,
-            name,
-            adapter,
-            model,
-            ..
-        } in &agents
-        {
-            let last = RunService::new(&self.db).last_of_agent(*id).await?;
-            agent_rows.push(json!({
-                "name": name,
-                "adapter": adapter,
-                "model": model,
-                "last_run": last.map(|(status, at)| json!({ "status": status, "finished_at": at })),
-            }));
-        }
-        let workflow = self.workflow(workspace_id).await?;
-        let projects = ProjectService::new(&self.db).list(workspace_id).await?;
-        let memories = MemoryService::new(&self.db)
-            .list(workspace_id, None, None, false)
-            .await?;
-        let proposals = TaskProposalService::new(&self.db)
-            .list(workspace_id, "open")
-            .await?;
-        Ok(json!({
-            "proposals": proposals.iter().take(LUMI_PROPOSALS).map(|p| json!({
-                "id": p.id, "title": p.title, "reason": p.reason,
-            })).collect::<Vec<_>>(),
-            "projects": projects.iter().map(|project| &project.name).collect::<Vec<_>>(),
-            "memories": memories.iter().take(LUMI_MEMORIES).map(|m| json!({
-                "scope": m.scope, "kind": m.kind, "title": m.title, "body": m.body,
-            })).collect::<Vec<_>>(),
-            "issues": issue_rows,
-            "milestones": milestones.iter().map(|milestone| json!({
-                "id": milestone.id, "title": milestone.title, "status": milestone.status,
-                "target_date": milestone.target_date,
-            })).collect::<Vec<_>>(),
-            "agents": agent_rows,
-            "workflow": workflow.source,
-        }))
     }
 
     /// The runner finished a `lumi` job: keep the answer, or say why there is

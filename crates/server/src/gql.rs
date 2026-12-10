@@ -926,10 +926,7 @@ impl Mutation {
         text: String,
         context: Option<String>,
     ) -> async_graphql::Result<LumiMessage> {
-        engine(ctx)
-            .ask_lumi(workspace_id, &text, context.as_deref())
-            .await
-            .map_err(|e| async_graphql::Error::new(e.to_string()))
+        lumi::ask(ctx, workspace_id, &text, context.as_deref()).await
     }
 
     /// Run the ticked items of a proposal. Indexes are positions in the
@@ -2681,6 +2678,7 @@ async fn set_issue_project(
 
 mod link_loader;
 mod links;
+mod lumi;
 mod repository;
 mod splits;
 mod stuck;

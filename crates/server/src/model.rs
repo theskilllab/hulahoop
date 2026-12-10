@@ -22,7 +22,9 @@ pub struct Workspace {
 
 /// One turn of the Lumi conversation. A `user` row is the question; a `lumi`
 /// row is the answer, optionally carrying a proposal that waits for Apply.
+// `complex` lets `gql/lumi.rs` add what Lumi is reading and its sources.
 #[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]
+#[graphql(complex)]
 pub struct LumiMessage {
     pub id: Uuid,
     pub workspace_id: Uuid,
@@ -36,6 +38,14 @@ pub struct LumiMessage {
     /// `open`, `applied` or `dismissed`; null when there is no proposal.
     pub proposal_state: Option<String>,
     pub created_at: DateTime<Utc>,
+    /// Who asked, on a question row; null on a reply or once they are gone.
+    pub asked_by: Option<Uuid>,
+    /// On a question row: the job that answers it.
+    #[graphql(skip)]
+    pub answer_job_id: Option<Uuid>,
+    /// On a reply row: the job that wrote it.
+    #[graphql(skip)]
+    pub job_id: Option<Uuid>,
 }
 
 // `complex` lets the resolvers in `gql.rs` add the nested reads to this object.
@@ -590,7 +600,7 @@ pub struct McpCall {
     pub run_id: Option<Uuid>,
     pub issue_id: Option<Uuid>,
     pub user_id: Option<Uuid>,
-    /// `run` or `person`.
+    /// `run`, `person` or `lumi`.
     pub caller: String,
     pub tool: String,
     /// The call's arguments as JSON, cut to 4096 bytes.

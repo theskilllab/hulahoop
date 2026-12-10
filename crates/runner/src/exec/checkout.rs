@@ -204,7 +204,8 @@ impl Executor {
                 "the server handed this run no address or token for them",
             )));
         };
-        if let Err(reason) = tools::check(self.client.http(), url, token).await {
+        if let Err(reason) = tools::check(self.client.http(), url, token, tools::VERDICT_TOOL).await
+        {
             return Ok(Err(tools::unreachable_error(&reason)));
         }
         let Some(skill) = skill else {
@@ -212,7 +213,7 @@ impl Executor {
                 "the server sent no guidance for them",
             )));
         };
-        Ok(Ok(Some(tools::write(home, adapter, url, skill)?)))
+        Ok(Ok(Some(tools::write(home, adapter, url, Some(skill))?)))
     }
 
     /// Write the agent's skills into the checkout, where the harness can open the

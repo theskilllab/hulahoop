@@ -1,14 +1,18 @@
 //! MCP over HTTP at `POST /mcp`: one JSON-RPC request in, one JSON response
 //! out, no session and no stream. The bearer decides who calls and which tools
-//! it sees: a run token (`hrt_`, one run, dead when the run ends) or any
-//! credential `Authenticator::resolve` accepts (a person). Every `tools/call`
+//! it sees: a run token (`hrt_`, one run, dead when the run ends), a Lumi
+//! token (`hlt_`, the asking person marked as Lumi, dead when the question's
+//! job ends) or any credential `Authenticator::resolve` accepts (a person).
+//! Every `tools/call`
 //! leaves a row in `mcp_calls`. `docs/MCP.md` is the published contract.
 
 mod branch_tools;
 mod change_tools;
 mod checklist_tools;
+pub(crate) mod effects;
 mod folder_tools;
 mod link_tools;
+mod lumi_caller;
 mod person_tools;
 mod proposal_tools;
 mod pull_request_tools;
@@ -19,6 +23,9 @@ mod split_tools;
 mod tools;
 mod turn_tools;
 mod updates_tools;
+
+#[cfg(test)]
+mod tests;
 
 use crate::api::ApiState;
 use crate::auth::{self, Authenticator};
@@ -34,12 +41,16 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
+use lumi_caller::LumiAsk;
+use person_tools::Actor;
 use rand::RngCore;
 use ring::hmac;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tools::{Args, Kind};
 use uuid::Uuid;
+
+pub use lumi_caller::lumi_token;
 
 const RUN_TOKEN_PREFIX: &str = "hrt_";
 const RUN_TOKEN_KEY: &str = "mcp_run_token_key";
@@ -53,15 +64,22 @@ pub enum Caller {
     Run { run: Box<Run>, issue: Box<Issue> },
     /// The server token, a session or a personal API token.
     Person { user: Uuid },
+    /// A Lumi token: the asking person, answering one question.
+    Lumi { user: Uuid, ask: LumiAsk },
 }
 
 impl Caller {
     fn kind(&self) -> Kind {
         match self {
             Self::Run { .. } => Kind::Run,
-            Self::Person { .. } => Kind::Person,
+            Self::Person { .. } | Self::Lumi { .. } => Kind::Person,
         }
     }
+}
+
+/// Whether `caller` is offered `tool`. Lumi reads only, for now.
+fn offers(caller: &Caller, tool: &str) -> bool {
+    !matches!(caller, Caller::Lumi { .. }) || effects::reads(tool)
 }
 
 /// What a tool call touched, for its record.
@@ -88,7 +106,7 @@ pub async fn run_token(engine: &Engine, run_id: Uuid) -> anyhow::Result<String> 
 }
 
 /// The key run tokens are signed with, made on first use and kept in `meta`.
-async fn token_key(engine: &Engine) -> anyhow::Result<hmac::Key> {
+pub(super) async fn token_key(engine: &Engine) -> anyhow::Result<hmac::Key> {
     let mut fresh = [0u8; 32];
     rand::rng().fill_bytes(&mut fresh);
     let settings = SettingService::new(&engine.db);
@@ -119,9 +137,14 @@ async fn run_of_token(engine: &Engine, token: &str) -> anyhow::Result<Option<Uui
         .then_some(run_id))
 }
 
-/// Who `bearer` is. A run token counts only while its run is live.
+/// Who `bearer` is. A run token counts only while its run is live, a Lumi
+/// token only while its job runs.
 pub async fn resolve(state: &ApiState, bearer: &str) -> anyhow::Result<Option<Caller>> {
     let engine = &state.engine;
+    if lumi_caller::is_lumi_token(bearer) {
+        let asked = lumi_caller::ask_of_token(engine, bearer).await?;
+        return Ok(asked.map(|(user, ask)| Caller::Lumi { user, ask }));
+    }
     if bearer.starts_with(RUN_TOKEN_PREFIX) {
         let Some(run_id) = run_of_token(engine, bearer).await? else {
             return Ok(None);
@@ -215,7 +238,9 @@ async fn dispatch(engine: &Engine, caller: &Caller, method: &str, params: &Value
         "ping" => Ok(json!({})),
         "tools/list" => {
             let choosing = choosing(engine, caller).await?;
-            Ok(json!({ "tools": tools::listed(caller.kind(), choosing) }))
+            let mut listed = tools::listed(caller.kind(), choosing);
+            listed.retain(|tool| offers(caller, tool["name"].as_str().unwrap_or_default()));
+            Ok(json!({ "tools": listed }))
         }
         "tools/call" => call_tool(engine, caller, params).await,
         other => Err((-32601, format!("method not found: {other}"))),
@@ -255,13 +280,19 @@ async fn choosing(engine: &Engine, caller: &Caller) -> Result<bool, (i64, String
 async fn call_tool(engine: &Engine, caller: &Caller, params: &Value) -> RpcResult {
     let name = params["name"].as_str().unwrap_or_default();
     let choosing = choosing(engine, caller).await?;
-    let tool = tools::find(caller.kind(), name, choosing).ok_or_else(|| {
-        (
-            -32602,
-            format!("there is no tool named {name:?} for this token"),
-        )
-    })?;
-    let args = tools::validate(tool, params.get("arguments")).map_err(|why| (-32602, why))?;
+    let tool = tools::find(caller.kind(), name, choosing)
+        .filter(|_| offers(caller, name))
+        .ok_or_else(|| {
+            (
+                -32602,
+                format!("there is no tool named {name:?} for this token"),
+            )
+        })?;
+    let arguments = match caller {
+        Caller::Lumi { ask, .. } => lumi_caller::with_workspace(tool, ask, params.get("arguments")),
+        _ => params.get("arguments").cloned(),
+    };
+    let args = tools::validate(tool, arguments.as_ref()).map_err(|why| (-32602, why))?;
     let mut touched = Touched::default();
     let outcome = match caller {
         Caller::Run { run, issue } => {
@@ -270,7 +301,18 @@ async fn call_tool(engine: &Engine, caller: &Caller, params: &Value) -> RpcResul
             run_tools::call(engine, run, issue, name, &args).await
         }
         Caller::Person { user } => {
-            person_tools::call(engine, *user, name, &args, &mut touched).await
+            let actor = Actor {
+                user: *user,
+                lumi: None,
+            };
+            person_tools::call(engine, &actor, name, &args, &mut touched).await
+        }
+        Caller::Lumi { user, ask } => {
+            let actor = Actor {
+                user: *user,
+                lumi: Some(*ask),
+            };
+            person_tools::call(engine, &actor, name, &args, &mut touched).await
         }
     };
     let error = outcome.as_ref().err().map(|error| format!("{error:#}"));
@@ -293,9 +335,10 @@ async fn record(
     args: &Args,
     error: Option<&str>,
 ) -> anyhow::Result<()> {
-    let (kind, run, user) = match caller {
-        Caller::Run { run, .. } => ("run", Some(run.id), None),
-        Caller::Person { user } => ("person", None, Some(*user)),
+    let (kind, run, user, lumi_job) = match caller {
+        Caller::Run { run, .. } => ("run", Some(run.id), None, None),
+        Caller::Person { user } => ("person", None, Some(*user), None),
+        Caller::Lumi { user, ask } => ("lumi", None, Some(*user), Some(ask.job)),
     };
     let mut arguments = args.to_json();
     if arguments.len() > RECORDED_ARGUMENTS_BYTES {
@@ -311,6 +354,7 @@ async fn record(
             run_id: run,
             issue_id: touched.issue,
             user_id: user,
+            lumi_job_id: lumi_job,
             caller: kind,
             tool,
             arguments: &arguments,

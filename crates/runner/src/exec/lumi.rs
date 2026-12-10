@@ -2,6 +2,7 @@
 
 use super::jobs::job_tool_path;
 use super::login_sync::LoginSync;
+use super::lumi_tools;
 use super::*;
 use crate::environment;
 use hulahoop_core::read_lumi_answer;
@@ -136,6 +137,7 @@ impl Executor {
 
         let login = LoginFiles::new(spec, &home);
         apply_credential(&mut env, spec, &home)?;
+        let tools = lumi_tools::prepare(self.client.http(), spec, adapter, &home, &mut env).await?;
         let redactor = Redactor::new(spec, &env);
         let login_sync = LoginSync::spawn(
             self.client.clone(),
@@ -145,7 +147,8 @@ impl Executor {
             redactor.clone(),
         );
         let prompt_file = adapter::write_system_prompt(&home, system_prompt)?;
-        let invocation = adapter::invocation(adapter, model, &prompt_file, &message, None, None)?;
+        let invocation =
+            adapter::invocation(adapter, model, &prompt_file, &message, tools.as_ref(), None)?;
         // Lumi reads a snapshot and writes a reply: its question's directory and
         // its own home are all it may write.
         let raw_path = env

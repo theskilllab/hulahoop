@@ -38,6 +38,7 @@ text over plain HTTP. Nothing else is needed on the server.
 | Token | Looks like | Who it is | Lifetime |
 | --- | --- | --- | --- |
 | Run token | `hrt_<run id, 32 hex>_<64 hex>` | one run and its task | while the run is `queued` or `running` |
+| Lumi token | `hlt_<job id, 32 hex>_<64 hex>` | the person who asked Lumi, marked as Lumi | while the question's job is `running` |
 | Personal API token | `hat_…` | its owner, with that person's workspace membership | until revoked |
 | Session token or the server token | `hs_…`, `connection.json`'s `token` | the signed-in person, or the machine account | as for GraphQL |
 
@@ -49,6 +50,27 @@ text over plain HTTP. Nothing else is needed on the server.
   is cancelled, it is unknown (`401`).
 - A **person** is any credential `/graphql` accepts (see [AUTH.md](AUTH.md)). It
   sees the person tools below, limited to the workspaces it is a member of.
+- A **Lumi token** is minted for one Lumi question's job (an HMAC of `lumi:`
+  and the job id under the run token key, so no run token is ever one) and
+  handed to the runner in the job's spec when it claims it, never in the job's
+  payload. See [Lumi](#lumi).
+
+## Lumi
+
+A Lumi question is answered by a runner job that is handed the endpoint and a
+Lumi token. Lumi is the person who asked: every tool checks that person's
+workspace membership on each call, so Lumi reaches only what they reach, and a
+person taken out of a workspace mid-question is refused on the next call.
+
+- A tool that takes `workspace`, called without it, reads the workspace the
+  question was asked in, not the server's primary one. The recorded arguments
+  show the workspace used.
+- For now Lumi is offered only the person tools that read (those whose effect
+  is `Reads` in `crates/server/src/mcp/effects.rs`). Any other tool, a run tool
+  included, is "there is no tool named … for this token" (`-32602`).
+- The token opens nothing but `/mcp`: `/graphql`, `/internal/*` and
+  `/artifacts/*` answer `401`. Before its job is claimed and once it has
+  finished, it is unknown (`401`).
 
 ## What a run is handed
 
@@ -681,9 +703,13 @@ What a task and its sub-tasks took, the figures of the task's Activity. An
 ## The call record
 
 Every `tools/call` to a tool the caller has leaves one row in `mcp_calls`,
-success or not: the caller kind (`run` or `person`), the tool, its arguments
-(JSON, cut to 4096 bytes), whether it succeeded and why not, and the run, task,
-workspace and user it touched. A person reads them through GraphQL:
+success or not: the caller kind (`run`, `person` or `lumi`), the tool, its
+arguments (JSON, cut to 4096 bytes), whether it succeeded and why not, and the
+run, task, workspace and user it touched. A call by Lumi names the person who
+asked as its user and the question's job in `lumi_job_id`; the Lumi panel
+reads what Lumi is reading and an answer's sources from those rows
+(`LumiMessage.reading` and `sources`). A person reads the calls through
+GraphQL:
 
 ```graphql
 mcpCalls(issueId: UUID, runId: UUID, limit: Int = 100): [McpCall!]!

@@ -1171,7 +1171,14 @@ impl Executor {
         if !owes_result && !owes_title {
             return;
         }
-        if let Err(reason) = tools::check(self.client.http(), pass.mcp_url, pass.mcp_token).await {
+        if let Err(reason) = tools::check(
+            self.client.http(),
+            pass.mcp_url,
+            pass.mcp_token,
+            tools::VERDICT_TOOL,
+        )
+        .await
+        {
             outcome.error = Some(tools::unreachable_error(&reason));
             return;
         }

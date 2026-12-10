@@ -26,7 +26,31 @@ pub type Waiting = (String, Uuid, String, Option<String>, Option<String>);
 /// request's number and address, and when it last entered review, as stored.
 pub type Ready = (String, Uuid, String, i64, Option<String>, Option<String>);
 
+/// The statuses a task is open in, as Lumi's snapshot counts them.
+pub const OPEN_STATUSES: [&str; 5] = ["backlog", "todo", "in_progress", "in_review", "blocked"];
+
 impl IssueService<'_> {
+    /// How many tasks of a workspace are in each open status, per project
+    /// (`None` for tasks with no project): (project, status, count).
+    pub async fn open_counts(
+        &self,
+        workspace_id: Uuid,
+    ) -> Result<Vec<(Option<Uuid>, String, i64)>> {
+        Ok(sqlx::query_as(
+            "select project_id, status, count(*) from issues
+              where workspace_id = ? and status in (?, ?, ?, ?, ?)
+              group by project_id, status order by project_id, status",
+        )
+        .bind(workspace_id)
+        .bind(OPEN_STATUSES[0])
+        .bind(OPEN_STATUSES[1])
+        .bind(OPEN_STATUSES[2])
+        .bind(OPEN_STATUSES[3])
+        .bind(OPEN_STATUSES[4])
+        .fetch_all(&self.db.pool)
+        .await?)
+    }
+
     /// The tasks a name refers to for a person: the task with that id, or
     /// with that key in any case, in a workspace the person is a member of.
     /// A key can match once per workspace.

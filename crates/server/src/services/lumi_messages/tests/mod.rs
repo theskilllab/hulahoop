@@ -54,11 +54,17 @@ async fn job(db: &Db, workspace_id: Uuid) -> Uuid {
 async fn a_question_and_its_answer_read_back_in_order() {
     let (db, workspace) = workspace().await;
     let messages = LumiMessageService::new(&db);
+    let job = job(&db, workspace).await;
+    let asker = db.local_user_id().await.unwrap();
     let asked = messages
-        .ask(workspace, "what is late?", Some("Task HUL-3"))
+        .ask(workspace, "what is late?", Some("Task HUL-3"), asker, job)
         .await
         .unwrap();
-    let job = job(&db, workspace).await;
+    let question = messages.get(asked).await.unwrap();
+    assert_eq!(
+        (question.asked_by, question.answer_job_id),
+        (Some(asker), Some(job))
+    );
     let mut tx = db.pool.begin().await.unwrap();
     assert!(
         LumiMessageService::reply_in(&mut tx, workspace, "nothing is", None, job)

@@ -8,7 +8,7 @@
 
 use crate::adapter;
 use crate::adapter::invocation;
-use crate::tools::{self, RunTools};
+use crate::tools::{self, RunTools, SkillFiles};
 use hulahoop_core::Adapter;
 use serde_json::{json, Value};
 use std::net::TcpListener;
@@ -22,13 +22,13 @@ const URL: &str = "http://127.0.0.1:4123/mcp";
 const TOKEN: &str = "hrt_0123456789abcdef_run_token";
 const SKILL: &str = "---\nname: hulahoop\ndescription: test copy\n---\n\nUse `record_verdict`.\n";
 
-fn temp_home(tag: &str) -> PathBuf {
+pub(crate) fn temp_home(tag: &str) -> PathBuf {
     let home = env::temp_dir().join(format!("hulahoop-tools-{tag}-{}", uuid::Uuid::now_v7()));
     fs::create_dir_all(&home).unwrap();
     home.canonicalize().unwrap()
 }
 
-fn files_under(dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn files_under(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -75,10 +75,14 @@ fn the_settings_name_the_server_with_a_literal_address_and_no_token() {
 #[test]
 fn write_lays_out_the_settings_and_the_skill_in_the_run_home() {
     let home = temp_home("write-pi");
-    let written: RunTools = tools::write(&home, Adapter::Pi, URL, SKILL).unwrap();
+    let written: RunTools = tools::write(&home, Adapter::Pi, URL, Some(SKILL)).unwrap();
+    let skill = written
+        .skill
+        .as_ref()
+        .expect("a run's tools carry the skill");
     let dir = home.join(".hulahoop-tools");
     assert_eq!(written.mcp_config, dir.join("mcp.json"));
-    assert_eq!(written.plugin_dir, dir);
+    assert_eq!(skill.plugin_dir, dir);
     assert_eq!(
         fs::read_to_string(&written.mcp_config).unwrap(),
         tools::settings(URL)
@@ -90,7 +94,7 @@ fn write_lays_out_the_settings_and_the_skill_in_the_run_home() {
         SKILL
     );
     assert_eq!(
-        fs::read_to_string(written.skill_dir.join("SKILL.md")).unwrap(),
+        fs::read_to_string(skill.dir.join("SKILL.md")).unwrap(),
         SKILL,
         "--skill points at the directory holding SKILL.md"
     );
@@ -121,7 +125,7 @@ fn write_lays_out_the_settings_and_the_skill_in_the_run_home() {
 #[test]
 fn only_pi_gets_settings_in_its_own_home_directory() {
     let home = temp_home("write-claude");
-    let written = tools::write(&home, Adapter::ClaudeCode, URL, SKILL).unwrap();
+    let written = tools::write(&home, Adapter::ClaudeCode, URL, Some(SKILL)).unwrap();
     assert!(written.mcp_config.is_file());
     assert!(!home.join(".pi").exists(), "a Claude Code run has no .pi");
     let _ = fs::remove_dir_all(home);
@@ -132,9 +136,15 @@ fn only_pi_gets_settings_in_its_own_home_directory() {
 fn run_tools() -> RunTools {
     RunTools {
         mcp_config: PathBuf::from("/runs/home/.hulahoop-tools/mcp.json"),
-        skill_dir: PathBuf::from("/runs/home/.hulahoop-tools/skills/hulahoop"),
-        plugin_dir: PathBuf::from("/runs/home/.hulahoop-tools"),
+        skill: Some(SkillFiles {
+            dir: PathBuf::from("/runs/home/.hulahoop-tools/skills/hulahoop"),
+            plugin_dir: PathBuf::from("/runs/home/.hulahoop-tools"),
+        }),
     }
+}
+
+fn skill_of(tools: &RunTools) -> &SkillFiles {
+    tools.skill.as_ref().expect("a run's tools carry the skill")
 }
 
 fn follows(args: &[String], flag: &str) -> Option<String> {
@@ -151,7 +161,7 @@ fn pi_starts_with_its_mcp_and_the_skill() {
     assert_eq!(follows(&pi.args, "-e").as_deref(), Some("builtin:mcp"));
     assert_eq!(
         follows(&pi.args, "--skill"),
-        Some(tools.skill_dir.to_string_lossy().to_string())
+        Some(skill_of(&tools).dir.to_string_lossy().to_string())
     );
     for flag in [
         "--no-extensions",
@@ -233,7 +243,7 @@ fn claude_starts_with_the_settings_the_skill_and_the_tools_allowed() {
     );
     assert_eq!(
         follows(&claude.args, "--plugin-dir"),
-        Some(tools.plugin_dir.to_string_lossy().to_string())
+        Some(skill_of(&tools).plugin_dir.to_string_lossy().to_string())
     );
     // Variadic: one argument with `=`, or it would swallow the message.
     assert!(
@@ -253,11 +263,11 @@ fn claude_starts_with_the_settings_the_skill_and_the_tools_allowed() {
 
 // --- The check before the agent starts (R6) ---------------------------------
 
-type Seen = Arc<Mutex<Vec<(String, Value)>>>;
+pub(crate) type Seen = Arc<Mutex<Vec<(String, Value)>>>;
 
 /// One endpoint answering every POST with `status` and `reply`; keeps each
 /// request's head and body.
-async fn endpoint(status: u16, reply: Value) -> (String, Seen) {
+pub(crate) async fn endpoint(status: u16, reply: Value) -> (String, Seen) {
     let listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/mcp", listener.local_addr().unwrap());
     let seen: Seen = Arc::default();
@@ -308,7 +318,7 @@ async fn endpoint(status: u16, reply: Value) -> (String, Seen) {
     (url, seen)
 }
 
-fn listed(names: &[&str]) -> Value {
+pub(crate) fn listed(names: &[&str]) -> Value {
     let tools: Vec<Value> = names.iter().map(|name| json!({ "name": name })).collect();
     json!({ "jsonrpc": "2.0", "id": 1, "result": { "tools": tools } })
 }
@@ -317,7 +327,10 @@ fn listed(names: &[&str]) -> Value {
 async fn the_check_passes_when_the_endpoint_lists_record_verdict() {
     let (url, seen) = endpoint(200, listed(&["read_task", "record_verdict"])).await;
     let http = reqwest::Client::new();
-    assert_eq!(tools::check(&http, &url, TOKEN).await, Ok(()));
+    assert_eq!(
+        tools::check(&http, &url, TOKEN, tools::VERDICT_TOOL).await,
+        Ok(())
+    );
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 1, "one call");
     let (head, body) = &seen[0];
@@ -338,12 +351,16 @@ async fn the_check_fails_with_a_short_reason_and_never_the_token() {
     let http = reqwest::Client::new();
 
     let (url, _) = endpoint(401, json!({ "error": "no" })).await;
-    let reason = tools::check(&http, &url, TOKEN).await.unwrap_err();
+    let reason = tools::check(&http, &url, TOKEN, tools::VERDICT_TOOL)
+        .await
+        .unwrap_err();
     assert!(reason.contains("401"), "{reason}");
     assert!(!reason.contains(TOKEN), "{reason}");
 
     let (url, _) = endpoint(200, listed(&["read_task"])).await;
-    let reason = tools::check(&http, &url, TOKEN).await.unwrap_err();
+    let reason = tools::check(&http, &url, TOKEN, tools::VERDICT_TOOL)
+        .await
+        .unwrap_err();
     assert!(reason.contains("record_verdict"), "{reason}");
     assert!(!reason.contains(TOKEN), "{reason}");
 
@@ -353,7 +370,9 @@ async fn the_check_fails_with_a_short_reason_and_never_the_token() {
         listener.local_addr().unwrap().port()
     };
     let url = format!("http://127.0.0.1:{closed}/mcp");
-    let reason = tools::check(&http, &url, TOKEN).await.unwrap_err();
+    let reason = tools::check(&http, &url, TOKEN, tools::VERDICT_TOOL)
+        .await
+        .unwrap_err();
     assert!(!reason.is_empty());
     assert!(!reason.contains(TOKEN), "{reason}");
     assert!(!reason.contains('\n'), "one short sentence: {reason}");
@@ -457,4 +476,116 @@ fn the_opening_message_ends_the_turn_through_the_tools() {
             "{message}"
         );
     }
+}
+
+// --- Lumi's tools: the endpoint without the skill (P9) -----------------------
+
+fn lumi_tools() -> RunTools {
+    RunTools {
+        mcp_config: PathBuf::from("/lumi/home/.hulahoop-tools/mcp.json"),
+        skill: None,
+    }
+}
+
+/// Lumi's harness reaches the tools but is handed no `hulahoop` skill: that
+/// skill speaks of a run's turn, which a question has not.
+#[test]
+fn lumi_tools_give_the_mcp_flags_and_no_skill() {
+    let file = Path::new("/tmp/system-prompt.md");
+    let tools = lumi_tools();
+    let pi = invocation(Adapter::Pi, "anthropic/x", file, "go", Some(&tools), None).unwrap();
+    assert_eq!(follows(&pi.args, "-e").as_deref(), Some("builtin:mcp"));
+    assert!(!pi.args.iter().any(|arg| arg == "--skill"), "{:?}", pi.args);
+    assert_eq!(pi.args.last().map(String::as_str), Some("go"));
+
+    let claude = invocation(
+        Adapter::ClaudeCode,
+        "sonnet",
+        file,
+        "go",
+        Some(&tools),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        follows(&claude.args, "--mcp-config"),
+        Some(tools.mcp_config.to_string_lossy().to_string())
+    );
+    assert!(claude
+        .args
+        .iter()
+        .any(|arg| arg == "--allowedTools=mcp__hulahoop"));
+    for absent in ["--plugin-dir", "--skill"] {
+        assert!(
+            !claude.args.iter().any(|arg| arg == absent),
+            "{absent} in {:?}",
+            claude.args
+        );
+    }
+    assert_eq!(claude.args.last().map(String::as_str), Some("go"));
+}
+
+/// A run's argv, with its skill, is what it was before Lumi had tools.
+#[test]
+fn a_runs_argv_is_unchanged_byte_for_byte() {
+    let file = Path::new("/tmp/system-prompt.md");
+    let tools = run_tools();
+    let pi = invocation(Adapter::Pi, "anthropic/x", file, "go", Some(&tools), None).unwrap();
+    assert_eq!(pi.args.join(" "), "-p --mode json --no-session --no-extensions --no-context-files --no-prompt-templates --no-themes -e builtin:mcp --skill /runs/home/.hulahoop-tools/skills/hulahoop --model anthropic/x --approve --system-prompt /tmp/system-prompt.md go");
+    let claude = invocation(
+        Adapter::ClaudeCode,
+        "sonnet",
+        file,
+        "go",
+        Some(&tools),
+        None,
+    )
+    .unwrap();
+    assert_eq!(claude.args.join(" "), "-p --output-format stream-json --verbose --model sonnet --setting-sources project,local --strict-mcp-config --mcp-config /runs/home/.hulahoop-tools/mcp.json --plugin-dir /runs/home/.hulahoop-tools --allowedTools=mcp__hulahoop --append-system-prompt-file /tmp/system-prompt.md --permission-mode bypassPermissions --dangerously-skip-permissions --disallowedTools=Monitor,CronCreate,ScheduleWakeup go");
+}
+
+/// Without a skill, `write` leaves the settings and nothing of the plugin.
+#[test]
+fn write_without_a_skill_leaves_only_the_settings() {
+    for adapter in [Adapter::Pi, Adapter::ClaudeCode] {
+        let home = temp_home("write-no-skill");
+        let written = tools::write(&home, adapter, URL, None).unwrap();
+        assert!(written.skill.is_none());
+        assert_eq!(
+            fs::read_to_string(&written.mcp_config).unwrap(),
+            tools::settings(URL)
+        );
+        let dir = home.join(".hulahoop-tools");
+        assert!(
+            !dir.join(".claude-plugin/plugin.json").exists(),
+            "{adapter:?}"
+        );
+        assert!(!dir.join("skills").exists(), "{adapter:?}");
+        let pi_settings = home.join(".pi/agent/mcp.json");
+        assert_eq!(pi_settings.is_file(), adapter == Adapter::Pi, "{adapter:?}");
+        for file in files_under(&home) {
+            assert_ne!(file.file_name().unwrap(), "SKILL.md", "{}", file.display());
+        }
+        let _ = fs::remove_dir_all(home);
+    }
+}
+
+/// The check asks for the tool its caller needs: a run needs
+/// `record_verdict`, Lumi `read_task`.
+#[tokio::test]
+async fn the_check_asks_for_the_tool_its_caller_needs() {
+    let http = reqwest::Client::new();
+    let (url, _) = endpoint(200, listed(&["list_tasks", "read_task"])).await;
+    assert_eq!(tools::check(&http, &url, TOKEN, "read_task").await, Ok(()));
+    let reason = tools::check(&http, &url, TOKEN, tools::VERDICT_TOOL)
+        .await
+        .unwrap_err();
+    assert!(reason.contains("record_verdict"), "{reason}");
+
+    let (url, _) = endpoint(200, listed(&["record_verdict"])).await;
+    let reason = tools::check(&http, &url, TOKEN, "read_task")
+        .await
+        .unwrap_err();
+    assert!(reason.contains("read_task"), "{reason}");
+    assert!(!reason.contains(TOKEN), "{reason}");
 }

@@ -36,7 +36,7 @@ pub fn unreachable_error(reason: &str) -> String {
 }
 
 /// The one tool a run cannot end its turn without.
-const VERDICT_TOOL: &str = "record_verdict";
+pub const VERDICT_TOOL: &str = "record_verdict";
 
 /// How long the runner waits for the endpoint before it gives up on the run.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -51,8 +51,24 @@ const TOOLS_DIR: &str = ".hulahoop-tools";
 pub struct RunTools {
     /// The MCP settings file (Claude Code's `--mcp-config`).
     pub mcp_config: PathBuf,
+    /// The `hulahoop` skill, when the harness is handed one.
+    pub skill: Option<SkillFiles>,
+}
+
+impl RunTools {
+    /// `flag` and the skill's `path`, for the argv; nothing without a skill.
+    pub fn skill_args(&self, flag: &str, path: fn(&SkillFiles) -> &PathBuf) -> Vec<String> {
+        self.skill
+            .iter()
+            .flat_map(|skill| [flag.to_string(), path(skill).to_string_lossy().to_string()])
+            .collect()
+    }
+}
+
+/// Where the `hulahoop` skill was written.
+pub struct SkillFiles {
     /// The directory holding `SKILL.md` (Pi's `--skill`).
-    pub skill_dir: PathBuf,
+    pub dir: PathBuf,
     /// A one-skill plugin (Claude Code's `--plugin-dir`).
     pub plugin_dir: PathBuf,
 }
@@ -93,34 +109,45 @@ fn write_file(path: &Path, contents: &str) -> Result<()> {
     write_private_file(path, contents).with_context(|| format!("writing {}", path.display()))
 }
 
-/// Writes the settings, the plugin manifest and the skill into `home`; for
-/// Pi also `.pi/agent/mcp.json`, which is where Pi reads its servers. Call it
-/// after the home is seeded: seeding empties `.pi/agent`.
+/// Writes the settings into `home`, and the plugin manifest and the skill
+/// when there is one; for Pi also `.pi/agent/mcp.json`, which is where Pi
+/// reads its servers. Call it after the home is seeded: seeding empties
+/// `.pi/agent`.
 ///
 /// The plugin directory has no `.mcp.json`, so Claude Code does not register
 /// a second, plugin-named server beside the one the settings name.
-pub fn write(home: &Path, adapter: Adapter, url: &str, skill: &str) -> Result<RunTools> {
+pub fn write(home: &Path, adapter: Adapter, url: &str, skill: Option<&str>) -> Result<RunTools> {
     let dir = home.join(TOOLS_DIR);
     let mcp_config = dir.join("mcp.json");
-    let skill_dir = dir.join("skills").join(SERVER_NAME);
     let settings = settings(url);
     write_file(&mcp_config, &settings)?;
-    write_file(&dir.join(".claude-plugin/plugin.json"), &plugin_manifest())?;
-    write_file(&skill_dir.join("SKILL.md"), skill)?;
     if adapter == Adapter::Pi {
         write_file(&home.join(".pi/agent/mcp.json"), &settings)?;
     }
-    Ok(RunTools {
-        mcp_config,
-        skill_dir,
-        plugin_dir: dir,
+    let skill = skill.map(|text| write_skill(&dir, text)).transpose()?;
+    Ok(RunTools { mcp_config, skill })
+}
+
+/// Writes the plugin manifest and `SKILL.md` under the tools directory `dir`.
+fn write_skill(dir: &Path, text: &str) -> Result<SkillFiles> {
+    let skill_dir = dir.join("skills").join(SERVER_NAME);
+    write_file(&dir.join(".claude-plugin/plugin.json"), &plugin_manifest())?;
+    write_file(&skill_dir.join("SKILL.md"), text)?;
+    Ok(SkillFiles {
+        dir: skill_dir,
+        plugin_dir: dir.to_path_buf(),
     })
 }
 
-/// Asks the endpoint for its tools with the run token, as the agent will.
-/// Ok when it answers 200 and lists `record_verdict`. The reason is one short
-/// sentence and never holds the token.
-pub async fn check(http: &reqwest::Client, url: &str, token: &str) -> Result<(), String> {
+/// Asks the endpoint for its tools with the token, as the agent will. Ok
+/// when it answers 200 and lists `needs`. The reason is one short sentence
+/// and never holds the token.
+pub async fn check(
+    http: &reqwest::Client,
+    url: &str,
+    token: &str,
+    needs: &str,
+) -> Result<(), String> {
     let response = http
         .post(url)
         .bearer_auth(token)
@@ -138,13 +165,13 @@ pub async fn check(http: &reqwest::Client, url: &str, token: &str) -> Result<(),
         .json()
         .await
         .map_err(|_| "the endpoint's answer is not JSON".to_string())?;
-    let lists_verdict = body["result"]["tools"]
+    let lists_it = body["result"]["tools"]
         .as_array()
-        .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == VERDICT_TOOL));
-    if lists_verdict {
+        .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == needs));
+    if lists_it {
         Ok(())
     } else {
-        Err(format!("the endpoint lists no {VERDICT_TOOL} tool"))
+        Err(format!("the endpoint lists no {needs} tool"))
     }
 }
 
