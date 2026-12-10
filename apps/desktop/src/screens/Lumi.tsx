@@ -1,14 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  applyLumiProposal,
-  askLumi,
-  dismissLumiProposal,
-  loadLumiMessages,
-  type LumiMessage,
-  type LumiProposal,
-  type Workspace,
-} from "../api";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { askLumi, loadLumiMessages, type LumiMessage, type Workspace } from "../api";
 import Icon from "../Icon";
+import LumiActions from "../components/LumiActions";
+import LumiChips from "../components/LumiChips";
 import LumiSources, { LumiReading } from "../components/LumiSources";
 import { MarkdownView } from "../components/prose";
 import { touches, useReloadOnChange } from "../changes";
@@ -18,16 +12,16 @@ import { touches, useReloadOnChange } from "../changes";
  *
  * The conversation lives on the server, so the panel only reads and asks. A
  * question lands at once; the answer is a turn of the workspace's own harness,
- * so the panel polls until the reply row arrives. Lumi never changes anything
- * by itself: a reply may carry a proposal, and the ticked items run only when
- * the person presses Apply.
+ * so the panel polls until the reply row arrives. Lumi changes things only
+ * when asked, through the person's own tools, and a reply lists what it did
+ * while answering.
  */
 export default function Lumi({
   workspace,
   context,
   open,
   onToggle,
-  onApplied,
+  onActed,
   onOpenSettings,
   onOpenIssue,
 }: {
@@ -36,8 +30,8 @@ export default function Lumi({
   context: string;
   open: boolean;
   onToggle: (open: boolean) => void;
-  /** An applied proposal changed tasks, so the board behind the panel reloads. */
-  onApplied: () => void;
+  /** Lumi changed something: the board behind the panel reloads. */
+  onActed: () => void;
   onOpenSettings: () => void;
   /** Opens a task Lumi names as a source. */
   onOpenIssue: (id: string) => void;
@@ -46,16 +40,29 @@ export default function Lumi({
   const [wide, setWide] = useState(false);
   const [text, setText] = useState("");
   const [failure, setFailure] = useState<string | null>(null);
-  /** Unticked boxes per proposal message; everything starts ticked. */
-  const [unticked, setUnticked] = useState<Record<string, number[]>>({});
-  const [applying, setApplying] = useState<string | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const configured = Boolean(workspace.lumiHarness && workspace.lumiModel);
+  // The parent passes a new callback each render; a ref keeps `refresh` stable.
+  const onActedRef = useRef(onActed);
+  useEffect(() => {
+    onActedRef.current = onActed;
+  });
+  /** Ids of the replies that carry actions; null until the first load. */
+  const actedIds = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    actedIds.current = null;
+  }, [workspace.id]);
 
   const refresh = useCallback(async () => {
     try {
-      setMessages(await loadLumiMessages(workspace.id));
+      const loaded = await loadLumiMessages(workspace.id);
+      setMessages(loaded);
+      const acted = loaded.filter((m) => m.actions.length > 0).map((m) => m.id);
+      const known = actedIds.current;
+      actedIds.current = new Set(acted);
+      // The first load shows what was already done; only a new reply's changes are news.
+      if (known && acted.some((id) => !known.has(id))) onActedRef.current();
     } catch {
       // The next change or poll tries again; a blink of staleness beats an error storm.
     }
@@ -73,10 +80,8 @@ export default function Lumi({
   /** The server stores the question at once; a trailing user row means Lumi owes an answer. */
   const thinking = messages.length > 0 && messages[messages.length - 1].role === "user";
 
-  const pending = useMemo(
-    () => messages.filter((m) => m.proposal && m.proposalState === "open").length,
-    [messages],
-  );
+  const last = messages[messages.length - 1];
+  const quickReplies = last?.role === "lumi" ? last.chips : [];
 
   // New words go where the eye already is: the bottom.
   useEffect(() => {
@@ -101,43 +106,9 @@ export default function Lumi({
     }
   }
 
-  async function apply(message: LumiMessage, proposal: LumiProposal) {
-    const skipped = unticked[message.id] ?? [];
-    const items = proposal.items.map((_, index) => index).filter((i) => !skipped.includes(i));
-    if (!items.length) return;
-    setApplying(message.id);
-    setFailure(null);
-    try {
-      await applyLumiProposal(message.id, items);
-      await refresh();
-      onApplied();
-    } catch (cause) {
-      setFailure(String(cause instanceof Error ? cause.message : cause));
-    } finally {
-      setApplying(null);
-    }
-  }
-
-  async function dismiss(message: LumiMessage) {
-    setFailure(null);
-    try {
-      await dismissLumiProposal(message.id);
-      await refresh();
-    } catch (cause) {
-      setFailure(String(cause instanceof Error ? cause.message : cause));
-    }
-  }
-
-  function toggleTick(messageId: string, index: number) {
-    setUnticked((was) => {
-      const skipped = was[messageId] ?? [];
-      return {
-        ...was,
-        [messageId]: skipped.includes(index)
-          ? skipped.filter((i) => i !== index)
-          : [...skipped, index],
-      };
-    });
+  async function undone() {
+    await refresh();
+    onActed();
   }
 
   if (!open) {
@@ -152,13 +123,7 @@ export default function Lumi({
           <Icon name="spark" size={18} />
         </span>
         <span>Ask Lumi</span>
-        {pending ? (
-          <span className="as-badge" aria-label={`${pending} suggestion(s) waiting`}>
-            {pending}
-          </span>
-        ) : (
-          <kbd>⌘J</kbd>
-        )}
+        <kbd>⌘J</kbd>
       </button>
     );
   }
@@ -206,8 +171,9 @@ export default function Lumi({
       <div className="as-body" ref={bodyRef} role="log" aria-live="polite">
         {configured ? (
           <Bubble>
-            Hi, I&apos;m Lumi. Ask about the board, the agents or a task — I only change things
-            after you press Apply. You&apos;re looking at {context}.
+            Hi, I&apos;m Lumi. Ask about the board, the agents or a task. When you ask me to
+            change something I do it at once and show what I changed, with Undo where I can.
+            You&apos;re looking at {context}.
           </Bubble>
         ) : (
           <Bubble>
@@ -230,29 +196,22 @@ export default function Lumi({
               </span>
               <div className="as-c">
                 <MarkdownView className="as-md" value={message.body} mentions={[]} />
-                <LumiSources sources={message.sources} onOpen={onOpenIssue} />
-                <Proposal
-                  message={message}
-                  skipped={unticked[message.id] ?? []}
-                  busy={applying === message.id}
-                  onTick={(index) => toggleTick(message.id, index)}
-                  onApply={apply}
-                  onDismiss={() => void dismiss(message)}
+                <LumiActions
+                  actions={message.actions}
+                  skipped={message.skipped}
+                  onOpen={onOpenIssue}
+                  onUndone={() => void undone()}
                 />
+                <LumiSources sources={message.sources} onOpen={onOpenIssue} />
+                {message === last && quickReplies.length > 0 ? (
+                  <LumiChips chips={quickReplies} onPick={(chip) => void send(chip)} />
+                ) : null}
               </div>
             </div>
           ),
         )}
         {messages.length === 0 && configured ? (
-          <div className="as-chips">
-            {["What needs my attention?", "Clean up the board", "Which agent is free?"].map(
-              (chip) => (
-                <button key={chip} className="as-chip" onClick={() => void send(chip)}>
-                  {chip}
-                </button>
-              ),
-            )}
-          </div>
+          <LumiChips chips={STARTERS} onPick={(chip) => void send(chip)} />
         ) : null}
         {thinking ? (
           <div className="as-m bot">
@@ -299,6 +258,9 @@ export default function Lumi({
   );
 }
 
+/** What a person new to Lumi might ask first. */
+const STARTERS = ["What needs my attention?", "Clean up the board", "Which agent is free?"];
+
 function Bubble({ children }: { children: React.ReactNode }) {
   return (
     <div className="as-m bot">
@@ -308,81 +270,6 @@ function Bubble({ children }: { children: React.ReactNode }) {
       <div className="as-c">
         <div className="as-greeting">{children}</div>
       </div>
-    </div>
-  );
-}
-
-/** The checkboxes of one proposal, or the chip saying what became of it. */
-function Proposal({
-  message,
-  skipped,
-  busy,
-  onTick,
-  onApply,
-  onDismiss,
-}: {
-  message: LumiMessage;
-  skipped: number[];
-  busy: boolean;
-  onTick: (index: number) => void;
-  onApply: (message: LumiMessage, proposal: LumiProposal) => Promise<void>;
-  onDismiss: () => void;
-}) {
-  if (!message.proposal) return null;
-  let proposal: LumiProposal;
-  try {
-    proposal = JSON.parse(message.proposal) as LumiProposal;
-  } catch {
-    return null;
-  }
-  if (!Array.isArray(proposal.items) || proposal.items.length === 0) return null;
-  const settled = message.proposalState !== "open";
-  const ticked = proposal.items.length - skipped.length;
-  const groups = [...new Set(proposal.items.map((item) => item.group || ""))];
-
-  return (
-    <div className="as-prop">
-      <strong>{proposal.title}</strong>
-      {groups.map((group) => (
-        <div key={group} className="as-g">
-          {group ? <div className="as-gh">{group}</div> : null}
-          {proposal.items.map((item, index) =>
-            (item.group || "") === group ? (
-              <label key={index} className="as-it">
-                <input
-                  type="checkbox"
-                  checked={!skipped.includes(index)}
-                  disabled={settled || busy}
-                  onChange={() => onTick(index)}
-                />
-                <span>{item.text}</span>
-              </label>
-            ) : null,
-          )}
-        </div>
-      ))}
-      {message.proposalState === "applied" ? (
-        <span className="chip ok">
-          <Icon name="check" size={12} /> Applied
-        </span>
-      ) : message.proposalState === "dismissed" ? (
-        <span className="muted as-fine">
-          Dismissed
-        </span>
-      ) : (
-        <div className="as-row">
-          <button
-            className="primary"
-            disabled={!ticked || busy}
-            onClick={() => void onApply(message, proposal)}
-          >
-            {busy ? "Applying…" : `Apply ${ticked} change${ticked === 1 ? "" : "s"}`}
-          </button>
-          <button className="ghost" disabled={busy} onClick={onDismiss}>
-            Not now
-          </button>
-        </div>
-      )}
     </div>
   );
 }

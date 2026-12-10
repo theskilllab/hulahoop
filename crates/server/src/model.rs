@@ -21,7 +21,7 @@ pub struct Workspace {
 }
 
 /// One turn of the Lumi conversation. A `user` row is the question; a `lumi`
-/// row is the answer, optionally carrying a proposal that waits for Apply.
+/// row is the answer; what Lumi did while answering is the record of its tool calls.
 // `complex` lets `gql/lumi.rs` add what Lumi is reading and its sources.
 #[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]
 #[graphql(complex)]
@@ -32,10 +32,11 @@ pub struct LumiMessage {
     pub body: String,
     /// What the asker was looking at, e.g. "Task HUL-3".
     pub context: Option<String>,
-    /// JSON: `{title, items:[{group, text, action, args}]}`. Nothing in it runs
-    /// until a person applies it.
+    /// JSON: `{title, items:[{group, text, action, args}]}`, what Lumi proposed
+    /// before it acted by itself. Nothing reads it to act.
     pub proposal: Option<String>,
-    /// `open`, `applied` or `dismissed`; null when there is no proposal.
+    /// `applied` or `dismissed` for an old proposal; null when there is none.
+    /// Nothing reads it to act.
     pub proposal_state: Option<String>,
     pub created_at: DateTime<Utc>,
     /// Who asked, on a question row; null on a reply or once they are gone.

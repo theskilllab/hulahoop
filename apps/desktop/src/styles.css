@@ -3052,14 +3052,6 @@ a.task-key {
   cursor: pointer;
 }
 
-.as-prop {
-  display: grid;
-  gap: var(--s3);
-  padding: var(--s3);
-  background: var(--bg-2);
-  border-radius: var(--r-md);
-}
-
 .as-g {
   display: grid;
   gap: var(--s0);
@@ -3070,30 +3062,6 @@ a.task-key {
   font-weight: 600;
   color: var(--muted);
   margin-bottom: var(--s1);
-}
-
-.as-it {
-  display: flex;
-  gap: var(--s2);
-  align-items: flex-start;
-  font-size: var(--fs-sm);
-  line-height: 1.45;
-  /* stylelint-disable-next-line scale-unlimited/declaration-strict-value -- centres a 14px tick box on a line of small text */
-  padding: 3px 0;
-}
-
-.as-it input {
-  width: 14px;
-  height: 14px;
-  /* stylelint-disable-next-line scale-unlimited/declaration-strict-value -- centres a 14px tick box on a line of small text */
-  margin: 3px 0 0;
-  accent-color: var(--accent);
-  flex: none;
-}
-
-.as-row {
-  display: flex;
-  gap: var(--s2);
 }
 
 .as-chips {
@@ -3135,18 +3103,6 @@ a.task-key {
   line-height: 18px;
   resize: none;
   overflow-y: auto;
-}
-
-.as-badge {
-  min-width: var(--h-chip);
-  height: var(--h-chip);
-  padding: 0 var(--s1h);
-  border-radius: var(--r-pill);
-  background: var(--accent);
-  color: var(--accent-fg);
-  font-size: var(--fs-xs);
-  display: grid;
-  place-items: center;
 }
 
 @media (max-width: 768px) {

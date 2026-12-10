@@ -815,7 +815,7 @@ export default function App() {
         context={lumiContext}
         open={lumi}
         onToggle={setLumi}
-        onApplied={() => void refresh()}
+        onActed={() => void refresh()}
         onOpenSettings={() => openSettings("workspace")}
         onOpenIssue={(id) => setView({ name: "issue", id })}
       />

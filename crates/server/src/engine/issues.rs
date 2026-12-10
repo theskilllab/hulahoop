@@ -181,19 +181,9 @@ impl Engine {
             .await
     }
 
-    /// The next agent owed a turn in this status, if any.
-    ///
-    /// The queue holds names because that is what the document says; service is
-    /// recorded by id, because an agent's display name can be anything while the
-    /// row that ran is unambiguous.
     /// A move a person makes, held to the document: only a status the current one
     /// declares is a move, so a stopped task has the exits its workflow names and
-    /// nothing else.
-    pub async fn move_declared(&self, issue_id: Uuid, target: IssueStatus) -> Result<Issue> {
-        self.move_declared_as(issue_id, target, None).await
-    }
-
-    /// [`Self::move_declared`] on behalf of a person, who is recorded on the move.
+    /// nothing else. The person, when given, is recorded on the move.
     pub async fn move_declared_as(
         &self,
         issue_id: Uuid,
