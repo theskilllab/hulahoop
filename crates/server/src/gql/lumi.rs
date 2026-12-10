@@ -1,13 +1,18 @@
-//! Lumi through GraphQL: asking it, and what a question's job read, from the
-//! calls it made as the asking person.
+//! Lumi through GraphQL: asking it, and what a question's job read and did,
+//! from the calls it made as the asking person.
 
-use super::{engine, signed_in};
+use super::{actor, engine, signed_in};
 use crate::mcp::effects;
 use crate::model::LumiMessage;
 use crate::services::mcp_calls::Touch;
 use crate::services::{McpCallService, MemberService};
 use async_graphql::{ComplexObject, Context, SimpleObject};
 use uuid::Uuid;
+
+mod actions;
+
+pub(super) use actions::LumiAction;
+use actions::LumiSkipped;
 
 /// How many sources an answer lists.
 const MOST_SOURCES: usize = 8;
@@ -84,4 +89,27 @@ impl LumiMessage {
         }
         Ok(sources)
     }
+    /// On an answer: the changes its job made or tried to make, oldest
+    /// first.
+    async fn actions(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<LumiAction>> {
+        Ok(actions::of_message(&engine(ctx).db, self, actor(ctx)).await?)
+    }
+
+    /// On an answer: quick replies the person can pick.
+    async fn chips(&self) -> async_graphql::Result<Vec<String>> {
+        Ok(actions::chips_of(self)?)
+    }
+
+    /// On an answer: what Lumi chose not to do, with its reasons.
+    async fn skipped(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<LumiSkipped>> {
+        Ok(actions::skipped_of(&engine(ctx).db, self).await?)
+    }
+}
+
+/// `Issue.lumiActions`: the changes Lumi made on the task.
+pub(super) async fn on_task(
+    ctx: &Context<'_>,
+    issue: Uuid,
+) -> async_graphql::Result<Vec<LumiAction>> {
+    Ok(actions::on_task(&engine(ctx).db, issue, actor(ctx)).await?)
 }

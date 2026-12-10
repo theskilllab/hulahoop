@@ -1,6 +1,7 @@
 use super::*;
 use crate::services::testing::TestDb;
 
+mod actions;
 mod lumi;
 
 #[tokio::test]

@@ -31,6 +31,10 @@ pub struct LumiAsk {
 pub enum Origin {
     /// A person asked in the panel or by a mention.
     Conversation,
+    /// A schedule asked, with no person in the conversation. Only tests can
+    /// make one until routines exist.
+    #[cfg(test)]
+    Routine,
 }
 
 /// Whether `bearer` looks like a Lumi token.

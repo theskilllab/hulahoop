@@ -46,6 +46,13 @@ pub struct LumiMessage {
     /// On a reply row: the job that wrote it.
     #[graphql(skip)]
     pub job_id: Option<Uuid>,
+    /// On a reply row: Lumi's quick replies, as a JSON array of strings.
+    #[graphql(skip)]
+    pub chips: Option<String>,
+    /// On a reply row: what Lumi chose not to do, as a JSON array of
+    /// `{task, reason}`.
+    #[graphql(skip)]
+    pub skipped: Option<String>,
 }
 
 // `complex` lets the resolvers in `gql.rs` add the nested reads to this object.

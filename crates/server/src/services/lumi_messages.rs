@@ -1,11 +1,20 @@
 //! The conversation with Lumi: what a person asked and what Lumi answered,
-//! with the changes it proposed.
+//! with its quick replies and what it chose not to do.
 
 use crate::db::{now_rfc3339, Db};
 use crate::model::LumiMessage;
 use anyhow::{anyhow, Result};
 use sqlx::SqliteConnection;
 use uuid::Uuid;
+
+/// The lists stored beside a reply, each as JSON text, `None` when empty.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ReplyLists<'a> {
+    /// Quick replies the person can pick.
+    pub chips: Option<&'a str>,
+    /// What Lumi chose not to do, with its reasons.
+    pub skipped: Option<&'a str>,
+}
 
 /// Every read and write of the Lumi conversation. It holds the database;
 /// what it returns is plain data.
@@ -84,21 +93,21 @@ impl<'a> LumiMessageService<'a> {
         connection: &mut SqliteConnection,
         workspace_id: Uuid,
         body: &str,
-        proposal: Option<&str>,
+        lists: ReplyLists<'_>,
         job_id: Uuid,
     ) -> Result<bool> {
         let inserted = sqlx::query(
-            "insert into lumi_messages (id, workspace_id, role, body, context, proposal, proposal_state, created_at, job_id)
+            "insert into lumi_messages (id, workspace_id, role, body, context, created_at, job_id, chips, skipped)
              values (?, ?, 'lumi', ?, null, ?, ?, ?, ?)
              on conflict do nothing",
         )
         .bind(Uuid::now_v7())
         .bind(workspace_id)
         .bind(body)
-        .bind(proposal)
-        .bind(proposal.map(|_| "open"))
         .bind(now_rfc3339())
         .bind(job_id)
+        .bind(lists.chips)
+        .bind(lists.skipped)
         .execute(connection)
         .await?;
         Ok(inserted.rows_affected() == 1)

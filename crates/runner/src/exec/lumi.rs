@@ -50,7 +50,7 @@ pub(super) fn lumi_failure_category(stderr: &str, stdout: &str) -> &'static str 
     }
 }
 
-/// A Lumi job's result: the reply and proposal read out of the harness's
+/// A Lumi job's result: the reply, chips and skipped entries read out of the harness's
 /// final text, and whether they came from an answer object or only text.
 pub(super) fn lumi_result(transcript: &Transcript) -> Result<Value> {
     let text = transcript.final_text();
@@ -60,7 +60,8 @@ pub(super) fn lumi_result(transcript: &Transcript) -> Result<Value> {
     let answer = read_lumi_answer(&text);
     Ok(json!({
         "reply": answer.reply,
-        "proposal": answer.proposal.unwrap_or(Value::Null),
+        "chips": answer.chips,
+        "skipped": answer.skipped,
         "format": answer.format.as_str(),
     }))
 }

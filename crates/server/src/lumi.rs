@@ -1,7 +1,8 @@
 //! Lumi, the workspace assistant. A question becomes a runner job that runs
 //! the workspace's configured harness one-shot; the answer comes back as a
-//! `lumi_messages` row, optionally carrying a proposal. Nothing in a proposal
-//! runs until a person applies it — that is the contract the panel shows.
+//! `lumi_messages` row with its quick replies and what Lumi chose not to do.
+//! Lumi acts through the person tools while it answers; what it did is the
+//! record of those calls, never read from its answer.
 
 use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
@@ -13,24 +14,27 @@ use crate::engine::Engine;
 use crate::model::{Issue, LumiMessage, Workspace};
 use crate::services::comments::NewComment;
 use crate::services::issues::{IssueRecord, TextField};
+use crate::services::lumi_messages::ReplyLists;
 use crate::services::{
     CommentService, IssueService, LumiMessageService, ProjectService, RepoService,
     RunnerJobService, WorkspaceService,
 };
 
+pub(crate) mod actions;
 mod answer;
 mod named_tasks;
 mod snapshot;
 mod split_actions;
 mod task_files;
 
+use answer::Answer;
 use task_files::JobFiles;
 
 #[cfg(test)]
 mod tests;
 
-/// The system prompt: what Hulahoop is, what Lumi may propose, and the output
-/// contract. Shipped with the server so every workspace speaks the same one.
+/// The system prompt: what Hulahoop is, how Lumi acts with its tools, and the
+/// output contract. Shipped with the server so every workspace speaks the same one.
 pub const LUMI_PROMPT: &str = include_str!("lumi.md");
 
 /// How many conversation turns ride along with a question. Enough to follow a
@@ -200,14 +204,20 @@ impl Engine {
         // The copies were only for the question; best effort, so a folder
         // already gone does not lose the answer.
         let _ = fs::remove_dir_all(JobFiles::new(&self.db.data_dir, job_id).dir().join("files"));
-        let (body, proposal) = match error {
-            Some(error) => (format!("Lumi could not answer: {error}"), None),
-            None => answer::answer_body(result),
+        let answer = match error {
+            Some(error) => Answer {
+                body: format!("Lumi could not answer: {error}"),
+                chips: None,
+                skipped: None,
+            },
+            None => answer::answer_body(result)?,
         };
-        let proposal_text = proposal.as_ref().map(ToString::to_string);
-        let stored =
-            LumiMessageService::reply_in(tx, workspace_id, &body, proposal_text.as_deref(), job_id)
-                .await?;
+        let lists = ReplyLists {
+            chips: answer.chips.as_deref(),
+            skipped: answer.skipped.as_deref(),
+        };
+        let body = answer.body;
+        let stored = LumiMessageService::reply_in(tx, workspace_id, &body, lists, job_id).await?;
 
         // A question asked on a task is answered on the task. Only the first
         // reply for a job is posted, so a retried job cannot answer twice. The
@@ -217,11 +227,6 @@ impl Engine {
             .as_str()
             .and_then(|raw| Uuid::parse_str(raw).ok());
         if let (Some(issue_id), true) = (issue_id, stored) {
-            let body = if proposal.is_some() {
-                format!("{body}\n\n_Lumi also proposed changes; review them in the Lumi panel._")
-            } else {
-                body
-            };
             CommentService::add_in(
                 tx,
                 NewComment {

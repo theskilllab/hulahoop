@@ -871,7 +871,38 @@ async fn lumi_acts_through_the_person_tools_and_the_reply_lists_each_action() {
         .unwrap();
     assert_eq!(lumi_jobs, 1, "Lumi's own @Lumi queues no question");
 
-    // Every change is a `lumi` row with the asker and the job.
+    assert_each_change_is_a_lumi_row(&f, job.id).await;
+
+    f.complete_with(
+        job.id,
+        json!({
+            "reply": "Done: TSK-2 is in todo and TSK-1 runs again.",
+            "chips": ["Start TSK-2", "Plan the parser"],
+            "skipped": [
+                {"task": "TSK-1", "reason": "Its run is already going."},
+                {"task": "NOPE-9", "reason": "There is no such task."}
+            ],
+            "format": "object"
+        }),
+    )
+    .await;
+
+    let reply = f.reply_lists(f.owner).await;
+    assert_reply_lists_each_action(&f, &reply, &created).await;
+
+    // Done when 2: what Lumi skipped is stored with its reason (P7).
+    assert_eq!(reply["chips"], json!(["Start TSK-2", "Plan the parser"]));
+    assert_eq!(
+        reply["skipped"],
+        json!([
+            {"task": f.source(f.tasks[0], "TSK-1"), "reason": "Its run is already going."},
+            {"task": null, "reason": "NOPE-9: There is no such task."}
+        ])
+    );
+}
+
+/// Every change is a `lumi` row with the asker and the job.
+async fn assert_each_change_is_a_lumi_row(f: &Fixture, job: Uuid) {
     type Row = (String, String, Option<Uuid>, Option<Uuid>, bool);
     let rows: Vec<Row> = sqlx::query_as(
         "select caller, tool, user_id, lumi_job_id, ok from mcp_calls where tool != 'read_task' order by created_at, rowid",
@@ -893,25 +924,13 @@ async fn lumi_acts_through_the_person_tools_and_the_reply_lists_each_action() {
     for (caller, tool, user, lumi_job, ok) in &rows {
         assert_eq!(caller, "lumi", "{tool}");
         assert_eq!(*user, Some(f.owner), "{tool}");
-        assert_eq!(*lumi_job, Some(job.id), "{tool}");
+        assert_eq!(*lumi_job, Some(job), "{tool}");
         assert!(ok, "{tool}");
     }
+}
 
-    f.complete_with(
-        job.id,
-        json!({
-            "reply": "Done: TSK-2 is in todo and TSK-1 runs again.",
-            "chips": ["Start TSK-2", "Plan the parser"],
-            "skipped": [
-                {"task": "TSK-1", "reason": "Its run is already going."},
-                {"task": "NOPE-9", "reason": "There is no such task."}
-            ],
-            "format": "object"
-        }),
-    )
-    .await;
-
-    let reply = f.reply_lists(f.owner).await;
+/// The reply lists the five changes of `act`, in order, each done for Rosa.
+async fn assert_reply_lists_each_action(f: &Fixture, reply: &Value, created: &str) {
     let actions = reply["actions"].as_array().unwrap();
     let texts: Vec<&str> = actions
         .iter()
@@ -966,16 +985,6 @@ async fn lumi_acts_through_the_person_tools_and_the_reply_lists_each_action() {
         .collect();
     let ids: Vec<String> = ids.iter().map(Uuid::to_string).collect();
     assert_eq!(listed, ids, "an action is its mcp_calls row");
-
-    // Done when 2: what Lumi skipped is stored with its reason (P7).
-    assert_eq!(reply["chips"], json!(["Start TSK-2", "Plan the parser"]));
-    assert_eq!(
-        reply["skipped"],
-        json!([
-            {"task": f.source(f.tasks[0], "TSK-1"), "reason": "Its run is already going."},
-            {"task": null, "reason": "NOPE-9: There is no such task."}
-        ])
-    );
 }
 
 /// Seen by another member of the workspace, the actions are for Rosa, not

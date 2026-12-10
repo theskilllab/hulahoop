@@ -2,14 +2,14 @@
 //! something and can say how in a sentence. Lumi is offered a tool by what is
 //! declared here, so a new person tool is usable by Lumi once it has its entry.
 
+use super::lumi_caller::{LumiAsk, Origin};
+
+/// What a Lumi caller is told when it makes an asked-only change that no
+/// person asked for in a conversation.
+pub(crate) const ASKED_ONLY: &str =
+    "Lumi does this only when a person asks for it in the conversation.";
+
 /// What calling a tool does.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "a change is read by Lumi's action list, which comes with its changing tools"
-    )
-)]
 pub(crate) enum Effect {
     /// It only reads.
     Reads,
@@ -18,13 +18,6 @@ pub(crate) enum Effect {
 }
 
 /// How a changing tool is told in Lumi's action list and a task's activity.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "read by Lumi's action list, which comes with its changing tools"
-    )
-)]
 pub(crate) struct Change {
     /// Past tense, lower case, what goes before the task: "moved", "started",
     /// "commented on", "changed the priority of".
@@ -136,7 +129,7 @@ pub(crate) fn effect(tool: &str) -> Effect {
             undo: Undo::WhenOffered,
             asked_only: false,
         }),
-        "link_sub_task" => change("made a sub-task of {task} from", "", Undo::WhenOffered),
+        "link_sub_task" => change("gave", " the sub-task {sub_task}", Undo::WhenOffered),
         "detach_sub_task" => change("detached", " from its parent", Undo::WhenOffered),
         "reorder_sub_tasks" => change("reordered the sub-tasks of", "", Undo::WhenOffered),
         "add_after" => change("queued", " after {after}", Undo::WhenOffered),
@@ -158,4 +151,15 @@ pub(crate) fn declared(tool: &str) -> bool {
 /// Whether `tool` only reads.
 pub(crate) fn reads(tool: &str) -> bool {
     matches!(effect(tool), Effect::Reads)
+}
+
+/// Why a call with `effect` is refused to the caller, if it is. Only Lumi is
+/// ever refused here: an asked-only change needs a person to have asked for
+/// it in a conversation, which a person calling a tool always has.
+pub(crate) fn refusal(effect: &Effect, ask: Option<&LumiAsk>) -> Option<&'static str> {
+    let Effect::Changes(change) = effect else {
+        return None;
+    };
+    let ask = ask?;
+    (change.asked_only && ask.origin != Origin::Conversation).then_some(ASKED_ONLY)
 }

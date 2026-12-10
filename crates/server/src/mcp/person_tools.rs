@@ -28,10 +28,6 @@ use uuid::Uuid;
 /// for them.
 pub(crate) struct Actor {
     pub user: Uuid,
-    #[expect(
-        dead_code,
-        reason = "read once Lumi's comment is its own, with its changing tools"
-    )]
     pub lumi: Option<LumiAsk>,
 }
 
@@ -57,7 +53,7 @@ pub(super) async fn call(
         }
         "list_runs" => list_runs(engine, task(engine, user, args, touched).await?.id).await,
         "create_task" => create_task(engine, user, args, touched).await,
-        "comment" => comment(engine, user, args, touched).await,
+        "comment" => comment(engine, actor, args, touched).await,
         "answer_question" => answer_question(engine, user, args, touched).await,
         "list_notes" => {
             list_notes(engine, workspace(engine, user, args, touched).await?, args).await
@@ -249,13 +245,25 @@ async fn create_task(
     Ok(json!({ "id": issue.id, "key": issue.issue_key, "status": issue.status }))
 }
 
-async fn comment(engine: &Engine, user: Uuid, args: &Args, touched: &mut Touched) -> Result<Value> {
-    let issue = task(engine, user, args, touched).await?;
+async fn comment(
+    engine: &Engine,
+    actor: &Actor,
+    args: &Args,
+    touched: &mut Touched,
+) -> Result<Value> {
+    let issue = task(engine, actor.user, args, touched).await?;
     let body = args.given("body").trim();
     if body.is_empty() {
         bail!("a comment needs words");
     }
-    let id = engine.human_comment(issue.id, Some(user), body).await?;
+    let id = match actor.lumi {
+        Some(_) => engine.lumi_comment(issue.id, body).await?,
+        None => {
+            engine
+                .human_comment(issue.id, Some(actor.user), body)
+                .await?
+        }
+    };
     let created_at = CommentService::new(&engine.db).created_at(id).await?;
     Ok(json!({ "id": id, "created_at": created_at }))
 }

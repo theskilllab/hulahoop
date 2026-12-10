@@ -35,6 +35,7 @@ use crate::services::mcp_calls::NewMcpCall;
 use crate::services::IssueService;
 use crate::services::RunService;
 use crate::services::{McpCallService, SettingService};
+use anyhow::anyhow;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{header, HeaderMap, StatusCode};
@@ -77,11 +78,6 @@ impl Caller {
     }
 }
 
-/// Whether `caller` is offered `tool`. Lumi reads only, for now.
-fn offers(caller: &Caller, tool: &str) -> bool {
-    !matches!(caller, Caller::Lumi { .. }) || effects::reads(tool)
-}
-
 /// What a tool call touched, for its record.
 #[derive(Default)]
 pub(crate) struct Touched {
@@ -116,7 +112,7 @@ pub(super) async fn token_key(engine: &Engine) -> anyhow::Result<hmac::Key> {
     let stored = settings
         .get(RUN_TOKEN_KEY)
         .await?
-        .ok_or_else(|| anyhow::anyhow!("the run token key is missing"))?;
+        .ok_or_else(|| anyhow!("the run token key is missing"))?;
     Ok(hmac::Key::new(hmac::HMAC_SHA256, &hex::decode(stored)?))
 }
 
@@ -238,9 +234,7 @@ async fn dispatch(engine: &Engine, caller: &Caller, method: &str, params: &Value
         "ping" => Ok(json!({})),
         "tools/list" => {
             let choosing = choosing(engine, caller).await?;
-            let mut listed = tools::listed(caller.kind(), choosing);
-            listed.retain(|tool| offers(caller, tool["name"].as_str().unwrap_or_default()));
-            Ok(json!({ "tools": listed }))
+            Ok(json!({ "tools": tools::listed(caller.kind(), choosing) }))
         }
         "tools/call" => call_tool(engine, caller, params).await,
         other => Err((-32601, format!("method not found: {other}"))),
@@ -280,41 +274,19 @@ async fn choosing(engine: &Engine, caller: &Caller) -> Result<bool, (i64, String
 async fn call_tool(engine: &Engine, caller: &Caller, params: &Value) -> RpcResult {
     let name = params["name"].as_str().unwrap_or_default();
     let choosing = choosing(engine, caller).await?;
-    let tool = tools::find(caller.kind(), name, choosing)
-        .filter(|_| offers(caller, name))
-        .ok_or_else(|| {
-            (
-                -32602,
-                format!("there is no tool named {name:?} for this token"),
-            )
-        })?;
+    let tool = tools::find(caller.kind(), name, choosing).ok_or_else(|| {
+        (
+            -32602,
+            format!("there is no tool named {name:?} for this token"),
+        )
+    })?;
     let arguments = match caller {
         Caller::Lumi { ask, .. } => lumi_caller::with_workspace(tool, ask, params.get("arguments")),
         _ => params.get("arguments").cloned(),
     };
     let args = tools::validate(tool, arguments.as_ref()).map_err(|why| (-32602, why))?;
     let mut touched = Touched::default();
-    let outcome = match caller {
-        Caller::Run { run, issue } => {
-            touched.workspace = Some(issue.workspace_id);
-            touched.issue = Some(issue.id);
-            run_tools::call(engine, run, issue, name, &args).await
-        }
-        Caller::Person { user } => {
-            let actor = Actor {
-                user: *user,
-                lumi: None,
-            };
-            person_tools::call(engine, &actor, name, &args, &mut touched).await
-        }
-        Caller::Lumi { user, ask } => {
-            let actor = Actor {
-                user: *user,
-                lumi: Some(*ask),
-            };
-            person_tools::call(engine, &actor, name, &args, &mut touched).await
-        }
-    };
+    let outcome = run_call(engine, caller, name, &args, &mut touched).await;
     let error = outcome.as_ref().err().map(|error| format!("{error:#}"));
     if let Err(failure) = record(engine, caller, &touched, name, &args, error.as_deref()).await {
         tracing::warn!("recording an MCP call: {failure:#}");
@@ -324,6 +296,45 @@ async fn call_tool(engine: &Engine, caller: &Caller, params: &Value) -> RpcResul
         Err(_) => (error.unwrap_or_default(), true),
     };
     Ok(json!({ "content": [{ "type": "text", "text": text }], "isError": is_error }))
+}
+
+/// The outcome of a validated call. A change refused to Lumi by its effect
+/// fails before any handler runs, so it is recorded like any failed call.
+async fn run_call(
+    engine: &Engine,
+    caller: &Caller,
+    name: &str,
+    args: &Args,
+    touched: &mut Touched,
+) -> anyhow::Result<Value> {
+    let ask = match caller {
+        Caller::Lumi { ask, .. } => Some(ask),
+        _ => None,
+    };
+    if let Some(sentence) = effects::refusal(&effects::effect(name), ask) {
+        return Err(anyhow!(sentence));
+    }
+    match caller {
+        Caller::Run { run, issue } => {
+            touched.workspace = Some(issue.workspace_id);
+            touched.issue = Some(issue.id);
+            run_tools::call(engine, run, issue, name, args).await
+        }
+        Caller::Person { user } => {
+            let actor = Actor {
+                user: *user,
+                lumi: None,
+            };
+            person_tools::call(engine, &actor, name, args, touched).await
+        }
+        Caller::Lumi { user, ask } => {
+            let actor = Actor {
+                user: *user,
+                lumi: Some(*ask),
+            };
+            person_tools::call(engine, &actor, name, args, touched).await
+        }
+    }
 }
 
 /// One `mcp_calls` row for a call to a tool the caller has.

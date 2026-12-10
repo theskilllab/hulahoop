@@ -57,6 +57,7 @@ use base64::engine::general_purpose::STANDARD;
 use futures::{future, stream};
 use link_loader::LinkLoader;
 use links::SubTaskLinked;
+use lumi::LumiAction;
 use repository::EnvironmentChoice;
 use splits::SplitCard;
 use std::path::Path;
@@ -2231,6 +2232,11 @@ impl Issue {
     /// none unless it is blocked on that run's note.
     async fn stuck_reason(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<StuckReason>> {
         stuck::reason(ctx, self).await
+    }
+
+    /// The changes Lumi made on the task, oldest first, leaving out its comments.
+    async fn lumi_actions(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<LumiAction>> {
+        lumi::on_task(ctx, self.id).await
     }
 
     /// The turn a decision model's reading stopped, while the task waits on it.
