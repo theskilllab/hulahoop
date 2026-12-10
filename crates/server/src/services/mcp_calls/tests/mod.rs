@@ -24,6 +24,7 @@ async fn calls_are_listed_newest_first_and_a_failed_one_is_not_ok() {
                 tool,
                 arguments: "{}",
                 error,
+                undo: None,
             })
             .await
             .unwrap();
