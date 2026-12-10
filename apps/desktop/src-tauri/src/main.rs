@@ -9,6 +9,7 @@ use update::{update_check, update_download, update_install, Pending};
 
 mod menu;
 mod server;
+mod sound;
 mod tray;
 mod update;
 mod window;

@@ -352,3 +352,23 @@ describe("Open live view from the task panel", () => {
     expect(focusTabs).toEqual(["diff"]);
   });
 });
+
+// The sounds as App runs them: the first list is the baseline, and a later
+// list with one more task waiting on the person plays the Inbox sound.
+describe("the sounds handed to the shell (Done when 1)", () => {
+  const soundCalls = (bridge: Bridge) =>
+    bridge.invoke.mock.calls.filter(([command]) => command === "play_sound").map(([, args]) => args);
+
+  it("plays nothing on load, then the Inbox sound when a task becomes blocked", async () => {
+    const bridge = withShell();
+    api.loadWorkspaceIssues.mockResolvedValue([task(1, "in_progress"), task(2, "blocked")]);
+    await boot();
+    await flush();
+    expect(soundCalls(bridge)).toEqual([]);
+    api.loadWorkspaceIssues.mockResolvedValue([task(1, "blocked"), task(2, "blocked")]);
+    act(() => announce({ tables: ["issues"], issueIds: ["t1"], runIds: [], reloadAll: false }));
+    await waitFor(() => expect(soundCalls(bridge)).toEqual([{ sound: "inbox" }]));
+    await flush();
+    expect(soundCalls(bridge)).toEqual([{ sound: "inbox" }]);
+  });
+});
