@@ -2,6 +2,7 @@
 import { outdatedMessage, reportOutdated, unknownToServer } from "./serverAge";
 import type { Effort } from "./effortRoll";
 import type { ToolFolder } from "./toolFolders";
+import type { LumiAction, LumiSkipped } from "./lumiApi";
 
 /** The six columns of the board, plus the states a task can leave it through. */
 export type IssueStatus =
@@ -231,6 +232,8 @@ export interface Issue {
   subTaskRuns?: Run[];
   /** Its own effort and its sub-tasks', with their total; only the detail query carries it. */
   effort?: Effort;
+  /** The changes Lumi made on the task; only the detail query carries them. */
+  lumiActions?: LumiAction[];
   reviews: Review[];
   comments: Comment[];
   currentRun: Run | null;
@@ -332,19 +335,6 @@ export interface Workspace {
   lumiModel: string | null;
 }
 
-/** One checkbox of a Lumi proposal: what will happen, in words and in action. */
-export interface LumiProposalItem {
-  group: string;
-  text: string;
-  action: string;
-  args: Record<string, unknown>;
-}
-
-export interface LumiProposal {
-  title: string;
-  items: LumiProposalItem[];
-}
-
 /** A task Lumi read while answering. */
 export interface LumiSource {
   issueId: string;
@@ -352,15 +342,12 @@ export interface LumiSource {
   title: string;
 }
 
-/** One turn of the Lumi conversation. A `lumi` row may carry a proposal. */
+/** One turn of the Lumi conversation. A `lumi` row lists what Lumi did while answering. */
 export interface LumiMessage {
   id: string;
   role: "user" | "lumi";
   body: string;
   context: string | null;
-  /** JSON text of a LumiProposal, or null. */
-  proposal: string | null;
-  proposalState: "open" | "applied" | "dismissed" | null;
   createdAt: string;
   /** Who asked; null on Lumi's rows and on questions older than the field. */
   askedBy: string | null;
@@ -368,6 +355,12 @@ export interface LumiMessage {
   reading: LumiSource | null;
   /** On an answer: the tasks Lumi read for it, first read first, at most 8. */
   sources: LumiSource[];
+  /** On an answer: the changes Lumi made or tried, in order. */
+  actions: LumiAction[];
+  /** On an answer: quick replies the person can pick as the next question. */
+  chips: string[];
+  /** On an answer: what Lumi chose not to do, and why. */
+  skipped: LumiSkipped[];
 }
 
 export type WorkflowSection = {
@@ -639,6 +632,10 @@ const STATS_FIELDS = `runs failedRuns turns toolCalls tokens apiEquivalentUsd ac
 /** A run as the task panel's Activity shows it. */
 const RUN_DETAIL_FIELDS = `${RUN_FIELDS} issueId summary model actualModel modelTurns toolCalls apiEquivalentUsd cacheReadTokens failureCategory additions deletions parentRunId createdAt decisions { kind answer probability marker used reader }`;
 
+/** A Lumi action's fields; the Lumi panel and a task's activity both list actions. */
+export const LUMI_ACTION_FIELDS =
+  "id state text activity reason group task { issueId key title } undo for forMe createdAt";
+
 /** Everything the task panel shows, fetched for the one task that is open. */
 export const ISSUE_DETAIL_FIELDS = `
   id key number projectId projectPrefix milestoneId
@@ -652,6 +649,7 @@ export const ISSUE_DETAIL_FIELDS = `
   effort { total { ${STATS_FIELDS} } tasks { issue { id key title status } stats { ${STATS_FIELDS} } } }
   runs { ${RUN_DETAIL_FIELDS} }
   subTaskRuns { ${RUN_DETAIL_FIELDS} }
+  lumiActions { ${LUMI_ACTION_FIELDS} }
   reviews { id reviewedRunId reviewerRunId verdict body createdAt }
   comments(newestFirst: true) { id author authorType body pinned createdAt runId answersCommentId mentions { type id name } }
   turnNumber turnLimit nextAgent { id name } runsSinceCap runsExcludedFromCap runLimit moves
@@ -1263,7 +1261,7 @@ export async function updateWorkspace(
   return data.updateWorkspace;
 }
 
-const LUMI_FIELDS = `id role body context proposal proposalState createdAt askedBy reading { issueId key title } sources { issueId key title }`;
+const LUMI_FIELDS = `id role body context createdAt askedBy reading { issueId key title } sources { issueId key title } actions { ${LUMI_ACTION_FIELDS} } chips skipped { task { issueId key title } reason }`;
 
 export async function loadLumiMessages(workspaceId: string): Promise<LumiMessage[]> {
   const data = await gql<{ lumiMessages: LumiMessage[] }>(
@@ -1286,27 +1284,6 @@ export async function askLumi(
     { id: workspaceId, text, context: context ?? null },
   );
   return data.askLumi;
-}
-
-export async function applyLumiProposal(
-  messageId: string,
-  items: number[],
-): Promise<LumiMessage> {
-  const data = await gql<{ applyLumiProposal: LumiMessage }>(
-    `mutation ($id: UUID!, $items: [Int!]!) {
-       applyLumiProposal(messageId: $id, items: $items) { ${LUMI_FIELDS} }
-     }`,
-    { id: messageId, items },
-  );
-  return data.applyLumiProposal;
-}
-
-export async function dismissLumiProposal(messageId: string): Promise<LumiMessage> {
-  const data = await gql<{ dismissLumiProposal: LumiMessage }>(
-    `mutation ($id: UUID!) { dismissLumiProposal(messageId: $id) { ${LUMI_FIELDS} } }`,
-    { id: messageId },
-  );
-  return data.dismissLumiProposal;
 }
 
 export async function setWorkspaceLumi(

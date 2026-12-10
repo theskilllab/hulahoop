@@ -25,13 +25,6 @@ impl Engine {
         .await
     }
 
-    /// Starts the next turn on a task as the server would: a held task is
-    /// refused, where a person's [`Engine::start_run`] passes the hold.
-    pub async fn start_run_if_free(&self, issue_id: Uuid) -> Result<Run> {
-        self.start_run_spending(issue_id, None, None, false, Asked::Server, None)
-            .await
-    }
-
     /// [`Engine::start_run`], spending one of the task's turns with the run
     /// when `spend_turn` is set, and queued under `hold` when one is given.
     #[expect(

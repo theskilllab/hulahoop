@@ -10,7 +10,7 @@
 //! - Without a model, or when it fails, a typed answer does neither.
 //! - An unclear answer changes nothing; the person is asked once per proposal.
 //! - `reject_split` is a person tool; GraphQL has `Issue.splitProposal`,
-//!   `acceptSplit` and `rejectSplit`; Lumi has `accept_split`/`reject_split`.
+//!   `acceptSplit` and `rejectSplit`; Lumi has them as person tools.
 //! - The question names no tool and no Lumi.
 //! - A split identical to one a person rejected is not posted again.
 
@@ -429,21 +429,6 @@ impl Fixture {
         Ok(response.data.into_json().unwrap())
     }
 
-    /// Lumi's proposal with one item, applied by the person through GraphQL.
-    async fn lumi_applies(&self, action: &str, args: Value) -> Result<Value, String> {
-        let proposal = json!({"title": "The split", "items": [
-            {"group": "Tasks", "text": "Decide the split", "action": action, "args": args}
-        ]});
-        let message = Uuid::now_v7();
-        sqlx::query("insert into lumi_messages (id, workspace_id, role, body, proposal, proposal_state, created_at) values (?,?,'lumi','',?,'open',?)")
-            .bind(message).bind(self.workspace).bind(proposal.to_string()).bind(Utc::now().to_rfc3339())
-            .execute(&self.engine.db.pool).await.unwrap();
-        self.gql(format!(
-            r#"mutation {{ applyLumiProposal(messageId: "{message}", items: [0]) {{ id }} }}"#
-        ))
-        .await
-    }
-
     /// The parent follows its two sub-tasks, in order: they are queued and no
     /// run is claimed yet, so it is To do.
     async fn assert_accepted(&self, task: Uuid) {
@@ -747,33 +732,6 @@ async fn graphql_shows_the_proposal_and_its_buttons_decide_it() {
         [("dismissed".into(), Some("Too many parts.".into()), true)]
     );
     assert_eq!(g.split_questions_asked(), 0, "a button is not read");
-}
-
-/// Done when 6: Lumi's `accept_split` and `reject_split`, applied by the
-/// person, decide the split.
-#[tokio::test]
-async fn lumi_actions_accept_or_reject_the_split() {
-    let f = fixture().await;
-    let (task, _) = f.proposed().await;
-    let key = f.key(task).await;
-    f.lumi_applies("accept_split", json!({"issue": key}))
-        .await
-        .unwrap();
-    f.assert_accepted(task).await;
-
-    let g = fixture().await;
-    let (task, _) = g.proposed().await;
-    let key = g.key(task).await;
-    g.lumi_applies(
-        "reject_split",
-        json!({"issue": key, "reason": "Do the docs first."}),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        g.proposals(task).await,
-        [("dismissed".into(), Some("Do the docs first.".into()), true)]
-    );
 }
 
 /// Done when 7: the question says what is proposed and why, names no tool

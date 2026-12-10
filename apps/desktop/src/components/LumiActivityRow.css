@@ -1,0 +1,14 @@
+/* Lumi's change on a task: a soft band, so it reads apart from comments and run cards. */
+.act.lumi {
+  background: var(--accent-soft);
+  border-radius: var(--r-md);
+  padding: var(--s2) var(--s3);
+  align-items: center;
+}
+
+.act.lumi .act-b {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+}
