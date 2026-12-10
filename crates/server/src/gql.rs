@@ -930,6 +930,15 @@ impl Mutation {
         lumi::ask(ctx, workspace_id, &text, context.as_deref()).await
     }
 
+    /// Put back one of Lumi's changes, as the signed-in person.
+    async fn undo_lumi_action(
+        &self,
+        ctx: &Context<'_>,
+        call_id: Uuid,
+    ) -> async_graphql::Result<LumiAction> {
+        lumi::undo(ctx, call_id).await
+    }
+
     /// Run the ticked items of a proposal. Indexes are positions in the
     /// proposal's `items` array.
     async fn apply_lumi_proposal(

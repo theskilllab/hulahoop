@@ -3,14 +3,20 @@
 
 use super::LumiSource;
 use crate::db::Db;
+use crate::engine::Engine;
+use crate::gql::{engine, signed_in};
 use crate::lumi::actions::told;
+use crate::mcp;
+use crate::mcp::effects::{self, Effect, Undo};
 use crate::model::LumiMessage;
 use crate::services::mcp_calls::LumiCall;
-use crate::services::{IssueService, McpCallService};
+use crate::services::{IssueService, McpCallService, MemberService};
 use anyhow::Result;
-use async_graphql::SimpleObject;
+use async_graphql::{Context, SimpleObject};
 use chrono::{DateTime, Utc};
 use hulahoop_core::LumiSkipped as SkippedEntry;
+use serde::Deserialize;
+use serde_json::Value;
 use uuid::Uuid;
 
 /// How many actions one list shows.
@@ -32,7 +38,9 @@ pub struct LumiAction {
     /// The heading the row is listed under, if any.
     pub group: Option<String>,
     pub task: Option<LumiSource>,
-    /// `never` or `none`.
+    /// `available` (Undo can put it back), `undone` (it was put back),
+    /// `never` (the tool's changes are never undone) or `none` (this call
+    /// offered no Undo, or was refused).
     pub undo: String,
     /// The name of the person Lumi acted for.
     #[graphql(name = "for")]
@@ -66,10 +74,12 @@ pub(crate) fn action(call: LumiCall, me: Option<Uuid>) -> Option<LumiAction> {
         }),
         _ => None,
     };
-    let undo = if call.ok && told.never {
-        "never"
-    } else {
-        "none"
+    let undo = match (call.ok, told.never, call.undone_at, &call.undo) {
+        (false, ..) => "none",
+        (true, true, ..) => "never",
+        (true, false, Some(_), _) => "undone",
+        (true, false, None, Some(_)) => "available",
+        (true, false, None, None) => "none",
     };
     Some(LumiAction {
         id: call.id,
@@ -84,6 +94,64 @@ pub(crate) fn action(call: LumiCall, me: Option<Uuid>) -> Option<LumiAction> {
         for_me: me.is_some() && call.user_id == me,
         created_at: call.created_at,
     })
+}
+
+/// An Undo as stored on a call's record.
+#[derive(Deserialize)]
+struct StoredUndo {
+    tool: String,
+    arguments: Value,
+}
+
+/// `undoLumiAction`: runs the stored inverse of one of Lumi's changes as the
+/// signed-in person, through the person tool they would call. The row is
+/// claimed first so it runs once, and released when the tool refuses.
+pub(crate) async fn undo(ctx: &Context<'_>, call_id: Uuid) -> async_graphql::Result<LumiAction> {
+    let user = signed_in(ctx)?;
+    let engine = engine(ctx);
+    let stored = undoable(engine, user, call_id).await?;
+    let calls = McpCallService::new(&engine.db);
+    if !calls.claim_undo(call_id).await? {
+        return Err("this action was already undone".into());
+    }
+    let ran = match serde_json::from_str::<StoredUndo>(&stored) {
+        Ok(inverse) => mcp::call_as_person(engine, user, &inverse.tool, &inverse.arguments).await,
+        Err(error) => Err(error.into()),
+    };
+    if let Err(error) = ran {
+        calls.release_undo(call_id).await?;
+        return Err(format!("{error:#}").into());
+    }
+    let row = calls.lumi_call(call_id).await?;
+    row.and_then(|call| action(call, Some(user)))
+        .ok_or_else(|| "no such action".into())
+}
+
+/// The stored Undo of the call `id`, when `user` may run it: Lumi's call, in a
+/// workspace they are a member of, that worked, offered an Undo and was not
+/// undone yet.
+async fn undoable(engine: &Engine, user: Uuid, id: Uuid) -> async_graphql::Result<String> {
+    let call = McpCallService::new(&engine.db).lumi_call(id).await?;
+    let Some(call) = call.filter(|call| call.caller == "lumi") else {
+        return Err("no such action".into());
+    };
+    let Some(workspace) = call.workspace_id else {
+        return Err("no such action".into());
+    };
+    if !MemberService::new(&engine.db)
+        .is_member(workspace, user)
+        .await?
+    {
+        return Err("no such action".into());
+    }
+    let never = matches!(effects::effect(&call.tool), Effect::Changes(change) if change.undo == Undo::Never);
+    let Some(stored) = call.undo.filter(|_| call.ok && !never) else {
+        return Err("this action has no Undo".into());
+    };
+    if call.undone_at.is_some() {
+        return Err("this action was already undone".into());
+    }
+    Ok(stored)
 }
 
 fn actions(calls: Vec<LumiCall>, me: Option<Uuid>) -> Vec<LumiAction> {

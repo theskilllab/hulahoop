@@ -1523,7 +1523,12 @@ async fn assert_undo_is_stored_by_id(f: &Fixture, calls: &[Uuid]) {
         let undo: Value = serde_json::from_str(&stored).unwrap();
         assert!(undo["tool"].is_string(), "{undo}");
         assert!(undo["arguments"].is_object(), "{undo}");
-        assert!(!stored.contains("TSK-"), "ids, not keys: {stored}");
+        for name in ["task", "after", "id"] {
+            if let Some(named) = undo["arguments"].get(name) {
+                let named = named.as_str().unwrap_or_default();
+                assert!(Uuid::try_parse(named).is_ok(), "ids, not keys: {undo}");
+            }
+        }
     }
     let update: String = sqlx::query_scalar("select undo from mcp_calls where id = ?")
         .bind(calls[1])

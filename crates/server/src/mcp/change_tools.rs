@@ -4,7 +4,7 @@
 
 use super::person_tools::{task, workspace};
 use super::tools::{optional, required, Args, Kind, Tool, Type, When, TASK, WORKSPACE};
-use super::Touched;
+use super::{undo, Touched};
 use crate::engine::Engine;
 use crate::model::Issue;
 use crate::services::issues::TextField;
@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 /// What `set_milestone` and `set_assignee` take to clear.
-const NONE: &str = "none";
+pub(super) const NONE: &str = "none";
 
 pub(super) static TOOLS: &[Tool] = &[
     Tool {
@@ -84,12 +84,17 @@ pub(super) async fn call(
     touched: &mut Touched,
 ) -> Result<Value> {
     match tool {
-        "update_task" => update_task(engine, task(engine, user, args, touched).await?, args).await,
+        "update_task" => {
+            let issue = task(engine, user, args, touched).await?;
+            update_task(engine, issue, args, touched).await
+        }
         "set_milestone" => {
-            set_milestone(engine, task(engine, user, args, touched).await?, args).await
+            let issue = task(engine, user, args, touched).await?;
+            set_milestone(engine, issue, args, touched).await
         }
         "set_assignee" => {
-            set_assignee(engine, task(engine, user, args, touched).await?, args).await
+            let issue = task(engine, user, args, touched).await?;
+            set_assignee(engine, issue, args, touched).await
         }
         "abandon_task" => {
             abandon_task(engine, user, task(engine, user, args, touched).await?, args).await
@@ -122,7 +127,12 @@ pub(super) async fn assignee_json(engine: &Engine, issue: &Issue) -> Result<Valu
 }
 
 /// Sets what was given, each through the field the task panel writes.
-async fn update_task(engine: &Engine, issue: Issue, args: &Args) -> Result<Value> {
+async fn update_task(
+    engine: &Engine,
+    issue: Issue,
+    args: &Args,
+    touched: &mut Touched,
+) -> Result<Value> {
     let title = args.text("title").map(one_line);
     let body = args.text("body");
     if title.is_none() && body.is_none() {
@@ -138,6 +148,7 @@ async fn update_task(engine: &Engine, issue: Issue, args: &Args) -> Result<Value
     if let Some(body) = body {
         issues.set_text(issue.id, TextField::Body, body).await?;
     }
+    touched.undo = Some(undo::text(&issue, title.is_some(), body.is_some()));
     let after = issues.get(issue.id).await?;
     Ok(json!({ "key": after.issue_key, "title": after.title, "body": after.body }))
 }
@@ -147,18 +158,29 @@ fn one_line(title: &str) -> String {
     title.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-async fn set_milestone(engine: &Engine, issue: Issue, args: &Args) -> Result<Value> {
+async fn set_milestone(
+    engine: &Engine,
+    issue: Issue,
+    args: &Args,
+    touched: &mut Touched,
+) -> Result<Value> {
     let milestone = match args.given("milestone").trim() {
         NONE => None,
         _ => args.id("milestone")?,
     };
     let after = engine.set_issue_milestone(issue.id, milestone).await?;
+    touched.undo = Some(undo::milestone(&issue));
     Ok(json!({ "key": after.issue_key, "milestone": milestone_json(engine, &after).await? }))
 }
 
 /// `none`, `me` or an agent id, turned into what the app's assignee picker
 /// sends; the engine refuses an agent that is not the workspace's.
-async fn set_assignee(engine: &Engine, issue: Issue, args: &Args) -> Result<Value> {
+async fn set_assignee(
+    engine: &Engine,
+    issue: Issue,
+    args: &Args,
+    touched: &mut Touched,
+) -> Result<Value> {
     let named = args.given("assignee").trim();
     let (kind, id) = match named {
         NONE => (None, None),
@@ -166,6 +188,7 @@ async fn set_assignee(engine: &Engine, issue: Issue, args: &Args) -> Result<Valu
         agent => (Some("agent"), Some(agent)),
     };
     engine.assign_issue(issue.id, kind, id).await?;
+    touched.undo = Some(undo::assignee(&issue));
     let after = IssueService::new(&engine.db).get(issue.id).await?;
     Ok(json!({ "key": after.issue_key, "assignee": assignee_json(engine, &after).await? }))
 }

@@ -11,8 +11,8 @@ use uuid::Uuid;
 
 mod actions;
 
-pub(super) use actions::LumiAction;
 use actions::LumiSkipped;
+pub(super) use actions::{undo, LumiAction};
 
 /// How many sources an answer lists.
 const MOST_SOURCES: usize = 8;

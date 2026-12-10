@@ -4,10 +4,10 @@
 
 use super::person_tools::task_named;
 use super::tools::{required, Args, Kind, Param, Tool, Type, When};
-use super::Touched;
+use super::{undo, Touched};
 use crate::engine::Engine;
 use crate::model::Issue;
-use crate::services::IssueLinkService;
+use crate::services::{IssueLinkService, RunService};
 use anyhow::{bail, Result};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -144,14 +144,22 @@ async fn after(
 ) -> Result<Value> {
     let before = task_named(engine, user, args.given("after"), touched).await?;
     let issue = task_named(engine, user, args.given("task"), touched).await?;
+    let links = IssueLinkService::new(&engine.db);
+    let runs = RunService::new(&engine.db);
+    let was_linked = links
+        .direct(issue.id, true)
+        .await?
+        .iter()
+        .any(|linked| linked.id == before.id);
+    let idle = runs.live_on(issue.id).await?.is_none();
     if tool == "add_after" {
         engine.add_after(issue.id, before.id).await?;
     } else {
         engine.remove_after(issue.id, before.id).await?;
     }
-    let comes_after = IssueLinkService::new(&engine.db)
-        .direct(issue.id, true)
-        .await?;
+    let started = idle && runs.live_on(issue.id).await?.is_some();
+    touched.undo = undo::after(tool, issue.id, before.id, was_linked, started);
+    let comes_after = links.direct(issue.id, true).await?;
     Ok(json!({ "key": issue.issue_key, "comes_after": issue_keys(comes_after) }))
 }
 
