@@ -155,7 +155,9 @@ Moving a parent by hand moves its sub-tasks, through every way in (the board,
 the list, the panel, the Inbox, `move_task` and Lumi):
 
 - **To do** moves every sub-task in Backlog to To do, in order; the usual holds
-  still start them one after another.
+  still start them one after another. The pieces of a sub-task's accepted split
+  sit in its place and take the status it returns to, so the same holds run them
+  before the sub-tasks after it.
 - **Backlog** returns every sub-task in To do that no runner took, cancelling
   its queued run, and leaves the others where they are, so the parent may stay
   In progress, and the person is told so.

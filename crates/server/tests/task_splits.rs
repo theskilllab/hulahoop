@@ -837,7 +837,8 @@ async fn a_task_in_a_split_cannot_split_again() {
         json!([{"repository": "web", "plan": WEB_PLAN, "merge": "after"}]),
     )
     .await;
-    // A sub-task whose repository is open again chooses, but cannot split.
+    // A sub-task whose repository is open again chooses, but splits only
+    // through propose_split.
     let web = f.follow_up(task, f.web).await;
     sqlx::query("update issues set repo_id = null where id = ?")
         .bind(web)
@@ -854,7 +855,10 @@ async fn a_task_in_a_split_cannot_split_again() {
         )
         .await
         .expect_err("a second split must be refused");
-    assert!(refusal.contains("already part of a split"), "{refusal}");
+    assert!(
+        refusal.contains("call propose_split and name each piece's repository"),
+        "{refusal}"
+    );
     f.choose_with(run, "web", Value::Null).await.unwrap();
     assert_eq!(
         f.others_than(task).await.len(),
@@ -1778,7 +1782,7 @@ async fn propose_split_refuses_what_it_cannot_record() {
 }
 
 /// Done when 5, at the call: a task whose run wrote to a checkout is past
-/// planning, and a sub-task cannot be split.
+/// planning; a sub-task's planning turn records its split.
 #[tokio::test]
 async fn propose_split_refuses_written_work_and_a_sub_task() {
     let f = fixture().await;
@@ -1801,17 +1805,11 @@ async fn propose_split_refuses_written_work_and_a_sub_task() {
     f.accept(task).await;
     let sub = f.sub_tasks(task).await[0];
     let sub_run = f.live_run(sub).await.expect("the first sub-task's turn");
-    let refusal = f
+    let answer = f
         .propose(sub_run, three_parts())
         .await
-        .expect_err("a sub-task cannot be split");
-    assert!(refusal.contains("sub-task"), "{refusal}");
-    assert!(refusal.contains("cannot be split"), "{refusal}");
-    assert!(
-        refusal.contains(&f.key(task).await),
-        "names the parent: {refusal}"
-    );
-    assert!(f.proposals(sub).await.is_empty());
+        .unwrap_or_else(|refusal| panic!("a sub-task can be split: {refusal}"));
+    assert_eq!(answer["recorded"], "split", "{answer}");
 }
 
 /// Done when 5, at the turn's end: a split recorded by a turn that left no

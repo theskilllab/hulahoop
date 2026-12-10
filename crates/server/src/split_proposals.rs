@@ -16,10 +16,12 @@
 mod accept;
 mod answer;
 mod hold;
+mod pieces;
 mod record;
 mod reject;
 mod repeat;
 mod replan;
+mod siblings;
 
 use crate::engine::Engine;
 use crate::model::{Issue, Repo};

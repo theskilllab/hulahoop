@@ -175,8 +175,9 @@ impl Engine {
     }
 
     /// Accepts first, so a refusal writes nothing; then the answer is written
-    /// so the question shows answered. "Yes" is no decision worth recalling,
-    /// so no memory is saved.
+    /// so the question shows answered, unless accepting answered it already
+    /// for the planner to read. "Yes" is no decision worth recalling, so no
+    /// memory is saved.
     async fn accept_by_answer(
         &self,
         issue: &Issue,
@@ -185,7 +186,9 @@ impl Engine {
         by: Option<Uuid>,
     ) -> Result<()> {
         let by = by.ok_or_else(|| anyhow!("sign in first"))?;
-        self.accept_split(issue.id, by).await?;
+        if self.accept_split(issue.id, by).await?.answered {
+            return Ok(());
+        }
         self.write_answer(
             issue.id,
             question,

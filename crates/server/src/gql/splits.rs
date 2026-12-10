@@ -120,7 +120,7 @@ async fn sub_tasks(
 /// The Accept split button.
 pub(super) async fn accept(ctx: &Context<'_>, issue_id: Uuid) -> async_graphql::Result<Issue> {
     let user = signed_in(ctx)?;
-    Ok(engine(ctx).accept_split(issue_id, user).await?.parent)
+    Ok(engine(ctx).accept_split(issue_id, user).await?.task)
 }
 
 /// The Reject button, with the reason the person gave, if any.

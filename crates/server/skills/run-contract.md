@@ -109,8 +109,12 @@ order, and always when two sub-tasks in different repositories touch the same
 thing. Nothing is created until a person accepts the split. A person accepts
 or rejects it; a rejection's reason reaches the next planning turn. A rejected
 split is not proposed again unchanged: change it as the reason asks, plan the
-task whole, or ask what should be different. A sub-task cannot be split, and a
-task has at most 8 sub-tasks.
+task whole, or ask what should be different. A sub-task can be split too. Its
+pieces become sub-tasks of the same parent, in its place, and run before the
+sub-tasks that came after it. The sub-task itself becomes the first piece:
+entry 1 is the part it keeps, its title and description narrow to that entry,
+and you are asked to plan it again. A parent has at most 8 unfinished
+sub-tasks.
 
 The plan is binding. If you must deviate from a decision in it, do not leave a
 note in the code and carry on: stop and ask a person with `ask_question`. A

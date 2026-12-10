@@ -2,6 +2,7 @@ use super::*;
 use crate::services::testing::TestDb;
 
 mod holds;
+mod place_after;
 mod table;
 
 /// A database and a way to file bare tasks in its workspace.

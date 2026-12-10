@@ -72,6 +72,56 @@ impl IssueLinkService<'_> {
         Ok(old)
     }
 
+    /// Make `child` a sub-task of `parent` right after `sibling`, or last when
+    /// `sibling` is not one, and number every sub-task's position again from 0.
+    pub async fn place_after(
+        &self,
+        child: Uuid,
+        parent: Uuid,
+        sibling: Uuid,
+        at: &str,
+    ) -> Result<()> {
+        let mut tx = self.db.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut order: Vec<Uuid> = sqlx::query_scalar(&format!(
+            "select l.issue_id from issue_links l
+              where l.linked_id = ? and l.kind = 'part_of' and l.issue_id != ? order by {ORDER}"
+        ))
+        .bind(parent)
+        .bind(child)
+        .fetch_all(&mut *tx)
+        .await?;
+        let place = order
+            .iter()
+            .position(|id| *id == sibling)
+            .map_or(order.len(), |index| index + 1);
+        order.insert(place, child);
+        sqlx::query("delete from issue_links where issue_id = ? and kind = 'part_of'")
+            .bind(child)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "insert into issue_links (issue_id, linked_id, kind, position, created_at)
+             values (?, ?, 'part_of', 0, ?)",
+        )
+        .bind(child)
+        .bind(parent)
+        .bind(at)
+        .execute(&mut *tx)
+        .await?;
+        for (position, id) in order.iter().enumerate() {
+            sqlx::query(
+                "update issue_links set position = ? where issue_id = ? and linked_id = ? and kind = 'part_of'",
+            )
+            .bind(position as i64)
+            .bind(id)
+            .bind(parent)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Take `child` out of its parent; returns the parent it had.
     pub async fn detach(&self, child: Uuid) -> Result<Option<Uuid>> {
         Ok(sqlx::query_scalar(

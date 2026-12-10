@@ -15,18 +15,24 @@ use uuid::Uuid;
 
 /// What accepting a split did.
 pub struct AcceptedSplit {
-    /// The task, now a parent.
-    pub parent: Issue,
-    /// The sub-tasks the split created, in order.
+    /// The task the split was proposed for: now a parent, or, for a
+    /// sub-task, the first of the pieces.
+    pub task: Issue,
+    /// The sub-tasks the split filed, in order; for a sub-task every piece,
+    /// the task first.
     pub sub_tasks: Vec<Issue>,
     /// The keys of the sub-tasks it replaced: those that had not started.
     pub cancelled: Vec<String>,
+    /// Whether accepting already answered the task's question, as a
+    /// sub-task's split does when it resumes the planner.
+    pub answered: bool,
 }
 
 impl Engine {
     /// Accepts the split proposed for `issue_id`: its sub-tasks are created
     /// under the task in order, unstarted older ones are replaced, and the
-    /// task waits as their parent.
+    /// task waits as their parent. A sub-task's split files siblings instead
+    /// (`pieces.rs`).
     pub async fn accept_split(&self, issue_id: Uuid, by: Uuid) -> Result<AcceptedSplit> {
         let issue = IssueService::new(&self.db).get(issue_id).await?;
         let splits = SplitProposalService::new(&self.db);
@@ -50,7 +56,10 @@ impl Engine {
                 issue.issue_key
             );
         }
-        self.check_can_have_sub_tasks(&issue).await?;
+        let pieces = self.check_pieces(&issue, &proposal).await?;
+        if pieces.is_none() {
+            self.check_can_have_sub_tasks(&issue).await?;
+        }
         if !splits
             .decide(proposal.id, "accepted", Some(by), None)
             .await?
@@ -58,7 +67,11 @@ impl Engine {
             let state = splits.get(proposal.id).await?.state;
             bail!("that split was already {state}");
         }
-        match self.carry_out_split(&issue, &proposal, by).await {
+        let carried = match pieces {
+            Some(pieces) => self.carry_out_pieces(&issue, &proposal, pieces, by).await,
+            None => self.carry_out_split(&issue, &proposal, by).await,
+        };
+        match carried {
             Ok(accepted) => Ok(accepted),
             Err(error) => {
                 splits.reopen(proposal.id).await?;
@@ -112,9 +125,10 @@ impl Engine {
             sub_tasks.push(issues.get(sub.id).await?);
         }
         Ok(AcceptedSplit {
-            parent: issues.get(parent.id).await?,
+            task: issues.get(parent.id).await?,
             sub_tasks,
             cancelled,
+            answered: false,
         })
     }
 
@@ -159,7 +173,7 @@ impl Engine {
     }
 
     /// The `after` links the entries ask for. Whether any was made.
-    async fn link_split(&self, entries: &[Entry]) -> Result<bool> {
+    pub(super) async fn link_split(&self, entries: &[Entry]) -> Result<bool> {
         let links = IssueLinkService::new(&self.db);
         let now = db::now_rfc3339();
         let mut linked = false;

@@ -11,7 +11,7 @@ use crate::db;
 use crate::engine::{Engine, CLEANUP_MOVED};
 use crate::model::{Issue, Repo, Run};
 use crate::services::issues::NewRepoChoice;
-use crate::services::{IssueService, RepoService, RunService};
+use crate::services::{IssueLinkService, IssueService, RepoService, RunService};
 use crate::split_proposals::Proposed;
 use crate::splits::{recorded_split, OtherEntry};
 use anyhow::{bail, Result};
@@ -106,8 +106,8 @@ impl Engine {
             ),
         };
         let split = recorded_split(issue, &repos, &repo, &reason, others)?;
-        if split.is_some() && self.in_split(issue.id).await? {
-            bail!("this task is already part of a split and cannot be split again; choose without others");
+        if split.is_some() {
+            self.check_choice_may_split(issue).await?;
         }
         let split = match split {
             Some(split) => Some(split),
@@ -117,6 +117,24 @@ impl Engine {
             .record_repo_choice(run.id, repo.id, &reason, split)
             .await?;
         Ok(repo)
+    }
+
+    /// Refuses `others` on a task already in a split. A sub-task's pieces are
+    /// filed after it, which a repository listed to merge before cannot be,
+    /// so `propose_split` splits it.
+    async fn check_choice_may_split(&self, issue: &Issue) -> Result<()> {
+        if let Some(parent) = IssueLinkService::new(&self.db).parent_of(issue.id).await? {
+            let parent = IssueService::new(&self.db).get(parent).await?;
+            bail!(
+                "{} is a sub-task of {}; to split it across repositories call propose_split and name each piece's repository",
+                issue.issue_key,
+                parent.issue_key
+            );
+        }
+        if self.in_split(issue.id).await? {
+            bail!("this task is already part of a split and cannot be split again; choose without others");
+        }
+        Ok(())
     }
 
     /// The split `run` recorded through `propose_split`, which a choice

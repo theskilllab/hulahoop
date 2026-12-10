@@ -59,6 +59,19 @@ impl Engine {
         answer: &str,
         actor: Option<Uuid>,
     ) -> Result<Issue> {
+        self.resume_answered_with(issue_id, answer, actor, true)
+            .await
+    }
+
+    /// [`Self::resume_answered`]; an answer to an agent's question is saved
+    /// as a memory only when `remember`.
+    pub(crate) async fn resume_answered_with(
+        &self,
+        issue_id: Uuid,
+        answer: &str,
+        actor: Option<Uuid>,
+        remember: bool,
+    ) -> Result<Issue> {
         let issue = IssueService::new(&self.db).get(issue_id).await?;
         if issue.status_enum() != IssueStatus::Blocked {
             bail!("the issue is {}, not blocked", issue.status_enum());
@@ -131,7 +144,7 @@ impl Engine {
             let comment = self
                 .write_answer(issue_id, &question, answer, actor, answers)
                 .await?;
-            if asked {
+            if asked && remember {
                 // Saving a memory never blocks the answer: the task must move.
                 if let Err(error) = MemoryService::new(&self.db)
                     .remember_answer(&issue, comment, &question, answer)
