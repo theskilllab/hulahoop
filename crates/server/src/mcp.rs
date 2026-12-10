@@ -17,6 +17,8 @@ mod repository_tools;
 mod run_tools;
 mod split_tools;
 mod tools;
+mod turn_tools;
+mod updates_tools;
 
 use crate::api::ApiState;
 use crate::auth::{self, Authenticator};

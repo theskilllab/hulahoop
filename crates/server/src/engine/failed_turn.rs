@@ -158,13 +158,21 @@ impl Engine {
         Ok(())
     }
 
-    /// Start the agent of `failed` once more, on the turn it did not finish.
-    /// Like "run again", this spends none of the task's turns.
+    /// Start the agent of `failed` once more, on the turn it did not finish,
+    /// or after a succeeded turn a reading stopped. Like "run again", this
+    /// spends none of the task's turns.
     pub(super) async fn run_failed_turn_again(&self, issue_id: Uuid, failed: Uuid) -> Result<()> {
         let Some(run) = RunService::new(&self.db).find(failed).await? else {
             return Ok(());
         };
-        Box::pin(self.start_run(issue_id, Some(run.agent_id), run.parent_run_id)).await?;
+        // A turn that succeeded and was stopped by a reading of its message
+        // did its work: the next turn starts from its head, not from before it.
+        let parent = if run.status_enum() == RunStatus::Succeeded {
+            Some(run.id)
+        } else {
+            run.parent_run_id
+        };
+        Box::pin(self.start_run(issue_id, Some(run.agent_id), parent)).await?;
         Ok(())
     }
 }

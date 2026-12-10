@@ -102,6 +102,20 @@ impl<'a> DecisionService<'a> {
         .fetch_all(&self.db.pool)
         .await?)
     }
+
+    /// The reading of a turn that stopped it: the `used` decision of kind
+    /// `turn_ending` or `needs_person` on a run, if any.
+    pub async fn stopped_turn(&self, run_id: Uuid) -> Result<Option<Decision>> {
+        Ok(sqlx::query_as::<_, Decision>(
+            "select id, run_id, kind, answer, probability, marker, used, model, latency_ms, cost_usd, error, created_at
+               from decisions
+              where run_id = ? and used = 1 and kind in ('turn_ending', 'needs_person')
+              order by created_at, rowid limit 1",
+        )
+        .bind(run_id)
+        .fetch_optional(&self.db.pool)
+        .await?)
+    }
 }
 
 #[cfg(test)]

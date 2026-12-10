@@ -28,6 +28,8 @@ export interface RunDecision {
   kind: string;
   answer: string | null;
   probability: number | null;
+  /** What the turn recorded itself: `done`, `approved`, `changes_requested`, `question` or `none`; a failure's keyword match. */
+  marker?: string | null;
   /** True when Hulahoop acted on the answer. */
   used: boolean;
   /** The model's short name: "Jev", "Clef". */
@@ -622,7 +624,7 @@ export const ISSUE_SUMMARY_FIELDS = `
 const STATS_FIELDS = `runs failedRuns turns toolCalls tokens apiEquivalentUsd activeMinutes`;
 
 /** A run as the task panel's Activity shows it. */
-const RUN_DETAIL_FIELDS = `${RUN_FIELDS} issueId summary model actualModel modelTurns toolCalls apiEquivalentUsd cacheReadTokens failureCategory additions deletions parentRunId createdAt decisions { kind answer probability used reader }`;
+const RUN_DETAIL_FIELDS = `${RUN_FIELDS} issueId summary model actualModel modelTurns toolCalls apiEquivalentUsd cacheReadTokens failureCategory additions deletions parentRunId createdAt decisions { kind answer probability marker used reader }`;
 
 /** Everything the task panel shows, fetched for the one task that is open. */
 export const ISSUE_DETAIL_FIELDS = `

@@ -974,6 +974,23 @@
         "UUID"
       ]
     },
+    "passTurn": {
+      "args": {
+        "issueId": {}
+      },
+      "fields": {
+        "id": {},
+        "status": {}
+      },
+      "screens": [
+        "Inbox",
+        "Issue detail",
+        "Tasks"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
     "planIssue": {
       "args": {
         "issueId": {},
@@ -2194,6 +2211,7 @@
               "fields": {
                 "answer": {},
                 "kind": {},
+                "marker": {},
                 "probability": {},
                 "reader": {},
                 "used": {}
@@ -2261,6 +2279,15 @@
           }
         },
         "status": {},
+        "stoppedTurn": {
+          "fields": {
+            "agent": {},
+            "probability": {},
+            "read": {},
+            "reader": {},
+            "runId": {}
+          }
+        },
         "subTaskRuns": {
           "fields": {
             "actualModel": {},
@@ -2279,6 +2306,7 @@
               "fields": {
                 "answer": {},
                 "kind": {},
+                "marker": {},
                 "probability": {},
                 "reader": {},
                 "used": {}

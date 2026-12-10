@@ -13,7 +13,7 @@ Six statuses, and nothing else:
 | Backlog | person | ideas you have not committed to. Nothing is dispatched |
 | To do | agent | entering this column **is** the dispatch: an agent starts |
 | In progress | agent | the agent works, opens a pull request, and hands over |
-| Blocked | person | the agent asked a question; answer it and the task resumes |
+| Blocked | person | the agent asked a question; answer it and the task resumes. A turn recorded as done that the decision model surely read as asking, unable to do the work or needing something from you also waits here: answer to give the agent another turn, or pass the turn to send the task on |
 | In review | person | the pull request is open and its checks have run |
 | Done | person | the pull request merged |
 
