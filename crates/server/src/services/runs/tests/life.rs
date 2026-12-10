@@ -24,6 +24,9 @@ async fn queue(db: &Db, issue: Uuid, agent: Uuid) -> Uuid {
             prompt_revision: "prompt",
             artifact_dir: "/tmp/run",
             parent_run_id: None,
+            not_before: None,
+            memory_floor_bytes: None,
+            wait_reason: None,
         },
     )
     .await

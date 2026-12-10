@@ -55,11 +55,13 @@ impl RunService<'_> {
         )
     }
 
-    /// The run that has been queued longest.
+    /// The run that has been queued longest, of those not held until later.
     pub async fn oldest_queued(&self) -> Result<Option<Run>> {
         Ok(sqlx::query_as::<_, Run>(
-            "select * from runs where status = 'queued' order by created_at limit 1",
+            "select * from runs where status = 'queued' and (not_before is null or not_before <= ?)
+              order by created_at limit 1",
         )
+        .bind(Utc::now().to_rfc3339())
         .fetch_optional(&self.db.pool)
         .await?)
     }
@@ -142,13 +144,16 @@ impl RunService<'_> {
         Ok(())
     }
 
-    /// Say why every queued run waits, when one reason holds them all.
+    /// Say why every queued run waits, when one reason holds them all. A run
+    /// held until later keeps its own reason.
     pub async fn set_wait_reason_for_all(&self, reason: &str) -> Result<()> {
         sqlx::query(
-            "update runs set wait_reason = ? where status = 'queued' and wait_reason is not ?",
+            "update runs set wait_reason = ? where status = 'queued' and wait_reason is not ?
+               and (not_before is null or not_before <= ?)",
         )
         .bind(reason)
         .bind(reason)
+        .bind(Utc::now().to_rfc3339())
         .execute(&self.db.pool)
         .await?;
         Ok(())

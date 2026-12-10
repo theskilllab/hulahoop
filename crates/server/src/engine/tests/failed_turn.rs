@@ -134,14 +134,14 @@ async fn the_note_says_what_to_do_about_a_refused_login() {
     run.credential_source = Some("Claude subscription".to_string());
 
     run.failure_category = Some("auth".to_string());
-    let note = failure_note("Developer", &run, Ended::default());
+    let note = failure_note("Developer", &run, Ended::default(), None);
     assert!(
         note.contains("The Claude subscription login was refused. Check it in Connectors"),
         "{note}"
     );
 
     run.failure_category = Some("test_failure".to_string());
-    let plain = failure_note("Developer", &run, Ended::default());
+    let plain = failure_note("Developer", &run, Ended::default(), None);
     assert!(!plain.contains("Connectors"), "{plain}");
     assert!(plain.starts_with("Developer's run failed:"), "{plain}");
 
@@ -153,23 +153,27 @@ async fn the_note_says_what_to_do_about_a_refused_login() {
 /// from the stop that is queued again.
 const LONE_MEMORY_STOP: &str = "this run was stopped because the host ran out of memory and it was the only run, so it is not started again by itself. The host had 498 MB available of 15934 MB (stalled 31% of the time); the run held 8120 MB, 5210 MB of it in rustc. Free memory on the host or give the build fewer jobs, then resume.";
 
-/// Done when 5: a lone run the memory guard stopped is not queued again.
-/// The task is blocked with the runner's line pinned for a person, the run
-/// counts as the runner's failure, and the sweep leaves it alone.
+/// A lone run the memory guard stopped is run again once by itself, with the
+/// larger memory need recorded; stopped the same way again, the task is
+/// blocked with the runner's line pinned for a person, the run counts as
+/// the runner's failure, and the sweep leaves it alone.
 #[tokio::test]
 async fn a_lone_run_stopped_for_memory_goes_to_a_person() {
     let (directory, engine, workspace, developer) = fixture("failed-lone-memory").await;
     let issue = task(&engine, workspace, 1).await;
-    let run = engine
+    let first = engine
         .start_run(issue, Some(developer), None)
         .await
         .unwrap();
-    fail(
-        &engine,
-        run.id,
-        serde_json::json!({ "status": "failed", "error": LONE_MEMORY_STOP }),
-    )
-    .await;
+    let stopped = serde_json::json!({ "status": "failed", "error": LONE_MEMORY_STOP });
+    fail(&engine, first.id, stopped.clone()).await;
+    let run = RunService::new(&engine.db)
+        .live_on(issue)
+        .await
+        .unwrap()
+        .expect("run again once by itself");
+    assert!(run.memory_floor_bytes.is_some());
+    fail(&engine, run.id, stopped).await;
 
     let task_now = IssueService::new(&engine.db).get(issue).await.unwrap();
     assert_eq!(task_now.status, "blocked");

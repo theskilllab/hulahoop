@@ -274,32 +274,13 @@ impl Engine {
             error.as_deref()
         };
         persist_run_metrics(&self.db, &run, &usage, category_reason).await?;
-        // Why it failed, as a decision model reads the error, when one is
-        // connected and sure. The keyword match above stays as the fallback
-        // and is recorded beside the model's answer. A timeout needs no
-        // reading, and a cancelled run never gets here.
-        if final_status == RunStatus::Failed {
-            if let Some(reason) = category_reason {
-                let keyword = RunService::new(&self.db).failure_category(run_id).await?;
-                // A run the host or the server cut short is not a question for a
-                // model: its category keeps it out of the run cap.
-                let lost = keyword.as_deref() == Some("runner");
-                // The runner recognised the harness's own expired-session
-                // ending: the reason is known without asking a model.
-                let read = if lost {
-                    None
-                } else if payload.session_expired {
-                    Some("auth".to_string())
-                } else {
-                    self.read_failure(&run, reason, keyword.as_deref()).await
-                };
-                if let Some(category) = read {
-                    RunService::new(&self.db)
-                        .set_failure_category(run_id, &category)
-                        .await?;
-                }
-            }
-        }
+        // Why it failed: Hulahoop's own reading, or a decision model's when
+        // one is connected and sure. A cancelled run never gets here.
+        let failure = if matches!(final_status, RunStatus::Failed | RunStatus::TimedOut) {
+            self.read_failed_run(&run, payload.ended()).await
+        } else {
+            None
+        };
         // What a turn *was* is read from what it did. A turn that recorded a
         // verdict judged the work before it; anything else is work, and
         // its commit becomes the head the next turn starts from and the pull
@@ -442,8 +423,7 @@ impl Engine {
             } else {
                 // A review that never finished judged nothing, so the task waits
                 // for a person or a retry.
-                self.after_unfinished_run(&run, error.as_deref(), payload.ended())
-                    .await;
+                self.act_on_failure(&run, payload.ended(), failure).await;
             }
         } else {
             match final_status {
@@ -478,8 +458,7 @@ impl Engine {
                     // A failed attempt changes nothing of the task's work: a
                     // person, or the one retry a lost run gets, decides what
                     // happens next.
-                    self.after_unfinished_run(&run, error.as_deref(), payload.ended())
-                        .await;
+                    self.act_on_failure(&run, payload.ended(), failure).await;
                 }
             }
         }

@@ -31,6 +31,21 @@ pub struct NewRun<'a> {
     pub prompt_revision: &'a str,
     pub artifact_dir: &'a str,
     pub parent_run_id: Option<Uuid>,
+    /// No runner claims the run before this time.
+    pub not_before: Option<DateTime<Utc>>,
+    /// The least memory the run is admitted with.
+    pub memory_floor_bytes: Option<i64>,
+    /// Why the run waits, shown from the moment it is queued.
+    pub wait_reason: Option<&'a str>,
+}
+
+/// What keeps a queued run waiting beyond the queue itself: a time before
+/// which it is not claimed, a larger memory need, and the reason shown.
+#[derive(Debug, Clone, Default)]
+pub struct Hold {
+    pub not_before: Option<DateTime<Utc>>,
+    pub memory_floor_bytes: Option<i64>,
+    pub wait_reason: Option<String>,
 }
 
 /// What a runner's completion report settles about a run.
@@ -80,8 +95,9 @@ impl RunService<'_> {
         sqlx::query(
             "insert into runs (id, issue_id, repo_id, agent_id, model, adapter_snapshot, connector_id,
                 chosen_connector, price_in_per_million, price_out_per_million, attempt, base_bookmark,
-                base_revision, prompt_revision, artifact_dir, parent_run_id, status, created_at)
-             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)",
+                base_revision, prompt_revision, artifact_dir, parent_run_id, not_before,
+                memory_floor_bytes, wait_reason, status, created_at)
+             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)",
         )
         .bind(new.id)
         .bind(new.issue_id)
@@ -99,6 +115,9 @@ impl RunService<'_> {
         .bind(new.prompt_revision)
         .bind(new.artifact_dir)
         .bind(new.parent_run_id)
+        .bind(new.not_before.map(|at| at.to_rfc3339()))
+        .bind(new.memory_floor_bytes)
+        .bind(new.wait_reason)
         .bind(now_rfc3339())
         .execute(connection)
         .await?;
@@ -346,10 +365,12 @@ impl RunService<'_> {
     }
 
     /// How many runs on a task since `since` were attempts at the work: not
-    /// cancelled by a person, and not lost to the runner or the server.
+    /// cancelled by a person, not lost to the runner or the server, and not
+    /// started again by Hulahoop itself as the remedy of a failure.
     pub async fn attempts_since(&self, issue_id: Uuid, since: &str) -> Result<i64> {
         Ok(sqlx::query_scalar(
-            "select count(*) from runs where issue_id = ? and created_at >= ? and status != 'cancelled' and coalesce(failure_category, '') != 'runner'",
+            "select count(*) from runs where issue_id = ? and created_at >= ? and status != 'cancelled' and coalesce(failure_category, '') != 'runner'
+               and id not in (select next_run_id from run_remedies where next_run_id is not null)",
         )
         .bind(issue_id)
         .bind(since)

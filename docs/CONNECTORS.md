@@ -34,9 +34,12 @@ is never stopped by a reading, so one answer leads to at most one stop. Reviews,
 questions and turns that recorded nothing are read and stored only; on a turn that
 recorded nothing, a reading at 0.8 or more is quoted in the note as a suggestion.
 
-A failure's reading is acted on at or above 0.8. Every answer is kept in `decisions`
-with its probability, used or not. Without a connector, or when the model is slow (10 s),
-wrong or unsure, turns end and failures are read exactly as they were without one.
+A failure's reading is acted on at or above 0.8, by a fixed remedy (running the turn
+again, waiting, or asking a person); [DECISIONS.md](DECISIONS.md) lists every answer and
+what it leads to. Every answer is kept in `decisions` with its probability, used or not.
+Without a connector, or when the model is slow (10 s), wrong or unsure, turns end and
+failures are read exactly as they were without one, and Hulahoop still acts on its own
+certain readings (the harness's expired sign-in, the runner's out-of-memory report).
 When a failed run is handed to a person, the model is also asked why, in three closed
 questions (the cause, the line of the output that shows it, and what to do; see
 [DECISION-INVENTORY.md](DECISION-INVENTORY.md)). That reading is shown on top of the
@@ -89,7 +92,8 @@ so a refresh in one run must reach the others before their access token runs out
 - Pi reads `auth.json` again when it changes. A harness that reads its sign-in only at
   start, and so ends with its expired-session error, is started once more in the same
   session after a sync. Ending that way again fails the run with the `auth` category,
-  read from the harness's own output with no decision model, and blocks the task:
-  sign in again in Connectors.
+  read from the harness's own output with no decision model. Hulahoop then runs the
+  turn once more by itself, with the current sign-in; failing again blocks the task:
+  sign in again in Connectors (`docs/DECISIONS.md`).
 - Every token the runner learns this way is redacted from the run's output. The sync's
   body and reply are never logged.

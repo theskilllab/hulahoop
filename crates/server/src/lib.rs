@@ -15,6 +15,7 @@ pub mod decisions;
 pub mod effort;
 pub mod engine;
 pub mod event_archive;
+mod failures;
 mod finish;
 pub mod github;
 pub mod gql;

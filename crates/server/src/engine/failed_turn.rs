@@ -6,7 +6,7 @@
 //! runs the same agent again, as "run again" does.
 
 use super::*;
-use crate::resume;
+use crate::failures::FailureReading;
 use crate::services::{IssueService, RunService};
 use crate::stuck;
 use hulahoop_core::SETUP_FAILURE_OPENING;
@@ -20,6 +20,9 @@ pub(crate) struct Ended {
     /// The harness's last ending was its own expired-session error, after
     /// the runner's try on the current sign-in.
     pub session_expired: bool,
+    /// How many times Hulahoop ran the turn again by itself before this
+    /// failure.
+    pub ran_again: u32,
 }
 
 impl RunCompletion {
@@ -28,6 +31,7 @@ impl RunCompletion {
         Ended {
             tried_again: self.tried_again,
             session_expired: self.session_expired,
+            ran_again: 0,
         }
     }
 }
@@ -36,7 +40,9 @@ impl RunCompletion {
 /// a category whose reason already says it.
 fn advice(category: Option<&str>, login: Option<&str>, ended: Ended) -> Option<String> {
     let login = login.unwrap_or("agent's");
-    if ended.session_expired {
+    // A sign-in read as expired that failed again on the current one needs
+    // the person as much as the harness's own expired-session ending does.
+    if ended.session_expired || (category == Some("auth") && ended.ran_again > 0) {
         return Some(format!(
             "The {login} sign-in expired and could not be renewed. Sign in again in Connectors, then resume."
         ));
@@ -59,8 +65,14 @@ fn advice(category: Option<&str>, login: Option<&str>, ended: Ended) -> Option<S
     }
 }
 
-/// The note pinned on a task whose turn failed.
-pub(super) fn failure_note(agent: &str, run: &Run, ended: Ended) -> String {
+/// The note pinned on a task whose turn failed, with the decision model's
+/// reading when it was the one acted on.
+pub(super) fn failure_note(
+    agent: &str,
+    run: &Run,
+    ended: Ended,
+    reading: Option<&FailureReading>,
+) -> String {
     let reason = match run.error.as_deref().and_then(|error| error.lines().next()) {
         Some(line) if !line.trim().is_empty() => line.trim().to_string(),
         _ if run.status == RunStatus::TimedOut.as_str() => "it ran out of time".to_string(),
@@ -83,6 +95,21 @@ pub(super) fn failure_note(agent: &str, run: &Run, ended: Ended) -> String {
     ) {
         note.push_str(&advice);
         note.push(' ');
+    }
+    if let Some(line) = reading.and_then(FailureReading::read_as) {
+        note.push_str(&line);
+        note.push(' ');
+    }
+    if ended.ran_again > 0 {
+        let times = if ended.ran_again == 1 {
+            "time"
+        } else {
+            "times"
+        };
+        note.push_str(&format!(
+            "Hulahoop ran this turn again by itself {} {times} and it failed the same way. ",
+            ended.ran_again
+        ));
     }
     note.push_str(&format!(
         "Resume runs {agent} again; the run's output is in its log."
@@ -108,25 +135,19 @@ fn setup_output(error: &str) -> Option<String> {
 }
 
 impl Engine {
-    /// What follows a run that ended without finishing its turn.
-    ///
-    /// A run the host cut short is left for the sweep, which tries it once
-    /// more by itself (`resume_owed_turns`). Any other goes to a person.
-    pub(super) async fn after_unfinished_run(&self, run: &Run, error: Option<&str>, ended: Ended) {
-        if !error.is_some_and(resume::host_lost) {
-            match self.hand_failure_to_person(run.id, ended).await {
-                Ok(()) => return,
-                Err(error) => {
-                    tracing::warn!(run = %run.id, "handing a failed run to a person: {error:#}");
-                }
-            }
-        }
-        let _ = self.transition(run.issue_id, IssueEvent::CancelRun).await;
-    }
-
     /// Block the task of a failed run, with the reason pinned and tied to the
     /// run: the run is what [`Self::run_failed_turn_again`] starts again.
     pub(crate) async fn hand_failure_to_person(&self, run_id: Uuid, ended: Ended) -> Result<()> {
+        self.hand_failure_read(run_id, ended, None).await
+    }
+
+    /// [`Self::hand_failure_to_person`], with the reading the note names.
+    pub(crate) async fn hand_failure_read(
+        &self,
+        run_id: Uuid,
+        ended: Ended,
+        reading: Option<&FailureReading>,
+    ) -> Result<()> {
         let run = RunService::new(&self.db).get(run_id).await?;
         // Checked before the note is written: a task that cannot be blocked
         // must not collect a note each time this is tried.
@@ -140,10 +161,10 @@ impl Engine {
         let agent = self
             .author_name("agent", Some(&run.agent_id.to_string()))
             .await?;
-        let mut note = failure_note(&agent, &run, ended);
+        let mut note = failure_note(&agent, &run, ended, reading);
         // Read before the note is written, so the note is written once.
-        if let Some(reading) = self.read_stuck(&run).await {
-            note.insert_str(0, &stuck::head(&reading));
+        if let Some(stuck) = self.read_stuck(&run).await {
+            note.insert_str(0, &stuck::head(&stuck));
         }
         self.comment_on_run(
             run.issue_id,

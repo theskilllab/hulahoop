@@ -192,6 +192,22 @@ when the run was handed to a person: `cause` (a `stuck_cause` key), `quote`
 read, not stored. A run has at most one row; nothing in the engine reads it
 to decide anything.
 
+## Remedies of failed runs
+
+What Hulahoop does about a failed run by itself, by its reading
+(`docs/DECISIONS.md`):
+
+- `run_remedies`: one row per failed run (`run_id`) a remedy was applied to:
+  `reading` (a failure category), `source` (`own` or `model`), the
+  `decision_id` when the model's reading was acted on, `remedy` (`again`,
+  `again_with_memory`, `again_after` or `tell_person`) and `next_run_id`, the
+  run it started. Following `next_run_id` back is how a remedy's bound is
+  counted. A run some row names as `next_run_id` is not an attempt for the
+  run cap.
+- `runs.not_before`: no runner claims the queued run before this time.
+- `runs.memory_floor_bytes`: the queued run is admitted with at least this
+  much memory, above its prediction.
+
 ## A repository's tools
 
 A repository in the `host` environment records what its runs need from the

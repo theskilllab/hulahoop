@@ -82,6 +82,15 @@ pub struct Need {
 }
 
 impl Need {
+    /// The need raised to a memory floor a failed run left: both what the
+    /// run is admitted with and the least it works with.
+    pub fn at_least(mut self, floor: Option<i64>) -> Need {
+        let floor = floor.map_or(0, |bytes| bytes.max(0) as u64);
+        self.memory_bytes = self.memory_bytes.max(floor);
+        self.floor_bytes = self.floor_bytes.max(floor);
+        self
+    }
+
     /// The need of a run that may use `share` cores. Runs split the cores,
     /// and a build's memory follows the jobs it runs at once, so the memory
     /// measured at one share is scaled to the other: what lies above the
@@ -674,7 +683,10 @@ impl Engine {
             let Some(run) = candidate else {
                 return Ok(None);
             };
-            let need = self.predict_or_default(&run).await;
+            let need = self
+                .predict_or_default(&run)
+                .await
+                .at_least(run.memory_floor_bytes);
             return Ok(self.take(run.id, runner_id).await?.map(|run| (run, need)));
         };
         if !self.report_capacity(&capacity).await? {
@@ -715,6 +727,11 @@ impl Engine {
                     .await?;
                 continue;
             }
+            // A held run waits for its time with its own reason, and holds
+            // back nothing behind it.
+            if run.held_at(now) {
+                continue;
+            }
             position += 1;
             let hold = match (&held, &further_along) {
                 (Some(reason), _) => Some(reason.clone()),
@@ -753,8 +770,8 @@ impl Engine {
                 }
             };
             // What it needs with the cores it would get here.
-            let predicted_need = need;
-            let (mut need, narrow) = fit(need, &capacity, live_on_runner);
+            let predicted_need = need.at_least(run.memory_floor_bytes);
+            let (mut need, narrow) = fit(predicted_need, &capacity, live_on_runner);
             need.rank = Some(standing.to_rank());
             match admit(&need, &capacity, live_on_runner).and_then(|()| narrow.map_or(Ok(()), Err))
             {

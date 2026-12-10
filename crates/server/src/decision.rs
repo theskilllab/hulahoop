@@ -383,9 +383,10 @@ pub fn turn_questions(changed_files: usize) -> Value {
 }
 
 /// Why a run failed, in the categories Cost control ranks.
-pub const FAILURES: [&str; 10] = [
+pub const FAILURES: [&str; 13] = [
     "auth",
     "rate_limit",
+    "network",
     "quota",
     "wrong_model",
     "out_of_memory",
@@ -393,6 +394,8 @@ pub const FAILURES: [&str; 10] = [
     "timeout",
     "test_failure",
     "conflict",
+    "setup",
+    "task",
     "other",
 ];
 
@@ -401,10 +404,11 @@ pub fn failure_questions() -> Value {
     json!({
         "failure": {
             "type": "choice",
-            "instructions": "This is the error a coding agent's run ended with: the first line is the reason, the rest is the end of its output. Why did the run fail?",
+            "instructions": "This is how a coding agent's run ended: first the reason, then the end of its output, then its setup log when the agent never started. Why did the run fail?",
             "criteria": {
                 "auth": "A login, token or API key was missing, expired or refused.",
                 "rate_limit": "The model provider asked to slow down: too many requests for now.",
+                "network": "A connection failed, or a provider answered with a server error (5xx) or was overloaded: a passing fault outside the task.",
                 "quota": "A plan's usage limit or credit balance was used up.",
                 "wrong_model": "The model named does not exist or is not available to this account.",
                 "out_of_memory": "A process ran out of memory.",
@@ -412,6 +416,8 @@ pub fn failure_questions() -> Value {
                 "timeout": "The run took longer than it was allowed.",
                 "test_failure": "Tests, a build, a lint or a format check failed.",
                 "conflict": "A merge, rebase or version-control conflict.",
+                "setup": "The repository's setup command or the preparation of the checkout failed before the agent could work: a broken lockfile, a failed install, a missing program.",
+                "task": "The agent could not do the task as written: it is contradictory, impossible, or needs something only a person can supply.",
                 "other": "None of the above."
             }
         }
