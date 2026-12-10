@@ -6,8 +6,10 @@ use crate::model::McpCall;
 use anyhow::Result;
 use uuid::Uuid;
 
+mod actions;
 mod lumi;
 
+pub use actions::LumiCall;
 pub use lumi::Touch;
 
 /// A call to record.

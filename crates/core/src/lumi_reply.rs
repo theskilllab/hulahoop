@@ -1,6 +1,7 @@
 //! Reading Lumi's answer out of whatever text a model wrote.
 //!
-//! Lumi is asked for one JSON object, `{"reply": ..., "proposal": ...}`.
+//! Lumi is asked for one JSON object, `{"reply": ..., "chips": ...,
+//! "skipped": ...}`.
 //! Models wrap it in fences, put prose around it, encode it twice, write
 //! several, stop half-way or put real line breaks inside its strings. The
 //! reader finds the last whole answer object in all of those; when there is
@@ -8,6 +9,10 @@
 
 use serde_json::{Map, Value};
 use std::str::Chars;
+
+mod lists;
+
+pub use lists::{lumi_chips, lumi_skipped, LumiSkipped};
 
 /// How many `{` positions the reader tries before it gives up, so a long
 /// answer full of braces stays cheap to read.
@@ -19,9 +24,9 @@ const MAX_UNWRAPS: usize = 2;
 /// Whether Lumi's answer was the object it was asked for, or only text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LumiFormat {
-    /// An answer object was found: reply and proposal are as Lumi gave them.
+    /// An answer object was found: reply and lists are as Lumi gave them.
     Object,
-    /// No answer object: the reply is the text as written, with no proposal.
+    /// No answer object: the reply is the text as written, with no lists.
     Text,
 }
 
@@ -40,13 +45,15 @@ impl LumiFormat {
 pub struct LumiAnswer {
     /// What Lumi says to the person, as markdown.
     pub reply: String,
-    /// The proposal, always a JSON object when present.
-    pub proposal: Option<Value>,
+    /// Quick replies the person can pick, at most four.
+    pub chips: Vec<String>,
+    /// What Lumi chose not to do, at most twenty.
+    pub skipped: Vec<LumiSkipped>,
     /// Whether an answer object was found.
     pub format: LumiFormat,
 }
 
-/// Lumi's reply and proposal out of the final text a harness printed.
+/// Lumi's reply and lists out of the final text a harness printed.
 pub fn read_lumi_answer(text: &str) -> LumiAnswer {
     let text = unquote(text);
     let found = Candidates::find(&text);
@@ -105,23 +112,38 @@ impl Candidates {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
-        let proposal = object.get("proposal").filter(|value| value.is_object());
+        let value = Value::Object(object.clone());
+        let chips = lumi_chips(&value);
+        let skipped = lumi_skipped(&value);
         if unwraps > 0 {
             if let Some(inner) = inner_answer(&reply, unwraps - 1) {
                 return Some(LumiAnswer {
-                    proposal: inner.proposal.or_else(|| proposal.cloned()),
+                    chips: non_empty_or(inner.chips, chips),
+                    skipped: non_empty_or(inner.skipped, skipped),
                     ..inner
                 });
             }
         }
         Some(LumiAnswer {
             reply,
-            proposal: proposal.cloned(),
+            chips,
+            skipped,
             format: LumiFormat::Object,
         })
     }
 }
 
+/// The inner answer's list when it holds anything, else the outer one.
+fn non_empty_or<T>(inner: Vec<T>, outer: Vec<T>) -> Vec<T> {
+    if inner.is_empty() {
+        outer
+    } else {
+        inner
+    }
+}
+
+/// An old answer that is only a `proposal` still counts, so its reply is not
+/// shown as raw JSON.
 fn is_answer(object: &Map<String, Value>) -> bool {
     object.get("reply").is_some_and(Value::is_string)
         || object.get("proposal").is_some_and(Value::is_object)
@@ -203,7 +225,8 @@ fn fallback(text: &str, truncated: &[usize]) -> LumiAnswer {
         .unwrap_or_else(|| shown_as_text(text));
     LumiAnswer {
         reply,
-        proposal: None,
+        chips: Vec::new(),
+        skipped: Vec::new(),
         format: LumiFormat::Text,
     }
 }

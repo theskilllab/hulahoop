@@ -4,6 +4,7 @@ use crate::services::repos::NewRepo;
 use crate::services::testing::TestDb;
 use crate::services::{ProjectService, RepoService, RunnerJobService};
 use crate::tenancy::PROJECT_COLORS;
+use chrono::Utc;
 use serde_json::json;
 
 /// An empty database with its local workspace.
@@ -66,11 +67,15 @@ async fn a_question_and_its_answer_read_back_in_order() {
         (Some(asker), Some(job))
     );
     let mut tx = db.pool.begin().await.unwrap();
-    assert!(
-        LumiMessageService::reply_in(&mut tx, workspace, "nothing is", None, job)
-            .await
-            .unwrap()
-    );
+    assert!(LumiMessageService::reply_in(
+        &mut tx,
+        workspace,
+        "nothing is",
+        ReplyLists::default(),
+        job
+    )
+    .await
+    .unwrap());
     tx.commit().await.unwrap();
 
     let all = messages.list(workspace).await.unwrap();
@@ -95,12 +100,12 @@ async fn a_job_answers_once() {
     let job = job(&db, workspace).await;
     let mut tx = db.pool.begin().await.unwrap();
     assert!(
-        LumiMessageService::reply_in(&mut tx, workspace, "first", None, job)
+        LumiMessageService::reply_in(&mut tx, workspace, "first", ReplyLists::default(), job)
             .await
             .unwrap()
     );
     assert!(
-        !LumiMessageService::reply_in(&mut tx, workspace, "again", None, job)
+        !LumiMessageService::reply_in(&mut tx, workspace, "again", ReplyLists::default(), job)
             .await
             .unwrap()
     );
@@ -119,20 +124,18 @@ async fn a_job_answers_once() {
 async fn a_proposal_is_open_until_it_is_applied_or_dismissed() {
     let (db, workspace) = workspace().await;
     let messages = LumiMessageService::new(&db);
-    let jobs = [job(&db, workspace).await, job(&db, workspace).await];
-    let mut tx = db.pool.begin().await.unwrap();
-    for job in jobs {
-        LumiMessageService::reply_in(
-            &mut tx,
-            workspace,
-            "I suggest",
-            Some(r#"{"items":[]}"#),
-            job,
+    for _ in 0..2 {
+        sqlx::query(
+            "insert into lumi_messages (id, workspace_id, role, body, proposal, proposal_state, created_at)
+             values (?, ?, 'lumi', 'I suggest', '{\"items\":[]}', 'open', ?)",
         )
+        .bind(Uuid::now_v7())
+        .bind(workspace)
+        .bind(Utc::now().to_rfc3339())
+        .execute(&db.pool)
         .await
         .unwrap();
     }
-    tx.commit().await.unwrap();
     let all = messages.list(workspace).await.unwrap();
     assert!(all
         .iter()

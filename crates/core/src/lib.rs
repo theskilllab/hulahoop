@@ -16,7 +16,9 @@ pub mod transcript;
 pub mod usage;
 pub mod workflow;
 
-pub use lumi_reply::{read_lumi_answer, LumiAnswer, LumiFormat};
+pub use lumi_reply::{
+    lumi_chips, lumi_skipped, read_lumi_answer, LumiAnswer, LumiFormat, LumiSkipped,
+};
 
 use serde::{Deserialize, Serialize};
 use std::env;

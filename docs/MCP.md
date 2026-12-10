@@ -65,9 +65,17 @@ person taken out of a workspace mid-question is refused on the next call.
 - A tool that takes `workspace`, called without it, reads the workspace the
   question was asked in, not the server's primary one. The recorded arguments
   show the workspace used.
-- For now Lumi is offered only the person tools that read (those whose effect
-  is `Reads` in `crates/server/src/mcp/effects.rs`). Any other tool, a run tool
-  included, is "there is no tool named … for this token" (`-32602`).
+- Lumi is offered every person tool, the same list a person's token gets,
+  and acts at once: there is no Apply step. A run tool is "there is no tool
+  named … for this token" (`-32602`).
+- Lumi's `comment` is Lumi's own: stored with author type `server` and author
+  id `lumi`. Agent mentions in it act as in a person's comment; `@Lumi` in it
+  is ignored, so Lumi never asks itself a question.
+- A change declared `asked_only` in `crates/server/src/mcp/effects.rs` is
+  refused to Lumi when no person asked for it in a conversation, with "Lumi
+  does this only when a person asks for it in the conversation." The refusal
+  is checked after the arguments validate and before the tool runs, and is
+  recorded as a failed call. No tool is `asked_only` yet.
 - The token opens nothing but `/mcp`: `/graphql`, `/internal/*` and
   `/artifacts/*` answer `401`. Before its job is claimed and once it has
   finished, it is unknown (`401`).
@@ -708,8 +716,11 @@ arguments (JSON, cut to 4096 bytes), whether it succeeded and why not, and the
 run, task, workspace and user it touched. A call by Lumi names the person who
 asked as its user and the question's job in `lumi_job_id`; the Lumi panel
 reads what Lumi is reading and an answer's sources from those rows
-(`LumiMessage.reading` and `sources`). A person reads the calls through
-GraphQL:
+(`LumiMessage.reading` and `sources`). What Lumi changed, or tried to, is
+read from the same rows: `LumiMessage.actions` lists a reply's job's changing
+calls, done or refused with the call's error as the reason, and
+`Issue.lumiActions` the changes Lumi made on a task (its comments left out),
+each with the person it acted for. A person reads the calls through GraphQL:
 
 ```graphql
 mcpCalls(issueId: UUID, runId: UUID, limit: Int = 100): [McpCall!]!

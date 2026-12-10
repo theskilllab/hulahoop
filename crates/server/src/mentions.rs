@@ -193,6 +193,30 @@ impl Engine {
         Ok(id)
     }
 
+    /// A comment Lumi writes through its `comment` tool, stored as Lumi's.
+    /// Agent mentions in it act as in a person's comment; `@Lumi` is dropped,
+    /// so Lumi never asks itself a question.
+    pub async fn lumi_comment(&self, issue_id: Uuid, body: &str) -> Result<Uuid> {
+        let issue = IssueService::new(&self.db).get(issue_id).await?;
+        let mut mentions = self.parse_mentions(issue.workspace_id, body).await?;
+        mentions.retain(|mention| mention.kind != "lumi");
+        let id = self
+            .comment(issue_id, AuthorType::Server, Some("lumi"), body, false)
+            .await?;
+        if !mentions.is_empty() {
+            CommentService::new(&self.db)
+                .set_mentions(id, &serde_json::to_string(&mentions)?)
+                .await?;
+        }
+        for mention in &mentions {
+            if let Some(note) = self.mention_agent(issue_id, mention).await? {
+                self.comment(issue_id, AuthorType::Server, None, &note, false)
+                    .await?;
+            }
+        }
+        Ok(id)
+    }
+
     /// `@Lumi`: queue the question with the task attached. When Lumi cannot
     /// answer at all, the reason is the note, so the person is not left
     /// waiting for a reply that will never come. Lumi asks as the comment's
