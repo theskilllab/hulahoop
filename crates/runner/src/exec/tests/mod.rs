@@ -12,6 +12,7 @@ mod handover;
 mod login_sync;
 mod lumi_auth;
 mod lumi_reply;
+mod lumi_tools;
 mod memory_guard;
 mod own_files;
 mod plan_file;

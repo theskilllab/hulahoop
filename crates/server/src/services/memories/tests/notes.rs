@@ -164,11 +164,3 @@ async fn archived_notes_leave_the_list_and_forgotten_ones_are_gone() {
         .unwrap()
         .is_empty());
 }
-
-#[tokio::test]
-async fn lumi_reads_the_same_memories() {
-    let w = world().await;
-    add(&w, "workspace", "", "envrc blocked", "run through direnv").await;
-    let snapshot = w.engine.lumi_snapshot(w.workspace).await.unwrap();
-    assert_eq!(snapshot["memories"][0]["title"], "envrc blocked");
-}

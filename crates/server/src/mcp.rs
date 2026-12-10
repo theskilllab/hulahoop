@@ -20,6 +20,9 @@ mod tools;
 mod turn_tools;
 mod updates_tools;
 
+#[cfg(test)]
+mod tests;
+
 use crate::api::ApiState;
 use crate::auth::{self, Authenticator};
 use crate::engine::Engine;
