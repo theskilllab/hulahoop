@@ -125,8 +125,7 @@ pub fn invocation(
                 // `.pi/agent/mcp.json`, as Pi has no flag naming the file.
                 args.push("-e".to_string());
                 args.push("builtin:mcp".to_string());
-                args.push("--skill".to_string());
-                args.push(tools.skill_dir.to_string_lossy().to_string());
+                args.extend(tools.skill_args("--skill", |skill| &skill.dir));
             }
             if !model.trim().is_empty() {
                 args.push("--model".to_string());
@@ -171,8 +170,7 @@ pub fn invocation(
                 args.push("--mcp-config".to_string());
                 args.push(tools.mcp_config.to_string_lossy().to_string());
                 // Claude Code has no `--skill`; the skill comes as a plugin.
-                args.push("--plugin-dir".to_string());
-                args.push(tools.plugin_dir.to_string_lossy().to_string());
+                args.extend(tools.skill_args("--plugin-dir", |skill| &skill.plugin_dir));
                 // Nobody is there to answer a prompt. Variadic, so `=`.
                 args.push(format!("--allowedTools=mcp__{SERVER_NAME}"));
             }

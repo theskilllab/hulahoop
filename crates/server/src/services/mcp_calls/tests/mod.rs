@@ -1,6 +1,8 @@
 use super::*;
 use crate::services::testing::TestDb;
 
+mod lumi;
+
 #[tokio::test]
 async fn calls_are_listed_newest_first_and_a_failed_one_is_not_ok() {
     let (db, workspace) = TestDb::new("mcp-calls").await;
@@ -16,6 +18,7 @@ async fn calls_are_listed_newest_first_and_a_failed_one_is_not_ok() {
                 run_id: None,
                 issue_id: None,
                 user_id: Some(user),
+                lumi_job_id: None,
                 caller: "person",
                 tool,
                 arguments: "{}",

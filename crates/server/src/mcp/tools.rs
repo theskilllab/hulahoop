@@ -28,7 +28,7 @@ pub(super) enum Type {
 }
 
 pub(super) struct Param {
-    name: &'static str,
+    pub(super) name: &'static str,
     kind: Type,
     required: bool,
     about: &'static str,

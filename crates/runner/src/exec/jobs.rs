@@ -184,7 +184,12 @@ impl Executor {
         vcs.refresh_reference(&contract::reference_dir(&self.data_dir, &id), &revision)
     }
 
-    pub(super) async fn run_job(&self, envelope: Value) -> Result<()> {
+    pub(super) async fn run_job(&self, mut envelope: Value) -> Result<()> {
+        // Lumi reaches MCP at the address this runner reaches the server, as a
+        // run does.
+        if envelope["spec"]["kind"] == "lumi" {
+            envelope["spec"]["mcp_url"] = json!(self.client.mcp_url());
+        }
         let job = &envelope["job"];
         let spec = &envelope["spec"];
         let job_id = job["id"].as_str().context("job has no id")?.to_string();

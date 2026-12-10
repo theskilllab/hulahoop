@@ -6,13 +6,19 @@ use crate::model::McpCall;
 use anyhow::Result;
 use uuid::Uuid;
 
+mod lumi;
+
+pub use lumi::Touch;
+
 /// A call to record.
 pub struct NewMcpCall<'a> {
     pub workspace_id: Option<Uuid>,
     pub run_id: Option<Uuid>,
     pub issue_id: Option<Uuid>,
     pub user_id: Option<Uuid>,
-    /// `run` or `person`.
+    /// The Lumi job that made the call, when Lumi made it.
+    pub lumi_job_id: Option<Uuid>,
+    /// `run`, `person` or `lumi`.
     pub caller: &'a str,
     pub tool: &'a str,
     /// The arguments as JSON, already cut to the size that is kept.
@@ -34,14 +40,15 @@ impl<'a> McpCallService<'a> {
     /// Add a call to the log.
     pub async fn record(&self, call: NewMcpCall<'_>) -> Result<()> {
         sqlx::query(
-            "insert into mcp_calls (id, workspace_id, run_id, issue_id, user_id, caller, tool, arguments, ok, error, created_at)
-             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "insert into mcp_calls (id, workspace_id, run_id, issue_id, user_id, lumi_job_id, caller, tool, arguments, ok, error, created_at)
+             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(Uuid::now_v7())
         .bind(call.workspace_id)
         .bind(call.run_id)
         .bind(call.issue_id)
         .bind(call.user_id)
+        .bind(call.lumi_job_id)
         .bind(call.caller)
         .bind(call.tool)
         .bind(call.arguments)

@@ -1250,6 +1250,7 @@ async fn build_job_spec(engine: &Engine, job: &RunnerJob) -> anyhow::Result<Valu
     Ok(json!({
         "job_id": job.id,
         "credential": credential,
+        "mcp_token": lumi_mcp_token(engine, job).await?,
         "kind": job.kind,
         "payload": payload,
         "repo_path": host_path(&repo, &engine.db.data_dir),
@@ -1273,6 +1274,15 @@ async fn build_job_spec(engine: &Engine, job: &RunnerJob) -> anyhow::Result<Valu
         "sandbox": engine.sandbox_mode(),
         "pull_request": pull_request,
     }))
+}
+
+/// The token a `lumi` job reaches the person tools with; none for any other
+/// job. Handed out at claim time, never stored in the payload.
+async fn lumi_mcp_token(engine: &Engine, job: &RunnerJob) -> anyhow::Result<Option<String>> {
+    if job.kind != "lumi" {
+        return Ok(None);
+    }
+    Ok(Some(mcp::lumi_token(engine, job.id).await?))
 }
 
 /// Name, type and path of what `id` serves: one of an artifact's files. A

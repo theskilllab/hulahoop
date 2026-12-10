@@ -39,7 +39,7 @@ const LUMI_MODEL: &str = "opencode-go/model-x";
 const WORKFLOW: &str = "# Workflows\n\nTurns: 6\n\n## Backlog\n\nUsers: human\n\nNext: To do\n\n## To do\n\nUsers: human\n\nNext: In progress\n\n## In progress\n\nUsers: human\n\nNext: In review - once the release notes are written\n\n## Blocked\n\nUsers: human\n\nNext: In progress\n\n## In review\n\nUsers: human\n\nNext: Done\n\n## Done\n\nUsers: human\n\nNext: none\n";
 const WORKFLOW_LINE: &str = "once the release notes are written";
 
-/// The person tools that only read, as `tools/list` sorts them.
+/// The person tools that only read, sorted.
 const READING_TOOLS: [&str; 15] = [
     "list_agents",
     "list_milestones",
@@ -395,7 +395,9 @@ async fn a_lumi_token_lists_exactly_the_reading_person_tools() {
     let job = f.asked(f.workspace).await;
     let (status, body) = f.rpc(&job.token, "tools/list", json!({})).await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!(tool_names(&body), READING_TOOLS);
+    let mut listed = tool_names(&body);
+    listed.sort();
+    assert_eq!(listed, READING_TOOLS);
 
     // A run's tool and a person's changing tool are not this token's.
     for (tool, args) in [

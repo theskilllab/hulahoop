@@ -646,3 +646,31 @@ async fn the_top_level_list_leaves_out_sub_tasks() {
     assert_eq!(ids(true).await, top);
     assert_eq!(ids(false).await.len(), 3);
 }
+
+#[tokio::test]
+async fn open_counts_group_open_tasks_by_project_and_status() {
+    let (db, workspace, _) = repository().await;
+    let project: Uuid = sqlx::query_scalar("select id from projects")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    for (number, status) in [(1, "todo"), (2, "todo"), (3, "done"), (4, "blocked")] {
+        task(&db, workspace, None, number, status).await;
+    }
+    sqlx::query("update issues set project_id = ? where number in (1, 2, 3)")
+        .bind(project)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+    let mut counts = IssueService::new(&db).open_counts(workspace).await.unwrap();
+    counts.sort();
+    assert_eq!(
+        counts,
+        vec![
+            (None, "blocked".to_string(), 1),
+            (Some(project), "todo".to_string(), 2)
+        ],
+        "a finished task is not counted"
+    );
+}

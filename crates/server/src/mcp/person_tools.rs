@@ -1,6 +1,7 @@
 //! The tools a person's credential has, with that person's workspace
 //! membership: what the same GraphQL operations allow a member.
 
+use super::lumi_caller::LumiAsk;
 use super::run_tools::{comments_json, task_json};
 use super::tools::Args;
 use super::Touched;
@@ -23,13 +24,25 @@ use anyhow::{bail, Result};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+/// Who a person tool acts for: the person, and the question when Lumi calls
+/// for them.
+pub(crate) struct Actor {
+    pub user: Uuid,
+    #[expect(
+        dead_code,
+        reason = "read once Lumi's comment is its own, with its changing tools"
+    )]
+    pub lumi: Option<LumiAsk>,
+}
+
 pub(super) async fn call(
     engine: &Engine,
-    user: Uuid,
+    actor: &Actor,
     tool: &str,
     args: &Args,
     touched: &mut Touched,
 ) -> Result<Value> {
+    let user = actor.user;
     match tool {
         "list_projects" => {
             list_projects(engine, workspace(engine, user, args, touched).await?).await

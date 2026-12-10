@@ -28,6 +28,7 @@ mod home;
 mod jobs;
 mod login_sync;
 mod lumi;
+mod lumi_tools;
 mod memory_stop;
 mod own_files;
 mod process;

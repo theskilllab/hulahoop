@@ -62,7 +62,8 @@ Run these before handing work over, and quote their result:
 
 - **A new action in the app comes with its person tool.** A change that lets a
   person do or read something new in the app adds the MCP person tool for it in
-  the same change: a row in the tool table, its handler under
+  the same change: a row in the tool table, its effect in
+  `crates/server/src/mcp/effects.rs`, its handler under
   `crates/server/src/mcp/`, its section in `docs/MCP.md` and a test. Lumi works
   only through these tools, so an action without one is an action Lumi cannot
   take.

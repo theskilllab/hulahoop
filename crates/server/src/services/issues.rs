@@ -49,7 +49,7 @@ mod workflow;
 
 pub use fields::{IssueRecord, TextField};
 pub use merges::MissedMerge;
-pub use reads::{Moved, Ready, Waiting};
+pub use reads::{Moved, Ready, Waiting, OPEN_STATUSES};
 pub use repo_choice::NewRepoChoice;
 
 #[cfg(test)]

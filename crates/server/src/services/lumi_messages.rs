@@ -50,18 +50,28 @@ impl<'a> LumiMessageService<'a> {
         .await?)
     }
 
-    /// Store what a person asked, with what they were looking at.
-    pub async fn ask(&self, workspace_id: Uuid, text: &str, context: Option<&str>) -> Result<Uuid> {
+    /// Store what `asked_by` asked, with what they were looking at, and the
+    /// job that answers it.
+    pub async fn ask(
+        &self,
+        workspace_id: Uuid,
+        text: &str,
+        context: Option<&str>,
+        asked_by: Uuid,
+        answer_job_id: Uuid,
+    ) -> Result<Uuid> {
         let id = Uuid::now_v7();
         sqlx::query(
-            "insert into lumi_messages (id, workspace_id, role, body, context, created_at)
-             values (?, ?, 'user', ?, ?, ?)",
+            "insert into lumi_messages (id, workspace_id, role, body, context, created_at, asked_by, answer_job_id)
+             values (?, ?, 'user', ?, ?, ?, ?, ?)",
         )
         .bind(id)
         .bind(workspace_id)
         .bind(text)
         .bind(context)
         .bind(now_rfc3339())
+        .bind(asked_by)
+        .bind(answer_job_id)
         .execute(&self.db.pool)
         .await?;
         Ok(id)

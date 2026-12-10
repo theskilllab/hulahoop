@@ -50,6 +50,7 @@ async fn ask_on(engine: &Engine, workspace: Uuid, issue: &Issue) {
             "what do the files say?",
             Some("Task HUL-94"),
             Some(issue.id),
+            engine.db.local_user_id().await.unwrap(),
         )
         .await
         .unwrap();
@@ -148,7 +149,12 @@ async fn a_task_named_by_key_brings_its_files() {
     .await;
 
     engine
-        .ask_lumi(workspace, "what is in HUL-94's notes?", None)
+        .ask_lumi(
+            workspace,
+            "what is in HUL-94's notes?",
+            None,
+            engine.db.local_user_id().await.unwrap(),
+        )
         .await
         .unwrap();
 

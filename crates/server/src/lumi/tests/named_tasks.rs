@@ -80,6 +80,7 @@ async fn the_task_the_panel_is_open_on_is_sent_in_full() {
             workspace,
             "does this make sense?",
             Some("Task HUL-94 — Login screen"),
+            engine.db.local_user_id().await.unwrap(),
         )
         .await
         .unwrap();
@@ -106,6 +107,7 @@ async fn tasks_named_in_the_question_are_sent_in_full_once_each() {
             workspace,
             "how do hul-93 and HUL-94 differ? and HUL-93 vs HUL-999?",
             Some("agents"),
+            engine.db.local_user_id().await.unwrap(),
         )
         .await
         .unwrap();
@@ -125,7 +127,12 @@ async fn a_question_that_names_no_task_is_sent_as_it_was() {
     let (db, engine, workspace) = workspace().await;
 
     engine
-        .ask_lumi(workspace, "what should I work on next?", Some("tasks"))
+        .ask_lumi(
+            workspace,
+            "what should I work on next?",
+            Some("tasks"),
+            engine.db.local_user_id().await.unwrap(),
+        )
         .await
         .unwrap();
 
@@ -162,6 +169,7 @@ async fn a_mention_on_a_task_does_not_send_that_task_twice() {
             "is HUL-94 the same as HUL-93?",
             Some("Task HUL-94"),
             Some(issue.id),
+            engine.db.local_user_id().await.unwrap(),
         )
         .await
         .unwrap();
@@ -197,7 +205,12 @@ async fn a_task_of_another_workspace_is_never_sent() {
         .unwrap();
 
     engine
-        .ask_lumi(workspace, "what does SEC-1 say?", None)
+        .ask_lumi(
+            workspace,
+            "what does SEC-1 say?",
+            None,
+            engine.db.local_user_id().await.unwrap(),
+        )
         .await
         .unwrap();
 
