@@ -8,13 +8,18 @@
 //!   `none`).
 //! - `ending` answers `done`, `handing_over`, `asking_a_person`,
 //!   `could_not_do`, `approved`, `changes_requested`; `needs_person` is a
-//!   choice of `nothing`, `a_decision`, `a_secret`, `access`,
-//!   `something_else`.
-//! - A work turn recorded `done` that would go on to the next agent is
-//!   stopped instead when the model is sure (0.7 or more) the message says
-//!   the work could not be done, asks a person something, or needs something
-//!   only a person can give. A stop is a pinned server note tied to the run,
-//!   naming the model and its confidence, and Blocked. Its row is `used`.
+//!   choice of four answers that let the work go on (`nothing`, `a_warning`,
+//!   `unverified`, `for_later`) and four that stop it (`an_answer`,
+//!   `an_overrule`, `a_secret`, `access`).
+//! - A work turn recorded `done` that would go on to the next agent waits for
+//!   a person instead only when the agent cannot go on without one, or made a
+//!   choice it says the person may want to overrule. Weighed in order, at 0.7
+//!   or more: a stopping need; else the ending `could_not_do`; else the
+//!   ending `asking_a_person`, unless the need is surely one that lets the
+//!   work go on. A caveat (a warning, something unverified, something for a
+//!   person later) does not stop. A stop is a pinned server note tied to the
+//!   run, naming the model, its confidence and which of the two reasons it
+//!   read, and Blocked. Its row is `used`.
 //! - Below 0.7, with an error, a timeout or no model, the turn ends as today.
 //! - A review, a filed question or a parked turn is read and never stopped.
 //! - Answering a stop runs the same agent from the stopped turn's head; that
@@ -39,7 +44,12 @@ use std::time::Duration as StdDuration;
 use std::{env, fs};
 use tokio::net::TcpListener;
 use tokio::time;
+use turn_endings::{ASKS, LEFT_FOR_A_PERSON, NOT_TRIED, OVERRULE, UNVERIFIED, WARNING};
 use uuid::Uuid;
+
+#[allow(dead_code)]
+#[path = "fixtures/turn_endings.rs"]
+mod turn_endings;
 
 const SERVER_TOKEN: &str = "server-token-for-tests";
 const DECISION_KEY: &str = "sk-or-turn-readings";
@@ -213,8 +223,6 @@ fn built(message: &str) -> Value {
     })
 }
 
-const ASKS: &str =
-    "I added the parser. Should dates before 1970 be rejected or clamped? I'll wait for your call.";
 const COULD_NOT: &str = "I could not build the parser: the grammar file the task names is not in the repository, so nothing here works yet.";
 const NEEDS_SECRET: &str = "The parser is in, but the integration test needs the vendor's API key, which I do not have. Please add it.";
 const FINISHED: &str = "Added the parser and its tests; everything the task asks for is in.";
@@ -465,6 +473,14 @@ fn both(marker: &str) -> Vec<(String, Option<String>)> {
     ]
 }
 
+/// The answers the `needs_person` question offers the model.
+fn needs_offered(questions: &Value) -> Vec<String> {
+    questions["needs_person"]["criteria"]
+        .as_object()
+        .map(|criteria| criteria.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
 // ---------------------------------------------------------------------------
 // T1 and Done when 1: every turn is read and stored beside its marker.
 // ---------------------------------------------------------------------------
@@ -492,7 +508,8 @@ async fn a_done_turn_is_read_and_stored_beside_its_marker() {
 }
 
 /// The questions asked: `could_not_do` is an ending, and `needs_person` is a
-/// choice of what a person must supply.
+/// choice of eight answers, four that let the work go on and four that stop
+/// it. The retired `a_decision` and `something_else` are not offered.
 #[tokio::test]
 async fn the_questions_offer_could_not_do_and_what_a_person_must_supply() {
     let f = fixture().await;
@@ -513,15 +530,22 @@ async fn the_questions_offer_could_not_do_and_what_a_person_must_supply() {
         assert!(ending.contains(answer), "{answer} not offered: {ending}");
     }
     assert_eq!(questions["needs_person"]["type"], "choice", "{questions}");
-    let needs = questions["needs_person"].to_string();
-    for answer in [
+    let mut offered = needs_offered(questions);
+    offered.sort();
+    let mut expected = [
         "nothing",
-        "a_decision",
+        "a_warning",
+        "unverified",
+        "for_later",
+        "an_answer",
+        "an_overrule",
         "a_secret",
         "access",
-        "something_else",
-    ] {
-        assert!(needs.contains(answer), "{answer} not offered: {needs}");
+    ];
+    expected.sort();
+    assert_eq!(offered, expected, "{questions}");
+    for retired in ["a_decision", "something_else"] {
+        assert!(!offered.contains(&retired.to_string()), "{retired} offered");
     }
 }
 
@@ -555,7 +579,7 @@ async fn a_review_is_read_with_its_verdict_as_the_marker() {
 async fn a_filed_question_is_read_with_marker_question() {
     let f = fixture().await;
     f.connect_model().await;
-    f.model_reads(reads("asking_a_person", 0.97, "a_decision", 0.97));
+    f.model_reads(reads("asking_a_person", 0.97, "an_answer", 0.97));
     let (task, run) = f.in_progress().await;
     f.agent_calls(
         run,
@@ -581,13 +605,13 @@ async fn a_filed_question_is_read_with_marker_question() {
 async fn a_parked_turn_is_read_with_marker_none() {
     let f = fixture().await;
     f.connect_model().await;
-    f.model_reads(reads("asking_a_person", 0.93, "a_decision", 0.93));
+    f.model_reads(reads("asking_a_person", 0.93, "an_answer", 0.93));
     let (task, run) = f.in_progress().await;
     f.complete(run, built(ASKS)).await;
 
     let rows = f.decisions(run).await;
     assert_eq!(kinds_and_markers(&rows), both("none"), "{rows:?}");
-    assert_eq!(rows[1].1.as_deref(), Some("a_decision"));
+    assert_eq!(rows[1].1.as_deref(), Some("an_answer"));
     assert!(rows.iter().all(|row| !row.4), "a parked turn only suggests");
     assert_eq!(f.status(task).await, "blocked");
 }
@@ -609,7 +633,12 @@ async fn a_done_turn_that_asks_in_prose_goes_to_a_person() {
         .assert_stopped(
             task,
             run,
-            &["Jev", "Developer", "asking you something", "(0.75)"],
+            &[
+                "Jev",
+                "Developer",
+                "unable to go on until you answer",
+                "(0.75)",
+            ],
         )
         .await;
     assert!(note.contains("recorded as done"), "{note}");
@@ -691,7 +720,7 @@ async fn a_model_that_fails_or_is_too_slow_lets_the_turn_move_on() {
     for (fails_with, delay_ms) in [(Some(503), 0), (None, 60_000)] {
         let f = fixture().await;
         f.connect_model().await;
-        f.model_reads(reads("asking_a_person", 0.99, "a_decision", 0.99));
+        f.model_reads(reads("asking_a_person", 0.99, "an_answer", 0.99));
         {
             let mut fake = f.fake.lock().unwrap();
             fake.fails_with = fails_with;
@@ -716,7 +745,7 @@ async fn an_approval_is_never_stopped_by_a_reading() {
         .done_turn_read_as(FINISHED, reads("done", 0.95, "nothing", 0.97))
         .await;
     let review = f.live_run(task).await.expect("the Reviewer's turn");
-    f.model_reads(reads("asking_a_person", 0.95, "a_decision", 0.95));
+    f.model_reads(reads("asking_a_person", 0.95, "an_answer", 0.95));
 
     f.ends(
         review,
@@ -736,9 +765,9 @@ async fn an_approval_is_never_stopped_by_a_reading() {
 async fn answering_a_stop_runs_the_agent_from_its_head_and_is_not_stopped_again() {
     let f = fixture().await;
     let (task, stopped) = f
-        .done_turn_read_as(ASKS, reads("asking_a_person", 0.95, "a_decision", 0.95))
+        .done_turn_read_as(ASKS, reads("asking_a_person", 0.95, "an_answer", 0.95))
         .await;
-    f.assert_stopped(task, stopped, &["asking you something"])
+    f.assert_stopped(task, stopped, &["unable to go on without an answer"])
         .await;
     let key = f.key(task).await;
 
@@ -780,7 +809,7 @@ async fn answering_a_stop_runs_the_agent_from_its_head_and_is_not_stopped_again(
 async fn a_stopped_turn_that_chose_a_repository_has_it_applied() {
     let f = fixture().await;
     f.connect_model().await;
-    f.model_reads(reads("asking_a_person", 0.9, "a_decision", 0.9));
+    f.model_reads(reads("asking_a_person", 0.9, "an_answer", 0.9));
     let task = f
         .engine
         .create_issue(NewIssue {
@@ -815,7 +844,7 @@ async fn a_stopped_turn_that_chose_a_repository_has_it_applied() {
     )
     .await;
 
-    f.assert_stopped(task, planning, &["asking you something"])
+    f.assert_stopped(task, planning, &["unable to go on without an answer"])
         .await;
     let repo: Option<String> = sqlx::query_scalar(
         "select r.name from issues i join repos r on r.id = i.repo_id where i.id = ?",
@@ -828,6 +857,138 @@ async fn a_stopped_turn_that_chose_a_repository_has_it_applied() {
 }
 
 // ---------------------------------------------------------------------------
+// The five closing messages of 2026-12-10, and a plain question.
+// ---------------------------------------------------------------------------
+
+impl Fixture {
+    /// The `needs_person` answers offered in the last request.
+    fn needs_asked(&self) -> Vec<String> {
+        let asked = self.fake.lock().unwrap().asked.clone();
+        let last = asked
+            .iter()
+            .rfind(|body| body["questions"].get("ending").is_some())
+            .expect("the model was asked about the turn");
+        needs_offered(&last["questions"])
+    }
+
+    /// A caveat let the turn go on: `need` is an answer the question offers
+    /// (so the canned reading is one the model could give), the task went on
+    /// to the Reviewer, and both rows are kept with neither used.
+    async fn assert_caveat_went_on(&self, task: Uuid, run: Uuid, need: &str) {
+        let offered = self.needs_asked();
+        assert!(
+            offered.contains(&need.to_string()),
+            "{need} is not offered: {offered:?}"
+        );
+        self.assert_moved_on(task).await;
+        let rows = self.decisions(run).await;
+        assert_eq!(kinds_and_markers(&rows), both("done"), "{rows:?}");
+        assert_eq!(rows[1].1.as_deref(), Some(need), "{rows:?}");
+        assert!(rows.iter().all(|row| !row.4), "{rows:?}");
+    }
+}
+
+/// Done when 1 and 3, HUL-195: a choice the agent says the person may want
+/// to overrule stops the turn even though the ending reads as handing over,
+/// and the note names that reason.
+#[tokio::test]
+async fn a_choice_to_overrule_stops() {
+    let f = fixture().await;
+    let (task, run) = f
+        .done_turn_read_as(OVERRULE, reads("handing_over", 0.61, "an_overrule", 0.78))
+        .await;
+
+    let offered = f.needs_asked();
+    assert!(offered.contains(&"an_overrule".to_string()), "{offered:?}");
+    f.assert_stopped(
+        task,
+        run,
+        &[
+            "Jev",
+            "Developer",
+            "having made a choice you may want to overrule",
+            "(0.78)",
+        ],
+    )
+    .await;
+    let rows = f.decisions(run).await;
+    let used: Vec<&Row> = rows.iter().filter(|row| row.4).collect();
+    assert_eq!(used[0].0, "needs_person");
+    assert_eq!(used[0].1.as_deref(), Some("an_overrule"));
+}
+
+/// Done when 1, HUL-190: a warning about the diff limit does not stop.
+#[tokio::test]
+async fn a_warning_does_not_stop() {
+    let f = fixture().await;
+    let (task, run) = f
+        .done_turn_read_as(WARNING, reads("handing_over", 0.44, "a_warning", 0.74))
+        .await;
+
+    f.assert_caveat_went_on(task, run, "a_warning").await;
+}
+
+/// Done when 1, HUL-193 (Architect): something the agent could not confirm
+/// and passes to the next agent does not stop.
+#[tokio::test]
+async fn an_unverified_point_does_not_stop() {
+    let f = fixture().await;
+    let (task, run) = f
+        .done_turn_read_as(UNVERIFIED, reads("handing_over", 0.87, "unverified", 0.88))
+        .await;
+
+    f.assert_caveat_went_on(task, run, "unverified").await;
+}
+
+/// Done when 1, HUL-193 (Developer): "nobody tried it in the app" does not
+/// stop, even with the ending read as asking a person at 0.71, because the
+/// need question is sure it is only something for a person later.
+#[tokio::test]
+async fn nobody_tried_it_in_the_app_does_not_stop() {
+    let f = fixture().await;
+    let (task, run) = f
+        .done_turn_read_as(NOT_TRIED, reads("asking_a_person", 0.71, "for_later", 0.91))
+        .await;
+
+    f.assert_caveat_went_on(task, run, "for_later").await;
+}
+
+/// Done when 1, HUL-192: a change outside the repository, left for a person
+/// to make later, does not stop.
+#[tokio::test]
+async fn work_left_for_a_person_later_does_not_stop() {
+    let f = fixture().await;
+    let (task, run) = f
+        .done_turn_read_as(LEFT_FOR_A_PERSON, reads("done", 0.39, "for_later", 0.76))
+        .await;
+
+    f.assert_caveat_went_on(task, run, "for_later").await;
+}
+
+/// Done when 2 and 3: a plain question still stops when only the need
+/// question reads it, and the note says the agent cannot go on.
+#[tokio::test]
+async fn a_plain_question_stops_on_the_need() {
+    let f = fixture().await;
+    let (task, run) = f
+        .done_turn_read_as(ASKS, reads("done", 0.9, "an_answer", 0.8))
+        .await;
+
+    let offered = f.needs_asked();
+    assert!(offered.contains(&"an_answer".to_string()), "{offered:?}");
+    f.assert_stopped(
+        task,
+        run,
+        &["Jev", "unable to go on without an answer", "(0.80)"],
+    )
+    .await;
+    let rows = f.decisions(run).await;
+    let used: Vec<&Row> = rows.iter().filter(|row| row.4).collect();
+    assert_eq!(used[0].0, "needs_person");
+    assert_eq!(used[0].1.as_deref(), Some("an_answer"));
+}
+
+// ---------------------------------------------------------------------------
 // D9 and D10: passing the turn, and what is shown.
 // ---------------------------------------------------------------------------
 
@@ -837,9 +998,10 @@ async fn a_stopped_turn_that_chose_a_repository_has_it_applied() {
 async fn passing_a_stopped_turn_starts_the_next_agent() {
     let f = fixture().await;
     let (task, run) = f
-        .done_turn_read_as(FINISHED, reads("asking_a_person", 0.8, "nothing", 0.9))
+        .done_turn_read_as(FINISHED, reads("asking_a_person", 0.8, "nothing", 0.6))
         .await;
-    f.assert_stopped(task, run, &["asking you something"]).await;
+    f.assert_stopped(task, run, &["unable to go on until you answer"])
+        .await;
     let key = f.key(task).await;
 
     f.person("pass_turn", json!({"task": key}))
