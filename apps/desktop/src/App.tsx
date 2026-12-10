@@ -817,6 +817,7 @@ export default function App() {
         onToggle={setLumi}
         onApplied={() => void refresh()}
         onOpenSettings={() => openSettings("workspace")}
+        onOpenIssue={(id) => setView({ name: "issue", id })}
       />
     </div>
   );

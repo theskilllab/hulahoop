@@ -159,13 +159,28 @@
         "messageId": {}
       },
       "fields": {
+        "askedBy": {},
         "body": {},
         "context": {},
         "createdAt": {},
         "id": {},
         "proposal": {},
         "proposalState": {},
-        "role": {}
+        "reading": {
+          "fields": {
+            "issueId": {},
+            "key": {},
+            "title": {}
+          }
+        },
+        "role": {},
+        "sources": {
+          "fields": {
+            "issueId": {},
+            "key": {},
+            "title": {}
+          }
+        }
       },
       "screens": [
         "Lumi"
@@ -182,13 +197,28 @@
         "workspaceId": {}
       },
       "fields": {
+        "askedBy": {},
         "body": {},
         "context": {},
         "createdAt": {},
         "id": {},
         "proposal": {},
         "proposalState": {},
-        "role": {}
+        "reading": {
+          "fields": {
+            "issueId": {},
+            "key": {},
+            "title": {}
+          }
+        },
+        "role": {},
+        "sources": {
+          "fields": {
+            "issueId": {},
+            "key": {},
+            "title": {}
+          }
+        }
       },
       "screens": [
         "Lumi"
@@ -805,13 +835,28 @@
         "messageId": {}
       },
       "fields": {
+        "askedBy": {},
         "body": {},
         "context": {},
         "createdAt": {},
         "id": {},
         "proposal": {},
         "proposalState": {},
-        "role": {}
+        "reading": {
+          "fields": {
+            "issueId": {},
+            "key": {},
+            "title": {}
+          }
+        },
+        "role": {},
+        "sources": {
+          "fields": {
+            "issueId": {},
+            "key": {},
+            "title": {}
+          }
+        }
       },
       "screens": [
         "Lumi"
@@ -2479,13 +2524,28 @@
         "workspaceId": {}
       },
       "fields": {
+        "askedBy": {},
         "body": {},
         "context": {},
         "createdAt": {},
         "id": {},
         "proposal": {},
         "proposalState": {},
-        "role": {}
+        "reading": {
+          "fields": {
+            "issueId": {},
+            "key": {},
+            "title": {}
+          }
+        },
+        "role": {},
+        "sources": {
+          "fields": {
+            "issueId": {},
+            "key": {},
+            "title": {}
+          }
+        }
       },
       "screens": [
         "Lumi"
