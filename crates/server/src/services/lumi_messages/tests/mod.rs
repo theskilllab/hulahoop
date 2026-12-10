@@ -7,6 +7,8 @@ use crate::tenancy::PROJECT_COLORS;
 use chrono::Utc;
 use serde_json::json;
 
+mod migration;
+
 /// An empty database with its local workspace.
 async fn workspace() -> (TestDb, Uuid) {
     let (db, workspace) = TestDb::new("lumi").await;
@@ -121,53 +123,10 @@ async fn a_job_answers_once() {
 }
 
 #[tokio::test]
-async fn a_proposal_is_open_until_it_is_applied_or_dismissed() {
-    let (db, workspace) = workspace().await;
-    let messages = LumiMessageService::new(&db);
-    for _ in 0..2 {
-        sqlx::query(
-            "insert into lumi_messages (id, workspace_id, role, body, proposal, proposal_state, created_at)
-             values (?, ?, 'lumi', 'I suggest', '{\"items\":[]}', 'open', ?)",
-        )
-        .bind(Uuid::now_v7())
-        .bind(workspace)
-        .bind(Utc::now().to_rfc3339())
-        .execute(&db.pool)
+async fn an_unknown_message_is_an_error() {
+    let (db, _) = workspace().await;
+    assert!(LumiMessageService::new(&db)
+        .get(Uuid::now_v7())
         .await
-        .unwrap();
-    }
-    let all = messages.list(workspace).await.unwrap();
-    assert!(all
-        .iter()
-        .all(|m| m.proposal_state.as_deref() == Some("open")));
-
-    assert_eq!(
-        messages
-            .mark_applied(all[0].id)
-            .await
-            .unwrap()
-            .proposal_state
-            .as_deref(),
-        Some("applied")
-    );
-    assert_eq!(
-        messages
-            .dismiss(all[1].id)
-            .await
-            .unwrap()
-            .proposal_state
-            .as_deref(),
-        Some("dismissed")
-    );
-    // Dismissing does not undo an applied proposal.
-    assert_eq!(
-        messages
-            .dismiss(all[0].id)
-            .await
-            .unwrap()
-            .proposal_state
-            .as_deref(),
-        Some("applied")
-    );
-    assert!(messages.get(Uuid::now_v7()).await.is_err());
+        .is_err());
 }

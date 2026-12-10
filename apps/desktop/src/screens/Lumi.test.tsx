@@ -4,15 +4,16 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import css from "../styles.css?raw";
 
 const api = vi.hoisted(() => ({
-  applyLumiProposal: vi.fn(),
   askLumi: vi.fn(),
-  dismissLumiProposal: vi.fn(),
   loadLumiMessages: vi.fn(),
 }));
+const lumiApi = vi.hoisted(() => ({ undoLumiAction: vi.fn() }));
 
 vi.mock("../api", () => api);
+vi.mock("../lumiApi", () => lumiApi);
 
 import Lumi from "./Lumi";
+import type { LumiAction, LumiSkipped } from "../lumiApi";
 import { publishTaskLinks } from "../taskLinks";
 import { announce } from "../changes";
 
@@ -60,16 +61,17 @@ function message(id: string, role: "user" | "lumi", body: string) {
     role,
     body,
     context: null,
-    proposal: null,
-    proposalState: null,
     createdAt: "2026-12-04T10:00:00Z",
     askedBy: null,
     reading: null as { issueId: string; key: string; title: string } | null,
     sources: [] as { issueId: string; key: string; title: string }[],
+    actions: [] as LumiAction[],
+    chips: [] as string[],
+    skipped: [] as LumiSkipped[],
   };
 }
 
-function renderLumi(onOpenTask = vi.fn()) {
+function renderLumi(onOpenTask = vi.fn(), onActed = vi.fn()) {
   const onOpenIssue = vi.fn();
   publishTaskLinks({ keys: ["HUL-3", "HUL-4"], open: onOpenTask });
   const { container } = render(
@@ -78,12 +80,12 @@ function renderLumi(onOpenTask = vi.fn()) {
       context="the board"
       open
       onToggle={() => {}}
-      onApplied={() => {}}
+      onActed={onActed}
       onOpenSettings={() => {}}
       onOpenIssue={onOpenIssue}
     />,
   );
-  return { container, onOpenTask, onOpenIssue };
+  return { container, onOpenTask, onOpenIssue, onActed };
 }
 
 beforeEach(() => {
@@ -233,5 +235,181 @@ describe("Lumi styles", () => {
     const pre = rulesFor(".md.richtext-prose pre").join(";");
     expect(pre).toMatch(/overflow-x:\s*auto/);
     expect(pre).toMatch(/max-width:\s*100%/);
+  });
+});
+
+const EX4 = { issueId: "i4", key: "EX-4", title: "Sweep the porch" };
+
+function action(over: Partial<LumiAction> = {}): LumiAction {
+  return {
+    id: "call-1",
+    state: "done",
+    text: "Moved EX-3 to todo",
+    activity: "moved this task to todo",
+    reason: null,
+    group: null,
+    task: EX3,
+    undo: "available",
+    for: "Dana",
+    forMe: true,
+    createdAt: "2026-12-04T10:00:01Z",
+    ...over,
+  };
+}
+
+/** A conversation whose one reply carries `over` (actions, skipped entries, chips). */
+function acted(over: Partial<ReturnType<typeof message>>) {
+  return [message("q", "user", "tidy up"), { ...message("a", "lumi", "Here is what I did."), ...over }];
+}
+
+/** The action list of the reply, once rendered. */
+async function actionList(container: HTMLElement): Promise<HTMLElement> {
+  await screen.findByText("Here is what I did.");
+  const list = container.querySelector<HTMLElement>(".as-m.bot .as-acts");
+  if (!list) throw new Error("no action list rendered");
+  return list;
+}
+
+/** The `.as-act` row whose text contains `text`. */
+function rowWith(list: HTMLElement, text: string): HTMLElement {
+  const row = [...list.querySelectorAll<HTMLElement>(".as-act")].find((el) => el.textContent?.includes(text));
+  if (!row) throw new Error(`no row with ${text}`);
+  return row;
+}
+
+describe("Lumi's actions", () => {
+  it("lists a done, a skipped and a refused row, each with its word and reason", async () => {
+    api.loadLumiMessages.mockResolvedValue(
+      acted({
+        actions: [
+          action({ id: "c1", text: "Moved EX-3 to todo" }),
+          action({ id: "c2", state: "refused", text: "Start EX-4", task: EX4, reason: "EX-4 is already running", undo: "none" }),
+        ],
+        skipped: [{ task: EX7, reason: "it is already done" }],
+      }),
+    );
+    const { container } = renderLumi();
+    const list = await actionList(container);
+
+    const done = rowWith(list, "Moved");
+    expect(done.classList.contains("done")).toBe(true);
+    expect(done.querySelector(".sr-only")?.textContent).toMatch(/^Done:/);
+
+    const refused = rowWith(list, "Start");
+    expect(refused.classList.contains("fail")).toBe(true);
+    expect(refused.querySelector(".sr-only")?.textContent).toMatch(/^Refused:/);
+    expect(refused.textContent).toContain("EX-4 is already running");
+
+    const skipped = rowWith(list, "EX-7");
+    expect(skipped.classList.contains("skip")).toBe(true);
+    expect(skipped.querySelector(".sr-only")?.textContent).toMatch(/^Skipped:/);
+    expect(skipped.textContent).toContain("it is already done");
+  });
+
+  it("opens the task named in a row", async () => {
+    api.loadLumiMessages.mockResolvedValue(acted({ actions: [action()] }));
+    const { container, onOpenIssue } = renderLumi();
+    const list = await actionList(container);
+    await userEvent.click(within(list).getByRole("button", { name: "EX-3" }));
+    expect(onOpenIssue).toHaveBeenCalledWith("i3");
+  });
+
+  it("lists grouped rows under their heading", async () => {
+    api.loadLumiMessages.mockResolvedValue(
+      acted({
+        actions: [
+          action({ id: "c1", text: "Moved EX-3 to todo" }),
+          action({ id: "c2", text: "Created EX-4", task: EX4, group: "New sub-tasks" }),
+          action({ id: "c3", text: "Created EX-7", task: EX7, group: "New sub-tasks" }),
+        ],
+      }),
+    );
+    const { container } = renderLumi();
+    const list = await actionList(container);
+    const groups = [...list.querySelectorAll<HTMLElement>(".as-g")];
+    const subTasks = groups.find((group) => group.querySelector(".as-gh")?.textContent === "New sub-tasks");
+    if (!subTasks) throw new Error("no New sub-tasks group");
+    expect(subTasks.querySelectorAll(".as-act")).toHaveLength(2);
+    expect(subTasks.textContent).not.toContain("Moved");
+  });
+
+  it("undoes a row: the mutation runs, the row reads Undone and the board reloads", async () => {
+    api.loadLumiMessages.mockResolvedValue(acted({ actions: [action({ id: "call-9" })] }));
+    lumiApi.undoLumiAction.mockResolvedValue(action({ id: "call-9", undo: "undone" }));
+    const { container, onActed } = renderLumi();
+    const list = await actionList(container);
+    await userEvent.click(within(rowWith(list, "Moved")).getByRole("button", { name: "Undo" }));
+    expect(lumiApi.undoLumiAction).toHaveBeenCalledWith("call-9");
+    const row = rowWith(await actionList(container), "Moved");
+    await vi.waitFor(() => expect(row.textContent).toContain("Undone"));
+    expect(within(row).queryByRole("button", { name: "Undo" })).toBeNull();
+    await vi.waitFor(() => expect(onActed).toHaveBeenCalled());
+  });
+
+  it("shows a refused Undo under the row and keeps Undo", async () => {
+    api.loadLumiMessages.mockResolvedValue(acted({ actions: [action()] }));
+    lumiApi.undoLumiAction.mockRejectedValue(new Error("EX-3 has moved on since"));
+    const { container } = renderLumi();
+    const list = await actionList(container);
+    const row = rowWith(list, "Moved");
+    await userEvent.click(within(row).getByRole("button", { name: "Undo" }));
+    const alert = await within(row).findByRole("alert");
+    expect(alert.textContent).toContain("EX-3 has moved on since");
+    expect(within(row).getByRole("button", { name: "Undo" })).toBeTruthy();
+  });
+
+  it("says a row that can never be undone cannot be, with no Undo", async () => {
+    api.loadLumiMessages.mockResolvedValue(acted({ actions: [action({ text: "Cancelled the run of EX-3", undo: "never" })] }));
+    const { container } = renderLumi();
+    const row = rowWith(await actionList(container), "Cancelled");
+    expect(row.textContent).toContain("This can't be undone.");
+    expect(within(row).queryByRole("button", { name: "Undo" })).toBeNull();
+  });
+
+  it("has no Apply step anywhere, and the greeting does not ask for one", async () => {
+    api.loadLumiMessages.mockResolvedValue(acted({ actions: [action()] }));
+    const { container } = renderLumi();
+    await actionList(container);
+    expect(screen.queryByRole("button", { name: /Apply/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
+    const greeting = container.querySelector(".as-greeting")?.textContent ?? "";
+    expect(greeting).not.toMatch(/Apply/);
+    expect(greeting).toContain("I do it at once and show what I changed, with Undo where I can");
+  });
+
+  it("reloads the board when a reload brings a new message with actions, not on the first load", async () => {
+    api.loadLumiMessages.mockResolvedValue(acted({ actions: [action()] }));
+    const { container, onActed } = renderLumi();
+    await actionList(container);
+    expect(onActed).not.toHaveBeenCalled();
+    api.loadLumiMessages.mockResolvedValue([
+      ...acted({ actions: [action()] }),
+      message("q2", "user", "and EX-4"),
+      { ...message("a2", "lumi", "Moved that one too."), actions: [action({ id: "call-2", text: "Moved EX-4 to todo", task: EX4 })] },
+    ]);
+    await act(async () => {
+      announce({ tables: ["lumi_messages"], issueIds: [], runIds: [], reloadAll: false });
+    });
+    await screen.findByText("Moved that one too.");
+    await vi.waitFor(() => expect(onActed).toHaveBeenCalledTimes(1));
+  });
+});
+
+describe("Lumi's quick replies", () => {
+  it("draws the last reply's chips, and picking one asks it", async () => {
+    api.loadLumiMessages.mockResolvedValue([
+      message("q1", "user", "what now?"),
+      { ...message("a1", "lumi", "First answer."), chips: ["An old chip"] },
+      message("q2", "user", "and then?"),
+      { ...message("a2", "lumi", "Here is what I did."), chips: ["Start EX-3", "Show the board"] },
+    ]);
+    api.askLumi.mockResolvedValue(message("q3", "user", "Start EX-3"));
+    renderLumi();
+    await screen.findByText("Here is what I did.");
+    expect(screen.queryByRole("button", { name: "An old chip" })).toBeNull();
+    const chip = screen.getByRole("button", { name: "Start EX-3" });
+    expect(chip.classList.contains("as-chip")).toBe(true);
+    await userEvent.click(chip);
+    expect(api.askLumi).toHaveBeenCalledWith("w", "Start EX-3", "the board");
   });
 });

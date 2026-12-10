@@ -249,23 +249,6 @@ impl Fixture {
         .await
     }
 
-    /// Lumi's `start_run` item, applied by a person from a proposal.
-    async fn lumi_start(&self, task: Uuid) -> Result<(), String> {
-        let key = self.key(task).await;
-        let proposal = json!({"title": "Start it", "items": [
-            {"group": "Runs", "text": format!("Start {key}"), "action": "start_run", "args": {"issue": key}}
-        ]});
-        let message = Uuid::now_v7();
-        sqlx::query("insert into lumi_messages (id, workspace_id, role, body, proposal, proposal_state, created_at) values (?,?,'lumi','',?,'open',?)")
-            .bind(message).bind(self.workspace).bind(proposal.to_string()).bind(Utc::now().to_rfc3339())
-            .execute(&self.engine.db.pool).await.unwrap();
-        self.engine
-            .apply_lumi_proposal(message, &[0], None)
-            .await
-            .map(|_| ())
-            .map_err(|e| e.to_string())
-    }
-
     async fn spec(&self, run: Uuid) -> Value {
         let res = self
             .http
@@ -507,34 +490,6 @@ async fn a_person_starts_a_held_task_and_its_later_turns_follow() {
         "the next turn follows, though the other task is still unmerged: {:?}",
         f.server_comments(later).await
     );
-}
-
-/// D8: Lumi's start counts as the server asking. A free task starts, so the
-/// path exists; a held one is refused with the plan's text.
-#[tokio::test]
-async fn lumis_start_is_refused_on_a_held_task() {
-    let f = fixture().await;
-    let free = f.file("Free", Some(f.web)).await;
-    f.to_do(free).await;
-    f.end_live_run(free).await;
-    f.lumi_start(free)
-        .await
-        .unwrap_or_else(|e| panic!("Lumi starts a free task: {e}"));
-    assert!(f.live_run(free).await.is_some());
-
-    let first = f.file("Schema", Some(f.api)).await;
-    let later = f.file("Docs for the schema", Some(f.docs)).await;
-    f.engine.add_after(later, first).await.unwrap();
-    f.to_do(later).await;
-    let (later_key, first_key) = (f.key(later).await, f.key(first).await);
-    let refusal = f.lumi_start(later).await.unwrap_err();
-    assert!(
-        refusal.contains(&format!(
-            "{later_key} waits for {first_key} to merge. A person can start it anyway."
-        )),
-        "{refusal}"
-    );
-    assert_eq!(f.run_count(later).await, 0);
 }
 
 /// Removing the `after` link that held a task starts it.
