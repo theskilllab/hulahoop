@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { IssueSummary, SubTaskSummary } from "./api";
-import { SUBS_KEY, focusSubTaskAdd, hasSubTasks, menuLine, readMode, rollUp, topLevelOf } from "./subTasks";
+import { SUBS_KEY, focusSubTaskAdd, hasSubTasks, menuLead, menuLine, readMode, rollUp, topLevelOf } from "./subTasks";
 
 // Contract (plan HUL-121, `subTasks.ts`): the pure parts of the Parents | Flat
 // switch and of the marker on a parent's card and row.
@@ -111,6 +111,25 @@ describe("menuLine", () => {
 
   it("says Unassigned when no one has it", () => {
     expect(menuLine(sub("REL-112", "done"), title)).toBe("REL-112 · Done · Unassigned · Title REL-112");
+  });
+});
+
+describe("menuLead", () => {
+  const titles: Record<string, string> = { in_progress: "In progress", done: "Done" };
+  const title = (status: string) => titles[status] ?? status;
+
+  it("reads key · status · assignee, without the title", () => {
+    const lead = menuLead(sub("REL-111", "in_progress", { assignee: { type: "agent", id: "a1", name: "Ada" } }), title);
+    expect(lead).toBe("REL-111 · In progress · Ada");
+  });
+
+  it("says Unassigned when no one has it", () => {
+    expect(menuLead(sub("REL-112", "done"), title)).toBe("REL-112 · Done · Unassigned");
+  });
+
+  it("is the part of menuLine before the title", () => {
+    const one = sub("REL-113", "done", { title: "An invented title" });
+    expect(menuLine(one, title)).toBe(`${menuLead(one, title)} · An invented title`);
   });
 });
 
