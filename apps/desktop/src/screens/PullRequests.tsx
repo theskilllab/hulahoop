@@ -12,13 +12,16 @@ import {
 } from "../api";
 import Icon from "../Icon";
 import PageHeader from "../PageHeader";
-import { CiChip, ConflictChip, ReviewChip, age, stateClass } from "../components/PullRequestChips";
+import { CiChip, ConflictChip, ReviewChip, age, checkingConflicts, stateClass } from "../components/PullRequestChips";
 import PullRequestPane from "../components/PullRequestPane";
 import { fmtWhen } from "../components/TaskBits";
 import { useToast } from "../components/Toast";
 
 /** The list refreshes from the server's cache on its own clock, never on the app's 2.5 s one. */
 export const LIST_REFRESH_MS = 15_000;
+
+/** While a merge's conflict check is open the server asks GitHub every few seconds, so the list follows it closely. */
+export const CHECKING_REFRESH_MS = 3_000;
 
 export const FILTERS: { value: PullRequestFilter; label: string }[] = [
   { value: "OPEN", label: "Open" },
@@ -93,9 +96,13 @@ export default function PullRequests({
 
   useEffect(() => {
     void refresh();
-    const timer = window.setInterval(() => void refresh(), LIST_REFRESH_MS);
-    return () => window.clearInterval(timer);
   }, [refresh]);
+
+  const checking = Boolean(prs?.some(checkingConflicts));
+  useEffect(() => {
+    const timer = window.setInterval(() => void refresh(), checking ? CHECKING_REFRESH_MS : LIST_REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [refresh, checking]);
 
   async function syncNow() {
     setSyncing(true);

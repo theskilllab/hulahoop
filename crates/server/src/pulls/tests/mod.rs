@@ -21,6 +21,8 @@ use std::{env, fs};
 use tokio::net::TcpListener;
 use tokio::time;
 
+mod conflict_check;
+
 pub(crate) const GOOD: &str = "github_pat_goodtoken1234";
 const ME: &str = "rez";
 
