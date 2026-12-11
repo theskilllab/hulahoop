@@ -1,17 +1,18 @@
 # DESIGN.md: Hulahoop
 
-A handover for the next agent. Read this before you touch `index.html`. It says what the product is, what the owner has already decided, how the file is built, and what breaks if you are careless.
+The design Hulahoop's app is built to. Read it before you change anything a person sees. It says what the product is, what the owner has decided, which components exist, and what each screen has to keep doing.
 
 ## 1. What this is
 
 **Hulahoop** is a Mac-first workspace where one person (or a small team) runs autonomous coding agents next to ordinary task management. Tasks, projects, milestones, artifacts, agents with live diffs and transcripts, GitHub pull requests, an inbox, cost control, and an always-available assistant called **Lumi**.
 
-- It is a **prototype**: one self-contained file, `index.html`, about 3,800 lines of HTML, CSS and vanilla JS. All data is sample data held in memory. Nothing is persisted except a few `localStorage` keys (`hh-palette`, `hh-server`, `hh-recent`, `hh-mode`).
-- The real app will be built with **Tauri**, and it should feel as native to macOS as possible. Every design choice leans that way: arrow cursors, no text selection on chrome, thin scrollbars, translucent sidebar, sheets that drop from the top, a simulated menu bar.
-- Lumi and every agent reply are **rule-based and scripted**, not a real model. Do not describe them as intelligent in copy.
+- This document began as the notes of two design prototypes (v0.1.0 and v0.2.0, each one `index.html` of sample data) and is now kept with the app. The app is `apps/desktop` (React, in a Tauri shell) on the server in `crates/`. The prototypes are artifacts in Hulahoop, not files in this repository, and nobody needs them to follow this document.
+- **What binds.** Sections 2 to 5, 7, 9, 10 and 12 to 16 are the design rules. Where this document differs from a prototype or from `docs/DESIGN-HANDOFF.md`, this document wins: it records what was decided after the prototype was drawn. How code is written and checked is in `AGENTS.md`, not here.
+- **Names.** A name in code type with no path (`S.tasks`, `asReply`, `.cn-head`, `bar()`) is the prototype's. The app's file is named where the app has the thing. In the app the tokens of section 4 live in `apps/desktop/src/styles.css`.
+- **Built or not.** A section about something the app does not do yet says so in its first line and names the task. Sections 6, 8 and 11 describe the prototype file itself and are kept for reference.
+- The app is built with **Tauri** and should feel as native to macOS as possible. Every design choice leans that way: arrow cursors, no text selection on chrome, thin scrollbars, translucent sidebar, sheets that drop from the top, a simulated menu bar.
+- In the prototype Lumi and every agent reply were scripted. In the app they are real harness runs. Either way, do not describe them as intelligent in copy.
 - Reference products the owner named: Paperclip, Multica, Pivotal Tracker (for the dense board).
-
-Other files in the project: `app-icon/` (the final Mac icon as `.icns`, a 1024 PNG and the SVG source) and this file.
 
 ## 2. Principles the owner has repeated
 
@@ -42,6 +43,8 @@ Other files in the project: `app-icon/` (the final Mac icon as `.icns`, a 1024 P
 
 - Sidebar items, in order: Inbox, Tasks, Projects, Milestones, Artifacts, Agents, Skills, Workflow, Connectors, Cost control, Pull requests, Activity. The footer is the workspace selector (no background, no border), which opens a menu with the workspaces, Settings, Create workspace and Log out.
 - The sidebar collapses to an icon rail. Counts sit inside the row with right padding so they never touch the edge.
+- In the rail, Inbox and Pull requests keep a small accent badge on the icon corner, capped at 99+ (`components/RailBadge.tsx`). Each shows the same number as the expanded sidebar count: Inbox is what waits for you, Pull requests is every open pull request, not only those waiting on your review.
+- Two sounds. A soft two-note chime plays when the Inbox count goes up, never on load, on switching workspace or when items leave. A soft two-note falling settle (G4 to C4, the second note ringing out longer) plays when a task reaches Done, so it reads as put away, not as an alert. The Inbox sound is skipped while you are looking at the Inbox with the window in front. The shell plays them as native sounds (`src-tauri/src/sound/`), so they are heard with the window in the background; the page only decides when (`useSounds.ts`). Personal settings has one "Play sounds" checkbox for both, kept on the device. There are no buttons to try a sound: ticking the checkbox plays the Inbox sound once.
 - Toolbar is `--toolbar-h` 44px and must line up with the top bar of the task drawer. `bar(title, sub, controls)` builds it, and always appends the global Search button.
 - The task drawer `#detail` floats at about 80% width over the page, with a maximize button and a dock-beside-page toggle. Esc closes it.
 - Dialogs are `<dialog>` sheets that drop from the top (`inset: 0 0 auto 0`).
@@ -109,6 +112,8 @@ Search the file for the class name. Reuse before you create.
 
 ## 6. Domain model (state lives in one object, `S`)
 
+*The prototype's sample-data model. The app's data model is `docs/DATA-MODEL.md`; the rules below (two planning states, No project, one skill library) hold in both.*
+
 - **Tasks** `S.tasks`: `id`, `t`, `s` (status), `p` (priority), `a` (assignee id), `proj`, `d` (markdown description), optional `due`, `pr`, `ms` (milestone), `cm` (comments), `runs`, `files`, `ready`, `plannedBy`, `blockedBy`.
 - **Statuses** `ST`: Backlog, To do, In progress, **Blocked**, In review, Done. Blocked can be set by a person or an agent.
 - **Planning label**, on Backlog and To do cards only: **Ready** (green) or **Unplanned** (dashed). Two states only. An edit after planning does not change it. Planning happens by mentioning an agent or Lumi in a comment with the word "plan", or by asking Lumi. Every plan has Undo.
@@ -138,13 +143,15 @@ Each `##` heading is a status, `Owner:` or `Agent:` says who handles it, each `N
 - **Task drawer**: description is not boxed, rich markdown, tasks list with comments and agent runs (summary first, expand for everything), live transcript (follow the agent like a prompt), turns and tool-call counts per task and per run.
 - **Agents**: roster left, live diff, transcript and log right. New agent dialog has name, harness, model (depends on harness), AGENTS.md.
 - **Skills**: list on the left (name, description, which agents use it), editor on the right with a Used by toggle per agent and the SKILL.md text. New skill takes a SKILL.md (type it or drop a file) and can be attached to agents at creation. Deleting a skill removes it from every agent. New agent and Edit agent dialogs have a Skills chip row and a link to this page.
-- **Workflow**: markdown on the left, state diagram on the right, checks and a transitions table below the diagram.
+- **Workflow**: markdown on the left, state diagram on the right, checks and a transitions table below the diagram. The diagram header has zoom out, a percentage that resets to 100% when clicked, and zoom in (50% to 200%, steps 50/67/80/100/125/150/200). ⌘− / ⌘= / ⌘0 and trackpad pinch work too, also while typing in the editor. Zoom only ever scales the diagram: the frame is fixed to the diagram's 100% height (capped at 60vh) and uses `contain: size`, so zooming never widens or pushes the checks and table below. Browser page zoom is swallowed: ⌘ keys on the Workflow screen, pinch (ctrl-wheel, Safari gesture events) anywhere in the app. Zoom resizes the SVG in place without a re-render and keeps the point under the cursor still. In the app: `components/DiagramPane.tsx`, `diagramZoom.ts`, `pageZoom.ts`.
 - **Connectors**: grouped list with Connect and Disconnect. Disconnecting removes harness availability and shows warnings on agents and the PR page.
 - **Cost control**: tokens and cost over time, per agent, per model, failed runs, cost per task, subscription budgets versus API spend. Built to the dataviz rules: validated categorical palette, stacked columns, ranked bars, meters, and a table twin for every chart.
 - **Settings** (one item in the workspace menu): Personal tab (theme) and Workspace tab (name, members, registration, Lumi harness and model).
 - **Welcome / connect screen**: connect to this Mac or to a server. Simulated errors for hosts containing "offline" or "down", password `wrong`, token `invalid`.
 
 ## 8. How to edit and check your work
+
+*How the prototype's one file was edited. For the app, follow `AGENTS.md` and its checks instead.*
 
 1. Make **small direct edits**. The file is large, so use targeted replacements. For anything over a few lines, write a small script that asserts each target string occurs exactly once before replacing it.
 2. After every edit, syntax-check the script block: extract the last `<script>` and run `node --check` on it.
@@ -187,6 +194,8 @@ Each `##` heading is a status, `Owner:` or `Agent:` says who handles it, each `N
 
 ## 11. Open items and suggested next steps
 
+*The first prototype's open items, kept for history. Most are built in the app since; none of them is a task list.*
+
 - Mentions are visual only. They do not yet notify an agent's transcript or the inbox.
 - The saved workflow is a drawing and validator. It does not yet decide which agent may take which task.
 - Agents cannot block tasks live. The blocked samples (REL-106 by a person, ATL-112 by Dana) are static.
@@ -194,3 +203,73 @@ Each `##` heading is a status, `Owner:` or `Agent:` says who handles it, each `N
 - Skills are not yet used by any run. Importing a skill from a GitHub repository or a folder, and per-harness checks that the skill format is supported, are not built.
 - Everything is unverified in a real browser. First job for the next agent: open `index.html`, click through each screen in light and dark, and fix what is off.
 - Tauri wiring, real GitHub and agent runners, and persistence are all still to build.
+
+## 12. Routines
+
+**Not built yet (HUL-66).** The app has no Routines screen, no sidebar item and nothing that runs on a schedule. This is the design to build to.
+
+A routine is a scheduled report that Lumi posts in the Lumi panel. Routines can only be created by asking Lumi (there is no New routine button). Sidebar item **Routines** (after Skills, badge = active count) is a split view like Skills: roster of `.acard` rows (name, Active/Stopped chip, schedule, next run) and a detail pane (prompt, schedule, Stop/Start, Run now, run history, Delete with inline confirm). The detail pane does not show the report; results appear in Lumi's panel. It will sit between Skills and Workflow in the order of section 3.
+
+- Data: `S.routines` `{id,name,kind,every,at,dow,on,prompt,runs[]}`. Kinds: `cost` (API spend per project over the last 7 days, from `COSTRUNS`), `prs`, `blocked`, `custom`.
+- Creating: Lumi recognises a recurring-report request, creates the routine at once and shows the routine card (section 13). There is no Apply step.
+- Delivery: `rtRunNow` posts a Lumi message with `html:rtReportHTML(r)` (rendered under the message text) and opens the panel.
+- Nothing runs on a schedule in the prototype. Last and next run times are sample text.
+
+## 13. Lumi interactions
+
+Built in the app, except three parts: the routine card and Lumi speaking first wait for Routines (HUL-66), and Lumi's questions in the Inbox are HUL-135. Each is marked below.
+
+Lumi acts when asked and then shows what it did. There is no Apply card (HUL-101). In the app: `screens/Lumi.tsx`, `components/LumiActions.tsx`, `LumiSources.tsx`, `LumiChips.tsx`, `LumiActivityRow.tsx`. Lumi works only through the person tools (`AGENTS.md`, Person tools), so what it can do is what the person can do.
+
+- **Reading state:** a reply with `reading` shows a spinner row, then fills in the answer and `sources` (links that open the task). See `asReply` lookup rule.
+- **Action list (`m.acts`):** one row per action with a glyph and a hidden word, so state never relies on colour: done (green check), skipped (grey dash, with reason), refused (red cross, with reason). Rows link task IDs. Reversible rows carry `undo` and show an Undo link. Cancelling a run acts at once and is marked "This can't be undone".
+- **Asking back:** a plain question plus quick-reply chips (`chips`), which send themselves as the answer.
+- **Not built yet (HUL-66).** **Routine card (`m.rtCard`):** created at once, with Change time (inline time field) and Open routine.
+- **Not built yet (HUL-66).** **Lumi speaks first:** `rtPost` adds a message with `from:'routine'`, a "routine" tag and a Full report button. While Lumi is closed it counts as unread: the Ask Lumi pill shows a badge and a small peek chip above it.
+- **Not built yet (HUL-135).** **Inbox:** `k:'ask'` items ("Lumi asks · REL-110") show the question and an Answer box. Answering adds your reply to the task.
+- **Task activity:** comments with `act` render as "Lumi, for you · started this task" on a soft accent row, separate from your own comments and from agents. Use `lumiLog` / `lumiUnlog` when Lumi changes a task.
+- Sample data uses ATL, REL, DOC and TSK IDs, so the examples use those.
+
+## 14. Sub-tasks
+
+Built in the app. Sub-tasks are ordinary tasks joined to a parent by a `part_of` link that carries their position (`docs/DATA-MODEL.md`); the prototype's `parent` field and `subOrder` array are that link. There is no tree anywhere.
+
+- **One gate.** Sub-tasks are added, linked, reordered and detached in one place only: the parent's drawer. There is no Parent dropdown in the side column. Everywhere else just routes there: right-click on a top-level card offers "Add or link sub-tasks…", which opens the drawer with the field focused, and right-click on a sub-task offers "Open parent REL-104".
+- **One level deep.** A sub-task cannot have its own sub-tasks. The link picker shows tasks that already have children greyed out and tagged "has sub-tasks". The server refuses sub-tasks under a sub-task, whoever asks, Lumi included. A sub-task that turns out too big is split into siblings under the same parent: it stays as the first piece and the others follow it in the order (HUL-189).
+- **Board and list show parents only** by default (`S.subs === 'parents'`). The toolbar has a **Parents | Flat** switch (the existing segmented `.seg`, not a new pill). It only appears when any sub-task exists. It is named Flat, not All, so it doesn't sit next to Active | All with the same word. The choice is remembered on the device.
+- **The marker** (`subMark(t)`, class `.submark`) is a small chip: sub-task icon, `done/total`, a segmented bar with one tick per child coloured by status, then signals for hidden work. Blocked children add the alert icon in red, children in review add the check icon, and a child with a running agent adds the pulse dot. Each signal has its own icon, never colour alone. Click or press Enter on it for a menu listing the children (ID, status, assignee, title). Picking one opens its drawer. In the app: `components/SubTaskMarker.tsx`.
+- **The drawer is where the work is.** A parent's drawer has a Sub-tasks section under Files: progress bar, one row per child (open it, detach with the X) and an add-or-link field. A child's drawer shows a read-only "Part of REL-104" link at the top and has no Sub-tasks section. In the app: `components/SubTasksSection.tsx`, `SubTaskAdd.tsx`, `PartOf.tsx`.
+- **Order.** The parent keeps `subOrder`, an array of child IDs. `kids(id)` sorts by it, with unknown children after in their existing order. That order is used everywhere children are listed: the drawer, the marker menu and the roll-up table. Three ways to reorder, all in the drawer: drag the row itself (the whole `.mt-row` is draggable; the six-dot `.mt-grip` that shows on hover and focus is only a hint) with a line above or below the target row, ⌥↑ / ⌥↓ on a focused row, or right-click a row for Move up, Move down, Move to top.
+- **Add or link** (`#sub-in`, a combobox with `#sub-sug`). Typing shows "Create '…'" first, then up to six open tasks that match by ID or title, same project first. Tasks already under another parent are tagged "in REL-…" and picking one moves it. ↑/↓ moves, Enter picks, Esc clears. New sub-tasks inherit project, priority and milestone. New and linked tasks go to the end of the order.
+- **Undo, not confirm.** Adding, linking and detaching each show a toast with Undo for five seconds (`toast(msg, undo)`). Linking a task that was under another parent says so in the toast.
+- **Runs and cost roll up to the parent.** In Activity, a parent's effort strip defaults to the total across itself and its children (`S.roll`, With sub-tasks | This task only). A small breakdown table under it (`rollTable`, classes `.roll*`) has one 36px row per task: status icon, ID and title, runs (failures in red under the count), tokens, cost, and a thin share-of-cost bar. The parent's own row reads "This task", tasks with no runs show a dash, and each child row opens the child. Don't reuse `.rb*` here: those classes belong to Cost control's agent bars, and an earlier clash collapsed this table into two columns. Child runs also appear in the parent's run list, tagged with the child's ID. Cost control is unchanged, because every run still belongs to exactly one task. In the app: `components/EffortRoll.tsx`.
+- **A parent's status follows its sub-tasks (HUL-174).** The server derives it and stores it; the rule is the table in `docs/WORKFLOW.md`, "A parent's status". A parent never runs and has no pull request. Moving a parent to Done, or pressing Merge on it, while a sub-task is unfinished is refused with the reason. Moving a parent to To do or back to Backlog moves its sub-tasks that have not started. A parent In progress with a blocked sub-task carries a red marker naming it.
+- **Lumi's break-down** creates real sub-tasks under the task, with the group heading "New sub-tasks".
+- **Prototype sample data:** REL-104 has four sub-tasks (REL-111 to REL-114) in done, in progress, blocked and in review. None of them has a live agent run in the sample, so the pulse signal only shows if a child's assignee is running on that child.
+
+## 15. Connectors
+
+**Partly built.** The app's Connectors screen (`screens/Connectors.tsx`) has the connectors and the decision model below, but not yet this row shape: today every GitHub permission carries its own chip, and the decision model is a row with a status chip and a dropdown for "Served by". No task is filed for the change yet. What each connector stores and gives a run is in `docs/CONNECTORS.md`.
+
+Every connector row has the same shape, so rows with details line up with rows without them.
+
+- **Header line, always the same height.** Icon tile, the name, one muted meta line (`account · kind · what it enables`, no repeated words), then the status chip and the Connect or Disconnect button. These sit in `.cn-head` and never move down when the row has details.
+- **Details go under the header, indented to the text column** (`.cn-det`), one `.cn-line` each at the compact height.
+  - **GitHub permissions** are a disclosure: "Permissions · 8 granted on theskilllab · All repositories", the last check time and a refresh icon button. Opened, it's a hairline list of permission, read or write, and what Hulahoop uses it for. There's no chip on granted rows. Only a missing permission gets a warning chip, and it also shows in the collapsed line so it can't hide. Connecting with a personal access token in the sample leaves Workflows write and Issues write missing, to show that state.
+  - **Plans** (Claude, Codex, OpenCode Go) are an inline "Plan ▾" compact dropdown (`.select.cn-sel`), never a full-width field.
+- **Chips only flag exceptions.** Connected, Not connected and Missing. Never one chip per row of a list that all say the same thing.
+- **The decision model is a setting, not a connector.** It has its own section with no status chip and uses the label-and-value grid (`.cn-props`) like the task drawer. "Served by" is a segmented OpenCode Go | OpenRouter switch, only when an OpenCode Go key is connected. Without one it reads OpenRouter. If the chosen provider isn't connected, the Billing line says so and offers "Connect OpenRouter", and the model dropdown is disabled. The billing line says what it costs: counts against the Go plan, or per token on OpenRouter.
+- **Agent access connectors:** Claude subscription, Claude API key, Codex subscription and OpenCode Go key, as section 6 lists them. Pi has no login of its own: it runs on whichever of these serves the agent's model. An OpenRouter key serves the decision model only. The old "Pi login" row is gone.
+
+## 16. GitHub issue sync
+
+**Not built yet (HUL-67, HUL-96).** The app does not sync GitHub issues. This is the design to build to.
+
+- **Set per repository, in the project dialog.** Each linked repository row has an inline "Sync issues ▾" compact dropdown (`.select.cn-sel`, `data-pjsync`): Off (default), Two-way, Inbound only. Not in Workspace settings or Connectors, since it belongs to one repository. Stored in `S.repoSync[repo]`, written on Save.
+- **Two-way** means tasks *in a milestone* sync with issues, and so do their milestones. **Tasks without a milestone are never pushed.** The hint under the row says so in bold. New issues on GitHub come in as Backlog tasks.
+- **Inbound only** means new issues become Backlog tasks, and nothing goes back.
+- **GitHub stays plain.** Hulahoop puts no status labels and no progress notes on an issue, and nothing it writes there carries Hulahoop branding.
+- **Hint line** (`.pj-sh`) under a row only when it says something: the chosen mode, a warning chip if GitHub isn't connected or Two-way lacks Issues write, or "Sync stops…" when switching an active repository to Off. Turning sync off never deletes links.
+- **Which repository a task goes to** is decided by the backend and deliberately not shown.
+- **Where it shows:** a small sync icon on synced repository chips on project cards. `#231` with the issue icon in a card's meta row. A "GitHub issue" property in the drawer that explains the state when there's no issue yet ("Add it to a milestone to sync it", "Becomes an issue on the next sync", "This project only takes issues in"). A "Synced to GitHub as a milestone on …" line in milestone detail. Tasks created from an issue start their activity with a neutral "From GitHub · created from issue #240 by @user" row (`.act.gh`), distinct from Lumi's blue row and from comments.
+- **Sample:** relay-api is Two-way (REL-104 #231, REL-098 #226, REL-115 came in from #240, REL-106 has no milestone so it stays local). atlas-web is Inbound only (ATL-116 came in from #88). docs-site is Off.
