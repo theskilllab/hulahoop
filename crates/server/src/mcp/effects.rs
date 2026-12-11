@@ -43,7 +43,7 @@ pub(crate) enum Undo {
 
 /// Every tool with an entry below, reading or changing.
 #[cfg(test)]
-const DECLARED: [&str; 40] = [
+const DECLARED: [&str; 42] = [
     "list_projects",
     "list_tasks",
     "read_task",
@@ -84,6 +84,8 @@ const DECLARED: [&str; 40] = [
     "plan_again",
     "pass_turn",
     "mark_task",
+    "ask_person",
+    "answer_lumi",
 ];
 
 const fn change(verb: &'static str, rest: &'static str, undo: Undo) -> Effect {
@@ -146,6 +148,8 @@ pub(crate) fn effect(tool: &str) -> Effect {
             undo: Undo::WhenOffered,
             asked_only: true,
         }),
+        "ask_person" => change("asked a question on", "", Undo::Never),
+        "answer_lumi" => change("answered Lumi's question on", "", Undo::Never),
         _ => change("made a change to", "", Undo::WhenOffered),
     }
 }

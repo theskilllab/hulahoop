@@ -22,7 +22,7 @@ const stopped = {
   moves: ["in_progress", "done"],
 } as unknown as IssueSummary;
 
-const item: InboxItem = { issue: stopped, kind: "stopped", raisedBy: "Hulahoop", since: "2026-12-07T12:00:00Z", reason: null };
+const item: InboxItem = { id: stopped.id, issue: stopped, kind: "stopped", raisedBy: "Hulahoop", since: "2026-12-07T12:00:00Z", reason: null };
 
 beforeEach(() => {
   api.gql.mockReset().mockResolvedValue({ issue: { id: "t12", splitProposal: null } });

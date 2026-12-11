@@ -86,6 +86,7 @@ function show(item: InboxItem, projects: Project[]) {
 }
 
 const item = (kind: InboxItem["kind"], issue: IssueSummary = asking): InboxItem => ({
+  id: issue.id,
   issue,
   kind,
   raisedBy: "Developer",

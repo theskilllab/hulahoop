@@ -29,6 +29,7 @@ its project.
 | projectless issue | planning that has no project yet, named by the workspace prefix | `issues.project_id` null, `workspaces.default_prefix` (`LOC` for a workspace named `Local`) |
 | milestone | a name, a date and a body for a body of work | `milestones`, `issues.milestone_id` |
 | Ready marker | a person's judgement that a task in Backlog is described well enough to work from; 0 (Unplanned) for every task until a person marks it, never cleared by a move, read by nothing that starts work | `issues.ready` |
+| Lumi question | a question Lumi left on a task for a person; open while the task names it, answered by a comment whose `answers_comment_id` names it | `issues.lumi_question_id` (a `comments` row by `server`/`lumi`) |
 | artifact | an index row (title, type, text) that owns files; filed under a task or a milestone | `artifacts` and `artifact_files` tables, `$DATA/artifacts/<artifact id>/<filename>` on disk |
 
 Three deliberate rules:

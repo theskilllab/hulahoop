@@ -6,8 +6,8 @@ use super::marker_tools::add_ready;
 use super::run_tools::{comments_json, task_json};
 use super::tools::Args;
 use super::{
-    change_tools, checklist_tools, link_tools, marker_tools, proposal_tools, report_tools,
-    split_tools, turn_tools, updates_tools,
+    ask_tools, change_tools, checklist_tools, link_tools, marker_tools, proposal_tools,
+    report_tools, split_tools, turn_tools, updates_tools,
 };
 use super::{undo, Touched};
 use crate::auth;
@@ -94,6 +94,9 @@ pub(super) async fn call(
         }
         other if marker_tools::offers(other) => {
             marker_tools::call(engine, user, other, args, touched).await
+        }
+        other if ask_tools::offers(other) => {
+            ask_tools::call(engine, actor, other, args, touched).await
         }
         other => bail!("no person tool {other}"),
     }
@@ -184,7 +187,8 @@ async fn list_tasks(engine: &Engine, workspace: Uuid, args: &Args) -> Result<Val
         .map(|i| {
             let mut task = json!({ "id": i.id, "key": i.issue_key, "title": i.title,
                     "status": i.status, "priority": i.priority, "project": i.project_id,
-                    "updated_at": i.updated_at.to_rfc3339() });
+                    "updated_at": i.updated_at.to_rfc3339(),
+                    "lumi_asks": i.open_lumi_question().is_some() });
             add_ready(&mut task, &i);
             task
         })

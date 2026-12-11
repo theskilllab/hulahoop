@@ -26,6 +26,7 @@ mod gate;
 mod housekeeping;
 mod issues;
 mod login_sync;
+mod lumi_questions;
 mod next_agent;
 mod null_default;
 mod onboarding;

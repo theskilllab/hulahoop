@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use crate::engine::Engine;
 use crate::model::Issue;
+use crate::services::comments::NewComment;
 use crate::services::{AgentService, CommentService, IssueService, RunService, UserService};
 
 /// One person a comment names. `kind` is `agent` or `lumi`; `id` is the
@@ -164,16 +165,41 @@ impl Engine {
         author: Option<Uuid>,
         body: &str,
     ) -> Result<Uuid> {
+        self.human_said(issue_id, author, body, None).await
+    }
+
+    /// A person's comment that answers the comment `answers`, such as Lumi's
+    /// question. Its mentions act as in any comment of a person.
+    pub async fn human_answer(
+        &self,
+        issue_id: Uuid,
+        author: Option<Uuid>,
+        body: &str,
+        answers: Uuid,
+    ) -> Result<Uuid> {
+        self.human_said(issue_id, author, body, Some(answers)).await
+    }
+
+    async fn human_said(
+        &self,
+        issue_id: Uuid,
+        author: Option<Uuid>,
+        body: &str,
+        answers: Option<Uuid>,
+    ) -> Result<Uuid> {
         let issue = IssueService::new(&self.db).get(issue_id).await?;
         let mentions = self.parse_mentions(issue.workspace_id, body).await?;
-        let id = self
-            .comment(
+        let author_id = author.map(|id| id.to_string());
+        let id = CommentService::new(&self.db)
+            .add(NewComment {
                 issue_id,
-                AuthorType::Human,
-                author.map(|id| id.to_string()).as_deref(),
+                author_type: AuthorType::Human.as_str(),
+                author_id: author_id.as_deref(),
                 body,
-                false,
-            )
+                pinned: false,
+                run_id: None,
+                answers,
+            })
             .await?;
         if !mentions.is_empty() {
             CommentService::new(&self.db)

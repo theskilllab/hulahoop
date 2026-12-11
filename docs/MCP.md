@@ -97,7 +97,8 @@ id, never by key, so it cannot land on a task of another workspace.
 | `archive_note` | `archive_note` with the opposite `archived` |
 
 No other tool offers one; a tool whose changes are never undone
-(`cancel_run`, `retry_run`, `answer_question` and the like) reads `never`.
+(`cancel_run`, `retry_run`, `answer_question`, `ask_person`, `answer_lumi` and
+the like) reads `never`.
 An Undo is offered only when the call changed something it can restore:
 
 - `move_task`: not when the move started a run, not from or to `done` (a
@@ -350,7 +351,7 @@ repository's name.
 | --- | --- | --- | --- |
 | `task` | string | no | the run's own task |
 
-Result: `{"id", "key", "title", "body", "status", "priority", "milestone": {"id", "title"} | null, "assignee": {"type", "id", "name"} | null, "project": {"id", "name"} | null, "repository": {"name", "chosen_by", "reason"} | null, "pull_request": {"number", "url"} | null, "plan": {"title", "author", "updated_at", "content"} | null, "merge_order": <int> | null, "siblings": [{"key", "title", "status", "repository", "merge_order", "pull_request": {"number", "url"} | null, "settled"}], "part_of": <key> | null, "sub_tasks": [{"id", "key", "title", "status"}], "comes_after": [<key>], "followed_by": [<key>]}`.
+Result: `{"id", "key", "title", "body", "status", "priority", "milestone": {"id", "title"} | null, "assignee": {"type", "id", "name"} | null, "project": {"id", "name"} | null, "repository": {"name", "chosen_by", "reason"} | null, "pull_request": {"number", "url"} | null, "plan": {"title", "author", "updated_at", "content"} | null, "merge_order": <int> | null, "siblings": [{"key", "title", "status", "repository", "merge_order", "pull_request": {"number", "url"} | null, "settled"}], "part_of": <key> | null, "sub_tasks": [{"id", "key", "title", "status"}], "comes_after": [<key>], "followed_by": [<key>], "lumi_question": {"id", "question", "asked_at"} | null}`.
 `merge_order` is the task's place in the merge order of its split, from 1, and
 `siblings` the other tasks of the split in that order; `null` and `[]` outside
 a split or when no `after` link joins two of its tasks. `settled` is true once
@@ -361,6 +362,8 @@ tasks it has a direct `after` link to and `followed_by` those with one to it.
 A task in `backlog` carries one more key, `"ready"`: true when a person marked
 it Ready (`mark_task`), false while it is Unplanned; a task in any other
 status has no `ready` key.
+`lumi_question` is the question Lumi left open on the task with `ask_person`;
+null when none waits or the task is finished.
 
 ### `read_comments`
 
@@ -589,7 +592,7 @@ with a request for the id.
 | Tool | Arguments (required in **bold**) | Result |
 | --- | --- | --- |
 | `list_projects` | `workspace` | `{"projects": [{"id", "name", "prefix"}]}` |
-| `list_tasks` | `workspace`, `project` (id), `status`, `include_done` (bool, default false), `ready` (bool) | `{"tasks": [{"id", "key", "title", "status", "priority", "project", "updated_at", "ready"}]}`, newest first. `ready` is in a task's object only while it is in `backlog`. Given, `ready` keeps only tasks in `backlog` in that state (`true` Ready, `false` Unplanned); `project`, `status` and `include_done` still apply, so `status: todo` with `ready: true` is empty. Left out, every task is listed |
+| `list_tasks` | `workspace`, `project` (id), `status`, `include_done` (bool, default false), `ready` (bool) | `{"tasks": [{"id", "key", "title", "status", "priority", "project", "updated_at", "ready", "lumi_asks"}]}`, newest first; `lumi_asks` is true while Lumi's question waits on the task. `ready` is in a task's object only while it is in `backlog`. Given, `ready` keeps only tasks in `backlog` in that state (`true` Ready, `false` Unplanned); `project`, `status` and `include_done` still apply, so `status: todo` with `ready: true` is empty. Left out, every task is listed |
 | `read_task` | **`task`** | as the run tool |
 | `read_comments` | **`task`**, `since` | as the run tool |
 | `list_runs` | **`task`** | `{"runs": [{"id", "agent", "status", "attempt", "started_at", "finished_at", "summary", "error"}]}`, newest first |
@@ -617,6 +620,8 @@ with a request for the id.
 | `reject_split` | **`task`**, `reason` | `{"key", "status"}`; rejects the open split and resumes the task, whose next planning turn reads the reason, or "Rejected, with no reason given." when there is none. Refused like `accept_split` when no split is open or the task has moved on |
 | `pass_turn` | **`task`** | `{"key", "status"}`; says a turn the decision model stopped was finished: the person's comment "Passed: the turn was finished." answers the stop's note, the task returns to the status it left and goes on to the next agent, as it would have had the reading not stopped it. Refused with "this task is not waiting on a reading of a turn" unless the task is Blocked on the server's note about a succeeded turn a reading stopped; a failed run, an agent's question or any other block is refused. To give the agent another turn instead, use `answer_question` |
 | `mark_task` | **`task`**, **`as`** (`ready` or `unplanned`) | `{"key", "ready"}`; marks a task in Backlog Ready (a person's judgement that the description is good enough to work from) or Unplanned. Nothing that starts work reads it, and it is kept when the task leaves Backlog and returns. Marking the state the task has succeeds. A task in any other status is refused: "<KEY> is <Status>; only a task in Backlog is marked Ready or Unplanned." `asked_only`: Lumi calls it only when a person asked in the conversation. It offers no Undo, and is not listed as one that cannot be undone |
+| `ask_person` | **`task`**, **`question`** (at most 4096 bytes) | `{"id", "key", "created_at"}`; Lumi only: leaves the question on the task as Lumi's comment, and it waits in the Inbox as "Lumi asks · KEY" until a person answers. The task's status stays and no run starts. Refused for any caller but Lumi ("only Lumi asks through the Inbox; use comment to write on a task"), when blank ("a question needs words") or too long ("a question is at most 4096 bytes"), on a finished task ("<KEY> is finished; Lumi asks only about a task that is still open"), and while another of Lumi's questions is open on the task ("Lumi already has a question open on <KEY>, asked <time>: "<the question>". It waits in the Inbox; read_comments shows the answer once there is one."); a refused question leaves no comment. Not asked-only, so a routine may ask |
+| `answer_lumi` | **`task`**, **`answer`** | `{"key", "comment"}`; as the Inbox's Answer box: the answer is stored as written as the caller's comment answering the question (`answers_comment_id`), its mentions act as in any comment, and the question closes. The task's status stays and no run starts. Refused for Lumi ("Lumi does not answer its own question"), when blank ("an answer needs words"), and when no question is open ("Lumi has no open question on <KEY>"). A plain `comment` does not close the question |
 | `plan_again` | **`task`** | `{"key", "run", "agent", "status"}`; runs the planning turn again on a parent, by the agent that proposed its split when it is still there. Refused for a task without sub-tasks, a finished one, one with a live run, or one with an open split |
 | `updates` | **`since`** (RFC 3339), `workspace` | below |
 | `update_task` | **`task`**, `title`, `body` (at least one) | `{"key", "title", "body"}`, read back. As editing the task panel: runs of whitespace in `title` become one space and a blank title is refused ("a task needs a title"); `body` is stored as given |

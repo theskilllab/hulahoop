@@ -5,8 +5,8 @@ use super::change_tools::{assignee_json, milestone_json};
 use super::marker_tools::add_ready;
 use super::tools::{Args, VERDICTS};
 use super::{
-    branch_tools, checklist_tools, folder_tools, link_tools, proposal_tools, pull_request_tools,
-    repository_tools, split_tools,
+    ask_tools, branch_tools, checklist_tools, folder_tools, link_tools, proposal_tools,
+    pull_request_tools, repository_tools, split_tools,
 };
 use crate::api;
 use crate::engine::Engine;
@@ -296,6 +296,7 @@ pub(super) async fn task_json(engine: &Engine, issue: &Issue) -> Result<Value> {
                                          "updated_at": plan.updated_at, "content": plan.content })),
         "merge_order": merge_order,
         "siblings": siblings,
+        "lumi_question": ask_tools::open_question_json(engine, issue).await?,
     });
     if let Some(fields) = task.as_object_mut() {
         fields.extend(link_tools::link_fields(engine, issue).await?);

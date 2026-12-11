@@ -52,6 +52,7 @@ const SHOWN_ROWS = 3;
 const PLAN_WARN_PERCENT = 85;
 const WAITING_WORDS: Record<InboxKind, string> = {
   question: "needs an answer",
+  ask: "Lumi asks",
   stopped: "stopped",
   review: "waiting for you",
 };

@@ -5,6 +5,7 @@ import "./InboxList.css";
 
 const KIND: Record<InboxKind, { icon: IconName; label: string }> = {
   question: { icon: "bot", label: "Question" },
+  ask: { icon: "spark", label: "Lumi asks" },
   stopped: { icon: "alert", label: "Stopped" },
   review: { icon: "pr", label: "Review" },
 };
@@ -21,13 +22,13 @@ export default function InboxList({
 }) {
   return (
     <div className="inbox-rows">
-      {items.map(({ issue, kind, raisedBy, since, reason }) => (
+      {items.map(({ id, issue, kind, raisedBy, since, reason }) => (
         <button
-          key={issue.id}
+          key={id}
           type="button"
           className={`inbox-item ${kind}`}
-          aria-current={issue.id === selectedId}
-          onClick={() => onSelect(issue.id)}
+          aria-current={id === selectedId}
+          onClick={() => onSelect(id)}
         >
           <span className="inbox-item-icon" aria-hidden="true">
             <Icon name={KIND[kind].icon} size={16} />
