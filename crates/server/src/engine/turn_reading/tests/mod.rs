@@ -168,10 +168,26 @@ fn every_stop_reads_as_one_of_the_two_reasons() {
 fn the_note_for_a_choice_to_overrule_names_that_reason() {
     let reading = read_as(Some(("handing_over", 0.61)), Some(("an_overrule", 0.78)));
     let stop = stop_for(&reading).expect("a choice to overrule stops");
-    let note = stop_note("typesafe/jev-1.14", "Architect", &stop);
+    let note = stop_note("typesafe/jev-1.14", "Architect", Some("Builder"), &stop);
     assert_eq!(
         note,
-        "Jev read Architect's closing message as having made a choice you may want to overrule (0.78), though the turn was recorded as done, so the task waits for you instead of going to the next agent. The message is above. Answer here to give Architect another turn with your answer, or pass the turn if it was finished."
+        "Jev read Architect's closing message as having made a choice you may want to overrule (0.78), though the turn was recorded as done, so the task waits for you instead of going to the next agent. The message is above. Send an answer to Architect to give it another turn with your answer, or continue to Builder if the turn was finished."
+    );
+}
+
+/// With nobody next (the task goes to a person), the note says only
+/// "continue", as the card's button does.
+#[test]
+fn the_note_with_no_next_agent_says_continue() {
+    let stop = Stop {
+        decision: Uuid::now_v7(),
+        probability: 0.81,
+        read: "unable to go on until you answer".to_string(),
+    };
+    let note = stop_note("typesafe/jev-1.14", "Proofer", None, &stop);
+    assert_eq!(
+        note,
+        "Jev read Proofer's closing message as unable to go on until you answer (0.81), though the turn was recorded as done, so the task waits for you instead of going to the next agent. The message is above. Send an answer to Proofer to give it another turn with your answer, or continue if the turn was finished."
     );
 }
 
@@ -221,7 +237,7 @@ fn the_note_names_the_model_the_agent_and_the_confidence() {
         probability: 0.75,
         read: "asking you something".to_string(),
     };
-    let note = stop_note("typesafe/jev-1.14", "Developer", &stop);
+    let note = stop_note("typesafe/jev-1.14", "Developer", Some("Reviewer"), &stop);
     assert!(note.starts_with(
         "Jev read Developer's closing message as asking you something (0.75), though the turn was recorded as done"
     ));

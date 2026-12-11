@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::services::AgentService;
+use hulahoop_core::workflow::Owner;
 
 impl Engine {
     /// The agent a workflow name stands for: the agent of that name, or for
@@ -32,5 +33,64 @@ impl Engine {
             return Ok(None);
         };
         Ok(Some(AgentService::new(&self.db).get(id).await?))
+    }
+
+    /// The agent the workflow gives the task to once `finished` has had its
+    /// turn in `status`: the next agent the status still owes a turn, else
+    /// the first agent of the status it hands over to. None on a parent, when
+    /// the task goes to a person, or when nobody answers to the names. Writes
+    /// nothing.
+    ///
+    /// It predicts what `advance_after_turn` does and must follow it step by
+    /// step when that changes.
+    pub(crate) async fn agent_after_turn(
+        &self,
+        issue: &Issue,
+        status: IssueStatus,
+        finished: Uuid,
+    ) -> Result<Option<Agent>> {
+        if self.is_parent(issue.id).await? {
+            return Ok(None);
+        }
+        let workspace = issue.workspace_id;
+        let mut served: Vec<String> = serde_json::from_str(&issue.turn_served).unwrap_or_default();
+        if !served.contains(&finished.to_string()) {
+            served.push(finished.to_string());
+        }
+        let after = Issue {
+            status: status.as_str().to_string(),
+            turn_served: serde_json::json!(served).to_string(),
+            ..issue.clone()
+        };
+        let name = match self.next_turn_agent(&after).await? {
+            Some(name) => Some(name),
+            None => self.first_agent_after_handover(workspace, status).await?,
+        };
+        let Some(id) = self.agent_for_name(workspace, name.as_deref()).await? else {
+            return Ok(None);
+        };
+        Ok(Some(AgentService::new(&self.db).get(id).await?))
+    }
+
+    /// The first name the status after `status` gives a turn to, when an
+    /// agent owns that status and someone answers to the name.
+    async fn first_agent_after_handover(
+        &self,
+        workspace: Uuid,
+        status: IssueStatus,
+    ) -> Result<Option<String>> {
+        let target = self
+            .workflow_handoff(workspace, status)
+            .await?
+            .unwrap_or(IssueStatus::InReview);
+        if self.workflow_owner(workspace, target).await? != Owner::Agent {
+            return Ok(None);
+        }
+        for name in self.turn_agents(workspace, target).await? {
+            if self.agent_for_name(workspace, Some(&name)).await?.is_some() {
+                return Ok(Some(name));
+            }
+        }
+        Ok(None)
     }
 }

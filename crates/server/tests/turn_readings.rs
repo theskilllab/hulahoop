@@ -1134,3 +1134,83 @@ async fn no_stopped_turn_is_shown_without_a_stop() {
         .expect("stoppedTurn is served");
     assert_eq!(shown["issue"]["stoppedTurn"], Value::Null, "{shown}");
 }
+
+// ---------------------------------------------------------------------------
+// The stopped-turn card's buttons: who "Continue" hands the task to.
+// ---------------------------------------------------------------------------
+
+/// `stoppedTurn.nextAgent` names whom the workflow gives the turn after the
+/// stopped agent, and passing the turn starts exactly that agent. The note's
+/// closing sentence names both actions with the same names.
+#[tokio::test]
+async fn the_next_agent_shown_is_the_one_passing_starts() {
+    let f = fixture().await;
+    let (task, run) = f
+        .done_turn_read_as(FINISHED, reads("asking_a_person", 0.8, "nothing", 0.6))
+        .await;
+    let note = f.assert_stopped(task, run, &[]).await;
+    assert!(
+        note.ends_with(
+            "Send an answer to Developer to give it another turn with your answer, or continue to Reviewer if the turn was finished."
+        ),
+        "{note}"
+    );
+
+    let shown = f
+        .gql(format!(
+            r#"{{ issue(id: "{task}") {{ stoppedTurn {{ agent nextAgent }} }} }}"#
+        ))
+        .await
+        .expect("stoppedTurn.nextAgent is served");
+    let stopped = &shown["issue"]["stoppedTurn"];
+    assert_eq!(stopped["agent"], "Developer", "{shown}");
+    let named = stopped["nextAgent"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a next agent is named: {shown}"))
+        .to_string();
+    assert_eq!(named, "Reviewer");
+
+    f.gql(format!(
+        r#"mutation {{ passTurn(issueId: "{task}") {{ id }} }}"#
+    ))
+    .await
+    .expect("passTurn");
+    let next = f.live_run(task).await.expect("the next agent's turn");
+    let started: String = sqlx::query_scalar("select name from agents where id = ?")
+        .bind(f.agent_of(next).await)
+        .fetch_one(&f.engine.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(started, named, "Continue starts the agent it names");
+}
+
+/// A stop on the last turn before the task goes to a person (In review is
+/// human here) names no next agent, and the note says only "continue".
+#[tokio::test]
+async fn a_stop_before_a_person_names_no_next_agent() {
+    let f = fixture().await;
+    let (task, _) = f
+        .done_turn_read_as(FINISHED, reads("done", 0.95, "nothing", 0.97))
+        .await;
+    let review = f.live_run(task).await.expect("the Reviewer's turn");
+    assert_eq!(f.agent_of(review).await, f.reviewer);
+    f.model_reads(reads("asking_a_person", 0.9, "an_answer", 0.9));
+    f.ends(review, "done", built(ASKS)).await;
+    let note = f.assert_stopped(task, review, &[]).await;
+    assert!(
+        note.ends_with(
+            "Send an answer to Reviewer to give it another turn with your answer, or continue if the turn was finished."
+        ),
+        "{note}"
+    );
+
+    let shown = f
+        .gql(format!(
+            r#"{{ issue(id: "{task}") {{ stoppedTurn {{ agent nextAgent }} }} }}"#
+        ))
+        .await
+        .expect("stoppedTurn.nextAgent is served");
+    let stopped = &shown["issue"]["stoppedTurn"];
+    assert_eq!(stopped["agent"], "Reviewer", "{shown}");
+    assert_eq!(stopped["nextAgent"], Value::Null, "{shown}");
+}

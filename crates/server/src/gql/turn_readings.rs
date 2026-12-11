@@ -1,5 +1,5 @@
 //! A turn a decision model's reading stopped, through GraphQL: what the card
-//! shows while the task waits on it, and its "The turn was finished" button,
+//! shows while the task waits on it, and its "Continue" button,
 //! which calls what the `pass_turn` person tool calls.
 
 use super::{actor, engine};
@@ -16,7 +16,7 @@ pub(super) async fn stopped(
     Ok(engine(ctx).stopped_turn(issue).await?)
 }
 
-/// The "The turn was finished" button.
+/// The card's "Continue" button: the task goes on to the next agent.
 pub(super) async fn pass(ctx: &Context<'_>, issue_id: Uuid) -> async_graphql::Result<Issue> {
     Ok(engine(ctx).pass_turn_as(issue_id, actor(ctx)).await?)
 }

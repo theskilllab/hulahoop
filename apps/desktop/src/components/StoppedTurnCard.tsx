@@ -7,8 +7,9 @@ import { QaHead } from "./QuestionAnswer";
 /**
  * A turn recorded as done that the decision model read otherwise, as the
  * server's pinned note: who read it, as what and how surely. The person
- * gives the agent another turn, with an answer if they want, or says the
- * turn was finished and the task goes on.
+ * sends the stopped agent an answer, which gives it another turn, or
+ * continues to the agent the workflow names next. There is no resume
+ * without an answer: it would give the same agent nothing to act on.
  */
 export default function StoppedTurnCard({ issueId, note, stopped, onChanged, onError }: {
   issueId: string;
@@ -19,6 +20,8 @@ export default function StoppedTurnCard({ issueId, note, stopped, onChanged, onE
 }) {
   const [busy, setBusy] = useState(false);
   const [answer, setAnswer] = useState("");
+  const typed = answer.trim() !== "";
+  const proceed = stopped.nextAgent ? `Continue to ${stopped.nextAgent}` : "Continue";
 
   async function send(decide: () => Promise<void>) {
     setBusy(true);
@@ -43,15 +46,20 @@ export default function StoppedTurnCard({ issueId, note, stopped, onChanged, onE
         rows={3}
         value={answer}
         aria-label="Your answer"
-        placeholder={`Answer, and ${stopped.agent} takes another turn with it.`}
+        placeholder={`Type an answer to send this back to ${stopped.agent}. Leave it empty to continue.`}
         onChange={(event) => setAnswer(event.target.value)}
       />
       <div className="row end">
-        <button type="button" className="secondary" disabled={busy} onClick={() => void send(() => passTurn(issueId))}>
-          The turn was finished
+        <button type="button" className={typed ? "secondary" : "primary"} disabled={busy} onClick={() => void send(() => passTurn(issueId))}>
+          {proceed}
         </button>
-        <button type="button" className="primary" disabled={busy} onClick={() => void send(() => answerStoppedTurn(issueId, answer.trim()))}>
-          {answer.trim() ? "Answer and resume" : "Resume"}
+        <button
+          type="button"
+          className={typed ? "primary" : "secondary"}
+          disabled={busy || !typed}
+          onClick={() => void send(() => answerStoppedTurn(issueId, answer.trim()))}
+        >
+          {`Send answer to ${stopped.agent}`}
         </button>
       </div>
     </div>

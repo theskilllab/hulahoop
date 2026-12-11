@@ -520,6 +520,7 @@ impl Engine {
     /// hands over to the next agent it names, or to the first move the document
     /// declares out of it. A handover into review is what earns a pull request,
     /// and the reviewer is shown the run that put it there.
+    /// [`Engine::agent_after_turn`] predicts whom this starts; change both together.
     pub(super) async fn advance_after_turn(&self, issue_id: Uuid, agent_id: Uuid) -> Result<()> {
         let issue = IssueService::new(&self.db).get(issue_id).await?;
         let _ = self.mark_served(&issue, agent_id).await;
