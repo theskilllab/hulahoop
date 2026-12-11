@@ -916,7 +916,7 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
     };
     let checkout_mode = if repo.is_some() { "repo" } else { "none" };
 
-    let envelope = json!({
+    let mut envelope = json!({
         "run_id": run.id,
         "issue_id": issue.id,
         "attempt": run.attempt,
@@ -985,6 +985,10 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
         // token. Like the token, it stays out of `input.json`.
         "tools_skill": TOOLS_SKILL,
     });
+    // The task's pull request branch, so the runner can see whether GitHub's
+    // copy of it holds commits on top of the head the turn starts from. Set
+    // apart because the literal above is at `json!`'s recursion limit.
+    envelope["pr_branch"] = json!(issue.pr_branch);
     Ok((envelope, memory))
 }
 

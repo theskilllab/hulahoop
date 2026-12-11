@@ -746,3 +746,33 @@ async fn stored_path(engine: &Engine, id: Uuid) -> PathBuf {
     let artifacts = ArtifactService::new(&engine.db);
     artifacts.file_path(&artifacts.file(id).await.unwrap())
 }
+
+/// The runner compares GitHub's copy of the pull request's branch with the
+/// head a turn starts from, so the spec names the branch, or `null` when
+/// the task has no pull request yet.
+#[tokio::test]
+async fn the_spec_names_the_pull_request_s_branch_or_null() {
+    let (directory, engine, _, issue, developer, _) = plan_fixture("pr-branch").await;
+    let run: Run = sqlx::query_as("select * from runs where id = ?")
+        .bind(developer)
+        .fetch_one(&engine.db.pool)
+        .await
+        .unwrap();
+
+    let spec = build_run_spec(&engine, &run).await.unwrap();
+    assert!(
+        spec.get("pr_branch").is_some_and(|v| v.is_null()),
+        "pr_branch: {:?}",
+        spec.get("pr_branch")
+    );
+
+    sqlx::query("update issues set pr_branch = 'pln-1-task' where id = ?")
+        .bind(issue)
+        .execute(&engine.db.pool)
+        .await
+        .unwrap();
+    let spec = build_run_spec(&engine, &run).await.unwrap();
+    assert_eq!(spec["pr_branch"], "pln-1-task");
+
+    let _ = fs::remove_dir_all(directory);
+}
