@@ -11,7 +11,7 @@ permissions:
 # The same pinned Nix installer as ci.yml, and the same cache keys, so a release
 # restores the cache that CI on main saved. Change both files together.
 env:
-  NIX_INSTALLER: v3.25.0
+  NIX_INSTALLER: v3.24.5
 
 # Three artifacts come out of here.
 #
