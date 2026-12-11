@@ -221,6 +221,8 @@ export interface Issue {
   proposedFrom?: { proposedBy: string | null; reason: string; fromTask: ProposalTask | null } | null;
   /** Blocked only because every unfinished sub-task is: nothing on it can be answered or resumed. */
   waitsOnSubTasks?: boolean;
+  /** Marked Ready by a person; only read for a task in Backlog. Detail query only. */
+  ready?: boolean;
   /** The turn the current status is on; null when no turn line applies. */
   turnNumber?: number | null;
   /** How many turns the current status may take (`Turns:` in the workflow). */
@@ -650,7 +652,7 @@ export const ISSUE_DETAIL_FIELDS = `
   title body status priority dueDate attempt runCount mergeRevision pinnedCommentId
   blockedBy projectName prUrl prNumber fileCount
   mergeAfter mergeBefore
-  parent { id key title priority } waitsOnSubTasks
+  parent { id key title priority } waitsOnSubTasks ready
   proposedFrom { proposedBy reason fromTask { id key title } }
   subTasks { id key title status assignee { type id name } currentRun { id agentId status waitReason } }
   assignee { type id name }
@@ -822,6 +824,15 @@ export async function moveIssue(issueId: string, status: string): Promise<{ id: 
     { issueId, status },
   );
   return data.moveIssue;
+}
+
+/** Mark a task in Backlog Ready, or with `false`, Unplanned. The server refuses any other status. */
+export async function setIssueReady(issueId: string, ready: boolean): Promise<{ id: string; ready: boolean }> {
+  const data = await gql<{ setIssueReady: { id: string; ready: boolean } }>(
+    `mutation ($issueId: UUID!, $ready: Boolean!) { setIssueReady(issueId: $issueId, ready: $ready) { id ready } }`,
+    { issueId, ready },
+  );
+  return data.setIssueReady;
 }
 
 export async function addComment(issueId: string, body: string): Promise<void> {

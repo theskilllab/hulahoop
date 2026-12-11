@@ -1,0 +1,4 @@
+.ready-marker {
+  display: inline-flex;
+  margin-right: var(--s2);
+}

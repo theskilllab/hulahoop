@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- longer than the limit when it was set; split it */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import {
   gql,
   IssueGoneError,
@@ -20,6 +20,7 @@ import ArtifactsSection from "../components/ArtifactsSection";
 import PartOf from "../components/PartOf";
 import ProposedFrom from "../components/ProposedFrom";
 import PriorityField from "../components/PriorityField";
+import ReadyMarker from "../components/ReadyMarker";
 import { MarkdownView, RichText } from "../components/prose";
 import Select, { type SelectOption } from "../components/Select";
 import SubTasksSection from "../components/SubTasksSection";
@@ -207,6 +208,7 @@ export default function IssueDetail({
           draft={draft.description}
           onDraft={(update) => onDraft("description", update)}
           onSave={(body) => save({ body })}
+          marker={<ReadyMarker issue={issue} onChanged={onChanged} onError={onError} />}
         />
         <ArtifactsSection
           artifacts={artifacts}
@@ -321,12 +323,15 @@ function DescriptionField({
   draft,
   onDraft,
   onSave,
+  marker,
 }: {
   body: string;
   /** The text being edited, or undefined when not editing. */
   draft: string | undefined;
   onDraft: (update: (current: string | undefined) => string | undefined) => void;
   onSave: (body: string) => Promise<boolean>;
+  /** Shown first in the heading's tools. */
+  marker?: ReactNode;
 }) {
   const editing = draft !== undefined;
   const [source, setSource] = useState(() => RAW_HTML.test(body));
@@ -366,6 +371,7 @@ function DescriptionField({
       <div className="tsec-head">
         <h3 id="desc-head">Description</h3>
         <div className="tsec-tools">
+          {marker}
           {editing ? (
             <button
               type="button"

@@ -1581,6 +1581,24 @@
         "UUID"
       ]
     },
+    "setIssueReady": {
+      "args": {
+        "issueId": {},
+        "ready": {}
+      },
+      "fields": {
+        "id": {},
+        "ready": {}
+      },
+      "screens": [
+        "Issue detail",
+        "Tasks"
+      ],
+      "types": [
+        "Boolean",
+        "UUID"
+      ]
+    },
     "setMemberRole": {
       "args": {
         "role": {},
@@ -2326,6 +2344,7 @@
             "reason": {}
           }
         },
+        "ready": {},
         "reviews": {
           "fields": {
             "body": {},
