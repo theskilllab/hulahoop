@@ -5,8 +5,10 @@ use crate::services::testing::TestDb;
 use crate::services::{ProjectService, RepoService};
 use crate::tenancy::PROJECT_COLORS;
 
+mod conflict_checks;
+
 /// An empty database with one repository linked to GitHub.
-async fn repository() -> (TestDb, Uuid) {
+pub(super) async fn repository() -> (TestDb, Uuid) {
     let (db, workspace_id) = TestDb::new("pulls").await;
     let project_id = Uuid::now_v7();
     let mut tx = db.pool.begin().await.unwrap();
@@ -39,7 +41,7 @@ async fn repository() -> (TestDb, Uuid) {
 }
 
 /// What a sync would store for pull request `number`.
-fn record(
+pub(super) fn record(
     repo_id: Uuid,
     number: i64,
     state: &'static str,
@@ -70,6 +72,7 @@ fn record(
         ci_checked_at: None,
         mergeable: None,
         mergeable_checked_at: None,
+        conflicts_answered: false,
         created_at: "2026-12-01T10:00:00+00:00".into(),
         updated_at: updated_at.into(),
         merged_at: None,
