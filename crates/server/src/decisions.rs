@@ -67,8 +67,9 @@ pub struct TurnReading {
 }
 
 impl TurnReading {
-    /// The agent is waiting for a person, and the model is sure of it: either
-    /// question says so at or above the threshold. Returns which decision said
+    /// The agent is waiting for a person, and the model is sure of it: the
+    /// ending is asking, or the need is one that stops the work, at or above
+    /// the threshold. Returns which decision said
     /// so, and how surely.
     pub fn asks(&self) -> Option<(Uuid, f64)> {
         let ending = self
@@ -76,7 +77,7 @@ impl TurnReading {
             .as_ref()
             .filter(|(_, reading)| reading.is("asking_a_person"));
         let needs = self.needs_person.as_ref().filter(|(_, reading)| {
-            reading.answer != "nothing" && reading.probability >= decision::THRESHOLD
+            decision::need_blocks(&reading.answer) && reading.probability >= decision::THRESHOLD
         });
         ending
             .or(needs)
@@ -84,13 +85,14 @@ impl TurnReading {
     }
 
     /// The agent says its part is finished, and the model is sure of it, and
-    /// does not also read the message as needing a person.
+    /// does not also read the message as needing a person. A caveat (a
+    /// warning, something unverified, something for later) is still finished.
     pub fn finished(&self) -> Option<(Uuid, f64)> {
         if self.asks().is_some()
             || self
                 .needs_person
                 .as_ref()
-                .is_some_and(|(_, reading)| reading.answer != "nothing")
+                .is_some_and(|(_, reading)| decision::need_blocks(&reading.answer))
         {
             return None;
         }

@@ -8,17 +8,11 @@
 
 use super::*;
 use crate::db;
-use crate::decision::{self, Reading};
+use crate::decision;
 use crate::decisions::{Decision, TurnReading};
 use crate::model::Comment;
 use crate::services::comments::NewComment;
 use crate::services::{CommentService, DecisionService, IssueService, RunService};
-
-/// The probability at or above which a reading sends a turn recorded as done
-/// to a person. Lower than [`decision::THRESHOLD`] on purpose: a wrong stop
-/// costs a person one glance, a wrong "done" costs the next agent a whole
-/// turn spent on work that was not there.
-pub const STOP_THRESHOLD: f64 = 0.7;
 
 /// What [`Engine::pass_turn_as`] refuses with on a task a reading did not stop.
 const NOT_WAITING: &str = "this task is not waiting on a reading of a turn";
@@ -51,38 +45,46 @@ pub(crate) struct Stop {
 }
 
 /// What an answer reads as, in words a note can carry, when it is an answer
-/// that stops a turn. `kind` is the decision's kind.
+/// that stops a turn. `kind` is the decision's kind. Every stop reads as one
+/// of two reasons: "unable to go on …" or "having made a choice you may want
+/// to overrule". The words for `a_decision` and `something_else` stay for
+/// tasks still blocked on a stop stored before those answers were retired.
 pub(crate) fn reading_words(kind: &str, answer: &str) -> Option<String> {
     let words = match (kind, answer) {
-        ("turn_ending", "could_not_do") => "saying the work could not be done",
-        ("turn_ending", "asking_a_person") => "asking you something",
+        ("turn_ending", "could_not_do") => "unable to go on: it says the work could not be done",
+        ("turn_ending", "asking_a_person") => "unable to go on until you answer",
+        ("needs_person", "an_answer") => "unable to go on without an answer or a decision from you",
+        ("needs_person", "an_overrule") => "having made a choice you may want to overrule",
+        ("needs_person", "a_secret") => {
+            "unable to go on without a secret, key or sign-in only you can give"
+        }
+        ("needs_person", "access") => {
+            "unable to go on without access or a permission only you can grant"
+        }
         ("needs_person", "a_decision") => "needing a decision or an answer from you",
-        ("needs_person", "a_secret") => "needing a secret, key or sign-in only you can give",
-        ("needs_person", "access") => "needing access or a permission only you can grant",
         ("needs_person", "something_else") => "needing something only a person can supply",
         _ => return None,
     };
     Some(words.to_string())
 }
 
-/// Whether `reading` stops a turn recorded as done. The ending is weighed
-/// first (could not do, then asking), then what a person must supply.
+/// Whether `reading` stops a turn recorded as done, by the rule of
+/// [`decision::reads_as_stop`].
 pub(crate) fn stop_for(reading: &TurnReading) -> Option<Stop> {
-    let sure = |kind: &'static str| {
-        move |(id, answer): &(Uuid, Reading)| {
-            let read = reading_words(kind, &answer.answer)?;
-            (answer.probability >= STOP_THRESHOLD).then_some(Stop {
-                decision: *id,
-                probability: answer.probability,
-                read,
-            })
-        }
+    let (kind, probability) = decision::reads_as_stop(
+        reading.ending.as_ref().map(|(_, answer)| answer),
+        reading.needs_person.as_ref().map(|(_, answer)| answer),
+    )?;
+    let chosen = match kind {
+        "needs_person" => reading.needs_person.as_ref(),
+        _ => reading.ending.as_ref(),
     };
-    reading
-        .ending
-        .as_ref()
-        .and_then(sure("turn_ending"))
-        .or_else(|| reading.needs_person.as_ref().and_then(sure("needs_person")))
+    let (id, answer) = chosen?;
+    Some(Stop {
+        decision: *id,
+        probability,
+        read: reading_words(kind, &answer.answer)?,
+    })
 }
 
 /// What a turn recorded itself, stored beside the model's reading of it: the

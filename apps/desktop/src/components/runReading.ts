@@ -1,12 +1,18 @@
 import type { RunDecision } from "../api";
 
-/** What a reading that stopped a turn read, in words, by its kind and answer. */
+/**
+ * What a reading that stopped a turn read, in words, by its kind and answer.
+ * `a_decision` and `something_else` are no longer asked; they stay for runs
+ * read before they were retired.
+ */
 const READ_AS: Record<string, string> = {
-  "turn_ending/asking_a_person": "asking a person",
+  "turn_ending/asking_a_person": "unable to go on until a person answers",
   "turn_ending/could_not_do": "saying the work could not be done",
+  "needs_person/an_answer": "unable to go on without an answer",
+  "needs_person/an_overrule": "a choice you may want to overrule",
+  "needs_person/a_secret": "unable to go on without a secret, key or sign-in",
+  "needs_person/access": "unable to go on without access or a permission",
   "needs_person/a_decision": "needing a decision from a person",
-  "needs_person/a_secret": "needing a secret, key or sign-in",
-  "needs_person/access": "needing access or a permission",
   "needs_person/something_else": "needing something only a person can supply",
 };
 

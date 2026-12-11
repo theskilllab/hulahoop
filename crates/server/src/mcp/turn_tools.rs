@@ -13,7 +13,7 @@ pub(super) static TOOLS: &[Tool] = &[Tool {
     name: "pass_turn",
     kind: Kind::Person,
     when: When::Always,
-    about: "Pass a turn the decision model stopped: the agent recorded it as done, the model read its closing message as asking something, saying the work could not be done or needing something only a person can give, and the task was blocked. Passing says the turn was finished, and the task goes on to the next agent as it would have. Refused on a task that is not waiting on such a reading; to answer the agent instead, use `answer_question`.",
+    about: "Pass a turn the decision model stopped: the agent recorded it as done, the model read its closing message as unable to go on without a person, or as having made a choice the person may want to overrule, and the task was blocked. Passing says the turn was finished, and the task goes on to the next agent as it would have. Refused on a task that is not waiting on such a reading; to answer the agent instead, use `answer_question`.",
     params: &[TASK],
 }];
 

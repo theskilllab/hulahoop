@@ -18,6 +18,12 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use std::env;
 
+mod turn;
+
+pub use turn::{
+    need_blocks, reads_as_stop, turn_questions, BLOCKING_NEEDS, ENDINGS, NEEDS, STOP_THRESHOLD,
+};
+
 /// The connector's provider name in the `connectors` table.
 pub const PROVIDER: &str = "decision";
 /// The connector's id on the Connectors screen.
@@ -329,57 +335,6 @@ fn reading(answer: &Value) -> Option<Reading> {
         }
         _ => None,
     }
-}
-
-/// How an agent's turn ended, read from its closing message.
-pub const ENDINGS: [&str; 6] = [
-    "done",
-    "handing_over",
-    "asking_a_person",
-    "could_not_do",
-    "approved",
-    "changes_requested",
-];
-
-/// What a closing message needs from a person before work can go on.
-/// `nothing` is the only answer that needs no person.
-pub const NEEDS: [&str; 5] = [
-    "nothing",
-    "a_decision",
-    "a_secret",
-    "access",
-    "something_else",
-];
-
-/// The two questions asked about a closing message.
-pub fn turn_questions(changed_files: usize) -> Value {
-    json!({
-        "ending": {
-            "type": "choice",
-            "instructions": format!(
-                "This is the closing message of a coding agent's turn on a task. The turn changed {changed_files} file(s). How did the turn end?"
-            ),
-            "criteria": {
-                "done": "The agent says its own work on the task is complete.",
-                "handing_over": "The agent did part of the work and passes the rest to the next agent, without asking anyone anything.",
-                "asking_a_person": "The agent cannot go on until a person answers a question or makes a decision.",
-                "could_not_do": "The agent says it could not do the work this turn was for, or cannot go on.",
-                "approved": "The agent reviewed someone else's work and accepts it.",
-                "changes_requested": "The agent reviewed someone else's work and wants it changed before it is accepted."
-            }
-        },
-        "needs_person": {
-            "type": "choice",
-            "instructions": "What does this message need from a person before work on the task can continue?",
-            "criteria": {
-                "nothing": "Work can continue without a person.",
-                "a_decision": "A choice or an answer only a person can give.",
-                "a_secret": "A key, password, token or sign-in.",
-                "access": "A permission, an account or a system the agent cannot reach.",
-                "something_else": "Anything else only a person can supply."
-            }
-        }
-    })
 }
 
 /// Why a run failed, in the categories Cost control ranks.
