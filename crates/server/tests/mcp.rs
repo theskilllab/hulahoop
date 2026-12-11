@@ -56,7 +56,7 @@ const RUN_TOOLS: [&str; 18] = [
     "save_note",
     "search_notes",
 ];
-const PERSON_TOOLS: [&str; 42] = [
+const PERSON_TOOLS: [&str; 44] = [
     "abandon_task",
     "accept_proposal",
     "accept_split",
@@ -93,10 +93,12 @@ const PERSON_TOOLS: [&str; 42] = [
     "reject_split",
     "remove_after",
     "reorder_sub_tasks",
+    "rerun_failed_checks",
     "retry_run",
     "set_assignee",
     "set_milestone",
     "set_priority",
+    "update_branch",
     "update_task",
     "updates",
 ];
@@ -2126,6 +2128,29 @@ async fn the_docs_name_every_tool() {
                 );
             }
         }
+    }
+}
+
+/// The doc's one sentence on asked-only tools names each of them, and no
+/// longer calls `mark_task` the only one.
+#[test]
+fn the_docs_name_every_asked_only_tool() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/MCP.md");
+    let doc = fs::read_to_string(&path).unwrap();
+    assert!(
+        !doc.contains("`mark_task` is the one `asked_only` tool"),
+        "docs/MCP.md still says mark_task is the only asked-only tool"
+    );
+    let sentence = doc
+        .lines()
+        .position(|line| line.contains("`asked_only` tools"))
+        .map(|at| doc.lines().skip(at).take(3).collect::<Vec<_>>().join(" "))
+        .expect("docs/MCP.md has a sentence naming the `asked_only` tools");
+    for tool in ["mark_task", "rerun_failed_checks", "update_branch"] {
+        assert!(
+            sentence.contains(&format!("`{tool}`")),
+            "the asked-only sentence misses `{tool}`: {sentence}"
+        );
     }
 }
 
