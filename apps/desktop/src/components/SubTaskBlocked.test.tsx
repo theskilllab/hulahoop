@@ -4,10 +4,12 @@ import type { IssueSummary, SubTaskSummary } from "../api";
 import SubTaskBlocked from "./SubTaskBlocked";
 import { TaskMeta } from "./TaskCard";
 
-// Contract (plan "A parent's status follows its sub-tasks", Done when 2): a
-// parent that is not Blocked itself but has a blocked sub-task carries a red
-// chip naming the blocked sub-tasks, at most two keys and then +N, every key
-// in its title. A parent that is Blocked, or has no blocked sub-task, has none.
+// Contract (plan "A parent's status follows its sub-tasks", Done when 2, and
+// plan "A blocked parent says which sub-tasks it waits on", D5): a parent with
+// a blocked sub-task carries a red chip naming the blocked sub-tasks, at most
+// two keys and then +N, every key in its title, whatever its own status, so a
+// blocked parent never shows less than an unblocked one. A parent with no
+// blocked sub-task has none.
 
 afterEach(cleanup);
 
@@ -41,9 +43,12 @@ describe("SubTaskBlocked", () => {
     expect(marker.title).not.toContain("HUL-48");
   });
 
-  it("draws nothing when the parent is Blocked itself", () => {
-    const { container } = render(<SubTaskBlocked issue={parent("blocked", [sub("HUL-45", "blocked")])} />);
-    expect(container.innerHTML).toBe("");
+  it("still names the blocked sub-task when the parent is Blocked itself", () => {
+    render(<SubTaskBlocked issue={parent("blocked", [sub("HUL-44", "done"), sub("HUL-45", "blocked")])} />);
+    const marker = chip();
+    expect(marker).not.toBeNull();
+    expect(marker!.textContent).toBe("Blocked: HUL-45");
+    expect(marker!.title).toContain("HUL-45");
   });
 
   it("draws nothing when no sub-task is blocked", () => {
@@ -58,6 +63,11 @@ describe("SubTaskBlocked", () => {
 });
 
 describe("a parent's card", () => {
+  it("carries the marker on a Blocked parent too", () => {
+    render(<TaskMeta issue={parent("blocked", [sub("HUL-45", "done"), sub("HUL-46", "blocked")])} onSubTasks={() => {}} />);
+    expect(screen.getByText("Blocked: HUL-46")).toBeTruthy();
+  });
+
   it("carries the marker for a blocked sub-task", () => {
     render(<TaskMeta issue={parent("in_progress", [sub("HUL-45", "in_progress"), sub("HUL-46", "blocked")])} onSubTasks={() => {}} />);
     expect(screen.getByText("Blocked: HUL-46")).toBeTruthy();

@@ -532,3 +532,69 @@ describe("Lumi's changes in the activity", () => {
     expect(rows().map(kind)).toEqual(["run"]);
   });
 });
+
+// Contract (plan D4 and T2, Done when 2 and 5): the panel's Activity draws the
+// WaitingOnSubTasks card for a parent whose Blocked comes from its sub-tasks,
+// and the ordinary blocked card for every other blocked task.
+describe("a blocked parent's activity", () => {
+  const subTask = (key: string, status: string) => ({ id: `id-${key}`, key, title: `Title ${key}`, status, assignee: null, currentRun: null });
+  const task = (over: Partial<Issue> = {}) =>
+    ({
+      id: "p1",
+      key: "HUL-101",
+      status: "blocked",
+      runs: [],
+      comments: [],
+      pinnedCommentId: null,
+      blockedBy: null,
+      runsSinceCap: 0,
+      runLimit: 12,
+      ...over,
+    }) as unknown as Issue;
+  const show = (issue: Issue, onOpenTask = vi.fn()) => {
+    render(<Activity issue={issue} agents={[]} draft="" onDraft={vi.fn()} onOpenTranscript={vi.fn()} onOpenTask={onOpenTask} onChanged={vi.fn()} onError={vi.fn()} />);
+    return onOpenTask;
+  };
+  const region = () => screen.getByRole("region", { name: "Why the task is blocked" });
+
+  beforeEach(() => {
+    cleanup();
+    vi.mocked(gql).mockReset();
+    vi.mocked(gql).mockResolvedValue({});
+  });
+
+  it("names the blocked sub-tasks, each opening its task, with no Resume and nothing about turns or moves", async () => {
+    const onOpenTask = show(
+      task({ waitsOnSubTasks: true, subTasks: [subTask("HUL-190", "done"), subTask("HUL-192", "blocked"), subTask("HUL-195", "blocked")] } as Partial<Issue>),
+    );
+    expect(within(region()).getByText("Waiting on its sub-tasks")).toBeTruthy();
+    expect(screen.queryByText("This task is blocked")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /resume/i })).toBeNull();
+    expect(region().textContent).not.toMatch(/turns|Resuming|workflow/);
+    fireEvent.click(within(region()).getByRole("button", { name: "HUL-195" }));
+    expect(onOpenTask).toHaveBeenCalledWith("id-HUL-195");
+    expect(vi.mocked(gql).mock.calls.filter(([query]) => query.includes("resumeIssue"))).toHaveLength(0);
+  });
+
+  it("keeps the ordinary card, its hint and Resume for a blocked task without sub-tasks", () => {
+    show(task({ waitsOnSubTasks: false } as Partial<Issue>));
+    expect(screen.getByText("This task is blocked")).toBeTruthy();
+    expect(screen.getByText(/Resuming sends the task back to where it was, with a fresh count of turns/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
+    expect(screen.queryByText("Waiting on its sub-tasks")).toBeNull();
+  });
+
+  it("keeps the ordinary card for a task the server does not report on (no field)", () => {
+    show(task());
+    expect(screen.getByText("This task is blocked")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
+  });
+
+  it("keeps the ordinary card and Resume for a parent blocked on its own account", () => {
+    show(task({ waitsOnSubTasks: false, subTasks: [subTask("HUL-192", "blocked")] } as Partial<Issue>));
+    expect(screen.getByText("This task is blocked")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
+    expect(screen.queryByText("Waiting on its sub-tasks")).toBeNull();
+  });
+});

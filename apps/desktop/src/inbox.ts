@@ -28,6 +28,8 @@ const KIND_ORDER: InboxKind[] = ["question", "stopped", "review"];
 function kindOf(issue: IssueSummary): InboxKind | null {
   if (issue.status === "in_review") return "review";
   if (issue.status !== "blocked") return null;
+  // A parent blocked through its sub-tasks has nothing to answer; the sub-tasks are listed themselves.
+  if (issue.waitsOnSubTasks) return null;
   // The pin only counts while the task is blocked: an answered question stays pinned until the next run reads it.
   return issue.pinnedComment?.authorType === "agent" ? "question" : "stopped";
 }

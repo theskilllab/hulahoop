@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::db;
-use crate::parents::blocked_on_its_own;
 use crate::services::comments::NewComment;
 use crate::services::{CommentService, IssueLinkService, IssueService, MemoryService, RunService};
 use crate::split_proposals::SplitAnswer;
@@ -191,7 +190,7 @@ impl Engine {
     /// Refuses to resume a parent whose Blocked is derived from its
     /// sub-tasks: the answers it waits for are theirs.
     async fn check_not_blocked_by_sub_tasks(&self, issue: &Issue) -> Result<()> {
-        if blocked_on_its_own(issue) || !self.is_parent(issue.id).await? {
+        if !self.blocked_by_sub_tasks(issue).await? {
             return Ok(());
         }
         let blocked: Vec<String> = IssueLinkService::new(&self.db)
@@ -202,7 +201,8 @@ impl Engine {
             .map(|sub| sub.issue_key)
             .collect();
         bail!(
-            "{} is blocked because its sub-tasks are: answer {}.",
+            "{} has sub-tasks, so its status follows from them and it cannot be resumed. \
+             Its blocked sub-tasks: {}.",
             issue.issue_key,
             blocked.join(", ")
         )

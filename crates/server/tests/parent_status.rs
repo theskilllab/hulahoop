@@ -850,7 +850,8 @@ async fn a_reopened_sub_task_takes_a_done_parent_back_and_the_parent_cannot_be_r
 }
 
 /// D8: a parent blocked because its sub-tasks are is not resumed by an answer
-/// on the parent; the refusal names the sub-tasks to answer.
+/// on the parent; the refusal says its status follows from them, names the
+/// sub-tasks, and changes nothing.
 #[tokio::test]
 async fn a_parent_blocked_by_its_sub_tasks_cannot_be_resumed() {
     let f = fixture().await;
@@ -860,17 +861,149 @@ async fn a_parent_blocked_by_its_sub_tasks_cannot_be_resumed() {
         .await
         .unwrap();
     assert_eq!(f.status(parent).await, "blocked");
+    let before = f.standing(parent).await;
     let refusal = f
         .gql(format!(
             r#"mutation {{ resumeIssue(issueId: "{parent}", answer: "Go on.") {{ id }} }}"#
         ))
         .await
         .unwrap_err();
-    assert!(
-        refusal.contains(&f.key(parent).await) && refusal.contains(&f.key(subs[0]).await),
-        "{refusal}"
-    );
+    f.assert_refused_for_sub_tasks(&refusal, parent, &subs)
+        .await;
+    assert_eq!(f.standing(parent).await, before, "nothing changed");
+    assert_eq!(f.status(subs[0]).await, "blocked");
+}
+
+/// Done when 4: the Resume button sends an empty answer; on a parent blocked
+/// by its sub-tasks it is refused with the reason, and nothing changes on the
+/// parent or its sub-tasks.
+#[tokio::test]
+async fn the_resume_button_on_a_parent_blocked_by_its_sub_tasks_is_refused_and_changes_nothing() {
+    let f = fixture().await;
+    let (parent, subs) = f.parent_of("Checkout", &[f.api, f.web, f.docs]).await;
+    f.put(subs[0], "done").await;
+    f.engine
+        .move_to(subs[1], IssueStatus::Blocked)
+        .await
+        .unwrap();
+    f.engine
+        .move_to(subs[2], IssueStatus::Blocked)
+        .await
+        .unwrap();
     assert_eq!(f.status(parent).await, "blocked");
+    let before = f.standing(parent).await;
+    let refusal = f
+        .gql(format!(
+            r#"mutation {{ resumeIssue(issueId: "{parent}", answer: "") {{ id }} }}"#
+        ))
+        .await
+        .unwrap_err();
+    f.assert_refused_for_sub_tasks(&refusal, parent, &subs[1..])
+        .await;
+    assert_eq!(f.standing(parent).await, before, "nothing changed");
+    assert_eq!(f.status(subs[1]).await, "blocked");
+    assert_eq!(f.status(subs[2]).await, "blocked");
+    assert_eq!(f.run_count(subs[1]).await, 0);
+    assert_eq!(f.run_count(subs[2]).await, 0);
+}
+
+/// What a refused Resume must leave as it was on a task.
+#[derive(Debug, PartialEq)]
+struct Standing {
+    status: String,
+    status_before_blocked: Option<String>,
+    pinned_comment_id: Option<Uuid>,
+    comments: i64,
+    runs: i64,
+}
+
+impl Fixture {
+    async fn standing(&self, task: Uuid) -> Standing {
+        let issue = self.issue(task).await;
+        let comments = sqlx::query_scalar("select count(*) from comments where issue_id = ?")
+            .bind(task)
+            .fetch_one(&self.engine.db.pool)
+            .await
+            .unwrap();
+        Standing {
+            status: issue.status,
+            status_before_blocked: issue.status_before_blocked,
+            pinned_comment_id: issue.pinned_comment_id,
+            comments,
+            runs: self.run_count(task).await,
+        }
+    }
+
+    /// The D3 refusal: the parent's key, why (its status follows from its
+    /// sub-tasks), and every blocked sub-task's key.
+    async fn assert_refused_for_sub_tasks(&self, refusal: &str, parent: Uuid, blocked: &[Uuid]) {
+        assert!(refusal.contains(&self.key(parent).await), "{refusal}");
+        assert!(
+            refusal.contains("its status follows from them"),
+            "{refusal}"
+        );
+        for sub in blocked {
+            assert!(refusal.contains(&self.key(*sub).await), "{refusal}");
+        }
+    }
+
+    async fn waits_on_sub_tasks(&self, task: Uuid) -> bool {
+        let data = self
+            .gql(format!(
+                r#"{{ issue(id: "{task}") {{ waitsOnSubTasks }} }}"#
+            ))
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        data["issue"]["waitsOnSubTasks"]
+            .as_bool()
+            .unwrap_or_else(|| panic!("no waitsOnSubTasks in {data}"))
+    }
+}
+
+/// D2: `waitsOnSubTasks` is true exactly for a parent whose Blocked comes from
+/// its sub-tasks.
+#[tokio::test]
+async fn waits_on_sub_tasks_is_true_for_a_parent_blocked_by_its_sub_tasks() {
+    let f = fixture().await;
+    let (parent, subs) = f.parent_of("Checkout", &[f.api, f.web]).await;
+    f.put(subs[0], "done").await;
+    f.engine
+        .move_to(subs[1], IssueStatus::Blocked)
+        .await
+        .unwrap();
+    assert_eq!(f.status(parent).await, "blocked");
+    assert!(f.waits_on_sub_tasks(parent).await);
+    assert!(!f.waits_on_sub_tasks(subs[1]).await, "a blocked sub-task");
+}
+
+/// D2, D4: a parent blocked on its own account waits on itself, not on its
+/// sub-tasks.
+#[tokio::test]
+async fn waits_on_sub_tasks_is_false_for_a_parent_blocked_on_its_own() {
+    let f = fixture().await;
+    let (parent, _) = f.parent_of("Checkout", &[f.api, f.web]).await;
+    own_block(&f, parent).await;
+    assert_eq!(f.status(parent).await, "blocked");
+    assert!(!f.waits_on_sub_tasks(parent).await);
+}
+
+/// D2: a blocked task without sub-tasks, and a parent that is not blocked, do
+/// not wait on sub-tasks.
+#[tokio::test]
+async fn waits_on_sub_tasks_is_false_for_a_plain_blocked_task_and_an_unblocked_parent() {
+    let f = fixture().await;
+    let plain = f.file("Logo", Some(f.web)).await;
+    f.engine.move_to(plain, IssueStatus::Blocked).await.unwrap();
+    assert_eq!(f.status(plain).await, "blocked");
+    assert!(!f.waits_on_sub_tasks(plain).await);
+
+    let (parent, subs) = f.parent_of("Checkout", &[f.api, f.web]).await;
+    f.engine
+        .move_to(subs[0], IssueStatus::Blocked)
+        .await
+        .unwrap();
+    assert_ne!(f.status(parent).await, "blocked");
+    assert!(!f.waits_on_sub_tasks(parent).await);
 }
 
 /// D3: a parent blocked on its own question is left alone by the derivation

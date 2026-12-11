@@ -131,6 +131,19 @@ describe("IssueDetail properties use the shared dropdown", () => {
     expect(document.querySelector(".sel-pop")).toBeNull();
   });
 
+  it("says a parent's status follows its sub-tasks when it has no moves", async () => {
+    const subTasks = [{ id: "s1", key: "HUL-2", title: "Basket", status: "blocked", priority: "medium", assignee: null, currentRun: null }];
+    setup(issue({ status: "blocked", moves: [], subTasks } as unknown as Partial<Issue>));
+    const status = screen.getByRole("button", { name: "Status" });
+    expect(status.getAttribute("title")).toBe("Its status follows from its sub-tasks");
+    expect(document.body.innerHTML).not.toContain("The workflow declares no moves from here");
+  });
+
+  it("keeps the workflow's wording for a task without sub-tasks and no moves", () => {
+    setup(issue({ status: "blocked", moves: [], subTasks: [] } as unknown as Partial<Issue>));
+    expect(screen.getByRole("button", { name: "Status" }).getAttribute("title")).toBe("The workflow declares no moves from here");
+  });
+
   it("saves No project as a null project", async () => {
     setup();
     await userEvent.click(screen.getByRole("button", { name: "Project" }));
@@ -659,5 +672,49 @@ describe("accepting a proposed split from the task panel", () => {
     expect(screen.getByText("Add the column")).toBeTruthy();
     expect(screen.getByText("Document the column")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Accept split" })).toBeNull();
+  });
+});
+
+// Contract (plan T2, Done when 1, 2 and 5): the panel of a parent blocked by its
+// sub-tasks names every blocked sub-task, each opening that task, and shows no
+// Resume and nothing about turns or workflow moves. The queries ask the server
+// whether a Blocked is the sub-tasks' doing.
+describe("the panel of a parent blocked by its sub-tasks", () => {
+  const subTasks = [
+    { id: "s0", key: "HUL-190", title: "Cart", status: "done", priority: "medium", assignee: null, currentRun: null },
+    { id: "s1", key: "HUL-192", title: "Basket", status: "blocked", priority: "medium", assignee: null, currentRun: null },
+    { id: "s2", key: "HUL-195", title: "Receipt", status: "blocked", priority: "medium", assignee: null, currentRun: null },
+  ];
+  const parent = (over: Partial<Issue> = {}) =>
+    issue({ key: "HUL-101", status: "blocked", moves: [], subTasks, subTaskRuns: [], waitsOnSubTasks: true, ...over } as unknown as Partial<Issue>);
+
+  it("names every blocked sub-task, and each opens that task", async () => {
+    const { onOpen } = setup(parent());
+    const card = screen.getByRole("region", { name: "Why the task is blocked" });
+    expect(within(card).getByText("Waiting on its sub-tasks")).toBeTruthy();
+    expect((card.textContent ?? "").replace(/\s+/g, " ")).toContain("HUL-192 and HUL-195 are blocked.");
+    await userEvent.click(within(card).getByRole("button", { name: "HUL-192" }));
+    expect(onOpen).toHaveBeenCalledWith("s1");
+    await userEvent.click(within(card).getByRole("button", { name: "HUL-195" }));
+    expect(onOpen).toHaveBeenCalledWith("s2");
+  });
+
+  it("shows no Resume and no text about turns or workflow moves", () => {
+    setup(parent());
+    expect(screen.queryByRole("button", { name: /resume/i })).toBeNull();
+    expect(screen.queryByText("This task is blocked")).toBeNull();
+    expect(document.body.innerHTML).not.toMatch(/Resuming sends|fresh count of turns|declares no moves/);
+  });
+
+  it("a blocked task without sub-tasks still shows the ordinary card and Resume", () => {
+    setup(issue({ status: "blocked", moves: [], waitsOnSubTasks: false } as unknown as Partial<Issue>));
+    expect(screen.getByText("This task is blocked")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
+    expect(screen.queryByText("Waiting on its sub-tasks")).toBeNull();
+  });
+
+  it("asks for waitsOnSubTasks in the panel's and the lists' queries", () => {
+    expect(ISSUE_DETAIL_FIELDS).toMatch(/\bwaitsOnSubTasks\b/);
+    expect(ISSUE_SUMMARY_FIELDS).toMatch(/\bwaitsOnSubTasks\b/);
   });
 });

@@ -23,6 +23,16 @@ pub(crate) fn blocked_on_its_own(issue: &Issue) -> bool {
 }
 
 impl Engine {
+    /// Whether the task is Blocked only because its sub-tasks are: it has
+    /// sub-tasks and is not blocked on its own account. Nothing on such a task
+    /// can be answered or resumed; its status follows from the sub-tasks.
+    pub async fn blocked_by_sub_tasks(&self, issue: &Issue) -> Result<bool> {
+        if issue.status_enum() != IssueStatus::Blocked || blocked_on_its_own(issue) {
+            return Ok(false);
+        }
+        self.is_parent(issue.id).await
+    }
+
     /// Derives again the status of the family `issue_id` belongs to: its
     /// parent's, or its own when it is a parent. A failure is logged, never
     /// raised: the change that got here already happened.
