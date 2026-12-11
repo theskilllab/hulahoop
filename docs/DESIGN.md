@@ -180,7 +180,7 @@ Each `##` heading is a status, `Owner:` or `Agent:` says who handles it, each `N
 - The GitHub-sync button at the bottom left was replaced by the workspace selector.
 - Dark mode lives under **Personal** settings, and themes are personal. The original dark theme must stay as "Dark" under Default.
 - Menu bar icon is simple and colour coded: idle ring, running ring with dot, unread disc. **Unread beats running.** The menu bar window shows the newest unread items, and each item opens the right place.
-- Lumi: bottom-right pill that expands to a panel. It proposes changes with checkboxes and applies after you press Apply, except for planning, which applies at once and offers Undo.
+- Lumi: bottom-right pill that expands to a panel. When asked to change something it acts at once and lists each action in the panel, with Undo where the change can be put back.
 - Logo and icon: a plain filled circle in `#6f86d6`, same everywhere. The app icon is a white rounded square with the dot at about 53% of the tile width.
 - Plan state is two-valued. "Plan outdated" was removed on purpose.
 - The Lumi conversation on REL-110 is a deliberate sample of "ask Lumi to plan and give feedback".

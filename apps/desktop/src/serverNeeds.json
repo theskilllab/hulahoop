@@ -153,43 +153,6 @@
         "UUID"
       ]
     },
-    "applyLumiProposal": {
-      "args": {
-        "items": {},
-        "messageId": {}
-      },
-      "fields": {
-        "askedBy": {},
-        "body": {},
-        "context": {},
-        "createdAt": {},
-        "id": {},
-        "proposal": {},
-        "proposalState": {},
-        "reading": {
-          "fields": {
-            "issueId": {},
-            "key": {},
-            "title": {}
-          }
-        },
-        "role": {},
-        "sources": {
-          "fields": {
-            "issueId": {},
-            "key": {},
-            "title": {}
-          }
-        }
-      },
-      "screens": [
-        "Lumi"
-      ],
-      "types": [
-        "Int",
-        "UUID"
-      ]
-    },
     "askLumi": {
       "args": {
         "context": {},
@@ -197,13 +160,33 @@
         "workspaceId": {}
       },
       "fields": {
+        "actions": {
+          "fields": {
+            "activity": {},
+            "createdAt": {},
+            "for": {},
+            "forMe": {},
+            "group": {},
+            "id": {},
+            "reason": {},
+            "state": {},
+            "task": {
+              "fields": {
+                "issueId": {},
+                "key": {},
+                "title": {}
+              }
+            },
+            "text": {},
+            "undo": {}
+          }
+        },
         "askedBy": {},
         "body": {},
+        "chips": {},
         "context": {},
         "createdAt": {},
         "id": {},
-        "proposal": {},
-        "proposalState": {},
         "reading": {
           "fields": {
             "issueId": {},
@@ -212,6 +195,18 @@
           }
         },
         "role": {},
+        "skipped": {
+          "fields": {
+            "reason": {},
+            "task": {
+              "fields": {
+                "issueId": {},
+                "key": {},
+                "title": {}
+              }
+            }
+          }
+        },
         "sources": {
           "fields": {
             "issueId": {},
@@ -828,41 +823,6 @@
       ],
       "types": [
         "String"
-      ]
-    },
-    "dismissLumiProposal": {
-      "args": {
-        "messageId": {}
-      },
-      "fields": {
-        "askedBy": {},
-        "body": {},
-        "context": {},
-        "createdAt": {},
-        "id": {},
-        "proposal": {},
-        "proposalState": {},
-        "reading": {
-          "fields": {
-            "issueId": {},
-            "key": {},
-            "title": {}
-          }
-        },
-        "role": {},
-        "sources": {
-          "fields": {
-            "issueId": {},
-            "key": {},
-            "title": {}
-          }
-        }
-      },
-      "screens": [
-        "Lumi"
-      ],
-      "types": [
-        "UUID"
       ]
     },
     "fetchRepo": {
@@ -1716,6 +1676,36 @@
       ],
       "types": []
     },
+    "undoLumiAction": {
+      "args": {
+        "callId": {}
+      },
+      "fields": {
+        "activity": {},
+        "createdAt": {},
+        "for": {},
+        "forMe": {},
+        "group": {},
+        "id": {},
+        "reason": {},
+        "state": {},
+        "task": {
+          "fields": {
+            "issueId": {},
+            "key": {},
+            "title": {}
+          }
+        },
+        "text": {},
+        "undo": {}
+      },
+      "screens": [
+        "Lumi"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
     "unlinkRepo": {
       "args": {
         "id": {}
@@ -2199,6 +2189,27 @@
         "fileCount": {},
         "id": {},
         "key": {},
+        "lumiActions": {
+          "fields": {
+            "activity": {},
+            "createdAt": {},
+            "for": {},
+            "forMe": {},
+            "group": {},
+            "id": {},
+            "reason": {},
+            "state": {},
+            "task": {
+              "fields": {
+                "issueId": {},
+                "key": {},
+                "title": {}
+              }
+            },
+            "text": {},
+            "undo": {}
+          }
+        },
         "mergeAfter": {},
         "mergeBefore": {},
         "mergeRevision": {},
@@ -2524,13 +2535,33 @@
         "workspaceId": {}
       },
       "fields": {
+        "actions": {
+          "fields": {
+            "activity": {},
+            "createdAt": {},
+            "for": {},
+            "forMe": {},
+            "group": {},
+            "id": {},
+            "reason": {},
+            "state": {},
+            "task": {
+              "fields": {
+                "issueId": {},
+                "key": {},
+                "title": {}
+              }
+            },
+            "text": {},
+            "undo": {}
+          }
+        },
         "askedBy": {},
         "body": {},
+        "chips": {},
         "context": {},
         "createdAt": {},
         "id": {},
-        "proposal": {},
-        "proposalState": {},
         "reading": {
           "fields": {
             "issueId": {},
@@ -2539,6 +2570,18 @@
           }
         },
         "role": {},
+        "skipped": {
+          "fields": {
+            "reason": {},
+            "task": {
+              "fields": {
+                "issueId": {},
+                "key": {},
+                "title": {}
+              }
+            }
+          }
+        },
         "sources": {
           "fields": {
             "issueId": {},

@@ -10,7 +10,7 @@ export default defineConfig({
     setupFiles: ["src/test/setup.ts"],
     // Tests read these sheets as text (`?raw`) to check shared shapes and
     // layout rules; Vitest empties CSS it does not include.
-    css: { include: [/styles\.css/, /components\/(SplitPane|InboxList|Welcome|UpdateBanner|ConnectionBanner|RepoUnlink|DiagramPane|SubTasksSection)\.css/] },
+    css: { include: [/styles\.css/, /components\/(SplitPane|InboxList|Welcome|UpdateBanner|ConnectionBanner|RepoUnlink|DiagramPane|SubTasksSection|LumiActivityRow)\.css/] },
     // Every test starts with clean mocks. Vitest 4 narrowed `restoreMocks` to
     // `vi.spyOn` spies, so `mockReset` is what clears the calls and the
     // per-test implementations of the `vi.fn()` mocks, as `restoreMocks` did

@@ -939,33 +939,6 @@ impl Mutation {
         lumi::undo(ctx, call_id).await
     }
 
-    /// Run the ticked items of a proposal. Indexes are positions in the
-    /// proposal's `items` array.
-    async fn apply_lumi_proposal(
-        &self,
-        ctx: &Context<'_>,
-        message_id: Uuid,
-        items: Vec<i32>,
-    ) -> async_graphql::Result<LumiMessage> {
-        owner_only(ctx).await?;
-        let items: Vec<usize> = items.iter().map(|i| *i as usize).collect();
-        engine(ctx)
-            .apply_lumi_proposal(message_id, &items, actor(ctx))
-            .await
-            .map_err(|e| async_graphql::Error::new(e.to_string()))
-    }
-
-    async fn dismiss_lumi_proposal(
-        &self,
-        ctx: &Context<'_>,
-        message_id: Uuid,
-    ) -> async_graphql::Result<LumiMessage> {
-        LumiMessageService::new(&engine(ctx).db)
-            .dismiss(message_id)
-            .await
-            .map_err(|e| async_graphql::Error::new(e.to_string()))
-    }
-
     async fn rename_project(
         &self,
         ctx: &Context<'_>,

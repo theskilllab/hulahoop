@@ -1,11 +1,13 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { addComment, gql, type Agent, type Comment, type Issue, type Run } from "../api";
+import type { LumiAction } from "../lumiApi";
 import { shownRuns, taskOfRun, useRollMode } from "../effortRoll";
 import { answerText, commentRoles, type CommentRole } from "../questionAnswer";
 import { useRunnerOnline } from "../runnerCapacity";
 import { useSplitProposal } from "../splitApi";
 import { useStoppedTurn } from "../turnApi";
 import EffortRoll from "./EffortRoll";
+import LumiActivityRow from "./LumiActivityRow";
 import type { MentionCandidate } from "./MentionEditor";
 import { MarkdownView, MentionEditor } from "./prose";
 import { Stat } from "./PullRequestChips";
@@ -361,11 +363,12 @@ export default function Activity({
   const question = issue.comments.find((comment) => comment.id === issue.pinnedCommentId) ?? null;
   const roles = useMemo(() => commentRoles(issue), [issue]);
   const entries = useMemo(() => {
-    const list: { at: string; comment?: Comment; run?: Run }[] = [];
+    const list: { at: string; comment?: Comment; run?: Run; lumi?: LumiAction }[] = [];
     if (filter !== "runs") for (const comment of issue.comments) list.push({ at: comment.createdAt, comment });
+    if (filter !== "runs") for (const action of issue.lumiActions ?? []) list.push({ at: action.createdAt, lumi: action });
     if (filter !== "comments") for (const run of runs) list.push({ at: run.startedAt ?? run.createdAt ?? "", run });
     return list.sort((a, b) => b.at.localeCompare(a.at));
-  }, [issue.comments, runs, filter]);
+  }, [issue.comments, issue.lumiActions, runs, filter]);
   // Runs whose summary the agent also posted as a comment: the comment carries
   // the text — the run card only the run. A pinned question or a server note
   // from the run is not its summary.
@@ -479,6 +482,8 @@ export default function Activity({
                 onRunAgain={entry.run.id === rerunnable && !starting ? () => void runAgain(entry.run!) : undefined}
                 task={subTaskOf(entry.run)}
               />
+            ) : entry.lumi ? (
+              <LumiActivityRow key={`l-${entry.lumi.id}`} action={entry.lumi} />
             ) : null,
           )}
         </ol>

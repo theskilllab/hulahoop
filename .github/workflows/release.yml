@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# The same pinned Nix installer as ci.yml, and the same cache keys, so a release
+# restores the cache that CI on main saved. Change both files together.
+env:
+  NIX_INSTALLER: v3.24.5
+
 # Three artifacts come out of here.
 #
 #   Hulahoop_<version>_aarch64.dmg          the desktop app, Apple silicon only
@@ -45,11 +50,13 @@ jobs:
             exit 1
           fi
       - uses: actions/checkout@v4
-      - uses: DeterminateSystems/nix-installer-action@main
+      - uses: DeterminateSystems/nix-installer-action@v23
+        with:
+          source-tag: ${{ env.NIX_INSTALLER }}
       - uses: nix-community/cache-nix-action@v7
         with:
-          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock') }}
-          restore-prefixes-first-match: nix-${{ runner.os }}-
+          primary-key: nix-${{ runner.os }}-${{ env.NIX_INSTALLER }}-${{ hashFiles('flake.lock') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-${{ env.NIX_INSTALLER }}-
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |

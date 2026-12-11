@@ -1,0 +1,52 @@
+/* What Lumi did while answering: a state mark, the sentence, then Undo. */
+.as-acts {
+  display: grid;
+  gap: var(--s1);
+}
+
+.as-act {
+  display: grid;
+  grid-template-columns: var(--icon-md) minmax(0, 1fr) auto;
+  gap: var(--s2);
+  align-items: start;
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+}
+
+/* The mark is as tall as the first line of text, so it sits beside it. */
+.as-act .gl {
+  display: grid;
+  place-items: center;
+  height: var(--h-chip);
+  font-weight: 600;
+}
+
+/* Colour adds to the mark and its hidden word; it is never the only sign. */
+.as-act.done .gl {
+  color: var(--ok);
+}
+
+.as-act.skip .gl {
+  color: var(--muted);
+}
+
+.as-act.skip .tx {
+  color: var(--text-2);
+}
+
+.as-act.fail .gl,
+.as-act.fail .tx {
+  color: var(--bad);
+}
+
+.as-act .sub {
+  display: block;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+}
+
+.as-act .undone {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  text-decoration: line-through;
+}

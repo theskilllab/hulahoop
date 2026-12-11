@@ -4,27 +4,24 @@
 //! Lumi acts through the person tools while it answers; what it did is the
 //! record of those calls, never read from its answer.
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{bail, Result};
 use serde_json::{json, Value};
 use std::fs;
 use uuid::Uuid;
 
-use crate::engine;
 use crate::engine::Engine;
-use crate::model::{Issue, LumiMessage, Workspace};
+use crate::model::{LumiMessage, Workspace};
 use crate::services::comments::NewComment;
-use crate::services::issues::{IssueRecord, TextField};
 use crate::services::lumi_messages::ReplyLists;
 use crate::services::{
-    CommentService, IssueService, LumiMessageService, ProjectService, RepoService,
-    RunnerJobService, WorkspaceService,
+    CommentService, IssueService, LumiMessageService, RepoService, RunnerJobService,
+    WorkspaceService,
 };
 
 pub(crate) mod actions;
 mod answer;
 mod named_tasks;
 mod snapshot;
-mod split_actions;
 mod task_files;
 
 use answer::Answer;
@@ -240,153 +237,6 @@ impl Engine {
                 },
             )
             .await?;
-        }
-        Ok(())
-    }
-
-    /// Run the ticked items of a proposal, in order, and stop at the first
-    /// failure so the person sees exactly what happened and what did not.
-    /// `by` is the person applying it, for the actions that name who decided.
-    pub async fn apply_lumi_proposal(
-        &self,
-        message_id: Uuid,
-        items: &[usize],
-        by: Option<Uuid>,
-    ) -> Result<LumiMessage> {
-        let messages = LumiMessageService::new(&self.db);
-        let message = messages.get(message_id).await?;
-        if message.proposal_state.as_deref() != Some("open") {
-            bail!("this proposal is not open any more");
-        }
-        let proposal: Value = serde_json::from_str(
-            message
-                .proposal
-                .as_deref()
-                .ok_or_else(|| anyhow!("the message carries no proposal"))?,
-        )?;
-        let all = proposal["items"].as_array().cloned().unwrap_or_default();
-        for (applied, index) in items.iter().enumerate() {
-            let item = all
-                .get(*index)
-                .ok_or_else(|| anyhow!("the proposal has no item {index}"))?;
-            self.apply_lumi_item(message.workspace_id, item, by)
-                .await
-                .map_err(|error| {
-                    anyhow!(
-                        "“{}” failed: {error}. {applied} earlier change(s) were applied.",
-                        item["text"].as_str().unwrap_or("an item")
-                    )
-                })?;
-        }
-        messages.mark_applied(message_id).await
-    }
-
-    async fn lumi_issue(&self, workspace_id: Uuid, args: &Value) -> Result<Issue> {
-        let key = args["issue"]
-            .as_str()
-            .ok_or_else(|| anyhow!("the item names no issue"))?;
-        IssueService::new(&self.db)
-            .find_by_key(workspace_id, key)
-            .await?
-            .ok_or_else(|| anyhow!("there is no issue {key} in this workspace"))
-    }
-
-    /// One proposal item. The vocabulary is deliberately the same set of moves
-    /// a person has on the screen — Lumi gets no door a human lacks.
-    async fn apply_lumi_item(
-        &self,
-        workspace_id: Uuid,
-        item: &Value,
-        by: Option<Uuid>,
-    ) -> Result<()> {
-        let args = &item["args"];
-        match item["action"].as_str().unwrap_or_default() {
-            action @ ("accept_split" | "reject_split") => {
-                self.apply_lumi_split(workspace_id, action, args, by)
-                    .await?;
-            }
-            "create_issue" => {
-                let title = args["title"]
-                    .as_str()
-                    .ok_or_else(|| anyhow!("create_issue needs a title"))?;
-                let projects = ProjectService::new(&self.db);
-                let project = match args["project"].as_str() {
-                    Some(name) => projects.find_by_name(workspace_id, name).await?,
-                    None => projects.list(workspace_id).await?.into_iter().next(),
-                };
-                let project_id = project.map(|project| project.id);
-                // A project with exactly one repository supplies it; with none
-                // the task is repo-less, and with several its first turn chooses.
-                let repo_id = match project_id {
-                    Some(project) => RepoService::new(&self.db).sole_of(project).await?,
-                    None => None,
-                };
-                let priority = engine::priority(args["priority"].as_str())?;
-                let (number, issue_key) = self.next_issue_key(workspace_id, project_id).await?;
-                IssueService::new(&self.db)
-                    .create(IssueRecord {
-                        workspace_id,
-                        project_id,
-                        repo_id,
-                        milestone_id: None,
-                        number,
-                        issue_key: &issue_key,
-                        title,
-                        body: args["body"].as_str().unwrap_or_default(),
-                        priority,
-                        due_date: None,
-                    })
-                    .await?;
-            }
-            "update_issue" => {
-                let issue = self.lumi_issue(workspace_id, args).await?;
-                let priority = match args["priority"].as_str() {
-                    Some(value) => Some(engine::priority(Some(value))?),
-                    None => None,
-                };
-                for (field, value) in [
-                    (TextField::Title, args["title"].as_str()),
-                    (TextField::Body, args["body"].as_str()),
-                    (TextField::Priority, priority),
-                ] {
-                    if let Some(value) = value {
-                        IssueService::new(&self.db)
-                            .set_text(issue.id, field, value)
-                            .await?;
-                    }
-                }
-            }
-            "plan_issue" => {
-                let issue = self.lumi_issue(workspace_id, args).await?;
-                self.plan_as(issue.id, true, None).await?;
-            }
-            "move_issue" => {
-                let issue = self.lumi_issue(workspace_id, args).await?;
-                let target = args["status"]
-                    .as_str()
-                    .and_then(hulahoop_core::IssueStatus::parse)
-                    .ok_or_else(|| anyhow!("move_issue needs a status the board knows"))?;
-                self.move_declared(issue.id, target).await?;
-            }
-            "comment" => {
-                let issue = self.lumi_issue(workspace_id, args).await?;
-                let body = args["body"]
-                    .as_str()
-                    .ok_or_else(|| anyhow!("comment needs a body"))?;
-                self.comment(
-                    issue.id,
-                    hulahoop_core::AuthorType::Server,
-                    Some("lumi"),
-                    body,
-                    false,
-                )
-                .await?;
-            }
-            "start_run" => {
-                let issue = self.lumi_issue(workspace_id, args).await?;
-                self.start_run_if_free(issue.id).await?;
-            }
-            other => bail!("“{other}” is not an action Lumi may take"),
         }
         Ok(())
     }

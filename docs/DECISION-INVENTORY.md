@@ -595,14 +595,7 @@ and `needs_person` have never been recorded on the live server.
 
 ### G1. Applying Lumi's proposal
 
-- **Place:** `crates/server/src/lumi.rs`, `apply_lumi_proposal` and
-  `apply_lumi_item`.
-- **Today:** Lumi's own model returns a typed proposal; a person ticks items;
-  exact `action` strings run. No keyword reads the person's request.
-- **Wrong how often:** not recorded: nothing stores this reading.
-- **A wrong answer costs:** nothing without a person's tick.
-- **Ruling:** Keep: it is already a model's reading and a person applies it;
-  it is not the decision model's.
+Gone: Lumi acts through the person tools, so nothing applies a proposal.
 
 ### G2. Reading Lumi's answer
 
@@ -616,13 +609,7 @@ and `needs_person` have never been recorded on the live server.
 
 ### G3. The project Lumi files a task in
 
-- **Place:** `crates/server/src/lumi.rs`, `apply_lumi_item` (`create_issue`);
-  `crates/server/src/services/projects.rs`, `find_by_name`.
-- **Today:** the project by exact name; a name that matches none silently
-  files the task in no project.
-- **Wrong how often:** not recorded: nothing stores this reading.
-- **A wrong answer costs:** a task in no project, with nobody told.
-- **Ruling:** Keep, with a defect (F6): the miss should be refused or said.
+Gone: Lumi files a task with the person tool `create_task`.
 
 ### G4. Task keys in a Lumi request
 
@@ -796,7 +783,7 @@ Fixed code, none of them for the model.
 | F3 | The runner tells the server why a run stopped in sentences the server matches (`host_lost`, `persist_run_metrics`, `setup_output`): the lone-run memory stop is filed `runner`; the runner's "the server refused this run's report" never matches the server's `refused the runner's report`; a signal reads "the agent exited with None" (A5, A9, H1). | The kind of failure should be a field of the completion; a reworded sentence silently changes retries and the run cap. |
 | F4 | `is_any` is a prefix match (D5). | An agent named "Anya" makes a status "any agent". |
 | F5 | `stale` and `startup_failure` fail a check on the server and pass in the runner (E3). | Two answers for one pull request. |
-| F6 | A dismissed proposal refuses the same title for good (F-1); Lumi's `create_issue` files a task in no project when the name misses (G3). | Silent losses. |
+| F6 | A dismissed proposal refuses the same title for good (F-1). | A silent loss. |
 | F7 | `legacy_marker_run` is dead after the cutover (B2). | Remove it. |
 | F8 | `hulahoop-extensions`' `CONTRACT.md` still says Hulahoop reads its text markers. | Out of date; to be fixed in that repository. |
 

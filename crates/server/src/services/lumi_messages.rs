@@ -112,27 +112,6 @@ impl<'a> LumiMessageService<'a> {
         .await?;
         Ok(inserted.rows_affected() == 1)
     }
-
-    /// Mark a proposal as applied.
-    pub async fn mark_applied(&self, id: Uuid) -> Result<LumiMessage> {
-        sqlx::query("update lumi_messages set proposal_state = 'applied' where id = ?")
-            .bind(id)
-            .execute(&self.db.pool)
-            .await?;
-        self.get(id).await
-    }
-
-    /// Dismiss a proposal that is still open. One already applied or
-    /// dismissed is left as it is.
-    pub async fn dismiss(&self, id: Uuid) -> Result<LumiMessage> {
-        sqlx::query(
-            "update lumi_messages set proposal_state = 'dismissed' where id = ? and proposal_state = 'open'",
-        )
-        .bind(id)
-        .execute(&self.db.pool)
-        .await?;
-        self.get(id).await
-    }
 }
 
 #[cfg(test)]

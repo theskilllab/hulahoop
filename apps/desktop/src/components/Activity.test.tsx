@@ -484,3 +484,51 @@ describe("a parent's activity with its sub-tasks", () => {
     expect(card("r-own")).not.toBeNull();
   });
 });
+
+describe("Lumi's changes in the activity", () => {
+  const lumi = {
+    id: "call-1",
+    state: "done",
+    text: "Started EX-5",
+    activity: "started this task",
+    reason: null,
+    group: null,
+    task: { issueId: "i1", key: "EX-5", title: "Water the ferns" },
+    undo: "none",
+    for: "Dana",
+    forMe: true,
+    createdAt: "2026-03-01T11:00:00Z",
+  };
+  const task = () =>
+    ({
+      id: "i1",
+      status: "in_progress",
+      runs: [run({ id: "r1", startedAt: "2026-03-01T12:00:00Z", createdAt: "2026-03-01T12:00:00Z" })],
+      comments: [comment({ id: "c1", authorType: "human", author: "you", body: "Please start it.", createdAt: "2026-03-01T10:00:00Z" })],
+      lumiActions: [lumi],
+      pinnedCommentId: null,
+      blockedBy: null,
+    }) as unknown as Issue;
+  const show = () =>
+    render(<Activity issue={task()} agents={[]} draft="" onDraft={vi.fn()} onOpenTranscript={vi.fn()} onOpenTask={vi.fn()} onChanged={vi.fn()} onError={vi.fn()} />);
+  const rows = () => [...document.querySelectorAll<HTMLElement>(".act-list > li")];
+  const kind = (row: HTMLElement) =>
+    row.classList.contains("lumi") ? "lumi" : row.id.startsWith("run-") ? "run" : row.id.startsWith("comment-") ? "comment" : "other";
+
+  beforeEach(() => cleanup());
+
+  it("sits between the comment and the run, newest first", () => {
+    show();
+    expect(rows().map(kind)).toEqual(["run", "lumi", "comment"]);
+    expect(rows()[1].textContent).toContain("Lumi, for you");
+    expect(rows()[1].textContent).toContain("started this task");
+  });
+
+  it("shows under Comments and not under Agent runs", () => {
+    show();
+    fireEvent.click(screen.getByRole("button", { name: "Comments" }));
+    expect(rows().map(kind)).toEqual(["lumi", "comment"]);
+    fireEvent.click(screen.getByRole("button", { name: "Agent runs" }));
+    expect(rows().map(kind)).toEqual(["run"]);
+  });
+});
