@@ -1,0 +1,19 @@
+.lumi-ask {
+  display: grid;
+  align-content: start;
+  gap: var(--s4);
+  max-width: 880px;
+  padding: var(--s5) var(--s6) var(--s6);
+  overflow-y: auto;
+}
+.lumi-ask h2 { margin: 0; font-size: var(--fs-xl); }
+.lumi-ask-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }
+.lumi-ask-question {
+  display: grid;
+  gap: var(--s2);
+  padding: var(--s3);
+  border-radius: var(--r-md);
+  border-left: 3px solid var(--accent);
+  background: var(--accent-soft);
+}
+.lumi-ask-form { display: grid; gap: var(--s2); }

@@ -6,6 +6,7 @@
 //! Every `tools/call`
 //! leaves a row in `mcp_calls`. `docs/MCP.md` is the published contract.
 
+mod ask_tools;
 mod branch_tools;
 mod change_tools;
 mod checklist_tools;

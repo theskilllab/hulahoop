@@ -37,3 +37,11 @@ export async function undoLumiAction(callId: string): Promise<LumiAction> {
   );
   return data.undoLumiAction;
 }
+
+/** Answers the question Lumi left on a task; the answer becomes the person's comment. Throws the refusal. */
+export async function answerLumiQuestion(issueId: string, answer: string): Promise<void> {
+  await gql<{ answerLumiQuestion: { id: string } }>(
+    `mutation ($issueId: UUID!, $answer: String!) { answerLumiQuestion(issueId: $issueId, answer: $answer) { id } }`,
+    { issueId, answer },
+  );
+}

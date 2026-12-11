@@ -291,6 +291,10 @@ pub struct Issue {
     /// A person's judgement that the description is good enough to work
     /// from. A marker: nothing is enforced by it.
     pub ready: bool,
+    /// Lumi's open question on this task, a comment; `None` when none waits.
+    /// Read through the `lumiQuestion` resolver.
+    #[graphql(skip)]
+    pub lumi_question_id: Option<Uuid>,
 }
 
 impl Issue {
@@ -299,6 +303,13 @@ impl Issue {
     pub fn status_enum(&self) -> hulahoop_core::IssueStatus {
         hulahoop_core::IssueStatus::parse(&self.status)
             .unwrap_or(hulahoop_core::IssueStatus::Backlog)
+    }
+
+    /// Lumi's question waiting on this task. A finished task offers none,
+    /// even when one was left open on it.
+    pub fn open_lumi_question(&self) -> Option<Uuid> {
+        self.lumi_question_id
+            .filter(|_| !self.status_enum().is_terminal())
     }
 }
 

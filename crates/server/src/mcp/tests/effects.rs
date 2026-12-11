@@ -35,7 +35,7 @@ const FALLBACK_VERB: &str = "made a change to";
 
 /// Each changing tool's verb, rest and whether it can be undone (the plan's
 /// table P4, placeholders named as the tool's own required arguments).
-const CHANGES: [(&str, &str, &str, bool); 25] = [
+const CHANGES: [(&str, &str, &str, bool); 27] = [
     ("create_task", "created", "", true),
     ("comment", "commented on", "", true),
     ("answer_question", "answered the question on", "", false),
@@ -66,6 +66,8 @@ const CHANGES: [(&str, &str, &str, bool); 25] = [
     ("plan_again", "sent back to planning", "", false),
     ("pass_turn", "passed the stopped turn on", "", false),
     ("mark_task", "marked", " as {as}", true),
+    ("ask_person", "asked a question on", "", false),
+    ("answer_lumi", "answered Lumi's question on", "", false),
 ];
 
 fn person_tools() -> Vec<String> {
@@ -214,4 +216,14 @@ fn no_verb_in_the_table_holds_a_placeholder() {
             assert!(!change.verb.contains('{'), "{tool}: {}", change.verb);
         }
     }
+}
+
+/// HUL-135 D4: `ask_person` exists for work nobody is watching, so a routine
+/// may ask; it is declared, never undone.
+#[test]
+fn a_routine_may_leave_a_question_for_a_person() {
+    assert!(effects::declared("ask_person"));
+    let effect = effects::effect("ask_person");
+    assert_eq!(effects::refusal(&effect, Some(&ask(Origin::Routine))), None);
+    assert!(matches!(change("ask_person").undo, Undo::Never));
 }

@@ -3,7 +3,7 @@
 //! names, required arguments and result fields are never renamed or removed.
 
 use super::{
-    branch_tools, change_tools, checklist_tools, folder_tools, link_tools, marker_tools,
+    ask_tools, branch_tools, change_tools, checklist_tools, folder_tools, link_tools, marker_tools,
     proposal_tools, pull_request_tools, report_tools, repository_tools, split_tools, turn_tools,
 };
 use anyhow::{anyhow, Result};
@@ -355,6 +355,7 @@ fn offered(kind: Kind, choosing: bool) -> impl Iterator<Item = &'static Tool> {
         .chain(split_tools::TOOLS)
         .chain(turn_tools::TOOLS)
         .chain(marker_tools::TOOLS)
+        .chain(ask_tools::TOOLS)
         .filter(move |tool| tool.kind == kind && (tool.when == When::Always || choosing))
 }
 

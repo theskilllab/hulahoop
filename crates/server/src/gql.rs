@@ -2064,6 +2064,17 @@ impl Mutation {
             .await?)
     }
 
+    /// Answer the question Lumi left on a task: the answer becomes the
+    /// person's comment on it and the question leaves the Inbox.
+    async fn answer_lumi_question(
+        &self,
+        ctx: &Context<'_>,
+        issue_id: Uuid,
+        answer: String,
+    ) -> async_graphql::Result<Issue> {
+        lumi_questions::answer(ctx, issue_id, &answer).await
+    }
+
     /// Accept the split the task waits on: its sub-tasks are filed in order.
     async fn accept_split(
         &self,
@@ -2239,6 +2250,12 @@ impl Issue {
     /// The changes Lumi made on the task, oldest first, leaving out its comments.
     async fn lumi_actions(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<LumiAction>> {
         lumi::on_task(ctx, self.id).await
+    }
+
+    /// The question Lumi left open on the task for a person; none when no
+    /// question waits or the task is finished.
+    async fn lumi_question(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<Comment>> {
+        lumi_questions::open(ctx, self).await
     }
 
     /// The turn a decision model's reading stopped, while the task waits on it.
@@ -2693,6 +2710,7 @@ async fn set_issue_project(
 mod link_loader;
 mod links;
 mod lumi;
+mod lumi_questions;
 mod ready;
 mod repository;
 mod splits;

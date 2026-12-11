@@ -198,6 +198,8 @@ export interface Issue {
   pinnedCommentId: string | null;
   /** The pinned comment itself: an agent's question, or the server's reason for stopping the task. */
   pinnedComment?: Comment | null;
+  /** The question Lumi left open on the task for a person; null when none waits. */
+  lumiQuestion?: { id: string; body: string; createdAt: string } | null;
   /** When the task last changed; every status move sets it. */
   updatedAt: string;
   /** Why a blocked task's failed run failed, as the decision model read it; null without a reading. */
@@ -623,6 +625,7 @@ export const ISSUE_SUMMARY_FIELDS = `
   assignee { type id name }
   moves updatedAt
   pinnedComment { id author authorType body pinned createdAt }
+  lumiQuestion { id body createdAt }
   stuckReason { text quote reader } waitsOnSubTasks
   currentRun { id agentId status waitReason }
   parent { id key priority }

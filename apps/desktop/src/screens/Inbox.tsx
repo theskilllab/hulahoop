@@ -4,6 +4,7 @@ import Icon from "../Icon";
 import PageHeader from "../PageHeader";
 import InboxList from "../components/InboxList";
 import InboxTaskPane from "../components/InboxTaskPane";
+import LumiAskPane from "../components/LumiAskPane";
 import PullRequestPane from "../components/PullRequestPane";
 import SplitPane from "../components/SplitPane";
 import { plural } from "../components/TaskBits";
@@ -14,8 +15,8 @@ import { LIST_REFRESH_MS } from "./PullRequests";
 const reason = (cause: unknown) => String(cause instanceof Error ? cause.message : cause);
 
 /**
- * What waits for a person, dealt with in place: an agent's question answered,
- * a stopped task resumed or moved, a pull request reviewed and merged. An item
+ * What waits for a person, dealt with in place: an agent's or Lumi's question
+ * answered, a stopped task resumed or moved, a pull request reviewed and merged. An item
  * leaves the list as soon as its task no longer waits.
  */
 export default function Inbox({
@@ -72,9 +73,20 @@ export default function Inbox({
       );
     }
     if (item.kind === "review" && prs === null) return <div className="pr-skel" aria-busy="true" />;
+    if (item.kind === "ask") {
+      return (
+        <LumiAskPane
+          key={item.id}
+          item={item}
+          onOpenTask={onOpenTask}
+          onChanged={() => changed()}
+          onError={(message) => showToast(message, true)}
+        />
+      );
+    }
     return (
       <InboxTaskPane
-        key={item.issue.id}
+        key={item.id}
         item={item}
         projects={projects}
         titleOf={titleOf}
@@ -85,12 +97,12 @@ export default function Inbox({
     );
   }
 
-  const current = items.find((item) => item.issue.id === selected.id);
+  const current = items.find((item) => item.id === selected.id);
   return (
     <section className="screen fill inbox">
       <PageHeader
         title="Inbox"
-        subtitle={`${plural(count("question"), "question")} · ${count("stopped")} stopped · ${count("review")} to review`}
+        subtitle={`${plural(count("question") + count("ask"), "question")} · ${count("stopped")} stopped · ${count("review")} to review`}
       />
       {items.length === 0 ? (
         <div className="empty-inbox">
@@ -115,7 +127,7 @@ function useSelection(items: InboxItem[]) {
   const [wanted, setWanted] = useState<string | null>(null);
   const lastIndex = useRef(0);
   const id = selectionAfter(items, wanted, lastIndex.current);
-  const index = items.findIndex((item) => item.issue.id === id);
+  const index = items.findIndex((item) => item.id === id);
 
   useEffect(() => {
     if (index >= 0) lastIndex.current = index;

@@ -1,10 +1,11 @@
 //! Tasks. The code and the table call a task an issue.
 //!
-//! The service is six files: this one reads a task, `workflow.rs` holds what
+//! The service is seven files: this one reads a task, `workflow.rs` holds what
 //! the workflow writes on a task, `fields.rs` holds what a person does to one,
 //! the keys tasks are named by, and the lists, `merges.rs` holds its merge
-//! record, `repo_choice.rs` holds the repository an agent chose for it, and
-//! `reads.rs` holds its history and what changed in a workspace.
+//! record, `repo_choice.rs` holds the repository an agent chose for it,
+//! `lumi_questions.rs` holds Lumi's open question on it, and `reads.rs` holds
+//! its history and what changed in a workspace.
 
 use crate::db::Db;
 use crate::model::Issue;
@@ -41,6 +42,7 @@ impl<'a> IssueService<'a> {
 }
 
 mod fields;
+mod lumi_questions;
 mod merges;
 mod onboarding;
 mod reads;

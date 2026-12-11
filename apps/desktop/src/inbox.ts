@@ -1,7 +1,7 @@
 import type { IssueSummary, PullRequest } from "./api";
 
 /** Why an item waits for a person. */
-export type InboxKind = "question" | "stopped" | "review";
+export type InboxKind = "question" | "ask" | "stopped" | "review";
 
 /** Why a stopped task is stuck, as the decision model read its failed run. */
 export interface InboxReason {
@@ -11,8 +11,10 @@ export interface InboxReason {
   reader: string;
 }
 
-/** One task waiting for a person, as the Inbox lists it. */
+/** One thing waiting for a person on a task, as the Inbox lists it. */
 export interface InboxItem {
+  /** The task's id, or `ask:<task id>` for Lumi's question: a task can wait on both. */
+  id: string;
   issue: IssueSummary;
   kind: InboxKind;
   /** Who put it in front of a person; null when nobody can be named. */
@@ -23,7 +25,7 @@ export interface InboxItem {
   reason: InboxReason | null;
 }
 
-const KIND_ORDER: InboxKind[] = ["question", "stopped", "review"];
+const KIND_ORDER: InboxKind[] = ["question", "ask", "stopped", "review"];
 
 function kindOf(issue: IssueSummary): InboxKind | null {
   if (issue.status === "in_review") return "review";
@@ -46,14 +48,23 @@ function reasonOf(issue: IssueSummary, kind: InboxKind): InboxReason | null {
   return { text: reason.text, quote: reason.quote, reader: reason.reader };
 }
 
+/** Lumi's open question on a task as an item; a finished task's question is not offered. */
+function lumiAsks(issue: IssueSummary): InboxItem | null {
+  const question = issue.lumiQuestion;
+  if (!question || issue.status === "done" || issue.status === "cancelled") return null;
+  return { id: `ask:${issue.id}`, issue, kind: "ask", raisedBy: "Lumi", since: question.createdAt, reason: null };
+}
+
 /** What waits for a person, in the order the Inbox lists it. */
 export function inboxItems(issues: IssueSummary[]): InboxItem[] {
   const items: InboxItem[] = [];
   for (const issue of issues) {
     const kind = kindOf(issue);
     if (kind) {
-      items.push({ issue, kind, raisedBy: raisedBy(issue, kind), since: issue.updatedAt, reason: reasonOf(issue, kind) });
+      items.push({ id: issue.id, issue, kind, raisedBy: raisedBy(issue, kind), since: issue.updatedAt, reason: reasonOf(issue, kind) });
     }
+    const ask = lumiAsks(issue);
+    if (ask) items.push(ask);
   }
   return items.sort(
     (a, b) =>
@@ -63,11 +74,11 @@ export function inboxItems(issues: IssueSummary[]): InboxItem[] {
   );
 }
 
-/** The id to select: `wanted` if still listed, else the item at `lastIndex` (clamped), else null. */
+/** The item id to select: `wanted` if still listed, else the item at `lastIndex` (clamped), else null. */
 export function selectionAfter(items: InboxItem[], wanted: string | null, lastIndex: number): string | null {
   if (items.length === 0) return null;
-  if (items.some((item) => item.issue.id === wanted)) return wanted;
-  return items[Math.min(Math.max(lastIndex, 0), items.length - 1)].issue.id;
+  if (items.some((item) => item.id === wanted)) return wanted;
+  return items[Math.min(Math.max(lastIndex, 0), items.length - 1)].id;
 }
 
 /** The open pull request of a task in review: the one it names, else the first linked to it. */
