@@ -214,6 +214,8 @@ export interface Issue {
   parent?: { id: string; key: string; title?: string; priority?: string } | null;
   /** Its sub-tasks, in their order; empty when it is not a parent. */
   subTasks?: SubTaskSummary[];
+  /** Blocked only because every unfinished sub-task is: nothing on it can be answered or resumed. */
+  waitsOnSubTasks?: boolean;
   /** The turn the current status is on; null when no turn line applies. */
   turnNumber?: number | null;
   /** How many turns the current status may take (`Turns:` in the workflow). */
@@ -621,7 +623,7 @@ export const ISSUE_SUMMARY_FIELDS = `
   assignee { type id name }
   moves updatedAt
   pinnedComment { id author authorType body pinned createdAt }
-  stuckReason { text quote reader }
+  stuckReason { text quote reader } waitsOnSubTasks
   currentRun { id agentId status waitReason }
   parent { id key priority }
   subTasks { id key title status assignee { type id name } currentRun { id agentId status waitReason } }
@@ -642,7 +644,7 @@ export const ISSUE_DETAIL_FIELDS = `
   title body status priority dueDate attempt runCount mergeRevision pinnedCommentId
   blockedBy projectName prUrl prNumber fileCount
   mergeAfter mergeBefore
-  parent { id key title priority }
+  parent { id key title priority } waitsOnSubTasks
   subTasks { id key title status assignee { type id name } currentRun { id agentId status waitReason } }
   assignee { type id name }
   stats { ${STATS_FIELDS} }

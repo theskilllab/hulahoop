@@ -2226,6 +2226,12 @@ impl Issue {
         turn_readings::stopped(ctx, self).await
     }
 
+    /// Blocked only because every unfinished sub-task is; nothing on this
+    /// task can be answered or resumed.
+    async fn waits_on_sub_tasks(&self, ctx: &Context<'_>) -> async_graphql::Result<bool> {
+        Ok(engine(ctx).blocked_by_sub_tasks(self).await?)
+    }
+
     /// The task this one is a sub-task of.
     async fn parent(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<Issue>> {
         links::parent(ctx, self.id).await

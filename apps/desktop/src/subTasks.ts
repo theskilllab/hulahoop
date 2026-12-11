@@ -39,6 +39,12 @@ export function rollUp(subTasks: SubTaskSummary[]): SubTaskRoll {
   };
 }
 
+/** The blocked sub-tasks, in the parent's order: what the chip and the
+ *  "Waiting on its sub-tasks" card name. */
+export function blockedSubTasks(issue: { subTasks?: SubTaskSummary[] }): SubTaskSummary[] {
+  return (issue.subTasks ?? []).filter((sub) => sub.status === "blocked");
+}
+
 /** One line of the marker's menu: `KEY · Status · Assignee · Title`. */
 export function menuLine(sub: SubTaskSummary, statusTitle: (status: string) => string): string {
   return `${menuLead(sub, statusTitle)} · ${sub.title}`;

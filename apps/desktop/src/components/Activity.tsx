@@ -17,6 +17,7 @@ import Seg from "./Seg";
 import SplitCard from "./SplitCard";
 import StoppedTurnCard from "./StoppedTurnCard";
 import { Avatar, RunStatusChip, fmtDuration, fmtTokens, fmtUsd, fmtWhen, isLiveRun, plural, waitingFor } from "./TaskBits";
+import WaitingOnSubTasks from "./WaitingOnSubTasks";
 
 function commentKind(comment: Comment): "agent" | "lumi" | "server" | "human" {
   if (comment.authorType === "agent") return "agent";
@@ -457,7 +458,8 @@ export default function Activity({
         />
       </div>
       <EffortRoll issue={issue} mode={mode} onMode={setMode} onOpen={onOpenTask} />
-      {issue.status === "blocked" ? <BlockedQuestion issue={issue} question={question} onChanged={onChanged} onError={onError} /> : null}
+      {issue.waitsOnSubTasks ? <WaitingOnSubTasks issue={issue} onOpen={onOpenTask} /> : null}
+      {issue.status === "blocked" && !issue.waitsOnSubTasks ? <BlockedQuestion issue={issue} question={question} onChanged={onChanged} onError={onError} /> : null}
       <div className="composer">
         <MentionEditor value={draft} onChange={(value) => onDraft(() => value)} candidates={candidates} onSubmit={() => void send()} />
         <div className="composer-foot">

@@ -142,8 +142,14 @@ rule that fits:
 
 So three Done and one In review is In review, one In review and one running is
 In progress, and some Done with the rest in Backlog is In progress. A parent
-In progress with a blocked sub-task carries a red marker naming it, on its card
-and in its panel.
+with a blocked sub-task carries a red marker naming it, on its card and in its
+panel, whatever its own status, Blocked included.
+
+A parent whose Blocked is derived waits on its sub-tasks: its panel names each
+blocked sub-task, with a link to it, and offers no Resume; it is not listed in
+the Inbox, where its blocked sub-tasks already are. Resume or an answer sent
+for it is refused, saying its status follows from its sub-tasks, and changes
+nothing.
 
 A parent blocked on its own account (an open split, its planning turn's
 question, a failed planning run, the turn cap) keeps that block until it is

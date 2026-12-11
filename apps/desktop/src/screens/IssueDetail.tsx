@@ -489,7 +489,7 @@ function Properties({
           value={issue.status}
           options={[issue.status, ...moves].map((status) => ({ value: status, label: title(status) }))}
           disabled={busy !== null || moves.length === 0}
-          title={moves.length ? undefined : "The workflow declares no moves from here"}
+          title={moves.length ? undefined : issue.subTasks?.length ? "Its status follows from its sub-tasks" : "The workflow declares no moves from here"}
           onChange={move}
         />
       </dd>

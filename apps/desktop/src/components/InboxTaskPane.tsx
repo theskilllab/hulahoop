@@ -84,7 +84,8 @@ function StoppedMoves({
     }
   }
 
-  if (moves.length === 0) return <p className="muted small">The workflow declares no moves from here.</p>;
+  // A parent's status follows from its sub-tasks: workflow moves never apply to it.
+  if (moves.length === 0) return issue.subTasks?.length ? null : <p className="muted small">The workflow declares no moves from here.</p>;
   return (
     <div className="inbox-task-moves">
       {moves.map((status) => (
