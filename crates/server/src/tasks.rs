@@ -498,17 +498,24 @@ mod tests {
         let engine = &fixture.engine;
 
         let active = IssueService::new(&engine.db)
-            .list(fixture.workspace, None, None, false, false)
+            .list(fixture.workspace, None, None, false, false, None)
             .await
             .unwrap();
         assert_eq!(active.iter().map(|i| i.id).collect::<Vec<_>>(), vec![open]);
         let all = IssueService::new(&engine.db)
-            .list(fixture.workspace, Some(fixture.project), None, true, false)
+            .list(
+                fixture.workspace,
+                Some(fixture.project),
+                None,
+                true,
+                false,
+                None,
+            )
             .await
             .unwrap();
         assert_eq!(all.len(), 3);
         let done = IssueService::new(&engine.db)
-            .list(fixture.workspace, None, Some("done"), true, false)
+            .list(fixture.workspace, None, Some("done"), true, false, None)
             .await
             .unwrap();
         assert_eq!(done.len(), 1);

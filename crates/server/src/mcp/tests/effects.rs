@@ -8,6 +8,9 @@ use crate::mcp::lumi_caller::{LumiAsk, Origin};
 use crate::mcp::tools::{self, Kind};
 use uuid::Uuid;
 
+/// The one person tool Lumi uses only when a person asks in the conversation.
+const ASKED_ONLY_TOOL: &str = "mark_task";
+
 /// The person tools that only read (the parent plan's D4).
 const READS: [&str; 15] = [
     "list_agents",
@@ -32,7 +35,7 @@ const FALLBACK_VERB: &str = "made a change to";
 
 /// Each changing tool's verb, rest and whether it can be undone (the plan's
 /// table P4, placeholders named as the tool's own required arguments).
-const CHANGES: [(&str, &str, &str, bool); 24] = [
+const CHANGES: [(&str, &str, &str, bool); 25] = [
     ("create_task", "created", "", true),
     ("comment", "commented on", "", true),
     ("answer_question", "answered the question on", "", false),
@@ -62,6 +65,7 @@ const CHANGES: [(&str, &str, &str, bool); 24] = [
     ("reject_split", "rejected the split of", "", false),
     ("plan_again", "sent back to planning", "", false),
     ("pass_turn", "passed the stopped turn on", "", false),
+    ("mark_task", "marked", " as {as}", true),
 ];
 
 fn person_tools() -> Vec<String> {
@@ -114,7 +118,7 @@ fn each_changing_tool_says_what_it_did() {
         let change = change(tool);
         assert_eq!((change.verb, change.rest), (verb, rest), "{tool}");
         assert_eq!(matches!(change.undo, Undo::WhenOffered), undoable, "{tool}");
-        assert!(!change.asked_only, "{tool}");
+        assert_eq!(change.asked_only, tool == ASKED_ONLY_TOOL, "{tool}");
         let group = if tool == "create_sub_task" {
             Some("New sub-tasks")
         } else {
@@ -181,13 +185,21 @@ fn an_asked_only_change_is_refused_outside_a_conversation() {
     assert_eq!(effects::refusal(&Effect::Reads, Some(&routine)), None);
 }
 
+/// Ready marker D7, D8: `mark_task` is the one asked-only tool; every other
+/// person tool is open to a routine's Lumi.
 #[test]
-fn no_shipped_tool_is_asked_only_yet() {
+fn only_mark_task_is_asked_only() {
     let routine = ask(Origin::Routine);
-    for tool in person_tools() {
+    let listed = person_tools();
+    assert!(
+        listed.iter().any(|tool| tool == ASKED_ONLY_TOOL),
+        "{listed:?}"
+    );
+    for tool in listed {
+        let refusal = (tool == ASKED_ONLY_TOOL).then_some(ASKED_ONLY);
         assert_eq!(
             effects::refusal(&effects::effect(&tool), Some(&routine)),
-            None,
+            refusal,
             "{tool}"
         );
     }

@@ -75,7 +75,8 @@ impl IssueService<'_> {
     /// A workspace's tasks, newest first, optionally within one project and
     /// one status. Finished tasks are left out unless asked for: a board that
     /// keeps every finished task for ever buries the work in flight. With
-    /// `top_level`, sub-tasks are left out too.
+    /// `top_level`, sub-tasks are left out too. With `ready`, only tasks in
+    /// Backlog carrying that marker: the marker means nothing elsewhere.
     pub async fn list(
         &self,
         workspace_id: Uuid,
@@ -83,6 +84,7 @@ impl IssueService<'_> {
         status: Option<&str>,
         include_done: bool,
         top_level: bool,
+        ready: Option<bool>,
     ) -> Result<Vec<Issue>> {
         Ok(sqlx::query_as::<_, Issue>(
             "select * from issues
@@ -91,6 +93,7 @@ impl IssueService<'_> {
                 and (? is null or status = ?)
                 and (? or status not in (?, ?))
                 and (not ? or id not in (select issue_id from issue_links where kind = 'part_of'))
+                and (? is null or (status = 'backlog' and ready = ?))
               order by created_at desc",
         )
         .bind(workspace_id)
@@ -102,6 +105,8 @@ impl IssueService<'_> {
         .bind(FINISHED[0].as_str())
         .bind(FINISHED[1].as_str())
         .bind(top_level)
+        .bind(ready)
+        .bind(ready)
         .fetch_all(&self.db.pool)
         .await?)
     }
@@ -190,6 +195,27 @@ impl IssueService<'_> {
         .execute(&self.db.pool)
         .await?;
         Ok(())
+    }
+
+    /// Mark a task Ready, or with `false`, Unplanned.
+    pub async fn set_ready(&self, id: Uuid, ready: bool) -> Result<()> {
+        sqlx::query("update issues set ready = ?, updated_at = ? where id = ?")
+            .bind(ready)
+            .bind(now_rfc3339())
+            .bind(id)
+            .execute(&self.db.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Whether any task of a workspace, in any status, is marked Ready.
+    pub async fn any_ready(&self, workspace_id: Uuid) -> Result<bool> {
+        Ok(sqlx::query_scalar(
+            "select exists(select 1 from issues where workspace_id = ? and ready = 1)",
+        )
+        .bind(workspace_id)
+        .fetch_one(&self.db.pool)
+        .await?)
     }
 
     /// Say who is on a task, or with `None` for both, that nobody is.

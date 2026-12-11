@@ -30,6 +30,7 @@ mod next_agent;
 mod null_default;
 mod onboarding;
 mod pi_key;
+mod ready;
 mod runner_api;
 mod runs;
 mod tool_folders;
