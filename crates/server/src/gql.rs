@@ -58,6 +58,7 @@ use futures::{future, stream};
 use link_loader::LinkLoader;
 use links::SubTaskLinked;
 use lumi::LumiAction;
+use proposals::{ProposalOrigin, ProposalOutcome, TaskProposal};
 use repository::EnvironmentChoice;
 use splits::SplitCard;
 use std::path::Path;
@@ -276,6 +277,16 @@ impl Query {
             .github_installations()
             .await
             .map_err(|e| async_graphql::Error::new(e.to_string()))
+    }
+
+    /// A workspace's open proposed tasks, newest first. A person who is not
+    /// a member of it gets an error and none.
+    async fn task_proposals(
+        &self,
+        ctx: &Context<'_>,
+        workspace_id: Uuid,
+    ) -> async_graphql::Result<Vec<TaskProposal>> {
+        proposals::open(ctx, workspace_id).await
     }
 
     /// The signed-in user and their role in the server's workspace.
@@ -2094,6 +2105,27 @@ impl Mutation {
         ready::set(ctx, issue_id, ready).await
     }
 
+    /// Accept proposed tasks: each is filed in Backlog in the project it came
+    /// from, at `priority` (medium when left out). One outcome per id, in order.
+    async fn accept_proposals(
+        &self,
+        ctx: &Context<'_>,
+        ids: Vec<Uuid>,
+        priority: Option<String>,
+    ) -> async_graphql::Result<Vec<ProposalOutcome>> {
+        proposals::accept(ctx, ids, priority).await
+    }
+
+    /// Dismiss proposed tasks; they are kept, so the same idea is not proposed
+    /// again. One outcome per id, in order.
+    async fn dismiss_proposals(
+        &self,
+        ctx: &Context<'_>,
+        ids: Vec<Uuid>,
+    ) -> async_graphql::Result<Vec<ProposalOutcome>> {
+        proposals::dismiss(ctx, ids).await
+    }
+
     /// Pass a turn the decision model stopped: the task goes on to the next
     /// agent as if the reading had not stopped it.
     async fn pass_turn(&self, ctx: &Context<'_>, issue_id: Uuid) -> async_graphql::Result<Issue> {
@@ -2234,6 +2266,15 @@ impl Issue {
     /// The other tasks of its split, in merge order.
     async fn siblings(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Sibling>> {
         Ok(engine(ctx).split_of(self.id).await?.1)
+    }
+
+    /// The proposal the task was filed from; none for a task no proposal
+    /// became.
+    async fn proposed_from(
+        &self,
+        ctx: &Context<'_>,
+    ) -> async_graphql::Result<Option<ProposalOrigin>> {
+        proposals::origin(ctx, self.id).await
     }
 
     /// The split the task waits on, while it is blocked on its question.
@@ -2711,6 +2752,7 @@ mod link_loader;
 mod links;
 mod lumi;
 mod lumi_questions;
+mod proposals;
 mod ready;
 mod repository;
 mod splits;

@@ -18,6 +18,7 @@ import Activity from "../components/Activity";
 import AgentBox from "../components/AgentBox";
 import ArtifactsSection from "../components/ArtifactsSection";
 import PartOf from "../components/PartOf";
+import ProposedFrom from "../components/ProposedFrom";
 import PriorityField from "../components/PriorityField";
 import { MarkdownView, RichText } from "../components/prose";
 import Select, { type SelectOption } from "../components/Select";
@@ -199,6 +200,7 @@ export default function IssueDetail({
     <div className="tpage" {...drag.handlers}>
       <div className="tpage-main">
         {issue.parent ? <PartOf parent={issue.parent} onOpen={onOpen} /> : null}
+        {issue.proposedFrom ? <ProposedFrom origin={issue.proposedFrom} onOpen={onOpen} /> : null}
         <TitleField title={issue.title} onSave={(title) => save({ title })} />
         <DescriptionField
           body={issue.body}

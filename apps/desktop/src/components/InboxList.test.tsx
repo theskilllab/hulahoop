@@ -21,7 +21,7 @@ const stopped = (reason: typeof REASON | null): InboxItem =>
     reason,
   }) as InboxItem;
 
-const show = (item: InboxItem) => render(<InboxList items={[item]} selectedId={null} onSelect={vi.fn()} />);
+const show = (item: InboxItem) => render(<InboxList entries={[item]} selectedId={null} onSelect={vi.fn()} checked={new Set()} onCheck={vi.fn()} />);
 
 describe("InboxList: why a stopped task is stuck", () => {
   it("shows the decision model's sentence and the quoted line, marked as its reading", () => {

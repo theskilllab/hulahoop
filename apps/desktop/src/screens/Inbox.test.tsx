@@ -184,7 +184,7 @@ const detail = (over: Partial<PullRequestDetail> = {}): PullRequestDetail => ({
 });
 
 function props(issues: IssueSummary[]) {
-  return { issues, projects: [], workflow, onOpenTask: vi.fn(), onOpenSettings: vi.fn(), onChanged: vi.fn() };
+  return { issues, projects: [], workflow, onOpenTask: vi.fn(), onOpenSettings: vi.fn(), onChanged: vi.fn(), proposals: [], onProposalsChanged: vi.fn().mockResolvedValue(undefined) };
 }
 
 /** The rows of the list on the left: each is a button that says whether it is selected. */

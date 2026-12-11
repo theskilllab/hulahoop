@@ -1,13 +1,12 @@
 //! The tools for proposed tasks. A run proposes; a person lists what was
 //! proposed and accepts or dismisses each one.
 
-use super::person_tools::member;
 use super::tools::{optional, required, Args, Kind, Tool, Type, When, PRIORITIES, WORKSPACE};
 use super::Touched;
 use crate::engine::Engine;
 use crate::model::{Issue, Run};
-use crate::services::task_proposals::{NewTaskProposal, TaskProposal, STATES};
-use crate::services::{AgentService, IssueService, TaskProposalService};
+use crate::services::task_proposals::{Listed, NewTaskProposal, TaskProposal, STATES};
+use crate::services::TaskProposalService;
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -120,12 +119,9 @@ pub(super) async fn propose(
 pub(super) async fn list(engine: &Engine, workspace: Uuid, args: &Args) -> Result<Value> {
     let state = args.text("state").unwrap_or("open");
     let rows = TaskProposalService::new(&engine.db)
-        .list(workspace, state)
+        .listed(workspace, state)
         .await?;
-    let mut listed = Vec::with_capacity(rows.len());
-    for row in &rows {
-        listed.push(entry(engine, row).await?);
-    }
+    let listed: Vec<Value> = rows.into_iter().map(entry).collect();
     Ok(json!({ "proposals": listed }))
 }
 
@@ -171,42 +167,24 @@ async fn theirs(
     let Some(id) = args.id("proposal")? else {
         bail!("name the proposal by its id");
     };
-    let found = TaskProposalService::new(&engine.db).find(id).await?;
-    let Some(proposal) = found else {
-        bail!("no such proposal: {id}");
-    };
-    if member(engine, user, proposal.workspace_id).await.is_err() {
-        bail!("no such proposal: {id}");
-    }
+    let proposal = engine.proposal_of(id, user).await?;
     touched.workspace = Some(proposal.workspace_id);
     Ok(proposal)
 }
 
 /// A proposal as a person reads it: with the agent's name and the keys of
 /// the task it came from and the task it became.
-async fn entry(engine: &Engine, proposal: &TaskProposal) -> Result<Value> {
-    let agent = match proposal.agent_id {
-        Some(agent) => AgentService::new(&engine.db).find(agent).await?,
-        None => None,
-    };
-    let issues = IssueService::new(&engine.db);
-    let from = match proposal.issue_id {
-        Some(issue) => issues.find(issue).await?,
-        None => None,
-    };
-    let task = match proposal.task_id {
-        Some(task) => issues.find(task).await?,
-        None => None,
-    };
-    Ok(json!({
+fn entry(row: Listed) -> Value {
+    let proposal = row.proposal;
+    json!({
         "id": proposal.id,
         "title": proposal.title,
         "body": proposal.body,
         "reason": proposal.reason,
         "state": proposal.state,
-        "proposed_by": agent.map(|agent| agent.name),
-        "from_task": from.map(|task| task.issue_key),
-        "task": task.map(|task| task.issue_key),
+        "proposed_by": row.proposed_by,
+        "from_task": row.from_key,
+        "task": row.task_key,
         "created_at": proposal.created_at,
-    }))
+    })
 }

@@ -1,0 +1,2 @@
+.inbox-filter { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); padding: var(--s2) var(--s5); border-bottom: 0.5px solid var(--line); }
+.inbox-filter-all { display: inline-flex; align-items: center; gap: var(--s1); font-size: var(--fs-xs); color: var(--muted); }

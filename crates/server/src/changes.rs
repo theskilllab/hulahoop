@@ -567,6 +567,31 @@ mod tests {
         assert_ne!(seen[0].workspace_id, Some(f.workspace));
     }
 
+    /// The Inbox reloads its proposals on this event, so a proposal an agent
+    /// files reaches the count without a reload.
+    #[tokio::test]
+    async fn a_new_proposal_is_announced_to_its_workspace() {
+        let mut f = fixture().await;
+        let task = issue(&f.db, f.workspace, "LOC-1").await;
+        settle(&mut f.events).await;
+
+        sqlx::query(
+            "insert into task_proposals (id, workspace_id, issue_id, title, body, reason, created_at) values (?, ?, ?, 'Retry', 'what', 'why', ?)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(f.workspace)
+        .bind(task)
+        .bind(db::now_rfc3339())
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+
+        let seen = settle(&mut f.events).await;
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert_eq!(seen[0].workspace_id, Some(f.workspace));
+        assert_eq!(seen[0].tables, vec!["task_proposals"]);
+    }
+
     #[tokio::test]
     async fn a_deleted_row_is_announced_by_table_alone() {
         let mut f = fixture().await;

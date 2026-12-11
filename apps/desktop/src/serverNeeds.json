@@ -18,6 +18,31 @@
         "UUID"
       ]
     },
+    "acceptProposals": {
+      "args": {
+        "ids": {},
+        "priority": {}
+      },
+      "fields": {
+        "error": {},
+        "id": {},
+        "state": {},
+        "task": {
+          "fields": {
+            "id": {},
+            "key": {},
+            "title": {}
+          }
+        }
+      },
+      "screens": [
+        "Inbox"
+      ],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    },
     "acceptSplit": {
       "args": {
         "issueId": {}
@@ -849,6 +874,29 @@
       ],
       "types": [
         "String"
+      ]
+    },
+    "dismissProposals": {
+      "args": {
+        "ids": {}
+      },
+      "fields": {
+        "error": {},
+        "id": {},
+        "state": {},
+        "task": {
+          "fields": {
+            "id": {},
+            "key": {},
+            "title": {}
+          }
+        }
+      },
+      "screens": [
+        "Inbox"
+      ],
+      "types": [
+        "UUID"
       ]
     },
     "fetchRepo": {
@@ -2265,6 +2313,19 @@
         "projectId": {},
         "projectName": {},
         "projectPrefix": {},
+        "proposedFrom": {
+          "fields": {
+            "fromTask": {
+              "fields": {
+                "id": {},
+                "key": {},
+                "title": {}
+              }
+            },
+            "proposedBy": {},
+            "reason": {}
+          }
+        },
         "reviews": {
           "fields": {
             "body": {},
@@ -3065,6 +3126,39 @@
       "screens": [
         "Skills"
       ],
+      "types": [
+        "UUID"
+      ]
+    },
+    "taskProposals": {
+      "args": {
+        "workspaceId": {}
+      },
+      "fields": {
+        "body": {},
+        "createdAt": {},
+        "fromTask": {
+          "fields": {
+            "id": {},
+            "key": {},
+            "title": {}
+          }
+        },
+        "id": {},
+        "projectId": {},
+        "proposedBy": {},
+        "reason": {},
+        "state": {},
+        "task": {
+          "fields": {
+            "id": {},
+            "key": {},
+            "title": {}
+          }
+        },
+        "title": {}
+      },
+      "screens": [],
       "types": [
         "UUID"
       ]

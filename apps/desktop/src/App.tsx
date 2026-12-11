@@ -59,6 +59,7 @@ import { statusTarget } from "./statusMenu";
 import { useStatusMenu } from "./useStatusMenu";
 import { useSounds } from "./useSounds";
 import { useDockBadge } from "./dockBadge";
+import { useProposals } from "./useProposals";
 import { navName } from "./railCount";
 import RailBadge from "./components/RailBadge";
 import { applyTheme, THEMES } from "./theme";
@@ -315,7 +316,8 @@ export default function App() {
     issues,
     onInbox: view.name === "inbox",
   });
-  useDockBadge(connected && view.name !== "connect" && workspaceId ? inboxItems(issues).length : 0);
+  const { proposals, reload: reloadProposals } = useProposals(connected && view.name !== "connect" ? workspaceId : null);
+  useDockBadge(connected && view.name !== "connect" && workspaceId ? inboxItems(issues).length + proposals.length : 0);
 
   /**
    * Every menu command, from the native menu or its shortcut in a browser tab.
@@ -491,7 +493,7 @@ export default function App() {
     );
   }
 
-  const inboxCount = inboxItems(issues).length;
+  const inboxCount = inboxItems(issues).length + proposals.length;
   const openTasks = issues.filter((issue) => !["done", "cancelled"].includes(issue.status)).length;
   const running = runners.filter((run) => run.status === "running").length;
 
@@ -627,6 +629,8 @@ export default function App() {
         {view.name === "inbox" && (
           <Inbox
             issues={issues}
+            proposals={proposals}
+            onProposalsChanged={reloadProposals}
             projects={projects}
             workflow={workflow}
             onOpenTask={(id) => setView({ name: "issue", id })}
