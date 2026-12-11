@@ -9,6 +9,7 @@ use update::{update_check, update_download, update_install, Pending};
 
 mod menu;
 mod server;
+mod sound;
 mod tray;
 mod update;
 mod window;
@@ -174,6 +175,7 @@ fn main() {
             start_drag,
             set_traffic_lights,
             open_url,
+            sound::play_sound,
             menu::set_theme_menu,
             tray::set_status,
             update_check,

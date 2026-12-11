@@ -188,6 +188,15 @@ describe("Settings", () => {
     expect(Boolean(harness.compareDocumentPosition(hint) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
   });
 
+  it("shows Play sounds on the Personal tab, after Theme, and not on the Workspace tab", async () => {
+    renderSettings("personal");
+    const theme = await screen.findByText("Theme", { selector: ".field-label" });
+    const sounds = screen.getByRole("checkbox", { name: "Play sounds" });
+    expect(Boolean(theme.compareDocumentPosition(sounds) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    await userEvent.click(screen.getByRole("tab", { name: "Workspace" }));
+    expect(screen.queryByRole("checkbox", { name: "Play sounds" })).toBeNull();
+  });
+
   it("has no Session or Sign out block on the Personal tab, even when signed in", async () => {
     renderSettings("personal");
     await screen.findByText("Theme", { selector: ".field-label" });
