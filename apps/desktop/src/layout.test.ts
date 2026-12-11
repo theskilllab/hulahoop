@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import inboxCss from "./components/InboxList.css?raw";
+import railBadgeCss from "./components/RailBadge.css?raw";
 import splitPaneCss from "./components/SplitPane.css?raw";
 import subTasksCss from "./components/SubTasksSection.css?raw";
 import css from "./styles.css?raw";
@@ -176,5 +177,20 @@ describe("a parent's sub-task rows fit the column", () => {
     expect(bodies.some((body) => declares(body, "padding-left", "var(--s5)"))).toBe(true);
     expect(bodies.some((body) => declares(body, "display", "block"))).toBe(true);
     expect(bodiesFor(subTasksCss, ".sub-add input")).toEqual([]);
+  });
+});
+
+describe("the folded sidebar's count badge", () => {
+  // The badge sits on the icon's corner, so the folded button is its positioning box.
+  it("the folded nav button positions its badge", () => {
+    const bodies = bodiesFor(railBadgeCss, ".rail.collapsed nav button");
+    expect(bodies.some((body) => declares(body, "position", "relative"))).toBe(true);
+  });
+
+  it("the badge sits on the corner in the accent colour", () => {
+    const bodies = bodiesFor(railBadgeCss, ".rail.collapsed nav button .pip");
+    expect(bodies.some((body) => declares(body, "position", "absolute"))).toBe(true);
+    expect(bodies.some((body) => declares(body, "background", "var(--accent)"))).toBe(true);
+    expect(bodies.some((body) => declares(body, "color", "var(--accent-fg)"))).toBe(true);
   });
 });

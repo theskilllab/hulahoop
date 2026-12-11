@@ -1,0 +1,24 @@
+/* Selectors outweigh `.rail nav button span` in styles.css, which loads last. */
+.rail.collapsed nav button {
+  position: relative;
+}
+
+.rail.collapsed nav button .pip {
+  position: absolute;
+  top: var(--s0);
+  right: var(--s1h);
+  min-width: var(--s4);
+  height: var(--s4);
+  padding: 0 var(--s1);
+  border-radius: var(--r-pill);
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+  line-height: var(--s4);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 0 0 var(--s0) var(--side-bg);
+  pointer-events: none;
+  overflow: visible;
+}
