@@ -1586,8 +1586,11 @@ export interface GithubAccount {
 export type PullRequestFilter = "OPEN" | "NEEDS_MY_REVIEW" | "MINE" | "BY_AGENTS" | "FAILING_CI" | "MERGED";
 export type ReviewState = "DRAFT" | "REVIEW_REQUESTED" | "APPROVED" | "CHANGES_REQUESTED" | "MERGED" | "CLOSED";
 export type CiState = "PASSING" | "FAILING" | "RUNNING" | "NONE";
-/** GitHub's conflict check against the base branch; `UNKNOWN` until asked, or while GitHub computes it. */
-export type MergeableState = "CLEAN" | "CONFLICTING" | "UNKNOWN";
+/**
+ * GitHub's conflict check against the base branch; `UNKNOWN` until asked, or while GitHub computes it. `CHECKING`
+ * while a merge's stale answer waits on GitHub; `UNCONFIRMED` when GitHub never answered within the bound.
+ */
+export type MergeableState = "CLEAN" | "CONFLICTING" | "UNKNOWN" | "CHECKING" | "UNCONFIRMED";
 export type MergeMethod = "MERGE" | "SQUASH" | "REBASE";
 export type ReviewEvent = "APPROVE" | "REQUEST_CHANGES";
 export type DiffSide = "LEFT" | "RIGHT";
@@ -1680,6 +1683,9 @@ export interface PullRequestDetail {
   lastMergeMethod: MergeMethod | null;
   canReview: boolean;
   reviewBlockedReason: string | null;
+  /** An approval is also held while the conflict check is open; a change request follows `canReview`. */
+  canApprove: boolean;
+  approveBlockedReason: string | null;
   canMerge: boolean;
   mergeBlockedReason: string | null;
   /** Merged, and its branch in this repository is still on GitHub. */
@@ -1713,7 +1719,7 @@ export const PULL_REQUEST_DETAIL_FIELDS = `
   comments { ${PULL_REQUEST_COMMENT_FIELDS} }
   reviews { authorLogin state body submittedAt }
   checks { name status conclusion url }
-  mergeMethods lastMergeMethod canReview reviewBlockedReason canMerge mergeBlockedReason canDeleteBranch
+  mergeMethods lastMergeMethod canReview reviewBlockedReason canApprove approveBlockedReason canMerge mergeBlockedReason canDeleteBranch
 `;
 
 /** The person's GitHub account, or null before they add a token. */

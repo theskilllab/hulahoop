@@ -90,17 +90,72 @@ export function CiChip({ state }: { state: CiState }) {
 
 /** Whether an open pull request has conflicts with its base branch, as GitHub's check last said. */
 export function conflicting(pr: PullRequest): boolean {
-  return !pr.merged && pr.state === "open" && pr.mergeable === "CONFLICTING";
+  return open(pr) && pr.mergeable === "CONFLICTING";
+}
+
+/** Whether a merge left this pull request's conflict answer stale and GitHub has not given a new one yet. */
+export function checkingConflicts(pr: PullRequest): boolean {
+  return open(pr) && pr.mergeable === "CHECKING";
+}
+
+/** Why Approve and Merge wait while the conflict check is open; the server gives the same sentence. */
+export function checkingReason(pr: PullRequest): string {
+  return `Checking for conflicts with ${pr.baseRef}…`;
+}
+
+function open(pr: PullRequest): boolean {
+  return !pr.merged && pr.state === "open";
 }
 
 export function ConflictChip({ pr }: { pr: PullRequest }) {
-  if (!conflicting(pr)) return null;
-  return (
-    <span className="chip bad" title={`Conflicts with ${pr.baseRef}`}>
-      <Icon name="alert" size={12} />
-      Conflicts
-    </span>
-  );
+  if (!open(pr)) return null;
+  switch (pr.mergeable) {
+    case "CONFLICTING":
+      return (
+        <span className="chip bad" title={`Conflicts with ${pr.baseRef}`}>
+          <Icon name="alert" size={12} />
+          Conflicts
+        </span>
+      );
+    case "CHECKING":
+      return <span className="chip">Checking for conflicts…</span>;
+    case "UNCONFIRMED":
+      return (
+        <span className="chip warn" title={`GitHub has not said whether this conflicts with ${pr.baseRef}`}>
+          Conflicts not confirmed
+        </span>
+      );
+    default:
+      return null;
+  }
+}
+
+/** The pane's line about the conflict check, under the branch; nothing when it is clean or unknown. */
+export function ConflictLine({ pr }: { pr: PullRequest }) {
+  if (!open(pr)) return null;
+  switch (pr.mergeable) {
+    case "CONFLICTING":
+      return (
+        <p className="pr-conflict" role="status">
+          <Icon name="alert" size={14} />
+          This branch has conflicts with {pr.baseRef} that must be resolved.
+        </p>
+      );
+    case "CHECKING":
+      return (
+        <p className="pr-why small" role="status">
+          {checkingReason(pr)}
+        </p>
+      );
+    case "UNCONFIRMED":
+      return (
+        <p className="pr-why small" role="status">
+          The conflict check with {pr.baseRef} could not be confirmed. GitHub will refuse the merge if the branch conflicts.
+        </p>
+      );
+    default:
+      return null;
+  }
 }
 
 /** Lines added and removed, as the files bar shows them. */

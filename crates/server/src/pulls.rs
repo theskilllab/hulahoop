@@ -40,6 +40,7 @@ use crate::services::{
     IssueService, PersonalTokenService, PullRequestService, RepoService, RunService, SettingService,
 };
 use crate::{github, gql};
+use conflict_check::{checking_reason, shown};
 use futures::{future, stream};
 use std::future::Future;
 use std::mem;
@@ -119,11 +120,18 @@ pub enum CiState {
 /// Whether an open pull request merges cleanly into its base branch, as
 /// GitHub's conflict check last said. `Unknown` until GitHub has been asked,
 /// and while it is still computing the answer.
+///
+/// `Checking` and `Unconfirmed` are never stored: they are read off an open
+/// conflict check, which a merge opens on the other pull requests (see
+/// `conflict_check`). `Checking` hides a stale answer until GitHub gives a new
+/// one; `Unconfirmed` says it never did within the bound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
 pub enum MergeableState {
     Clean,
     Conflicting,
     Unknown,
+    Checking,
+    Unconfirmed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
@@ -204,7 +212,7 @@ impl MergeableState {
         match self {
             Self::Clean => Some("clean"),
             Self::Conflicting => Some("conflicting"),
-            Self::Unknown => None,
+            Self::Unknown | Self::Checking | Self::Unconfirmed => None,
         }
     }
 
@@ -386,6 +394,9 @@ pub struct PullRequestDetail {
     pub last_merge_method: Option<MergeMethod>,
     pub can_review: bool,
     pub review_blocked_reason: Option<String>,
+    /// Whether an approval may be sent; a change request follows `can_review`.
+    pub can_approve: bool,
+    pub approve_blocked_reason: Option<String>,
     pub can_merge: bool,
     pub merge_blocked_reason: Option<String>,
     /// The pull request is merged and its branch, in this same repository,
@@ -415,6 +426,8 @@ pub struct SyncSignal {
     /// One sync at a time: the button and the timer would otherwise write the
     /// same rows twice.
     running: sync::Mutex<()>,
+    /// Wakes the conflict check loop: a merge or a sync may have opened one.
+    checks: Notify,
 }
 
 #[derive(Default)]
@@ -501,6 +514,10 @@ fn rate_limit_reason(until: DateTime<Utc>) -> String {
 pub struct Gate {
     pub can_review: bool,
     pub review_blocked_reason: Option<String>,
+    /// An approval is also held while the conflict check is open, so nobody
+    /// approves what may turn out to conflict; a change request is not.
+    pub can_approve: bool,
+    pub approve_blocked_reason: Option<String>,
     pub can_merge: bool,
     pub merge_blocked_reason: Option<String>,
 }
@@ -512,7 +529,8 @@ pub struct Gate {
 /// A conflict with the base branch comes before reviews and CI: no approval or
 /// green build lets it merge, and it is the one thing the person has to go and
 /// fix themselves. `pull.mergeable` is GitHub's own conflict check; unknown
-/// (still computing) does not block, and GitHub refuses the merge if it must.
+/// (still computing) and unconfirmed do not block, and GitHub refuses the
+/// merge if it must. A check opened by a merge and not answered yet blocks.
 /// `task` is why the linked task is not ready to merge, if it is not.
 pub fn gate(
     login: Option<&str>,
@@ -553,6 +571,8 @@ pub fn gate(
             "This branch has conflicts with {}; resolve them before merging",
             pull.base_ref
         ))
+    } else if pull.mergeable == MergeableState::Checking {
+        Some(checking_reason(&pull.base_ref))
     } else if pull.review_state == ReviewState::ChangesRequested {
         Some("Changes were requested; it needs an approving review first".to_string())
     } else if pull.review_state != ReviewState::Approved && !own {
@@ -567,9 +587,17 @@ pub fn gate(
         None
     };
 
+    let approve_blocked = match review_blocked {
+        Some(reason) => Some(reason.to_string()),
+        None if pull.mergeable == MergeableState::Checking => Some(checking_reason(&pull.base_ref)),
+        None => None,
+    };
+
     Gate {
         can_review: review_blocked.is_none(),
         review_blocked_reason: review_blocked.map(str::to_string),
+        can_approve: approve_blocked.is_none(),
+        approve_blocked_reason: approve_blocked,
         can_merge: merge_blocked.is_none(),
         merge_blocked_reason: merge_blocked,
     }
@@ -974,7 +1002,12 @@ impl CachedPull {
             changes_requested: self.changes_requested,
             review_requested_from_me,
             ci_state: CiState::parse(&self.ci_state),
-            mergeable: MergeableState::parse(self.mergeable.as_deref()),
+            mergeable: shown(
+                MergeableState::parse(self.mergeable.as_deref()),
+                self.conflict_check_since,
+                self.conflict_check_asks,
+                Utc::now(),
+            ),
             created_at: self.created_at,
             updated_at: self.updated_at,
             merged_at: self.merged_at,
@@ -1354,6 +1387,13 @@ impl Engine {
     /// ones named. One repository GitHub refuses does not stop the others: its
     /// reason is recorded and shown, and the rest sync.
     pub async fn sync_pull_requests(&self, only: Option<&[Uuid]>) -> Result<DateTime<Utc>> {
+        let synced = self.sync_linked_repos(only).await;
+        // A sync may have opened conflict checks, or answered them.
+        self.pull_sync.checks.notify_one();
+        synced
+    }
+
+    async fn sync_linked_repos(&self, only: Option<&[Uuid]>) -> Result<DateTime<Utc>> {
         let _running = self.pull_sync.running.lock().await;
         if let Some(until) = self.github_cache.rate_limited() {
             bail!("{}", rate_limit_reason(until));
@@ -1420,13 +1460,6 @@ impl Engine {
             }
         }
 
-        let cached: HashMap<i64, CachedPull> = PullRequestService::new(&self.db)
-            .of_repo(repo.id)
-            .await?
-            .into_iter()
-            .map(|row| (row.number, row))
-            .collect();
-
         // When a pull request last merged in this repository. A merge moves a
         // base branch, which can put any other open pull request in conflict
         // without GitHub touching that one's `updated_at`; its conflict check
@@ -1435,6 +1468,14 @@ impl Engine {
             .values()
             .filter_map(|pull| parse_time(&pull["merged_at"]))
             .max();
+        self.open_checks_after_seen_merge(repo, last_merge).await?;
+
+        let cached: HashMap<i64, CachedPull> = PullRequestService::new(&self.db)
+            .of_repo(repo.id)
+            .await?
+            .into_iter()
+            .map(|row| (row.number, row))
+            .collect();
 
         let cutoff = Utc::now() - chrono::Duration::days(KEEP_CLOSED_DAYS);
         for (number, listed) in &seen {
@@ -1522,6 +1563,7 @@ impl Engine {
             && (changed
                 || before.is_none_or(|row| {
                     row.mergeable.is_none()
+                        || row.conflict_check_since.is_some()
                         || row.mergeable_checked_at.is_none_or(|at| {
                             recheck(at)
                                 || last_merge.is_some_and(|merged| {
@@ -1614,6 +1656,10 @@ impl Engine {
         } else {
             before.and_then(|row| row.ci_checked_at.map(|at| at.to_rfc3339()))
         };
+        let conflicts_answered = matches!(
+            mergeable,
+            Some(MergeableState::Clean | MergeableState::Conflicting)
+        );
         let (mergeable, mergeable_checked_at) =
             if pull["state"].as_str() != Some("open") || is_merged(pull) {
                 (None, None)
@@ -1652,6 +1698,7 @@ impl Engine {
                 ci_checked_at,
                 mergeable,
                 mergeable_checked_at,
+                conflicts_answered,
                 created_at: timestamp(&pull["created_at"]).unwrap_or_else(|| now.clone()),
                 updated_at: timestamp(&pull["updated_at"]).unwrap_or_else(|| now.clone()),
                 merged_at: timestamp(&pull["merged_at"]),
@@ -1824,6 +1871,8 @@ impl Engine {
             last_merge_method: last_merge_method.as_deref().and_then(MergeMethod::parse),
             can_review: gate.can_review,
             review_blocked_reason: gate.review_blocked_reason,
+            can_approve: gate.can_approve,
+            approve_blocked_reason: gate.approve_blocked_reason,
             can_merge: gate.can_merge,
             merge_blocked_reason: gate.merge_blocked_reason,
             can_delete_branch,
@@ -2083,7 +2132,11 @@ impl Engine {
         let fresh = self
             .fresh_pull(&github, &repo, number, Some(&login))
             .await?;
-        if let Some(reason) = fresh.gate.review_blocked_reason {
+        let blocked = match event {
+            ReviewEvent::Approve => &fresh.gate.approve_blocked_reason,
+            ReviewEvent::RequestChanges => &fresh.gate.review_blocked_reason,
+        };
+        if let Some(reason) = blocked {
             bail!("{reason}");
         }
 
@@ -2273,11 +2326,13 @@ impl Engine {
 
         // The merge moved a base branch, which can put any other open pull
         // request in conflict without GitHub changing its `updated_at`. Their
-        // checks are dropped as stale so the next sync asks again; the answers
-        // they had stay on screen until then.
+        // answers are dropped and read as "checking" until GitHub answers
+        // again; the sync asks at once, the conflict check loop after that.
         PullRequestService::new(&self.db)
-            .forget_mergeable(repo.id, number)
+            .open_conflict_checks(repo.id, number, Utc::now())
             .await?;
+        self.request_pull_sync(Some(repo.id));
+        self.pull_sync.checks.notify_one();
 
         if let Some(issue) = IssueService::new(&self.db)
             .find_by_pull_request(repo.id, number)
@@ -2454,6 +2509,8 @@ fn review_sent_detail(fresh: Fresh) -> PullRequestDetail {
         last_merge_method: None,
         can_review: gate.can_review,
         review_blocked_reason: gate.review_blocked_reason,
+        can_approve: gate.can_approve,
+        approve_blocked_reason: gate.approve_blocked_reason,
         can_merge: gate.can_merge,
         merge_blocked_reason: gate.merge_blocked_reason,
         // A review is only sent on an open pull request.
@@ -2488,6 +2545,7 @@ fn comment_out(row: PendingComment, login: Option<&str>) -> PullRequestComment {
 }
 
 mod branch_choice;
+mod conflict_check;
 mod description;
 mod given_text;
 mod merge_state;

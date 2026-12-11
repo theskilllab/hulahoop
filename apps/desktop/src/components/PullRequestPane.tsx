@@ -16,7 +16,7 @@ import DiffView, { type CommentAnchor } from "./DiffView";
 import { filesFromGithub, totals } from "./diff";
 import LiveDiff from "./LiveDiff";
 import MergeButton from "./MergeButton";
-import { CiChip, ReviewChip, Stat, age, conflicting, stateClass } from "./PullRequestChips";
+import { CiChip, ConflictLine, ReviewChip, Stat, age, checkingConflicts, checkingReason, conflicting, stateClass } from "./PullRequestChips";
 import ReviewBox from "./ReviewBox";
 import { plural } from "./TaskBits";
 
@@ -83,15 +83,19 @@ export default function PullRequestPane({
   // A draft is read and watched, never reviewed or merged from here.
   const reviewable = open && !pr.draft;
   const liveRunId = pr.liveRun?.id ?? null;
+  // The live check when the detail has loaded, the list's until then; the list's "checking" wins over an older detail.
+  const shown = { ...pr, mergeable: detail && pr.mergeable !== "CHECKING" ? detail.pullRequest.mergeable : pr.mergeable };
+  const checking = checkingConflicts(shown);
+  const holdWhy = checking ? checkingReason(pr) : "";
   const canReview = Boolean(detail?.canReview);
-  const canMerge = Boolean(detail?.canMerge) && chosen !== null;
+  const canApprove = canReview && Boolean(detail?.canApprove) && !checking;
+  const canMerge = Boolean(detail?.canMerge) && chosen !== null && !checking;
   const reviewWhy = detail && !detail.canReview ? detail.reviewBlockedReason ?? "" : "";
-  const mergeWhy = detail && !detail.canMerge ? detail.mergeBlockedReason ?? "" : "";
-  // The live check when the detail has loaded, the list's until then.
-  const conflict = conflicting(detail ? { ...pr, mergeable: detail.pullRequest.mergeable } : pr);
-  // The conflict has its own line below the branch, so the merge reason does not say it twice.
-  const conflictWhy = conflict && mergeWhy.startsWith("This branch has conflicts");
-  const reasons = [...new Set([reviewWhy, conflictWhy ? "" : mergeWhy].filter(Boolean))];
+  const approveWhy = reviewWhy || holdWhy || (detail && !detail.canApprove ? detail.approveBlockedReason ?? "" : "");
+  const mergeWhy = holdWhy || (detail && !detail.canMerge ? detail.mergeBlockedReason ?? "" : "");
+  // The conflict and the check have their own line below the branch, so the reasons do not say them twice.
+  const lined = (why: string) => why === checkingReason(pr) || (conflicting(shown) && why.startsWith("This branch has conflicts"));
+  const reasons = [...new Set([reviewWhy, approveWhy, mergeWhy].filter((why) => why && !lined(why)))];
   const task = pr.issue;
 
   async function review(event: ReviewEvent, note: string | null) {
@@ -208,12 +212,7 @@ export default function PullRequestPane({
           <Icon name="branch" size={12} />
           {pr.headRef} → {pr.baseRef}
         </div>
-        {conflict ? (
-          <p className="pr-conflict" role="status">
-            <Icon name="alert" size={14} />
-            This branch has conflicts with {pr.baseRef} that must be resolved.
-          </p>
-        ) : null}
+        <ConflictLine pr={shown} />
         <div className="pr-cluster pr-actions">
           <a className="btn" href={pr.url} target="_blank" rel="noreferrer">
             Open on GitHub
@@ -256,8 +255,8 @@ export default function PullRequestPane({
               <button
                 type="button"
                 className="btn"
-                disabled={!canReview || busy !== null}
-                title={reviewWhy || undefined}
+                disabled={!canApprove || busy !== null}
+                title={approveWhy || undefined}
                 onClick={() => void review("APPROVE", null)}
               >
                 <Icon name="check" size={14} />

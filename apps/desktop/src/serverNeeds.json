@@ -671,7 +671,9 @@
         "repoId": {}
       },
       "fields": {
+        "approveBlockedReason": {},
         "body": {},
+        "canApprove": {},
         "canDeleteBranch": {},
         "canMerge": {},
         "canReview": {},
@@ -1162,7 +1164,9 @@
         "repoId": {}
       },
       "fields": {
+        "approveBlockedReason": {},
         "body": {},
+        "canApprove": {},
         "canDeleteBranch": {},
         "canMerge": {},
         "canReview": {},
@@ -2722,7 +2726,9 @@
         "repoId": {}
       },
       "fields": {
+        "approveBlockedReason": {},
         "body": {},
+        "canApprove": {},
         "canDeleteBranch": {},
         "canMerge": {},
         "canReview": {},

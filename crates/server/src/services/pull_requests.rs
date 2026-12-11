@@ -8,6 +8,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 mod comments;
+mod conflict_checks;
 
 pub use comments::PendingComment;
 
@@ -38,6 +39,11 @@ pub struct CachedPull {
     pub ci_checked_at: Option<DateTime<Utc>>,
     pub mergeable: Option<String>,
     pub mergeable_checked_at: Option<DateTime<Utc>>,
+    /// When the conflict answer was dropped as stale and GitHub was asked
+    /// again; `None` when no check is waited on.
+    pub conflict_check_since: Option<DateTime<Utc>>,
+    /// Extra reads of the open check that GitHub answered "still computing".
+    pub conflict_check_asks: i64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub merged_at: Option<DateTime<Utc>>,
@@ -70,6 +76,10 @@ pub struct PullRecord<'a> {
     pub ci_checked_at: Option<String>,
     pub mergeable: Option<String>,
     pub mergeable_checked_at: Option<String>,
+    /// GitHub answered the conflict check in this read, which ends a check
+    /// that was waiting on it. False when the answer was carried over or
+    /// GitHub is still computing it.
+    pub conflicts_answered: bool,
     pub created_at: String,
     pub updated_at: String,
     pub merged_at: Option<String>,
@@ -139,7 +149,8 @@ impl<'a> PullRequestService<'a> {
     /// Store what a sync read. A row already newer than this is kept: a sync
     /// that read GitHub before a merge must not write the pull request back
     /// open over the merge recorded after it. GitHub's times are whole
-    /// seconds, so a merge is never undone either.
+    /// seconds, so a merge is never undone either. An open conflict check
+    /// stays open unless this read answered it or the pull request closed.
     pub async fn store(&self, pull: PullRecord<'_>) -> Result<()> {
         sqlx::query(
             "insert into pull_requests
@@ -162,7 +173,11 @@ impl<'a> PullRequestService<'a> {
                mergeable_checked_at = excluded.mergeable_checked_at,
                created_at = excluded.created_at,
                updated_at = excluded.updated_at, merged_at = excluded.merged_at,
-               closed_at = excluded.closed_at, synced_at = excluded.synced_at
+               closed_at = excluded.closed_at, synced_at = excluded.synced_at,
+               conflict_check_since = case when ?29 or excluded.state != 'open' or excluded.merged = 1
+                 then null else pull_requests.conflict_check_since end,
+               conflict_check_asks = case when ?29 or excluded.state != 'open' or excluded.merged = 1
+                 then 0 else pull_requests.conflict_check_asks end
              where excluded.updated_at >= pull_requests.updated_at
                and (excluded.merged = 1 or pull_requests.merged = 0)",
         )
@@ -194,6 +209,7 @@ impl<'a> PullRequestService<'a> {
         .bind(pull.merged_at)
         .bind(pull.closed_at)
         .bind(now_rfc3339())
+        .bind(pull.conflicts_answered)
         .execute(&self.db.pool)
         .await?;
         Ok(())
@@ -217,22 +233,6 @@ impl<'a> PullRequestService<'a> {
         )
         .bind(repo_id)
         .bind(cutoff)
-        .execute(&self.db.pool)
-        .await?;
-        Ok(())
-    }
-
-    /// Mark the "can it merge" answer of a repository's other open pull
-    /// requests as stale. A merge moved a base branch, which can put any of
-    /// them in conflict without GitHub changing their `updated_at`; the
-    /// answers they had stay on screen until the next sync asks again.
-    pub async fn forget_mergeable(&self, repo_id: Uuid, except: i64) -> Result<()> {
-        sqlx::query(
-            "update pull_requests set mergeable_checked_at = null
-              where repo_id = ? and number != ? and state = 'open'",
-        )
-        .bind(repo_id)
-        .bind(except)
         .execute(&self.db.pool)
         .await?;
         Ok(())

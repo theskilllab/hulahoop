@@ -521,7 +521,13 @@ and `needs_person` are recorded since every succeeded turn is read
   `ci_state` and `task_merge_block`.
 - **Today:** GitHub's review `state` and check `conclusion` fields; a merge is
   refused on a draft, a conflict, changes requested, no approval (except on
-  one's own pull request), failing or running checks.
+  one's own pull request), failing or running checks. After a merge moves a
+  base branch, the other open pull requests read as "checking" and Approve
+  and Merge are refused with "Checking for conflicts with {base}…" until
+  GitHub's `mergeable` answers again; `pulls/conflict_check.rs` asks at most
+  five more times (3, 5, 10, 20, 30 s apart), and after that or 90 s the check
+  reads as unconfirmed, which blocks nothing: GitHub refuses the merge if it
+  must.
 - **Wrong how often:** not recorded: nothing stores this reading.
 - **A wrong answer costs:** a merge refused or allowed wrongly.
 - **Ruling:** Keep: structured fields, and it guards a merge.

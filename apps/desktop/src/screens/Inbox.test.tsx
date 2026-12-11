@@ -175,6 +175,8 @@ const detail = (over: Partial<PullRequestDetail> = {}): PullRequestDetail => ({
   lastMergeMethod: "SQUASH",
   canReview: true,
   reviewBlockedReason: null,
+  canApprove: true,
+  approveBlockedReason: null,
   canMerge: true,
   mergeBlockedReason: null,
   canDeleteBranch: false,
