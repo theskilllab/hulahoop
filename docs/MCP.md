@@ -75,7 +75,7 @@ person taken out of a workspace mid-question is refused on the next call.
   refused to Lumi when no person asked for it in a conversation, with "Lumi
   does this only when a person asks for it in the conversation." The refusal
   is checked after the arguments validate and before the tool runs, and is
-  recorded as a failed call. No tool is `asked_only` yet.
+  recorded as a failed call. `mark_task` is the one `asked_only` tool.
 - The token opens nothing but `/mcp`: `/graphql`, `/internal/*` and
   `/artifacts/*` answer `401`. Before its job is claimed and once it has
   finished, it is unknown (`401`).
@@ -358,6 +358,9 @@ a sibling is merged or cancelled. `assignee.type` is `agent` (with the agent's
 id and name) or `human` (id `me`, the app's local person). `part_of` is the
 task's parent, `sub_tasks` its sub-tasks in their order, `comes_after` the
 tasks it has a direct `after` link to and `followed_by` those with one to it.
+A task in `backlog` carries one more key, `"ready"`: true when a person marked
+it Ready (`mark_task`), false while it is Unplanned; a task in any other
+status has no `ready` key.
 
 ### `read_comments`
 
@@ -586,7 +589,7 @@ with a request for the id.
 | Tool | Arguments (required in **bold**) | Result |
 | --- | --- | --- |
 | `list_projects` | `workspace` | `{"projects": [{"id", "name", "prefix"}]}` |
-| `list_tasks` | `workspace`, `project` (id), `status`, `include_done` (bool, default false) | `{"tasks": [{"id", "key", "title", "status", "priority", "project", "updated_at"}]}`, newest first |
+| `list_tasks` | `workspace`, `project` (id), `status`, `include_done` (bool, default false), `ready` (bool) | `{"tasks": [{"id", "key", "title", "status", "priority", "project", "updated_at", "ready"}]}`, newest first. `ready` is in a task's object only while it is in `backlog`. Given, `ready` keeps only tasks in `backlog` in that state (`true` Ready, `false` Unplanned); `project`, `status` and `include_done` still apply, so `status: todo` with `ready: true` is empty. Left out, every task is listed |
 | `read_task` | **`task`** | as the run tool |
 | `read_comments` | **`task`**, `since` | as the run tool |
 | `list_runs` | **`task`** | `{"runs": [{"id", "agent", "status", "attempt", "started_at", "finished_at", "summary", "error"}]}`, newest first |
@@ -613,6 +616,7 @@ with a request for the id.
 | `accept_split` | **`task`** | `{"key", "status", "sub_tasks": [{"key", "title", "status"}], "cancelled": [<key>]}`; the sub-tasks in order, and those of a parent that were replaced because they never started. On a sub-task, `sub_tasks` lists every piece in order, the task first, `cancelled` is empty, and `"part_of"` names the parent. Refused when no split is open, when the task is no longer blocked on it (the proposal is dismissed: "plan it again"), or when it was decided already |
 | `reject_split` | **`task`**, `reason` | `{"key", "status"}`; rejects the open split and resumes the task, whose next planning turn reads the reason, or "Rejected, with no reason given." when there is none. Refused like `accept_split` when no split is open or the task has moved on |
 | `pass_turn` | **`task`** | `{"key", "status"}`; says a turn the decision model stopped was finished: the person's comment "Passed: the turn was finished." answers the stop's note, the task returns to the status it left and goes on to the next agent, as it would have had the reading not stopped it. Refused with "this task is not waiting on a reading of a turn" unless the task is Blocked on the server's note about a succeeded turn a reading stopped; a failed run, an agent's question or any other block is refused. To give the agent another turn instead, use `answer_question` |
+| `mark_task` | **`task`**, **`as`** (`ready` or `unplanned`) | `{"key", "ready"}`; marks a task in Backlog Ready (a person's judgement that the description is good enough to work from) or Unplanned. Nothing that starts work reads it, and it is kept when the task leaves Backlog and returns. Marking the state the task has succeeds. A task in any other status is refused: "<KEY> is <Status>; only a task in Backlog is marked Ready or Unplanned." `asked_only`: Lumi calls it only when a person asked in the conversation. It offers no Undo, and is not listed as one that cannot be undone |
 | `plan_again` | **`task`** | `{"key", "run", "agent", "status"}`; runs the planning turn again on a parent, by the agent that proposed its split when it is still there. Refused for a task without sub-tasks, a finished one, one with a live run, or one with an open split |
 | `updates` | **`since`** (RFC 3339), `workspace` | below |
 | `update_task` | **`task`**, `title`, `body` (at least one) | `{"key", "title", "body"}`, read back. As editing the task panel: runs of whitespace in `title` become one space and a blank title is refused ("a task needs a title"); `body` is stored as given |

@@ -2,11 +2,12 @@
 //! membership: what the same GraphQL operations allow a member.
 
 use super::lumi_caller::LumiAsk;
+use super::marker_tools::add_ready;
 use super::run_tools::{comments_json, task_json};
 use super::tools::Args;
 use super::{
-    change_tools, checklist_tools, link_tools, proposal_tools, report_tools, split_tools,
-    turn_tools, updates_tools,
+    change_tools, checklist_tools, link_tools, marker_tools, proposal_tools, report_tools,
+    split_tools, turn_tools, updates_tools,
 };
 use super::{undo, Touched};
 use crate::auth;
@@ -91,6 +92,9 @@ pub(super) async fn call(
         other if turn_tools::offers(other) => {
             turn_tools::call(engine, user, other, args, touched).await
         }
+        other if marker_tools::offers(other) => {
+            marker_tools::call(engine, user, other, args, touched).await
+        }
         other => bail!("no person tool {other}"),
     }
 }
@@ -172,14 +176,17 @@ async fn list_tasks(engine: &Engine, workspace: Uuid, args: &Args) -> Result<Val
             args.text("status"),
             args.flag("include_done", false),
             false,
+            marker_tools::given_flag(args, "ready"),
         )
         .await?;
     let tasks: Vec<Value> = issues
         .into_iter()
         .map(|i| {
-            json!({ "id": i.id, "key": i.issue_key, "title": i.title, "status": i.status,
-                    "priority": i.priority, "project": i.project_id,
-                    "updated_at": i.updated_at.to_rfc3339() })
+            let mut task = json!({ "id": i.id, "key": i.issue_key, "title": i.title,
+                    "status": i.status, "priority": i.priority, "project": i.project_id,
+                    "updated_at": i.updated_at.to_rfc3339() });
+            add_ready(&mut task, &i);
+            task
         })
         .collect();
     Ok(json!({ "tasks": tasks }))

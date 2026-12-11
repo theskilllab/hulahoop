@@ -262,7 +262,7 @@ async fn the_list_hides_finished_tasks_unless_asked_and_counts_them() {
         .unwrap();
 
     let active: Vec<Uuid> = issues
-        .list(workspace, None, None, false, false)
+        .list(workspace, None, None, false, false, None)
         .await
         .unwrap()
         .iter()
@@ -271,7 +271,7 @@ async fn the_list_hides_finished_tasks_unless_asked_and_counts_them() {
     assert_eq!(active, [open]);
     assert_eq!(
         issues
-            .list(workspace, None, None, true, false)
+            .list(workspace, None, None, true, false, None)
             .await
             .unwrap()
             .len(),
@@ -279,7 +279,7 @@ async fn the_list_hides_finished_tasks_unless_asked_and_counts_them() {
     );
     assert_eq!(
         issues
-            .list(workspace, None, Some("done"), true, false)
+            .list(workspace, None, Some("done"), true, false, None)
             .await
             .unwrap()
             .len(),
@@ -631,7 +631,7 @@ async fn the_top_level_list_leaves_out_sub_tasks() {
         let issues = &issues;
         async move {
             let mut ids: Vec<Uuid> = issues
-                .list(workspace, None, None, false, top)
+                .list(workspace, None, None, false, top, None)
                 .await
                 .unwrap()
                 .iter()

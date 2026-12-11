@@ -56,7 +56,7 @@ const RUN_TOOLS: [&str; 18] = [
     "save_note",
     "search_notes",
 ];
-const PERSON_TOOLS: [&str; 39] = [
+const PERSON_TOOLS: [&str; 40] = [
     "abandon_task",
     "accept_proposal",
     "accept_split",
@@ -77,6 +77,7 @@ const PERSON_TOOLS: [&str; 39] = [
     "list_proposals",
     "list_runs",
     "list_tasks",
+    "mark_task",
     "move_task",
     "pass_turn",
     "plan_again",
@@ -499,6 +500,41 @@ async fn a_run_cannot_reach_the_sub_task_tools() {
             format!("there is no tool named {tool:?} for this token")
         );
     }
+}
+
+/// Ready marker, Done when 6: marking a task is a person's, so a run token
+/// neither lists `mark_task` nor calls it. The person's list is checked too,
+/// so the refusal cannot pass before the tool exists.
+#[tokio::test]
+async fn a_run_neither_lists_nor_calls_mark_task() {
+    let f = fixture().await;
+    let person = f.person_token().await;
+    assert!(
+        f.tool_names(&person)
+            .await
+            .contains(&"mark_task".to_string()),
+        "a person is offered mark_task"
+    );
+    let run = f.run_token(f.run).await;
+    assert!(!f.tool_names(&run).await.contains(&"mark_task".to_string()));
+    sqlx::query("update issues set status = 'backlog' where id = ?")
+        .bind(f.other)
+        .execute(&f.engine.db.pool)
+        .await
+        .unwrap();
+    let refusal = f
+        .refused(&run, "mark_task", json!({"task": "TSK-2", "as": "ready"}))
+        .await;
+    assert_eq!(
+        refusal,
+        "there is no tool named \"mark_task\" for this token"
+    );
+    let ready: bool = sqlx::query_scalar("select ready from issues where id = ?")
+        .bind(f.other)
+        .fetch_one(&f.engine.db.pool)
+        .await
+        .unwrap();
+    assert!(!ready, "the task stays Unplanned");
 }
 
 #[tokio::test]

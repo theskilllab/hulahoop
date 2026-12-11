@@ -288,6 +288,9 @@ pub struct Issue {
     /// task is run outside the workflow document.
     #[graphql(skip)]
     pub onboards_repo_id: Option<Uuid>,
+    /// A person's judgement that the description is good enough to work
+    /// from. A marker: nothing is enforced by it.
+    pub ready: bool,
 }
 
 impl Issue {

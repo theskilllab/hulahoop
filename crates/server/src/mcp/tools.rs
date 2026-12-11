@@ -3,8 +3,8 @@
 //! names, required arguments and result fields are never renamed or removed.
 
 use super::{
-    branch_tools, change_tools, checklist_tools, folder_tools, link_tools, proposal_tools,
-    pull_request_tools, report_tools, repository_tools, split_tools, turn_tools,
+    branch_tools, change_tools, checklist_tools, folder_tools, link_tools, marker_tools,
+    proposal_tools, pull_request_tools, report_tools, repository_tools, split_tools, turn_tools,
 };
 use anyhow::{anyhow, Result};
 use hulahoop_core::memory::KINDS;
@@ -216,6 +216,7 @@ static TOOLS: &[Tool] = &[
             optional("project", Type::Text, "A project id."),
             optional("status", Type::Text, "One status, such as in_progress."),
             optional("include_done", Type::Flag, "Include done and cancelled tasks; false by default."),
+            optional("ready", Type::Flag, "true: only Backlog tasks marked Ready. false: only Backlog tasks that are Unplanned. Left out: every task."),
         ],
     },
     Tool {
@@ -353,6 +354,7 @@ fn offered(kind: Kind, choosing: bool) -> impl Iterator<Item = &'static Tool> {
         .chain(link_tools::TOOLS)
         .chain(split_tools::TOOLS)
         .chain(turn_tools::TOOLS)
+        .chain(marker_tools::TOOLS)
         .filter(move |tool| tool.kind == kind && (tool.when == When::Always || choosing))
 }
 

@@ -13,6 +13,7 @@ pub(crate) mod effects;
 mod folder_tools;
 mod link_tools;
 mod lumi_caller;
+mod marker_tools;
 mod person_tools;
 mod proposal_tools;
 mod pull_request_tools;

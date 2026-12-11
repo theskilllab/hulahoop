@@ -27,8 +27,12 @@ Hulahoop is a task board where autonomous coding agents take turns on issues.
   request; merging closes the loop.
 - A turn that needs a human decision asks a question; the issue moves to
   `blocked` until a person answers, then work resumes.
-- An issue in `backlog` is unplanned; **planning** moves it to `todo`, where
-  the workflow's agents can pick it up.
+- A task in `backlog` is Unplanned or Ready. Ready is a person's judgement
+  that the description is good enough to work from; nothing enforces it.
+  Moving a task to `todo` is what starts the work. When asked to work on the
+  ready tasks, list them with `list_tasks` and `ready: true`. Call `mark_task`
+  only when the person asked for it in this conversation, never on your own
+  judgement.
 
 ## What you receive
 

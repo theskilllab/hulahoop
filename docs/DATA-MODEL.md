@@ -28,6 +28,7 @@ its project.
 | issue key | `BAL-15`: prefix and number, stored, not computed on read | `issues.issue_key`, `issues.number` |
 | projectless issue | planning that has no project yet, named by the workspace prefix | `issues.project_id` null, `workspaces.default_prefix` (`LOC` for a workspace named `Local`) |
 | milestone | a name, a date and a body for a body of work | `milestones`, `issues.milestone_id` |
+| Ready marker | a person's judgement that a task in Backlog is described well enough to work from; 0 (Unplanned) for every task until a person marks it, never cleared by a move, read by nothing that starts work | `issues.ready` |
 | artifact | an index row (title, type, text) that owns files; filed under a task or a milestone | `artifacts` and `artifact_files` tables, `$DATA/artifacts/<artifact id>/<filename>` on disk |
 
 Three deliberate rules:

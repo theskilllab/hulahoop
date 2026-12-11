@@ -411,6 +411,15 @@ impl Query {
         Ok(models::pi_catalogue(&engine.pi_bin, &connected).await)
     }
 
+    /// Whether any task of the workspace has been marked Ready, in any status.
+    async fn ready_marker_used(
+        &self,
+        ctx: &Context<'_>,
+        workspace_id: Uuid,
+    ) -> async_graphql::Result<bool> {
+        ready::marker_used(ctx, workspace_id).await
+    }
+
     async fn issues(
         &self,
         ctx: &Context<'_>,
@@ -431,6 +440,7 @@ impl Query {
                 status.as_deref(),
                 include_done,
                 top_level,
+                None,
             )
             .await?)
     }
@@ -2063,6 +2073,16 @@ impl Mutation {
         splits::accept(ctx, issue_id).await
     }
 
+    /// Mark a task in Backlog Ready, or with `false`, Unplanned.
+    async fn set_issue_ready(
+        &self,
+        ctx: &Context<'_>,
+        issue_id: Uuid,
+        ready: bool,
+    ) -> async_graphql::Result<Issue> {
+        ready::set(ctx, issue_id, ready).await
+    }
+
     /// Pass a turn the decision model stopped: the task goes on to the next
     /// agent as if the reading had not stopped it.
     async fn pass_turn(&self, ctx: &Context<'_>, issue_id: Uuid) -> async_graphql::Result<Issue> {
@@ -2673,6 +2693,7 @@ async fn set_issue_project(
 mod link_loader;
 mod links;
 mod lumi;
+mod ready;
 mod repository;
 mod splits;
 mod stuck;

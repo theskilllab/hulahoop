@@ -2,6 +2,7 @@
 //! Turn results are recorded here and applied by `Engine::complete_run`.
 
 use super::change_tools::{assignee_json, milestone_json};
+use super::marker_tools::add_ready;
 use super::tools::{Args, VERDICTS};
 use super::{
     branch_tools, checklist_tools, folder_tools, link_tools, proposal_tools, pull_request_tools,
@@ -299,6 +300,7 @@ pub(super) async fn task_json(engine: &Engine, issue: &Issue) -> Result<Value> {
     if let Some(fields) = task.as_object_mut() {
         fields.extend(link_tools::link_fields(engine, issue).await?);
     }
+    add_ready(&mut task, issue);
     Ok(task)
 }
 
