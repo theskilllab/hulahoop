@@ -63,7 +63,16 @@ const blockedAndAsked = task(5, {
 const workflow = { source: "", updatedAt: null, errors: [], sections: [] } as unknown as WorkflowDoc;
 
 function props(issues: IssueSummary[]) {
-  return { issues, projects: [], workflow, onOpenTask: vi.fn(), onOpenSettings: vi.fn(), onChanged: vi.fn() };
+  return {
+    issues,
+    proposals: [],
+    projects: [],
+    workflow,
+    onOpenTask: vi.fn(),
+    onOpenSettings: vi.fn(),
+    onChanged: vi.fn(),
+    onProposalsChanged: vi.fn().mockResolvedValue(undefined),
+  };
 }
 
 const rows = () => screen.queryAllByRole("button").filter((button) => button.hasAttribute("aria-current"));

@@ -24,9 +24,11 @@ const api = vi.hoisted(() => ({
   gql: vi.fn(),
 }));
 const check = vi.hoisted(() => ({ checkServer: vi.fn(), whenServerLacks: vi.fn(() => () => {}) }));
+const proposals = vi.hoisted(() => ({ loadProposals: vi.fn() }));
 
 vi.mock("./api", async (importOriginal) => ({ ...(await importOriginal<typeof import("./api")>()), ...api }));
 vi.mock("./serverCheck", () => check);
+vi.mock("./proposals", async (importOriginal) => ({ ...(await importOriginal<typeof import("./proposals")>()), ...proposals }));
 vi.mock("./changes", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./changes")>()),
   watchWorkspace: () => () => {},
@@ -94,6 +96,7 @@ function primeApi() {
   api.savedRemote.mockReturnValue(null);
   api.signOut.mockResolvedValue(undefined);
   api.gql.mockResolvedValue({});
+  proposals.loadProposals.mockResolvedValue([]);
 }
 
 const CHECKING = "Checking compatibility…";

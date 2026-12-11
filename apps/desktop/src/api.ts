@@ -3,6 +3,7 @@ import { outdatedMessage, reportOutdated, unknownToServer } from "./serverAge";
 import type { Effort } from "./effortRoll";
 import type { ToolFolder } from "./toolFolders";
 import type { LumiAction, LumiSkipped } from "./lumiApi";
+import type { ProposalTask } from "./proposals";
 
 /** The six columns of the board, plus the states a task can leave it through. */
 export type IssueStatus =
@@ -216,6 +217,8 @@ export interface Issue {
   parent?: { id: string; key: string; title?: string; priority?: string } | null;
   /** Its sub-tasks, in their order; empty when it is not a parent. */
   subTasks?: SubTaskSummary[];
+  /** The proposal it was filed from; null for a task no proposal became. Detail query only. */
+  proposedFrom?: { proposedBy: string | null; reason: string; fromTask: ProposalTask | null } | null;
   /** Blocked only because every unfinished sub-task is: nothing on it can be answered or resumed. */
   waitsOnSubTasks?: boolean;
   /** The turn the current status is on; null when no turn line applies. */
@@ -648,6 +651,7 @@ export const ISSUE_DETAIL_FIELDS = `
   blockedBy projectName prUrl prNumber fileCount
   mergeAfter mergeBefore
   parent { id key title priority } waitsOnSubTasks
+  proposedFrom { proposedBy reason fromTask { id key title } }
   subTasks { id key title status assignee { type id name } currentRun { id agentId status waitReason } }
   assignee { type id name }
   stats { ${STATS_FIELDS} }

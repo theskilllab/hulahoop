@@ -35,6 +35,29 @@ pub struct TaskProposal {
     pub created_at: DateTime<Utc>,
 }
 
+/// A proposal with the names a person reads it by: its agent's, and the key
+/// and title of the task it came from and of the task it became.
+#[derive(Debug, Clone, FromRow)]
+pub struct Listed {
+    #[sqlx(flatten)]
+    pub proposal: TaskProposal,
+    pub proposed_by: Option<String>,
+    pub from_key: Option<String>,
+    pub from_title: Option<String>,
+    pub task_key: Option<String>,
+    pub task_title: Option<String>,
+}
+
+/// The read behind `Listed`: one query, so a list of dozens costs no lookups
+/// per row.
+const LISTED: &str = "select p.*, a.name as proposed_by,
+        f.issue_key as from_key, f.title as from_title,
+        t.issue_key as task_key, t.title as task_title
+   from task_proposals p
+   left join agents a on a.id = p.agent_id
+   left join issues f on f.id = p.issue_id
+   left join issues t on t.id = p.task_id";
+
 /// A proposal to file.
 pub struct NewTaskProposal<'a> {
     pub workspace_id: Uuid,
@@ -84,6 +107,30 @@ impl<'a> TaskProposalService<'a> {
         .bind(state)
         .fetch_all(&self.db.pool)
         .await?)
+    }
+
+    /// A workspace's proposals in one state, newest first, with the names
+    /// they are read by.
+    pub async fn listed(&self, workspace_id: Uuid, state: &str) -> Result<Vec<Listed>> {
+        Ok(sqlx::query_as::<_, Listed>(&format!(
+            "{LISTED} where p.workspace_id = ? and p.state = ?
+              order by p.created_at desc, p.id desc"
+        ))
+        .bind(workspace_id)
+        .bind(state)
+        .fetch_all(&self.db.pool)
+        .await?)
+    }
+
+    /// The proposal a task was filed from, or `None` for a task no proposal
+    /// became.
+    pub async fn of_task(&self, task_id: Uuid) -> Result<Option<Listed>> {
+        Ok(
+            sqlx::query_as::<_, Listed>(&format!("{LISTED} where p.task_id = ? limit 1"))
+                .bind(task_id)
+                .fetch_optional(&self.db.pool)
+                .await?,
+        )
     }
 
     /// File a proposal as open and return it.

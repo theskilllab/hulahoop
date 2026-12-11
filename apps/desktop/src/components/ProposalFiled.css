@@ -1,0 +1,1 @@
+.proposal-filed { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s1) var(--s2); padding: var(--s2) var(--s6); border-bottom: 0.5px solid var(--line); background: var(--accent-soft); font-size: var(--fs-sm); }

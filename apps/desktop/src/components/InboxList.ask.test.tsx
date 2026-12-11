@@ -20,7 +20,7 @@ const rows = () => screen.getAllByRole("button");
 
 describe("InboxList: a Lumi question", () => {
   it("shows the row as 'Lumi asks' with the task's key and Lumi as who raised it", () => {
-    render(<InboxList items={[ask]} selectedId={null} onSelect={vi.fn()} />);
+    render(<InboxList entries={[ask]} selectedId={null} onSelect={vi.fn()} checked={new Set()} onCheck={vi.fn()} />);
     const [row] = rows();
     expect(row.textContent).toContain("HUL-1");
     expect(row.textContent).toContain("Lumi asks");
@@ -29,7 +29,7 @@ describe("InboxList: a Lumi question", () => {
 
   it("selects by item id, so the task's two items are two rows", async () => {
     const onSelect = vi.fn();
-    render(<InboxList items={[question, ask]} selectedId="ask:t1" onSelect={onSelect} />);
+    render(<InboxList entries={[question, ask]} selectedId="ask:t1" onSelect={onSelect} checked={new Set()} onCheck={vi.fn()} />);
     expect(rows()).toHaveLength(2);
     expect(rows().map((row) => row.getAttribute("aria-current"))).toEqual(["false", "true"]);
     await userEvent.click(rows()[0]);

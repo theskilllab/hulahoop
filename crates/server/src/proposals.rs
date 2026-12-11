@@ -4,13 +4,47 @@
 
 use crate::engine::Engine;
 use crate::model::Issue;
-use crate::services::task_proposals::TaskProposal;
-use crate::services::{AgentService, IssueService, TaskProposalService};
+use crate::services::task_proposals::{Listed, TaskProposal};
+use crate::services::{AgentService, IssueService, MemberService, TaskProposalService};
 use crate::tasks::NewIssue;
 use anyhow::{bail, Result};
 use uuid::Uuid;
 
 impl Engine {
+    /// A proposal `user` may decide. One in a workspace they are not a
+    /// member of is "no such proposal", as a task elsewhere is "no such task".
+    pub async fn proposal_of(&self, id: Uuid, user: Uuid) -> Result<TaskProposal> {
+        let found = TaskProposalService::new(&self.db).find(id).await?;
+        let Some(proposal) = found else {
+            bail!("no such proposal: {id}");
+        };
+        if !MemberService::new(&self.db)
+            .is_member(proposal.workspace_id, user)
+            .await?
+        {
+            bail!("no such proposal: {id}");
+        }
+        Ok(proposal)
+    }
+
+    /// A workspace's proposals in one state, newest first, for a member of it.
+    pub async fn proposals_of(
+        &self,
+        workspace: Uuid,
+        user: Uuid,
+        state: &str,
+    ) -> Result<Vec<Listed>> {
+        if !MemberService::new(&self.db)
+            .is_member(workspace, user)
+            .await?
+        {
+            bail!("you are not a member of this workspace");
+        }
+        TaskProposalService::new(&self.db)
+            .listed(workspace, state)
+            .await
+    }
+
     /// Turn an open proposal into a Backlog task in the project it came from,
     /// and say on the task who proposed it and why.
     pub async fn accept_proposal(

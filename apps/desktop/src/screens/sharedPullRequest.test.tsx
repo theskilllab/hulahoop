@@ -92,7 +92,7 @@ describe("one pull request view for both screens", () => {
   });
 
   it("the Inbox shows the same shared pane for a review", async () => {
-    render(<Inbox issues={[reviewing]} projects={[]} workflow={null} onOpenTask={vi.fn()} onOpenSettings={vi.fn()} onChanged={vi.fn()} />);
+    render(<Inbox issues={[reviewing]} projects={[]} workflow={null} onOpenTask={vi.fn()} onOpenSettings={vi.fn()} onChanged={vi.fn()} proposals={[]} onProposalsChanged={vi.fn()} />);
     expect((await screen.findByTestId("shared-pr-pane")).textContent).toBe("Add retry with backoff");
   });
 

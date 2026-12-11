@@ -1,4 +1,5 @@
 import type { IssueSummary, PullRequest } from "./api";
+import type { TaskProposal } from "./proposals";
 
 /** Why an item waits for a person. */
 export type InboxKind = "question" | "ask" | "stopped" | "review";
@@ -74,11 +75,40 @@ export function inboxItems(issues: IssueSummary[]): InboxItem[] {
   );
 }
 
-/** The item id to select: `wanted` if still listed, else the item at `lastIndex` (clamped), else null. */
-export function selectionAfter(items: InboxItem[], wanted: string | null, lastIndex: number): string | null {
-  if (items.length === 0) return null;
-  if (items.some((item) => item.id === wanted)) return wanted;
-  return items[Math.min(Math.max(lastIndex, 0), items.length - 1)].id;
+/** A task an agent proposed, as the Inbox lists it beside the task items. */
+export interface ProposalEntry {
+  kind: "proposal";
+  proposal: TaskProposal;
+  /** When it was proposed. */
+  since: string;
+}
+
+/** One row of the Inbox: a task that waits, or a proposed task. */
+export type InboxEntry = InboxItem | ProposalEntry;
+
+/** Which rows the Inbox shows: everything, or only proposed tasks. */
+export type InboxFilter = "all" | "proposed";
+
+/** The id a row is selected and checked by. */
+export const entryId = (entry: InboxEntry) => (entry.kind === "proposal" ? entry.proposal.id : entry.id);
+
+/**
+ * The Inbox's rows. Task items come first, so dozens of proposals never bury a
+ * question; proposals follow, oldest first, as every item waits longest first.
+ */
+export function inboxEntries(issues: IssueSummary[], proposals: TaskProposal[], filter: InboxFilter): InboxEntry[] {
+  const items = filter === "proposed" ? [] : inboxItems(issues);
+  const proposed = [...proposals]
+    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id.localeCompare(b.id))
+    .map((proposal): ProposalEntry => ({ kind: "proposal", proposal, since: proposal.createdAt }));
+  return [...items, ...proposed];
+}
+
+/** The id to select: `wanted` if still listed, else the entry at `lastIndex` (clamped), else null. */
+export function selectionAfter(entries: InboxEntry[], wanted: string | null, lastIndex: number): string | null {
+  if (entries.length === 0) return null;
+  if (entries.some((entry) => entryId(entry) === wanted)) return wanted;
+  return entryId(entries[Math.min(Math.max(lastIndex, 0), entries.length - 1)]);
 }
 
 /** The open pull request of a task in review: the one it names, else the first linked to it. */

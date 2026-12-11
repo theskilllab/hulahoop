@@ -1,0 +1,2 @@
+.proposal-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); padding: var(--s2) var(--s5); border-bottom: 0.5px solid var(--line); background: var(--bg-2); }
+.proposal-bulk-count { margin-right: auto; font-size: var(--fs-sm); font-weight: 550; }
