@@ -175,3 +175,21 @@ describe("inboxItems: why a stopped task is stuck", () => {
     ]);
   });
 });
+
+// Contract (plan D6, Done when 3): a parent blocked only through its sub-tasks
+// is not its own Inbox item; its blocked sub-tasks already are. A parent
+// blocked on its own account stays listed.
+describe("inboxItems: a parent blocked by its sub-tasks", () => {
+  const blockedSub = task(192, { status: "blocked", pinnedComment: pin("server"), parent: { id: "t101", key: "HUL-101", priority: "medium" } } as Partial<IssueSummary>);
+  const subTasks = [{ id: "t192", key: "HUL-192", title: "Task 192", status: "blocked", assignee: null, currentRun: null }];
+
+  it("lists the blocked sub-task and not its parent", () => {
+    const parent = task(101, { status: "blocked", waitsOnSubTasks: true, subTasks } as Partial<IssueSummary>);
+    expect(inboxItems([parent, blockedSub]).map((item) => item.issue.key)).toEqual(["HUL-192"]);
+  });
+
+  it("still lists a parent blocked on its own account", () => {
+    const parent = task(101, { status: "blocked", waitsOnSubTasks: false, pinnedComment: pin("agent"), subTasks } as Partial<IssueSummary>);
+    expect(inboxItems([parent, blockedSub]).map((item) => item.issue.key).sort()).toEqual(["HUL-101", "HUL-192"]);
+  });
+});

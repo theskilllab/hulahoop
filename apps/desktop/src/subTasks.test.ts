@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { IssueSummary, SubTaskSummary } from "./api";
-import { SUBS_KEY, focusSubTaskAdd, hasSubTasks, menuLead, menuLine, readMode, rollUp, topLevelOf } from "./subTasks";
+import { SUBS_KEY, blockedSubTasks, focusSubTaskAdd, hasSubTasks, menuLead, menuLine, readMode, rollUp, topLevelOf } from "./subTasks";
 
 // Contract (plan HUL-121, `subTasks.ts`): the pure parts of the Parents | Flat
 // switch and of the marker on a parent's card and row.
@@ -155,5 +155,19 @@ describe("focusSubTaskAdd", () => {
       return 0;
     });
     expect(() => focusSubTaskAdd()).not.toThrow();
+  });
+});
+
+// Contract (plan "A blocked parent says which sub-tasks it waits on"): the
+// blocked sub-tasks, in the parent's order, for the card and the chip alike.
+describe("blockedSubTasks", () => {
+  it("keeps only the blocked sub-tasks, in order", () => {
+    const subs = [sub("HUL-3", "blocked"), sub("HUL-1", "done"), sub("HUL-2", "blocked"), sub("HUL-4", "in_progress")];
+    expect(blockedSubTasks({ subTasks: subs }).map((s) => s.key)).toEqual(["HUL-3", "HUL-2"]);
+  });
+
+  it("is empty without sub-tasks", () => {
+    expect(blockedSubTasks({ subTasks: [] })).toEqual([]);
+    expect(blockedSubTasks({})).toEqual([]);
   });
 });

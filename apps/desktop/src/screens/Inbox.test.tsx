@@ -405,3 +405,36 @@ describe("Empty", () => {
     expect(rows()).toEqual([]);
   });
 });
+
+// Contract (plan D6, D7, Done when 3): the Inbox shows the blocked sub-task and
+// not its parent; a parent blocked on its own with no moves gets no "declares
+// no moves" line, which stays for a task without sub-tasks.
+describe("a parent blocked by its sub-tasks in the Inbox", () => {
+  const subTasks = [{ id: "t192", key: "HUL-192", title: "Wire the webhook", status: "blocked", assignee: null, currentRun: null }];
+  const blockedSub = task(192, {
+    title: "Wire the webhook",
+    status: "blocked",
+    pinnedCommentId: "c-s",
+    pinnedComment: stop,
+    blockedBy: stop.body,
+    parent: { id: "t101", key: "HUL-101", priority: "medium" },
+    moves: ["blocked", "todo"],
+    updatedAt: minutesAgo(20),
+  } as Partial<IssueSummary>);
+  const parent = task(101, { title: "Checkout", status: "blocked", waitsOnSubTasks: true, subTasks, updatedAt: minutesAgo(15) } as Partial<IssueSummary>);
+
+  it("lists the sub-task's key and not the parent's", () => {
+    render(<Inbox {...props([parent, blockedSub])} />);
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0].textContent).toContain("HUL-192");
+    expect(document.body.textContent).not.toContain("HUL-101");
+  });
+
+  it("shows no 'declares no moves' line for a parent blocked on its own with no moves", async () => {
+    const own = task(101, { ...stopped, id: "t101", key: "HUL-101", number: 101, subTasks, waitsOnSubTasks: false, moves: ["blocked"] } as Partial<IssueSummary>);
+    render(<Inbox {...props([own])} />);
+    expect(rows()).toHaveLength(1);
+    expect(screen.getByText("The task reached its turn limit of 12 turns.")).toBeTruthy();
+    expect(screen.queryByText(/declares no moves/)).toBeNull();
+  });
+});
