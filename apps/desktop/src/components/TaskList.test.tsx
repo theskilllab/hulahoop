@@ -220,3 +220,22 @@ describe("sortTasks", () => {
     ]);
   });
 });
+
+// The Ready marker lives in the task panel only: a list row says nothing about it.
+describe("TaskList planning marker", () => {
+  it("shows no Ready or Unplanned on a Backlog row", () => {
+    const backlog = [{ status: "backlog", title: "Backlog" }, ...columns] as unknown as Column[];
+    render(
+      <TaskList
+        issues={[task(6, { status: "backlog", ready: true } as Partial<IssueSummary>)]}
+        columns={backlog}
+        milestones={milestones}
+        selectedId={null}
+        onOpen={vi.fn()}
+        onMenu={vi.fn()}
+      />,
+    );
+    expect(row("HUL-6").textContent).not.toMatch(/Ready|Unplanned/);
+    expect(screen.queryByRole("group", { name: "Planning" })).toBeNull();
+  });
+});

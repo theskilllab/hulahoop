@@ -152,3 +152,13 @@ describe("TaskMeta priority", () => {
     expect(prio()).toBe("Priority: High");
   });
 });
+
+// The Ready marker lives in the task panel only: a card says nothing about it.
+describe("TaskMeta planning marker", () => {
+  it("shows no Ready or Unplanned on a Backlog card", () => {
+    const backlog = { ...issue(null), status: "backlog", ready: true } as IssueSummary;
+    const { container } = render(<TaskMeta issue={backlog} />);
+    expect(container.textContent).not.toMatch(/Ready|Unplanned/);
+    expect(screen.queryByRole("group", { name: "Planning" })).toBeNull();
+  });
+});
