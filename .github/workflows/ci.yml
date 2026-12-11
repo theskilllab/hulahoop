@@ -8,6 +8,16 @@ on:
 permissions:
   contents: read
 
+# The Nix installer is pinned, and its version is part of every Nix cache key.
+# 3.25.0 added a column to the store database, and cache-nix-action v7 cannot
+# restore any cache into it, not even one that 3.25.0 saved: every job with a cache
+# hit failed on 2026-12-10 and 11 ("table ValidPaths has 9 columns but 10 values").
+# A run with no cache to restore still passes, so one green run proves nothing.
+# Before moving past 3.24.5, check that cache-nix-action supports the new layout,
+# and run CI twice on the change. Change the version here and in release.yml.
+env:
+  NIX_INSTALLER: v3.24.5
+
 # A new push to a pull request replaces the run for the push before it. Runs on main
 # are never cancelled: each one is the record for its own commit.
 concurrency:
@@ -23,12 +33,14 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: DeterminateSystems/nix-installer-action@main
+      - uses: DeterminateSystems/nix-installer-action@v23
+        with:
+          source-tag: ${{ env.NIX_INSTALLER }}
       # magic-nix-cache needs FlakeHub now; this one uses the plain Actions cache.
       - uses: nix-community/cache-nix-action@v7
         with:
-          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock') }}
-          restore-prefixes-first-match: nix-${{ runner.os }}-
+          primary-key: nix-${{ runner.os }}-${{ env.NIX_INSTALLER }}-${{ hashFiles('flake.lock') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-${{ env.NIX_INSTALLER }}-
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
@@ -147,7 +159,9 @@ jobs:
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
-      - uses: DeterminateSystems/nix-installer-action@main
+      - uses: DeterminateSystems/nix-installer-action@v23
+        with:
+          source-tag: ${{ env.NIX_INSTALLER }}
       - name: nix build
         run: nix build .#hulahoop && ./result/bin/hulahoop help
 
@@ -165,10 +179,12 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - uses: DeterminateSystems/nix-installer-action@main
+      - uses: DeterminateSystems/nix-installer-action@v23
+        with:
+          source-tag: ${{ env.NIX_INSTALLER }}
       - uses: nix-community/cache-nix-action@v7
         with:
-          primary-key: nix-vm-${{ runner.arch }}-${{ hashFiles('flake.lock') }}
-          restore-prefixes-first-match: nix-vm-${{ runner.arch }}-
+          primary-key: nix-vm-${{ runner.arch }}-${{ env.NIX_INSTALLER }}-${{ hashFiles('flake.lock') }}
+          restore-prefixes-first-match: nix-vm-${{ runner.arch }}-${{ env.NIX_INSTALLER }}-
       - name: nix flake check
         run: nix flake check
