@@ -309,6 +309,44 @@ describe("A stopped task", () => {
   });
 });
 
+// The task's done-when: the Inbox draws the stopped-turn card with the same labels.
+describe("A turn a reading stopped", () => {
+  const note: Comment = {
+    id: "c-r",
+    author: "Hulahoop",
+    authorType: "server",
+    body: "Jev read Mason's closing message as asking you something (0.93), though the turn was recorded as done.",
+    pinned: true,
+    createdAt: minutesAgo(15),
+  };
+  const read = task(4, {
+    title: "Stopped by a reading",
+    status: "blocked",
+    pinnedCommentId: "c-r",
+    pinnedComment: note,
+    blockedBy: note.body,
+    moves: ["blocked", "in_progress"],
+    updatedAt: minutesAgo(15),
+  });
+
+  it("offers Continue to the next agent and Send answer to the stopped one", async () => {
+    api.gql.mockImplementation(async (query: string) => {
+      if (query.includes("stoppedTurn")) {
+        const turn = { runId: "r1", agent: "Mason", nextAgent: "Proofer", reader: "Jev", probability: 0.93, read: "asking you something" };
+        return { issue: { id: "t4", stoppedTurn: turn } };
+      }
+      return {};
+    });
+    render(<Inbox {...props([read])} />);
+    const proceed = await screen.findByRole("button", { name: "Continue to Proofer" });
+    const answer = screen.getByRole("button", { name: "Send answer to Mason" }) as HTMLButtonElement;
+    expect(proceed.classList.contains("primary")).toBe(true);
+    expect(answer.disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "The turn was finished" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+  });
+});
+
 describe("The question box uses the thread's question and answer styles", () => {
   it("draws an agent's question with the question style and heading", () => {
     render(<Inbox {...props([asking])} />);

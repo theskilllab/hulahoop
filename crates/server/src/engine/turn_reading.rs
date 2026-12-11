@@ -27,6 +27,9 @@ pub struct StoppedTurn {
     pub run_id: Uuid,
     /// The name of the agent whose turn was stopped.
     pub agent: String,
+    /// The name of the agent the workflow gives the task to if the person
+    /// continues; none when it names nobody or the task goes to a person.
+    pub next_agent: Option<String>,
     /// The decision model's short name: "Jev", "Clef".
     pub reader: String,
     /// How sure the model was of the reading that stopped the turn.
@@ -98,13 +101,28 @@ pub(super) fn turn_marker(asked: bool, verdict: Option<&str>) -> &str {
     }
 }
 
-/// The note pinned on a task a reading stopped.
-fn stop_note(model: &str, agent: &str, stop: &Stop) -> String {
+/// The note pinned on a task a reading stopped. Its closing sentence names
+/// the card's two buttons: send an answer to `agent`, or continue to `next`.
+fn stop_note(model: &str, agent: &str, next: Option<&str>, stop: &Stop) -> String {
+    let continue_to = match next {
+        Some(next) => format!("continue to {next}"),
+        None => "continue".to_string(),
+    };
     format!(
-        "{reader} read {agent}'s closing message as {read} ({p:.2}), though the turn was recorded as done, so the task waits for you instead of going to the next agent. The message is above. Answer here to give {agent} another turn with your answer, or pass the turn if it was finished.",
+        "{reader} read {agent}'s closing message as {read} ({p:.2}), though the turn was recorded as done, so the task waits for you instead of going to the next agent. The message is above. Send an answer to {agent} to give it another turn with your answer, or {continue_to} if the turn was finished.",
         reader = decision::short_name(model),
         read = stop.read,
         p = stop.probability,
+    )
+}
+
+/// The status a stopped task returns to when the turn is passed.
+fn restored_status(issue: &Issue) -> Option<IssueStatus> {
+    hulahoop_core::resume_to(
+        issue
+            .status_before_blocked
+            .as_deref()
+            .and_then(IssueStatus::parse),
     )
 }
 
@@ -133,17 +151,36 @@ impl Engine {
         let agent = self
             .author_name("agent", Some(&run.agent_id.to_string()))
             .await?;
+        let next = self.next_at_stop(run).await;
         self.comment_on_run(
             run.issue_id,
             hulahoop_core::AuthorType::Server,
             None,
-            &stop_note(&reading.model, &agent, &stop),
+            &stop_note(&reading.model, &agent, next.as_deref(), &stop),
             true,
             Some(run.id),
         )
         .await?;
         self.transition(run.issue_id, IssueEvent::Blocked).await?;
         Ok(true)
+    }
+
+    /// The name of the agent a continue would hand the task to, read before
+    /// the stop blocks it. A failure only leaves the name out: the note must
+    /// still be written.
+    async fn next_at_stop(&self, run: &Run) -> Option<String> {
+        let next = async {
+            let issue = IssueService::new(&self.db).get(run.issue_id).await?;
+            self.agent_after_turn(&issue, issue.status_enum(), run.agent_id)
+                .await
+        };
+        match next.await {
+            Ok(agent) => agent.map(|agent| agent.name),
+            Err(error) => {
+                tracing::warn!(issue = %run.issue_id, "the next agent after a stop could not be read: {error:#}");
+                None
+            }
+        }
     }
 
     /// Whether `run` is the turn a person's answer to a stop started.
@@ -195,9 +232,17 @@ impl Engine {
             .as_deref()
             .and_then(|answer| reading_words(&decision.kind, answer))
             .unwrap_or_default();
+        let next_agent = match restored_status(issue) {
+            Some(status) => self
+                .agent_after_turn(issue, status, run.agent_id)
+                .await?
+                .map(|agent| agent.name),
+            None => None,
+        };
         Ok(Some(StoppedTurn {
             run_id: run.id,
             agent,
+            next_agent,
             reader: decision::short_name(&decision.model).to_string(),
             probability: decision.probability.unwrap_or_default(),
             read,
@@ -212,13 +257,7 @@ impl Engine {
         let Some((note, run, _)) = self.waiting_stop(&issue).await? else {
             bail!(NOT_WAITING);
         };
-        let restored = hulahoop_core::resume_to(
-            issue
-                .status_before_blocked
-                .as_deref()
-                .and_then(IssueStatus::parse),
-        )
-        .ok_or_else(|| {
+        let restored = restored_status(&issue).ok_or_else(|| {
             anyhow!("this task has no status to return to; move it where it should go instead")
         })?;
         let author_id = actor.map(|id| id.to_string());

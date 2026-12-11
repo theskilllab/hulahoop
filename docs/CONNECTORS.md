@@ -35,8 +35,8 @@ with a pinned note naming the model, which of the two reasons it read ("unable t
 or "having made a choice you may want to overrule") and how surely. The bar is 0.7 because
 the one right stop observed was read at 0.78; what keeps a caveat from stopping is which
 answers stop, not the bar, and a false stop is not cheap: resuming it gives the agent an
-empty turn that tends to interrupt the person again. Answering the note gives the same agent another
-turn from the stopped turn's head; passing the turn (the card's "The turn was finished",
+empty turn that tends to interrupt the person again. Sending an answer gives the same agent another
+turn from the stopped turn's head; passing the turn (the card's "Continue to {next agent}",
 or `pass_turn`) sends the task on as if nothing had stopped it. The turn an answer starts
 is never stopped by a reading, so one answer leads to at most one stop. Reviews, filed
 questions and turns that recorded nothing are read and stored only; on a turn that
