@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import { invoke, savedRemote } from "./api";
 import { localRuns, type LocalRuns } from "./localRuns";
 import { hasShell } from "./menu";
-import { loadSchema, missingFrom, type Needs } from "./serverCheck";
+import { loadSchema, missingFrom, whenServerLacks, type Needs, type Schema } from "./serverCheck";
 
 /**
  * The app's own updates, as the banner shows them. The shell asks GitHub,
@@ -28,6 +28,13 @@ export type UpdateState =
   | { kind: "installing"; version: string }
   | { kind: "failed"; version: string; reason: UpdateFailureReason };
 
+/**
+ * What the last round to ask for a newer app learned, so the mismatch line can
+ * say which side is behind: not asked yet, asking, nothing newer, an offer, or
+ * the round could not finish.
+ */
+export type UpdateAnswer = "unasked" | "pending" | "none" | "offered" | "failed";
+
 /** What `update_check` offers: a version and what it needs of the server. */
 interface Offer {
   version: string;
@@ -46,6 +53,11 @@ const FAILURES: readonly string[] = ["signature", "download", "install"];
 const ROOTS = ["query", "mutation", "subscription"] as const;
 
 let state: UpdateState = NONE;
+let answer: UpdateAnswer = "unasked";
+/** Counts rounds; only the newest may publish, as a round it overtook answers for an older moment. */
+let rounds = 0;
+/** Set while `startUpdateChecks` runs: moves its next round to `RETRY_AFTER_MS` from now. */
+let retrySoon: (() => void) | null = null;
 /** Set by Dismiss; lasts until the page is loaded again, which is the next launch. */
 let dismissed = false;
 /** The last version offered and whether the connected server lacks what it needs. */
@@ -59,6 +71,11 @@ function publish(next: UpdateState): void {
   for (const listener of [...listeners]) listener();
 }
 
+function settle(next: UpdateAnswer, nextState?: UpdateState): void {
+  answer = next;
+  publish(nextState ?? state);
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   return () => {
@@ -69,6 +86,11 @@ function subscribe(listener: () => void): () => void {
 /** The banner's state. */
 export function useUpdateState(): UpdateState {
   return useSyncExternalStore(subscribe, () => state);
+}
+
+/** What the last round to ask for a newer app learned. */
+export function useUpdateAnswer(): UpdateAnswer {
+  return useSyncExternalStore(subscribe, () => answer);
 }
 
 /** A release with a pre-release part (`0.3.0-rc1`) is never offered: GitHub should not list one, but a mistake must not install it. */
@@ -87,9 +109,9 @@ function isNeeds(value: unknown): value is Needs {
  * be asked. The app's own server is replaced with the app, so it is never
  * compared.
  */
-async function serverLacks(needs: unknown): Promise<boolean | null> {
+async function serverLacks(needs: unknown, known?: Schema): Promise<boolean | null> {
   if (savedRemote() === null || !isNeeds(needs)) return false;
-  const schema = await loadSchema();
+  const schema = known ?? (await loadSchema());
   if (!schema) return null;
   return missingFrom(needs, schema).missing.length > 0;
 }
@@ -97,28 +119,52 @@ async function serverLacks(needs: unknown): Promise<boolean | null> {
 /**
  * Asks the shell for a newer release and offers it. Resolves to false when the
  * round could not finish (the shell or the server could not be asked), so the
- * caller can try again sooner; the state is then left as it was.
+ * caller can try again sooner; the state is then left as it was. `schema`,
+ * when given, is the connected server's, so it is not asked again. A round
+ * that a newer one overtook publishes nothing and resolves to true.
  */
-export async function checkForUpdate(): Promise<boolean> {
+export async function checkForUpdate(schema?: Schema): Promise<boolean> {
   if (!hasShell() || dismissed || state.kind === "installing" || state.kind === "checking") return true;
+  const round = ++rounds;
   try {
     const offer = await invoke<Offer | null>("update_check");
+    if (round !== rounds) return true;
     if (!offer || isPreRelease(offer.version)) {
       offered = null;
-      publish(NONE);
+      settle("none", NONE);
       return true;
     }
-    const lacks = await serverLacks(offer.needs);
-    if (lacks === null) return false;
+    const lacks = await serverLacks(offer.needs, schema);
+    if (round !== rounds) return true;
+    if (lacks === null) return couldNotFinish();
     if (dismissed) return true;
     const blocked = state.kind === "available" && state.version === offer.version ? state.blocked : null;
     offered = { version: offer.version, serverLacks: lacks };
-    publish({ kind: "available", ...offered, blocked });
+    settle("offered", { kind: "available", ...offered, blocked });
     return true;
   } catch {
-    return false;
+    return round !== rounds || couldNotFinish();
   }
 }
+
+function couldNotFinish(): false {
+  settle("failed");
+  return false;
+}
+
+/**
+ * Asks for a newer app at once when the server check found the server lacks
+ * something: the app may be the older side, and then its own update is the
+ * fix. An earlier Dismiss is undone, since that fix must not stay hidden.
+ */
+async function checkOnMismatch(schema: Schema): Promise<void> {
+  if (!hasShell() || state.kind === "installing" || state.kind === "checking") return;
+  dismissed = false;
+  settle("pending");
+  if (!(await checkForUpdate(schema))) retrySoon?.();
+}
+
+whenServerLacks((schema) => void checkOnMismatch(schema));
 
 /** Back to the offer, saying what stands in the way. */
 function offerAgain(blocked: Blocked): void {
@@ -217,14 +263,20 @@ export function dismissUpdate(): void {
 export function startUpdateChecks(): () => void {
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const next = (after: number) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => void round(), after);
+  };
   const round = async () => {
     const finished = await checkForUpdate();
     if (stopped) return;
-    timer = setTimeout(() => void round(), finished ? CHECK_EVERY_MS : RETRY_AFTER_MS);
+    next(finished ? CHECK_EVERY_MS : RETRY_AFTER_MS);
   };
+  retrySoon = () => next(RETRY_AFTER_MS);
   void round();
   return () => {
     stopped = true;
+    retrySoon = null;
     clearTimeout(timer);
   };
 }

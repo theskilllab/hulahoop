@@ -3,7 +3,7 @@
  * bundled list compared with the answer, and the banner's flag raised only
  * when something is missing. A check that cannot be made changes nothing.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => ({ gql: vi.fn() }));
 const age = vi.hoisted(() => ({ reportOutdated: vi.fn() }));
@@ -18,7 +18,7 @@ vi.mock("./serverNeeds.json", () => ({
   },
 }));
 
-import { checkServer, INTROSPECTION } from "./serverCheck";
+import { checkServer, INTROSPECTION, whenServerLacks } from "./serverCheck";
 
 const ref = (name: string, kind = "OBJECT") => ({ kind, name, ofType: null });
 const list = (of: unknown) => ({ kind: "NON_NULL", name: null, ofType: { kind: "LIST", name: null, ofType: of } });
@@ -102,5 +102,73 @@ describe("checkServer", () => {
     slow.resolve(answer(false));
     await first;
     expect(age.reportOutdated).not.toHaveBeenCalled();
+  });
+});
+
+describe("whenServerLacks", () => {
+  /** A listener subscribed for one test; stopped after it so the next test starts with none. */
+  function listen() {
+    const listener = vi.fn();
+    stops.push(whenServerLacks(listener));
+    return listener;
+  }
+
+  const stops: (() => void)[] = [];
+
+  afterEach(() => {
+    for (const stop of stops.splice(0)) stop();
+  });
+
+  it("hands the schema the check loaded to a listener when the server lacks something", async () => {
+    const listener = listen();
+    const reply = answer(false);
+    api.gql.mockResolvedValue(reply);
+    await checkServer();
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledWith(reply.__schema);
+    expect(api.gql).toHaveBeenCalledTimes(1);
+  });
+
+  it("calls every listener", async () => {
+    const first = listen();
+    const second = listen();
+    api.gql.mockResolvedValue(answer(false));
+    await checkServer();
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(second).toHaveBeenCalledTimes(1);
+  });
+
+  it("calls no listener when the server offers everything", async () => {
+    const listener = listen();
+    api.gql.mockResolvedValue(answer(true));
+    await checkServer();
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it("calls no listener when the server cannot be asked", async () => {
+    const listener = listen();
+    api.gql.mockRejectedValue(new Error("introspection is disabled"));
+    await checkServer();
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it("calls no listener for a check that a newer one overtook", async () => {
+    const listener = listen();
+    const slow = deferred<unknown>();
+    api.gql.mockReturnValueOnce(slow.promise).mockResolvedValueOnce(answer(true));
+    const first = checkServer();
+    await checkServer();
+    slow.resolve(answer(false));
+    await first;
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it("calls a listener no more once it is stopped", async () => {
+    const listener = vi.fn();
+    const stop = whenServerLacks(listener);
+    stop();
+    api.gql.mockResolvedValue(answer(false));
+    await checkServer();
+    expect(listener).not.toHaveBeenCalled();
   });
 });

@@ -5,7 +5,11 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const update = vi.hoisted(() => ({ useUpdateState: vi.fn(), useUpdateAnswer: vi.fn() }));
+vi.mock("../appUpdate", () => update);
+
 import { offerRetry, publishConnection } from "../connection";
 import { clearOutdated, reportOutdated } from "../serverAge";
 import globalCss from "../styles.css?raw";
@@ -28,6 +32,11 @@ function onlyRule(selector: string): string {
   expect(rules).toHaveLength(1);
   return rules[0];
 }
+
+beforeEach(() => {
+  update.useUpdateState.mockReturnValue({ kind: "none" });
+  update.useUpdateAnswer.mockReturnValue("unasked");
+});
 
 afterEach(() => {
   act(() => publishConnection("ok"));
@@ -125,6 +134,61 @@ describe("ConnectionBanner", () => {
       render(<ConnectionBanner onSignIn={() => {}} />);
       act(() => reportOutdated([]));
       expect(screen.getByRole("status").textContent).toBe(outdatedLine);
+    });
+
+    it("keeps the server wording when the update check found no newer app", () => {
+      update.useUpdateAnswer.mockReturnValue("none");
+      render(<ConnectionBanner onSignIn={() => {}} />);
+      act(() => reportOutdated(["Lumi"]));
+      expect(screen.getByRole("status").textContent).toBe(
+        "This server is older than the app needs. Update the server. Affected: Lumi.",
+      );
+    });
+
+    it.each(["pending", "failed", "offered"])(
+      "blames neither side when the update check is %s",
+      (answer) => {
+        update.useUpdateAnswer.mockReturnValue(answer);
+        render(<ConnectionBanner onSignIn={() => {}} />);
+        act(() => reportOutdated(["Tasks", "Agents", "Cost", "Inbox"]));
+        expect(screen.getByRole("status").textContent).toBe(
+          "The app and the server are not the same version. They should match. Affected: Tasks, Agents, Cost and 1 more.",
+        );
+        expect(screen.queryByRole("button")).toBeNull();
+      },
+    );
+
+    it("blames neither side, naming no screen when none is known", () => {
+      update.useUpdateAnswer.mockReturnValue("failed");
+      render(<ConnectionBanner onSignIn={() => {}} />);
+      act(() => reportOutdated([]));
+      expect(screen.getByRole("status").textContent).toBe(
+        "The app and the server are not the same version. They should match.",
+      );
+    });
+
+    it.each([
+      { kind: "available", version: "0.3.0", serverLacks: false, blocked: null },
+      { kind: "checking", version: "0.3.0" },
+      { kind: "installing", version: "0.3.0" },
+      { kind: "failed", version: "0.3.0", reason: "download" },
+    ])("leaves the row to the update banner while it shows %j", (state) => {
+      update.useUpdateState.mockReturnValue(state);
+      update.useUpdateAnswer.mockReturnValue("offered");
+      const { container } = render(<ConnectionBanner onSignIn={() => {}} />);
+      act(() => reportOutdated(["Lumi"]));
+      expect(container.firstChild).toBeNull();
+    });
+
+    it("still says the connection is lost while an update is on offer", () => {
+      update.useUpdateState.mockReturnValue({ kind: "available", version: "0.3.0", serverLacks: false, blocked: null });
+      update.useUpdateAnswer.mockReturnValue("offered");
+      render(<ConnectionBanner onSignIn={() => {}} />);
+      act(() => reportOutdated(["Lumi"]));
+      act(() => publishConnection("down"));
+      expect(screen.getByRole("status").textContent).toContain(
+        "Connection to the server lost. Reconnecting…",
+      );
     });
 
     it("goes away when the flag is lowered", () => {

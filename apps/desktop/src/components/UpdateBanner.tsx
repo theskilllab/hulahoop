@@ -8,7 +8,8 @@ import {
   type UpdateState,
 } from "../appUpdate";
 import { useConnection } from "../connection";
-import { useOutdated } from "../serverAge";
+import { useOutdated, useOutdatedScreens } from "../serverAge";
+import { affected } from "./ConnectionBanner";
 import "./ConnectionBanner.css";
 import "./UpdateBanner.css";
 
@@ -31,15 +32,19 @@ function availableLine(offer: string, serverLacks: boolean, blocked: Blocked): L
   return { text: offer, install: serverLacks ? "Update anyway" : "Restart to update", dismiss: true };
 }
 
-function line(state: Exclude<UpdateState, { kind: "none" }>): Line {
+/** While the server lacks something, an offer says the app is the older side and names the screens affected. */
+function offerText(version: string, serverLacks: boolean, outdated: readonly string[] | null): string {
+  if (serverLacks) return `Version ${version} needs a newer server. Update the server first.` + affected(outdated ?? []);
+  if (outdated) return "This app is out of date. Update the app." + affected(outdated);
+  return `Version ${version} is available.`;
+}
+
+/** `outdated` holds the affected screens while the server lacks something, else null. */
+function line(state: Exclude<UpdateState, { kind: "none" }>, outdated: readonly string[] | null): Line {
   const v = state.version;
   switch (state.kind) {
-    case "available": {
-      const offer = state.serverLacks
-        ? `Version ${v} needs a newer server. Update the server first.`
-        : `Version ${v} is available.`;
-      return availableLine(offer, state.serverLacks, state.blocked);
-    }
+    case "available":
+      return availableLine(offerText(v, state.serverLacks, outdated), state.serverLacks, state.blocked);
     case "checking":
       return { text: `Checking whether version ${v} can be installed…`, install: null, dismiss: false };
     case "installing":
@@ -58,16 +63,19 @@ function line(state: Exclude<UpdateState, { kind: "none" }>): Line {
 
 /**
  * Offers a newer version of the app along the bottom of the window. It never
- * restarts the app by itself. It gives the row to the connection banner while
- * that one has something to say: a lost connection is the more urgent.
+ * restarts the app by itself. It gives the row to a lost or refused
+ * connection, the more urgent. It shares the row with the connection banner's
+ * "server lacks something" line and takes it whenever it has a state to show:
+ * then it offers no Dismiss, as updating the app may be the fix.
  */
 export function UpdateBanner() {
   const state = useUpdateState();
   const connection = useConnection();
   const outdated = useOutdated();
+  const screens = useOutdatedScreens();
   useEffect(() => startUpdateChecks(), []);
-  if (state.kind === "none" || connection !== "ok" || outdated) return null;
-  const { text, install, dismiss } = line(state);
+  if (state.kind === "none" || connection !== "ok") return null;
+  const { text, install, dismiss } = line(state, outdated ? screens : null);
   return (
     <div className="conn-banner update-banner" role="status">
       <span>{text}</span>
@@ -76,7 +84,7 @@ export function UpdateBanner() {
           {install}
         </button>
       )}
-      {dismiss && (
+      {dismiss && !outdated && (
         <button className="linkbtn" onClick={dismissUpdate}>
           Dismiss
         </button>

@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => ({ invoke: vi.fn(), savedRemote: vi.fn() }));
 const shell = vi.hoisted(() => ({ hasShell: vi.fn() }));
-const check = vi.hoisted(() => ({ loadSchema: vi.fn() }));
+const check = vi.hoisted(() => ({ loadSchema: vi.fn(), whenServerLacks: vi.fn() }));
 const runs = vi.hoisted(() => ({ localRuns: vi.fn() }));
 
 vi.mock("./api", () => api);
@@ -17,6 +17,7 @@ vi.mock("./menu", () => shell);
 vi.mock("./serverCheck", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./serverCheck")>()),
   loadSchema: check.loadSchema,
+  whenServerLacks: check.whenServerLacks,
 }));
 vi.mock("./localRuns", () => runs);
 
@@ -75,6 +76,8 @@ function state() {
 
 beforeEach(async () => {
   vi.resetModules();
+  check.whenServerLacks.mockReset();
+  check.whenServerLacks.mockReturnValue(() => {});
   shell.hasShell.mockReturnValue(true);
   api.savedRemote.mockReturnValue(null);
   runs.localRuns.mockResolvedValue("idle");
@@ -444,5 +447,195 @@ describe("startUpdateChecks", () => {
     await vi.advanceTimersByTimeAsync(15 * 60 * 1000);
     expect(commands().filter((c) => c === "update_check")).toHaveLength(2);
     stop();
+  });
+});
+
+/** What `checkServer` does when the server lacks something: calls the listener appUpdate subscribed at load. */
+function serverLacksSomething(found: unknown = schema(false)) {
+  expect(check.whenServerLacks).toHaveBeenCalledTimes(1);
+  const listener = check.whenServerLacks.mock.calls[0][0] as (schema: unknown) => void;
+  listener(found);
+}
+
+function answer() {
+  const { result } = renderHook(() => update.useUpdateAnswer());
+  return result.current;
+}
+
+function updateChecks(): number {
+  return commands().filter((c) => c === "update_check").length;
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
+describe("a server that lacks something the app needs", () => {
+  it("subscribes to the server check once, when the module loads, and asks nothing yet", () => {
+    expect(check.whenServerLacks).toHaveBeenCalledTimes(1);
+    expect(api.invoke).not.toHaveBeenCalled();
+    expect(answer()).toBe("unasked");
+  });
+
+  it("asks for a newer app at once and offers it, without asking the server again", async () => {
+    shellAnswers({ version: "0.3.0", needs: NEEDS });
+    serverLacksSomething();
+    await vi.waitFor(() => expect(state()).toEqual({ kind: "available", version: "0.3.0", serverLacks: false, blocked: null }));
+    expect(updateChecks()).toBe(1);
+    expect(answer()).toBe("offered");
+    expect(check.loadSchema).not.toHaveBeenCalled();
+  });
+
+  it("compares a saved remote against the schema the server check handed over, not a new one", async () => {
+    api.savedRemote.mockReturnValue(REMOTE);
+    check.loadSchema.mockResolvedValue(schema(false));
+    shellAnswers({ version: "0.3.0", needs: NEEDS });
+    serverLacksSomething(schema(true));
+    await vi.waitFor(() => expect(answer()).toBe("offered"));
+    expect(state()).toMatchObject({ kind: "available", version: "0.3.0", serverLacks: false });
+    expect(check.loadSchema).not.toHaveBeenCalled();
+  });
+
+  it("says the newer app needs a newer server when the handed-over schema lacks what it needs", async () => {
+    api.savedRemote.mockReturnValue(REMOTE);
+    shellAnswers({ version: "0.3.0", needs: NEEDS });
+    serverLacksSomething(schema(false));
+    await vi.waitFor(() => expect(state()).toMatchObject({ kind: "available", serverLacks: true }));
+    expect(check.loadSchema).not.toHaveBeenCalled();
+  });
+
+  it("offers the update again after an earlier Dismiss in this launch", async () => {
+    shellAnswers({ version: "0.3.0", needs: NEEDS });
+    await update.checkForUpdate();
+    act(() => update.dismissUpdate());
+    api.invoke.mockClear();
+    serverLacksSomething();
+    await vi.waitFor(() => expect(state()).toMatchObject({ kind: "available", version: "0.3.0" }));
+    expect(updateChecks()).toBe(1);
+    expect(answer()).toBe("offered");
+  });
+
+  it("answers none when there is no newer app", async () => {
+    shellAnswers(null);
+    serverLacksSomething();
+    await vi.waitFor(() => expect(answer()).toBe("none"));
+    expect(state()).toEqual({ kind: "none" });
+    expect(updateChecks()).toBe(1);
+  });
+
+  it("answers none for a pre-release", async () => {
+    shellAnswers({ version: "0.3.0-rc1", needs: NEEDS });
+    serverLacksSomething();
+    await vi.waitFor(() => expect(answer()).toBe("none"));
+    expect(state()).toEqual({ kind: "none" });
+  });
+
+  it("is pending while the shell has not answered", async () => {
+    const offer = deferred<unknown>();
+    shellAnswers(null, { update_check: () => offer.promise });
+    serverLacksSomething();
+    await vi.waitFor(() => expect(updateChecks()).toBe(1));
+    expect(answer()).toBe("pending");
+    offer.resolve({ version: "0.3.0", needs: NEEDS });
+    await vi.waitFor(() => expect(answer()).toBe("offered"));
+  });
+
+  it("answers failed when the shell's check fails, and leaves the state as it was", async () => {
+    shellAnswers(null, { update_check: () => Promise.reject(new Error("offline")) });
+    serverLacksSomething();
+    await vi.waitFor(() => expect(answer()).toBe("failed"));
+    expect(state()).toEqual({ kind: "none" });
+  });
+
+  it("retries a failed round on the retry schedule, not the four-hour one", async () => {
+    vi.useFakeTimers();
+    shellAnswers(null);
+    const stop = update.startUpdateChecks();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(updateChecks()).toBe(1);
+    shellAnswers(null, { update_check: () => Promise.reject(new Error("offline")) });
+    serverLacksSomething();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(updateChecks()).toBe(2);
+    expect(answer()).toBe("failed");
+    shellAnswers({ version: "0.3.0", needs: NEEDS });
+    await vi.advanceTimersByTimeAsync(update.RETRY_AFTER_MS - 1000);
+    expect(updateChecks()).toBe(2);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(updateChecks()).toBe(3);
+    expect(answer()).toBe("offered");
+    expect(state()).toMatchObject({ kind: "available", version: "0.3.0" });
+    stop();
+  });
+
+  it("asks nothing outside the desktop shell", async () => {
+    shell.hasShell.mockReturnValue(false);
+    shellAnswers({ version: "0.3.0", needs: NEEDS });
+    serverLacksSomething();
+    await new Promise((done) => setTimeout(done, 10));
+    expect(api.invoke).not.toHaveBeenCalled();
+    expect(answer()).toBe("unasked");
+  });
+
+  it("leaves an install being checked alone", async () => {
+    shellAnswers({ version: "0.3.0", needs: NEEDS });
+    await update.checkForUpdate();
+    runs.localRuns.mockReturnValue(new Promise(() => {}));
+    void update.installUpdate();
+    api.invoke.mockClear();
+    serverLacksSomething();
+    await new Promise((done) => setTimeout(done, 10));
+    expect(updateChecks()).toBe(0);
+    expect(state()).toEqual({ kind: "checking", version: "0.3.0" });
+  });
+
+  it("lets the newest round publish: a scheduled round it overtook publishes nothing", async () => {
+    const slow = deferred<unknown>();
+    api.invoke.mockImplementationOnce(() => slow.promise);
+    const scheduled = update.checkForUpdate();
+    shellAnswers(null);
+    serverLacksSomething();
+    await vi.waitFor(() => expect(answer()).toBe("none"));
+    slow.resolve({ version: "0.3.0", needs: NEEDS });
+    expect(await scheduled).toBe(true);
+    expect(state()).toEqual({ kind: "none" });
+    expect(answer()).toBe("none");
+  });
+
+  it("checks no more than the schedule while the server lacks nothing", async () => {
+    vi.useFakeTimers();
+    shellAnswers(null);
+    const stop = update.startUpdateChecks();
+    await vi.advanceTimersByTimeAsync(4 * HOUR - 1000);
+    expect(updateChecks()).toBe(1);
+    expect(answer()).toBe("none");
+    stop();
+  });
+});
+
+describe("the answer of a scheduled round", () => {
+  it("is offered when the shell offers a newer version", async () => {
+    shellAnswers({ version: "0.3.0", needs: NEEDS });
+    await update.checkForUpdate();
+    expect(answer()).toBe("offered");
+  });
+
+  it("is failed when the shell's check fails", async () => {
+    shellAnswers(null, { update_check: () => Promise.reject(new Error("offline")) });
+    expect(await update.checkForUpdate()).toBe(false);
+    expect(answer()).toBe("failed");
+  });
+
+  it("is left alone by Dismiss", async () => {
+    shellAnswers({ version: "0.3.0", needs: NEEDS });
+    await update.checkForUpdate();
+    act(() => update.dismissUpdate());
+    expect(answer()).toBe("offered");
   });
 });
