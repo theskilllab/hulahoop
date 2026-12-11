@@ -18,6 +18,7 @@ use tokio::{task, time};
 
 mod again;
 mod setup;
+mod start;
 
 use setup::SetupTurn;
 
@@ -447,7 +448,8 @@ impl Executor {
         if mirror.resolve(&base).ok().as_deref() != Some(start.as_str()) {
             tracing::warn!(run_id, %base, %start, "the start revision is not in the mirror; starting from its bookmark instead");
         }
-        base = start;
+        let start = start::of_turn(&mirror, spec, start);
+        base = start.revision.clone();
         mirror.add_workspace(&checkout, &base)?;
         let vcs = Vcs::detect(&checkout)?;
 
@@ -483,6 +485,12 @@ impl Executor {
         let tracked = tracked_own(&vcs, &checkout);
         *scaffold = carried.as_ref().and_then(|c| c.merge.clone());
         drop(turn);
+        if start.from_pull_request {
+            self.client
+                .event(run_id, "stderr", json!({ "line": start::UPDATED_NOTE }))
+                .await
+                .ok();
+        }
         if !tracked.is_empty() {
             self.client
                 .event(

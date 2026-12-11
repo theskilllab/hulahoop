@@ -9,6 +9,10 @@ use std::fs;
 use std::time::{Duration, Instant};
 use tokio::time;
 
+mod published;
+
+use published::{push_keeping_published, Push};
+
 /// Environment that makes git and jj send the token, without it ever appearing in
 /// `ps` or in a stored remote URL.
 pub(super) fn git_auth(token: &str) -> Vec<(&'static str, String)> {
@@ -632,14 +636,16 @@ impl Executor {
         // The push reads the mirror while live runs of other tasks change it.
         let lock = mirror_lock(repo_path);
         let turn = lock.lock().await;
-        push_commit(
+        push_keeping_published(
             repo_path,
-            &installation,
-            &owner,
-            &name,
-            head,
-            &branch,
-            existing.is_some(),
+            &Push {
+                token: &installation,
+                owner: &owner,
+                repo: &name,
+                head,
+                branch: &branch,
+                existing: existing.is_some(),
+            },
         )?;
         drop(turn);
 
