@@ -1,6 +1,6 @@
 import type { IssueSummary } from "../api";
 import type { MenuItem } from "../components/ContextMenu";
-import { menuLine, rollUp } from "../subTasks";
+import { menuLead, rollUp } from "../subTasks";
 
 /** The menu under a parent's marker: a heading with the count, a line per
  *  sub-task in their order that opens it, and the parent itself last. */
@@ -13,7 +13,12 @@ export function subTaskMenuItems(
   const roll = rollUp(subs);
   return [
     { heading: `Sub-tasks of ${parent.key} · ${roll.done} of ${roll.total} done` },
-    ...subs.map((sub) => ({ label: menuLine(sub, statusTitle), onSelect: () => onOpen(sub.id) })),
+    ...subs.map((sub) => ({
+      lead: `${menuLead(sub, statusTitle)} · `,
+      label: sub.title,
+      title: sub.title,
+      onSelect: () => onOpen(sub.id),
+    })),
     "separator",
     { label: `Open ${parent.key}`, onSelect: () => onOpen(parent.id) },
   ];

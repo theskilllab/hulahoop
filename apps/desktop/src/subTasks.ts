@@ -41,7 +41,12 @@ export function rollUp(subTasks: SubTaskSummary[]): SubTaskRoll {
 
 /** One line of the marker's menu: `KEY · Status · Assignee · Title`. */
 export function menuLine(sub: SubTaskSummary, statusTitle: (status: string) => string): string {
-  return `${sub.key} · ${statusTitle(sub.status)} · ${sub.assignee?.name ?? "Unassigned"} · ${sub.title}`;
+  return `${menuLead(sub, statusTitle)} · ${sub.title}`;
+}
+
+/** The part of a menu line before the title: `KEY · Status · Assignee`. */
+export function menuLead(sub: SubTaskSummary, statusTitle: (status: string) => string): string {
+  return `${sub.key} · ${statusTitle(sub.status)} · ${sub.assignee?.name ?? "Unassigned"}`;
 }
 
 /** Puts focus in the open panel's field for adding sub-tasks, once it has drawn.
