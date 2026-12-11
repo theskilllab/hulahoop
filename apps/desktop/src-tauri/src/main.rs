@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use tauri::{Manager, State};
 use update::{update_check, update_download, update_install, Pending};
 
+mod dock;
 mod menu;
 mod server;
 mod sound;
@@ -178,6 +179,7 @@ fn main() {
             sound::play_sound,
             menu::set_theme_menu,
             tray::set_status,
+            dock::set_dock_badge,
             update_check,
             update_download,
             update_install,

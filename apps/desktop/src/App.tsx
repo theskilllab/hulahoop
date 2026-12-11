@@ -58,6 +58,9 @@ import { inboxItems } from "./inbox";
 import { statusTarget } from "./statusMenu";
 import { useStatusMenu } from "./useStatusMenu";
 import { useSounds } from "./useSounds";
+import { useDockBadge } from "./dockBadge";
+import { navName } from "./railCount";
+import RailBadge from "./components/RailBadge";
 import { applyTheme, THEMES } from "./theme";
 
 /** The tables behind what the rail and the board draw: tasks, runs, shelves and counts. */
@@ -312,6 +315,7 @@ export default function App() {
     issues,
     onInbox: view.name === "inbox",
   });
+  useDockBadge(connected && view.name !== "connect" && workspaceId ? inboxItems(issues).length : 0);
 
   /**
    * Every menu command, from the native menu or its shortcut in a browser tab.
@@ -502,7 +506,7 @@ export default function App() {
     { name: "workflow", icon: "flow", label: "Workflow" },
     { name: "connectors", icon: "plug", label: "Connectors" },
     { name: "cost", icon: "coin", label: "Cost control" },
-    { name: "prs", icon: "pr", label: "Pull requests", count: openPrs },
+    { name: "prs", icon: "pr", label: "Pull requests", count: openPrs, hot: true },
     { name: "activity", icon: "activity", label: "Activity" },
   ];
 
@@ -545,8 +549,10 @@ export default function App() {
                 aria-current={current ? "page" : undefined}
                 onClick={() => setView({ name: item.name } as View)}
                 title={collapsed ? item.label : undefined}
+                aria-label={navName(item.label, item.count)}
               >
                 <Icon name={item.icon} />
+                {collapsed && item.hot ? <RailBadge count={item.count ?? 0} /> : null}
                 {!collapsed ? <span className="label">{item.label}</span> : null}
                 {!collapsed && item.count ? (
                   <span className={item.hot && item.count > 0 ? "tally hot" : "tally"}>{item.count}</span>
