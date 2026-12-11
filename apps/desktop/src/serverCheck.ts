@@ -149,12 +149,23 @@ export async function loadSchema(): Promise<Schema | null> {
   return isSchema(answer) ? answer.__schema : null;
 }
 
+const lacksListeners = new Set<(schema: Schema) => void>();
+
+/** Calls `listener` with the server's schema each time a check finds it lacks something the app uses; returns the function that stops it. */
+export function whenServerLacks(listener: (schema: Schema) => void): () => void {
+  lacksListeners.add(listener);
+  return () => {
+    lacksListeners.delete(listener);
+  };
+}
+
 /** Only the newest check may report: one started before a reconnect answers for the old server. */
 let latest = 0;
 
 /**
  * Asks the server what it offers and raises the "server is older" banner, with
- * the affected screens, when it lacks something the app uses. A check that
+ * the affected screens, when it lacks something the app uses, and hands the
+ * schema to `whenServerLacks` listeners so they need not ask again. A check that
  * cannot be made changes nothing: the app goes on and relies on the banner a
  * rejected request raises.
  */
@@ -164,7 +175,9 @@ export async function checkServer(): Promise<void> {
     const schema = await loadSchema();
     if (ticket !== latest || !schema) return;
     const { missing, screens } = missingFrom(serverNeeds as Needs, schema);
-    if (missing.length > 0) reportOutdated(screens);
+    if (missing.length === 0) return;
+    reportOutdated(screens);
+    for (const listener of [...lacksListeners]) listener(schema);
   } catch {
     // The server cannot be asked; a request it rejects later says so instead.
   }
