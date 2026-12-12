@@ -294,10 +294,10 @@ impl Fixture {
         );
         let data = self.gql(&query).await;
         let messages = data["lumiMessages"].as_array().unwrap();
-        let replies = messages
+        let mut replies = messages
             .iter()
             .filter(|m| m["role"] != "user" && m["routineId"].is_null());
-        let reply = replies.last().expect("a reply");
+        let reply = replies.next_back().expect("a reply");
         let actions = reply["actions"].as_array().unwrap();
         let texts = actions.iter().map(|a| a["text"].as_str().unwrap().into());
         texts.collect()

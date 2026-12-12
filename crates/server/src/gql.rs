@@ -25,7 +25,7 @@ use crate::pulls::{
     PullRequestFilter, ReviewEvent, RunDiff,
 };
 use crate::repo_choice::RepoChoice;
-use crate::routines::routine::{Routine, RoutineEdit};
+use crate::routines::routine::{Routine, RoutineEdit, RoutineFiring};
 use crate::run_log;
 use crate::services::agents::{AgentChanges, NewAgent};
 use crate::services::artifacts::TaskFile;
@@ -2198,6 +2198,16 @@ impl Mutation {
     /// Start a stopped routine again.
     async fn start_routine(&self, ctx: &Context<'_>, id: Uuid) -> async_graphql::Result<Routine> {
         routines::start(ctx, id).await
+    }
+
+    /// Run a routine now, whether it is active or stopped. A firing that
+    /// could not start comes back `failed` with its reason.
+    async fn run_routine_now(
+        &self,
+        ctx: &Context<'_>,
+        id: Uuid,
+    ) -> async_graphql::Result<RoutineFiring> {
+        routines::run_now(ctx, id).await
     }
 
     /// Delete a routine; it never runs again.
