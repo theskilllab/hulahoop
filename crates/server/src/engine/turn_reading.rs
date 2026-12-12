@@ -9,10 +9,11 @@
 use super::*;
 use crate::db;
 use crate::decision;
+use crate::decision::TurnFacts;
 use crate::decisions::{Decision, TurnReading};
 use crate::model::Comment;
 use crate::services::comments::NewComment;
-use crate::services::{CommentService, DecisionService, IssueService, RunService};
+use crate::services::{AgentService, CommentService, DecisionService, IssueService, RunService};
 
 /// What [`Engine::pass_turn_as`] refuses with on a task a reading did not stop.
 const NOT_WAITING: &str = "this task is not waiting on a reading of a turn";
@@ -127,6 +128,35 @@ fn restored_status(issue: &Issue) -> Option<IssueStatus> {
 }
 
 impl Engine {
+    /// What the decision model is told about a turn besides its closing
+    /// message. The purpose comes from the agent's own instructions; an
+    /// onboarding turn does not run on them, so it gets none. A failed lookup
+    /// only leaves the purpose out: it never fails the completion.
+    pub(crate) async fn turn_facts(
+        &self,
+        run: &Run,
+        issue: &Issue,
+        changed_files: usize,
+        plan: bool,
+    ) -> TurnFacts {
+        let purpose = match issue.onboards_repo_id {
+            Some(_) => None,
+            None => match AgentService::new(&self.db).find(run.agent_id).await {
+                Ok(agent) => agent.and_then(|agent| decision::purpose_of(&agent.agents_md)),
+                Err(error) => {
+                    tracing::warn!(run_id = %run.id, %error, "could not read the agent's instructions");
+                    None
+                }
+            },
+        };
+        TurnFacts {
+            purpose,
+            changed_files,
+            plan,
+            no_repository: run.repo_id.is_none(),
+        }
+    }
+
     /// Sends a work turn recorded as done to a person when its reading is sure
     /// the closing message says otherwise. Returns whether it did; the caller
     /// hands the turn on when it did not.

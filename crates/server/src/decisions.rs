@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::connectors;
 use crate::connectors::{KIND_API_KEY, OPENCODE_GO};
-use crate::decision::{self, Asked, Model, Reading, Source};
+use crate::decision::{self, Asked, Model, Reading, Source, TurnFacts};
 use crate::engine::Engine;
 use crate::model::Run;
 pub use crate::services::decisions::Decision;
@@ -394,7 +394,7 @@ impl Engine {
         &self,
         run: &Run,
         closing_message: &str,
-        changed_files: usize,
+        facts: &TurnFacts,
         marker: &str,
     ) -> Option<TurnReading> {
         let asked = self
@@ -402,7 +402,7 @@ impl Engine {
                 run,
                 "turn_ending",
                 closing_message,
-                decision::turn_questions(changed_files),
+                decision::turn_questions(facts),
             )
             .await?;
         let mut reading = TurnReading {

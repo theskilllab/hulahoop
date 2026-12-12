@@ -21,7 +21,8 @@ use std::env;
 mod turn;
 
 pub use turn::{
-    need_blocks, reads_as_stop, turn_questions, BLOCKING_NEEDS, ENDINGS, NEEDS, STOP_THRESHOLD,
+    need_blocks, purpose_of, reads_as_stop, turn_questions, TurnFacts, BLOCKING_NEEDS, ENDINGS,
+    NEEDS, STOP_THRESHOLD,
 };
 
 /// The connector's provider name in the `connectors` table.
@@ -459,7 +460,7 @@ mod tests {
 
     #[test]
     fn every_ending_and_failure_is_an_option_of_its_question() {
-        let turn = turn_questions(0);
+        let turn = turn_questions(&TurnFacts::default());
         for ending in ENDINGS {
             assert!(turn["ending"]["criteria"][ending].is_string(), "{ending}");
         }

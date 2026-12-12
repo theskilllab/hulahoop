@@ -238,8 +238,10 @@ impl Engine {
         let reading = match summary.as_deref() {
             Some(text) if final_status == RunStatus::Succeeded => {
                 let marker = turn_marker(asked, payload.verdict.as_deref());
-                self.read_turn(&run, text, changed_paths.len(), marker)
-                    .await
+                let facts = self
+                    .turn_facts(&run, &issue, changed_paths.len(), planned)
+                    .await;
+                self.read_turn(&run, text, &facts, marker).await
             }
             _ => None,
         };
