@@ -1,6 +1,6 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Issue, Milestone } from "../api";
 
 vi.mock("../api", async (importOriginal) => ({
@@ -20,6 +20,9 @@ beforeAll(() => {
     this.removeAttribute("open");
   };
 });
+
+// The Active | All choice lasts for the session; each test starts on Active.
+beforeEach(() => sessionStorage.clear());
 
 const milestone = (over: Partial<Milestone>): Milestone => ({
   id: "m1",
@@ -157,8 +160,10 @@ describe("Milestone detail actions", () => {
     for (const heading of container.querySelectorAll(".ms-heading")) expect(heading.querySelector("button")).toBeNull();
   });
 
-  it("is offered on a closed milestone too", () => {
+  it("is offered on a closed milestone too", async () => {
     const { container } = setup([milestone({ status: "closed" })]);
+    // Active hides closed milestones; All shows them.
+    await userEvent.click(screen.getByRole("button", { name: /^All/ }));
     const actions = container.querySelector(".ms-actions") as HTMLElement;
     expect((within(actions).getByRole("button", { name: "New artifact" }) as HTMLButtonElement).disabled).toBe(false);
   });
