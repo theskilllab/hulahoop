@@ -168,6 +168,16 @@ impl<'a> WorkspaceService<'a> {
             .await?;
         self.get(id).await
     }
+
+    /// Set the time zone routines keep time in, by its IANA name.
+    pub async fn set_time_zone(&self, id: Uuid, zone: &str) -> Result<Workspace> {
+        sqlx::query("update workspaces set time_zone = ? where id = ?")
+            .bind(zone)
+            .bind(id)
+            .execute(&self.db.pool)
+            .await?;
+        self.get(id).await
+    }
 }
 
 #[cfg(test)]
