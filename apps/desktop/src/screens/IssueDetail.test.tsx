@@ -261,9 +261,11 @@ describe("IssueDetail has no Repository line", () => {
 
   it("the task panel's query no longer asks for the repository", () => {
     const selects = (doc: string, field: string) => new RegExp(`\\b${field}\\b`).test(doc);
-    expect(selects(ISSUE_DETAIL_FIELDS, "repoOpen"), "ISSUE_DETAIL_FIELDS selects repoOpen").toBe(false);
-    expect(selects(ISSUE_DETAIL_FIELDS, "repoChoice"), "ISSUE_DETAIL_FIELDS selects repoChoice").toBe(false);
-    expect(selects(ISSUE_DETAIL_FIELDS, "repoName"), "ISSUE_DETAIL_FIELDS selects repoName").toBe(false);
+    // The task's pull request names its own repository; only the task's fields count here.
+    const taskFields = ISSUE_DETAIL_FIELDS.replace(/pullRequest \{[^}]*\}/, "");
+    expect(selects(taskFields, "repoOpen"), "ISSUE_DETAIL_FIELDS selects repoOpen").toBe(false);
+    expect(selects(taskFields, "repoChoice"), "ISSUE_DETAIL_FIELDS selects repoChoice").toBe(false);
+    expect(selects(taskFields, "repoName"), "ISSUE_DETAIL_FIELDS selects repoName").toBe(false);
     for (const field of ["repoName", "repoOpen", "repoChoice"]) {
       expect(selects(ISSUE_SUMMARY_FIELDS, field), `ISSUE_SUMMARY_FIELDS selects ${field}`).toBe(false);
     }

@@ -1,0 +1,6 @@
+/* The buttons sit in the owner's wrapping row; the refusal takes a line of its own at the end of it. */
+.pr-upkeep-refusal {
+  order: 1;
+  flex-basis: 100%;
+  margin: 0;
+}
