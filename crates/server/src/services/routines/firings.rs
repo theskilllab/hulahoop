@@ -1,15 +1,16 @@
 //! Routine firings: every read and write of the `routine_firings` table.
 
+use super::stamp;
 use crate::db::Db;
 use crate::routines::routine::RoutineFiring;
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use chrono::{DateTime, Utc};
 use sqlx::SqliteConnection;
 use uuid::Uuid;
 
-/// Every read and write of a routine's firings.
+/// Every read and write of a routine's firings. It holds the database; what
+/// it returns is plain data.
 pub struct RoutineFiringService<'a> {
-    #[allow(dead_code)]
     db: &'a Db,
 }
 
@@ -19,44 +20,130 @@ impl<'a> RoutineFiringService<'a> {
     }
 
     /// One firing; a missing one is an error.
-    pub async fn get(&self, _id: Uuid) -> Result<RoutineFiring> {
-        todo!("get is not built yet")
+    pub async fn get(&self, id: Uuid) -> Result<RoutineFiring> {
+        sqlx::query_as::<_, RoutineFiring>("select * from routine_firings where id = ?")
+            .bind(id)
+            .fetch_optional(&self.db.pool)
+            .await?
+            .ok_or_else(|| anyhow!("routine firing {id} not found"))
     }
 
     /// A routine's firings, newest first.
-    pub async fn of_routine(&self, _routine: Uuid, _limit: i64) -> Result<Vec<RoutineFiring>> {
-        todo!("of_routine is not built yet")
+    pub async fn of_routine(&self, routine: Uuid, limit: i64) -> Result<Vec<RoutineFiring>> {
+        Ok(sqlx::query_as::<_, RoutineFiring>(
+            "select * from routine_firings where routine_id = ?
+             order by started_at desc, id desc limit ?",
+        )
+        .bind(routine)
+        .bind(limit)
+        .fetch_all(&self.db.pool)
+        .await?)
     }
 
     /// The routine's running firing, if one is.
-    pub async fn running_of(&self, _routine: Uuid) -> Result<Option<RoutineFiring>> {
-        todo!("running_of is not built yet")
+    pub async fn running_of(&self, routine: Uuid) -> Result<Option<RoutineFiring>> {
+        Ok(sqlx::query_as::<_, RoutineFiring>(
+            "select * from routine_firings where routine_id = ? and status = 'running'",
+        )
+        .bind(routine)
+        .fetch_optional(&self.db.pool)
+        .await?)
     }
 
-    /// Store a `running` firing; false when another of the routine runs.
-    pub async fn start(&self, _firing: &RoutineFiring) -> Result<bool> {
-        todo!("start is not built yet")
+    /// Store a `running` firing; false when another of the routine runs. The
+    /// unique index on the running row decides, so two ticks cannot both win.
+    pub async fn start(&self, firing: &RoutineFiring) -> Result<bool> {
+        self.insert(firing, "on conflict do nothing").await
     }
 
     /// Store a firing that is already over (`skipped` or `failed`).
-    pub async fn record(&self, _firing: &RoutineFiring) -> Result<()> {
-        todo!("record is not built yet")
+    pub async fn record(&self, firing: &RoutineFiring) -> Result<()> {
+        self.insert(firing, "").await?;
+        Ok(())
+    }
+
+    /// End a running firing as `failed` outside any transaction: its job
+    /// could not be queued.
+    pub async fn fail(&self, id: Uuid, reason: &str, at: DateTime<Utc>) -> Result<()> {
+        sqlx::query(
+            "update routine_firings set status = 'failed', reason = ?, finished_at = ?
+             where id = ? and status = 'running'",
+        )
+        .bind(reason)
+        .bind(stamp(at))
+        .bind(id)
+        .execute(&self.db.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The running firing `id`, read inside `connection`'s transaction.
+    pub async fn running_in(
+        connection: &mut SqliteConnection,
+        id: Uuid,
+    ) -> Result<Option<RoutineFiring>> {
+        Ok(sqlx::query_as::<_, RoutineFiring>(
+            "select * from routine_firings where id = ? and status = 'running'",
+        )
+        .bind(id)
+        .fetch_optional(connection)
+        .await?)
     }
 
     /// End a running firing, inside `connection`'s transaction; false when it
     /// was not running.
     pub async fn finish_in(
-        _connection: &mut SqliteConnection,
-        _id: Uuid,
-        _status: &str,
-        _reason: Option<&str>,
-        _message: Option<Uuid>,
+        connection: &mut SqliteConnection,
+        id: Uuid,
+        status: &str,
+        reason: Option<&str>,
+        message: Option<Uuid>,
     ) -> Result<bool> {
-        todo!("finish_in is not built yet")
+        let updated = sqlx::query(
+            "update routine_firings set status = ?, reason = ?, message_id = ?, finished_at = ?
+             where id = ? and status = 'running'",
+        )
+        .bind(status)
+        .bind(reason)
+        .bind(message)
+        .bind(stamp(Utc::now()))
+        .bind(id)
+        .execute(connection)
+        .await?;
+        Ok(updated.rows_affected() == 1)
     }
 
     /// Running firings started before `before`.
-    pub async fn stuck(&self, _before: DateTime<Utc>) -> Result<Vec<RoutineFiring>> {
-        todo!("stuck is not built yet")
+    pub async fn stuck(&self, before: DateTime<Utc>) -> Result<Vec<RoutineFiring>> {
+        Ok(sqlx::query_as::<_, RoutineFiring>(
+            "select * from routine_firings where status = 'running' and started_at < ?
+             order by started_at, id",
+        )
+        .bind(stamp(before))
+        .fetch_all(&self.db.pool)
+        .await?)
+    }
+
+    async fn insert(&self, firing: &RoutineFiring, on_conflict: &str) -> Result<bool> {
+        let sql = format!(
+            "insert into routine_firings (id, routine_id, workspace_id, trigger, status, reason,
+               job_id, message_id, due_at, started_at, finished_at)
+             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) {on_conflict}"
+        );
+        let inserted = sqlx::query(&sql)
+            .bind(firing.id)
+            .bind(firing.routine_id)
+            .bind(firing.workspace_id)
+            .bind(&firing.trigger)
+            .bind(&firing.status)
+            .bind(&firing.reason)
+            .bind(firing.job_id)
+            .bind(firing.message_id)
+            .bind(stamp(firing.due_at))
+            .bind(stamp(firing.started_at))
+            .bind(firing.finished_at.map(stamp))
+            .execute(&self.db.pool)
+            .await?;
+        Ok(inserted.rows_affected() == 1)
     }
 }
