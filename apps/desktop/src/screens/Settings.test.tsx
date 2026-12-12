@@ -1,6 +1,6 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => ({
   loadGithubAccount: vi.fn(),
@@ -26,6 +26,8 @@ const api = vi.hoisted(() => ({
 }));
 
 vi.mock("../api", () => api);
+const routineApi = vi.hoisted(() => ({ setWorkspaceTimeZone: vi.fn() }));
+vi.mock("../routineApi", () => routineApi);
 
 import css from "../styles.css?raw";
 import Settings, { GithubAccountBlock } from "./Settings";
@@ -113,6 +115,7 @@ const workspace = {
   defaultPrefix: "NW",
   lumiHarness: "pi",
   lumiModel: "m1",
+  timeZone: null as string | null,
 };
 
 function renderSettings(initialTab: "personal" | "workspace") {
@@ -255,5 +258,142 @@ describe("GithubAccountBlock layout", () => {
     expect(input.closest("form")?.classList.contains("mem-inv")).toBe(true);
     const labels = Array.from(container.querySelectorAll(".field-label")).map((el) => el.textContent);
     expect(labels).toEqual(["GitHub account"]);
+  });
+});
+
+describe("the workspace's time zone", () => {
+  const realResolved = Intl.DateTimeFormat.prototype.resolvedOptions;
+
+  /** Makes the computer's own zone `zone`, as `Intl.DateTimeFormat().resolvedOptions()` reports it. */
+  function computerIn(zone: string) {
+    vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockImplementation(function resolvedOptions(
+      this: Intl.DateTimeFormat,
+    ) {
+      return { ...realResolved.call(this), timeZone: zone };
+    });
+  }
+
+  function renderWith(timeZone: string | null) {
+    const onClose = vi.fn();
+    render(
+      <Settings
+        workspace={{ ...workspace, timeZone }}
+        initialTab="workspace"
+        onChanged={async () => undefined}
+        onClose={onClose}
+      />,
+    );
+    return { onClose };
+  }
+
+  const select = () => screen.getByLabelText("Time zone") as HTMLSelectElement;
+  const optionLabels = () => [...select().options].map((option) => option.textContent);
+
+  beforeAll(() => {
+    HTMLDialogElement.prototype.showModal = function showModal(this: HTMLDialogElement) {
+      this.setAttribute("open", "");
+    };
+    HTMLDialogElement.prototype.close = function close(this: HTMLDialogElement) {
+      this.removeAttribute("open");
+    };
+  });
+
+  beforeEach(() => {
+    api.loadModels.mockResolvedValue([{ id: "m1", label: "Model one" }]);
+    api.loadMe.mockResolvedValue({ id: "u1", userId: "u1", name: "Ada", email: "ada@example.com", role: "owner" });
+    api.loadMembers.mockResolvedValue([]);
+    api.loadRegistration.mockResolvedValue("closed");
+    api.loadApiTokens.mockResolvedValue([]);
+    api.savedRemote.mockReturnValue(null);
+    routineApi.setWorkspaceTimeZone.mockReset();
+    routineApi.setWorkspaceTimeZone.mockResolvedValue(undefined);
+    computerIn("Asia/Jakarta");
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("shows the saved zone", () => {
+    renderWith("Asia/Jakarta");
+    expect(select().value).toBe("Asia/Jakarta");
+  });
+
+  it("lists UTC first, then the browser's zones", () => {
+    renderWith("Asia/Jakarta");
+    const labels = optionLabels();
+    expect(labels[0]).toBe("UTC");
+    expect(labels).toContain("Europe/Berlin");
+    expect(labels.filter((label) => label === "UTC")).toHaveLength(1);
+  });
+
+  it("shows UTC (not set) while no zone is saved", () => {
+    renderWith(null);
+    expect(select().selectedOptions[0]?.textContent).toBe("UTC (not set)");
+    expect(optionLabels()[0]).toBe("UTC (not set)");
+  });
+
+  it("offers no unset choice once a zone is saved", () => {
+    renderWith("Asia/Jakarta");
+    expect(optionLabels()).not.toContain("UTC (not set)");
+  });
+
+  it("comes after the Lumi block on the Workspace tab", () => {
+    renderWith(null);
+    const lumi = screen.getByText("Lumi", { selector: ".field-label" });
+    expect(Boolean(lumi.compareDocumentPosition(select()) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+  });
+
+  it("saves a chosen zone with the section's Save", async () => {
+    renderWith("Asia/Jakarta");
+    await userEvent.selectOptions(select(), "Europe/Berlin");
+    expect(routineApi.setWorkspaceTimeZone).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(routineApi.setWorkspaceTimeZone).toHaveBeenCalledWith("w1", "Europe/Berlin");
+  });
+
+  it("makes no call when the zone did not change", async () => {
+    const { onClose } = renderWith("Asia/Jakarta");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(routineApi.setWorkspaceTimeZone).not.toHaveBeenCalled();
+  });
+
+  it("never saves the unset choice", async () => {
+    const { onClose } = renderWith(null);
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(routineApi.setWorkspaceTimeZone).not.toHaveBeenCalled();
+  });
+
+  it("picks the computer's zone, then stops offering it", async () => {
+    computerIn("Europe/Lisbon");
+    renderWith("Asia/Jakarta");
+    await userEvent.click(screen.getByRole("button", { name: "Use this computer's (Europe/Lisbon)" }));
+    expect(select().value).toBe("Europe/Lisbon");
+    expect(screen.queryByRole("button", { name: /Use this computer's/ })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(routineApi.setWorkspaceTimeZone).toHaveBeenCalledWith("w1", "Europe/Lisbon");
+  });
+
+  it("does not offer the computer's zone when it is the one chosen", () => {
+    computerIn("Asia/Jakarta");
+    renderWith("Asia/Jakarta");
+    expect(screen.queryByRole("button", { name: /Use this computer's/ })).toBeNull();
+  });
+
+  it("offers the computer's zone while none is saved", () => {
+    computerIn("Asia/Jakarta");
+    renderWith(null);
+    expect(screen.getByRole("button", { name: "Use this computer's (Asia/Jakarta)" })).toBeTruthy();
+  });
+
+  it("shows a refusal as the section's error", async () => {
+    routineApi.setWorkspaceTimeZone.mockRejectedValue(new Error("Only an owner can change the time zone"));
+    renderWith("Asia/Jakarta");
+    await userEvent.selectOptions(select(), "Europe/Berlin");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).getByText(/Only an owner can change the time zone/)).toBeTruthy();
   });
 });

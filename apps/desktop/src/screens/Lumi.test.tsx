@@ -413,3 +413,76 @@ describe("Lumi's quick replies", () => {
     expect(api.askLumi).toHaveBeenCalledWith("w", "Start EX-3", "the board");
   });
 });
+
+describe("a report opened from elsewhere", () => {
+  function renderFocused(focusMessage: string | null, onFocused = vi.fn(), open = true) {
+    const view = render(
+      <Lumi
+        workspace={workspace}
+        context="the board"
+        open={open}
+        onToggle={() => {}}
+        onActed={() => {}}
+        onOpenSettings={() => {}}
+        onOpenIssue={() => {}}
+        focusMessage={focusMessage}
+        onFocused={onFocused}
+      />,
+    );
+    return { ...view, onFocused };
+  }
+
+  let scrolled: Element[] = [];
+  beforeEach(() => {
+    scrolled = [];
+    Element.prototype.scrollIntoView = function scrollIntoView(this: Element) {
+      scrolled.push(this);
+    };
+  });
+
+  it("marks each of Lumi's messages with its id", async () => {
+    const { container } = renderFocused(null);
+    await reply(container);
+    expect(container.querySelector('.as-m.bot[data-message-id="a"]')).not.toBeNull();
+  });
+
+  it("scrolls to the message and says it has", async () => {
+    const { container, onFocused } = renderFocused("a");
+    await reply(container);
+    await vi.waitFor(() => expect(onFocused).toHaveBeenCalledTimes(1));
+    expect(scrolled).toHaveLength(1);
+    expect(scrolled[0].getAttribute("data-message-id")).toBe("a");
+  });
+
+  it("does nothing for a message that is not loaded", async () => {
+    const { container, onFocused } = renderFocused("not-there");
+    await reply(container);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(onFocused).not.toHaveBeenCalled();
+    expect(scrolled).toHaveLength(0);
+  });
+
+  it("waits for the panel to open", async () => {
+    const onFocused = vi.fn();
+    const { rerender, container } = renderFocused("a", onFocused, false);
+    await vi.waitFor(() => expect(api.loadLumiMessages).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(onFocused).not.toHaveBeenCalled();
+    rerender(
+      <Lumi
+        workspace={workspace}
+        context="the board"
+        open
+        onToggle={() => {}}
+        onActed={() => {}}
+        onOpenSettings={() => {}}
+        onOpenIssue={() => {}}
+        focusMessage="a"
+        onFocused={onFocused}
+      />,
+    );
+    await reply(container);
+    await vi.waitFor(() => expect(onFocused).toHaveBeenCalledTimes(1));
+    expect(scrolled.map((node) => node.getAttribute("data-message-id"))).toEqual(["a"]);
+  });
+});
