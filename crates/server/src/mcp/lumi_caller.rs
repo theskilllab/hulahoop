@@ -31,9 +31,7 @@ pub struct LumiAsk {
 pub enum Origin {
     /// A person asked in the panel or by a mention.
     Conversation,
-    /// A schedule asked, with no person in the conversation. Only tests can
-    /// make one until routines exist.
-    #[cfg(test)]
+    /// A routine fired, with no person in the conversation.
     Routine,
 }
 
@@ -75,10 +73,16 @@ pub(super) async fn ask_of_token(engine: &Engine, bearer: &str) -> Result<Option
     let (Some(asker), Some(workspace)) = (parsed("asked_by"), parsed("workspace_id")) else {
         return Ok(None);
     };
+    // Only a routine's firing puts `routine` in its job's payload.
+    let origin = if payload["routine"].is_object() {
+        Origin::Routine
+    } else {
+        Origin::Conversation
+    };
     let ask = LumiAsk {
         job,
         workspace,
-        origin: Origin::Conversation,
+        origin,
     };
     Ok(Some((asker, ask)))
 }

@@ -58,6 +58,10 @@ pub struct LumiMessage {
     /// `{task, reason}`.
     #[graphql(skip)]
     pub skipped: Option<String>,
+    /// On a routine's report: the routine, kept after it is deleted.
+    pub routine_id: Option<Uuid>,
+    /// On a routine's report: its title, the routine's name and the day.
+    pub title: Option<String>,
 }
 
 // `complex` lets the resolvers in `gql.rs` add the nested reads to this object.

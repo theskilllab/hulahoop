@@ -13,7 +13,7 @@ pub const LUMI_FORMAT_NOTE: &str =
     "_Lumi's answer was not in the expected format, so it is shown as written._";
 
 /// What is stored of an answer: its body, and its lists as JSON text.
-pub(super) struct Answer {
+pub(crate) struct Answer {
     pub body: String,
     pub chips: Option<String>,
     pub skipped: Option<String>,
@@ -22,7 +22,7 @@ pub(super) struct Answer {
 /// What to store for a finished job's `result`. A result without `format`
 /// came from an older runner and is read as an object; a `proposal` in it is
 /// ignored.
-pub(super) fn answer_body(result: &Value) -> Result<Answer> {
+pub(crate) fn answer_body(result: &Value) -> Result<Answer> {
     let reply = result["reply"].as_str().unwrap_or_default().to_string();
     if result["format"].as_str() == Some("text") {
         return Ok(Answer {

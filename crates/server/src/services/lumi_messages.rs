@@ -16,6 +16,18 @@ pub struct ReplyLists<'a> {
     pub skipped: Option<&'a str>,
 }
 
+/// A routine's report, as its job's answer.
+pub struct Report<'a> {
+    pub workspace: Uuid,
+    pub body: &'a str,
+    /// What Lumi chose not to do, as JSON text.
+    pub skipped: Option<&'a str>,
+    /// The firing's job.
+    pub job: Uuid,
+    pub routine: Uuid,
+    pub title: &'a str,
+}
+
 /// Every read and write of the Lumi conversation. It holds the database;
 /// what it returns is plain data.
 pub struct LumiMessageService<'a> {
@@ -111,6 +123,43 @@ impl<'a> LumiMessageService<'a> {
         .execute(connection)
         .await?;
         Ok(inserted.rows_affected() == 1)
+    }
+
+    /// Store a routine's report inside the transaction that finishes its
+    /// job; `None` when the job already has one.
+    pub async fn report_in(
+        connection: &mut SqliteConnection,
+        report: Report<'_>,
+    ) -> Result<Option<Uuid>> {
+        let id = Uuid::now_v7();
+        let inserted = sqlx::query(
+            "insert into lumi_messages (id, workspace_id, role, body, context, created_at, job_id, skipped, routine_id, title)
+             values (?, ?, 'lumi', ?, null, ?, ?, ?, ?, ?)
+             on conflict do nothing",
+        )
+        .bind(id)
+        .bind(report.workspace)
+        .bind(report.body)
+        .bind(now_rfc3339())
+        .bind(report.job)
+        .bind(report.skipped)
+        .bind(report.routine)
+        .bind(report.title)
+        .execute(connection)
+        .await?;
+        Ok((inserted.rows_affected() == 1).then_some(id))
+    }
+
+    /// A routine's last `limit` reports, oldest first.
+    pub async fn reports_of(&self, routine: Uuid, limit: i64) -> Result<Vec<LumiMessage>> {
+        Ok(sqlx::query_as::<_, LumiMessage>(
+            "select * from (select * from lumi_messages where routine_id = ?
+             order by created_at desc, id desc limit ?) order by created_at, id",
+        )
+        .bind(routine)
+        .bind(limit)
+        .fetch_all(&self.db.pool)
+        .await?)
     }
 }
 

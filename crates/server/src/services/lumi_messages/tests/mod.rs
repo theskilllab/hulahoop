@@ -8,6 +8,7 @@ use chrono::Utc;
 use serde_json::json;
 
 mod migration;
+mod reports;
 
 /// An empty database with its local workspace.
 async fn workspace() -> (TestDb, Uuid) {

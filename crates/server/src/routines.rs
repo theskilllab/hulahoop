@@ -1,7 +1,10 @@
 //! Routines: a prompt Lumi is given on a schedule, in the workspace's time
 //! zone, acting for the person who asked for it.
 
+pub mod briefing;
 mod checks;
+mod clock;
+pub mod firing;
 pub mod routine;
 pub mod schedule;
 

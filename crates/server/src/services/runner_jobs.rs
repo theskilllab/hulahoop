@@ -159,6 +159,24 @@ impl<'a> RunnerJobService<'a> {
         Ok(updated.rows_affected() > 0)
     }
 
+    /// Fail a job nobody claimed, inside `connection`'s transaction; false
+    /// when a runner claimed it first or it was already over.
+    pub async fn expire_queued_in(
+        connection: &mut SqliteConnection,
+        id: Uuid,
+        error: &str,
+    ) -> Result<bool> {
+        let updated = sqlx::query(
+            "update runner_jobs set status = 'failed', error = ?, finished_at = ? where id = ? and status = 'queued'",
+        )
+        .bind(error)
+        .bind(now_rfc3339())
+        .bind(id)
+        .execute(connection)
+        .await?;
+        Ok(updated.rows_affected() > 0)
+    }
+
     /// Lumi jobs a runner claimed before `cutoff` and never finished.
     pub async fn stale_lumi(&self, cutoff: &str) -> Result<Vec<Uuid>> {
         Ok(sqlx::query_scalar(

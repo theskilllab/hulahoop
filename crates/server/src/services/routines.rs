@@ -6,6 +6,8 @@ use anyhow::{anyhow, Result};
 use chrono::{DateTime, SecondsFormat, Utc};
 use uuid::Uuid;
 
+pub mod firings;
+
 /// Every read and write of a routine. It holds the database; what it
 /// returns is plain data.
 pub struct RoutineService<'a> {
@@ -146,11 +148,44 @@ impl<'a> RoutineService<'a> {
             .await?;
         Ok(())
     }
+
+    /// The active routines whose next run is at or before `now`, soonest first.
+    pub async fn due(&self, now: DateTime<Utc>) -> Result<Vec<Routine>> {
+        Ok(sqlx::query_as::<_, Routine>(
+            "select * from routines
+             where next_fire_at <= ? and active = 1 and deleted_at is null
+             order by next_fire_at, id",
+        )
+        .bind(stamp(now))
+        .fetch_all(&self.db.pool)
+        .await?)
+    }
+
+    /// Move a due routine's next run from `expected` to `next`; false when
+    /// another tick moved it first or the routine stopped.
+    pub async fn claim_due(
+        &self,
+        id: Uuid,
+        expected: DateTime<Utc>,
+        next: DateTime<Utc>,
+    ) -> Result<bool> {
+        let updated = sqlx::query(
+            "update routines set next_fire_at = ?, updated_at = ?
+             where id = ? and next_fire_at = ? and active = 1 and deleted_at is null",
+        )
+        .bind(stamp(next))
+        .bind(now_rfc3339())
+        .bind(id)
+        .bind(stamp(expected))
+        .execute(&self.db.pool)
+        .await?;
+        Ok(updated.rows_affected() == 1)
+    }
 }
 
 /// `next_fire_at` as the column holds it: whole seconds, UTC, `Z`. The firing
 /// clock compares it as text against a `now` stamped the same way.
-fn stamp(at: DateTime<Utc>) -> String {
+pub(super) fn stamp(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 

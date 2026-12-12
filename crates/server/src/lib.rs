@@ -291,6 +291,9 @@ pub async fn serve(args: Vec<String>) -> anyhow::Result<()> {
     // Ended runs' events move out of the database into their folders.
     tokio::spawn(engine.clone().event_archive_loop());
 
+    // Routines fire on this clock; nothing else looks at their times.
+    tokio::spawn(engine.clone().routine_loop());
+
     // Tasks left Done with a merged pull request and no merge recorded are
     // repaired once; start does not wait on GitHub for it.
     let repairer = engine.clone();

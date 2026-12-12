@@ -63,3 +63,28 @@ pub struct RoutineEdit {
     pub at: Option<String>,
     pub weekday: Option<String>,
 }
+
+/// One time a routine fired, or was due and could not: the run history, with
+/// why a firing failed or was skipped.
+#[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]
+pub struct RoutineFiring {
+    pub id: Uuid,
+    #[graphql(skip)]
+    pub routine_id: Uuid,
+    #[graphql(skip)]
+    pub workspace_id: Uuid,
+    /// `schedule` or `run_now`.
+    pub trigger: String,
+    /// `running`, `sent`, `failed` or `skipped`.
+    pub status: String,
+    /// Why it failed or was skipped.
+    pub reason: Option<String>,
+    #[graphql(skip)]
+    pub job_id: Option<Uuid>,
+    /// The report in Lumi's panel, once sent.
+    pub message_id: Option<Uuid>,
+    /// The schedule time it stands for.
+    pub due_at: DateTime<Utc>,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+}

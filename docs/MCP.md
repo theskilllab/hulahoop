@@ -82,6 +82,14 @@ person taken out of a workspace mid-question is refused on the next call.
 - The token opens nothing but `/mcp`: `/graphql`, `/internal/*` and
   `/artifacts/*` answer `401`. Before its job is claimed and once it has
   finished, it is unknown (`401`).
+- A routine's firing is a Lumi job too, and its token is a routine caller
+  (origin `Routine`): it has the access of the person the routine acts for,
+  and the `asked_only` tools are refused to it with the sentence above, since
+  no person asked in a conversation.
+- A routine must never start a task that came from outside before a person
+  accepted it. Main has no tasks from outside yet (GitHub issue sync is not
+  built), so there is nothing to refuse; the change that brings them adds its
+  refusal on `Origin::Routine`.
 
 ### Undo
 
@@ -741,6 +749,26 @@ the app's GraphQL calls, with the same refusals.
   they changed something; `set_time_zone` by the former zone, `UTC` when none
   was set. Each inverse names the routine by id. `delete_routine` cannot be
   undone.
+
+Firing:
+
+- The server looks every 30 seconds for active routines whose next run has
+  come. A due routine's next run moves to the first schedule time after now
+  before it fires, so any number of missed times make one firing.
+- A firing is a `lumi` runner job asked as the routine's person, with the
+  routine's prompt, the time, and its last 3 reports (each cut to 3000
+  characters). Lumi's reply is posted in Lumi's panel as the routine's report
+  (`LumiMessage.routineId`), titled `<name> · <day month>` in the workspace's
+  time zone.
+- Every firing is kept in the run history with its status: `running`,
+  `sent`, `failed` or `skipped`. A firing is `skipped` when the previous one
+  of the routine is still running, and `failed` when it cannot start (the
+  person is gone or no longer a member, Lumi has no harness, the workspace
+  has no repository), when the job ends in an error or an empty reply, or
+  when no runner picks the job up within 30 minutes. A failed or skipped
+  firing posts nothing in the panel; its reason is on the row.
+- A stopped or deleted routine does not fire. Deleting one keeps its
+  reports, and a firing running at that moment still posts its report.
 
 The refusals (`<...>` is the value as written):
 

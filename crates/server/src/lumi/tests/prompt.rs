@@ -48,3 +48,21 @@ fn the_prompt_has_a_routines_section_between_acting_and_answering() {
         assert!(text.contains(named), "the section names {named}: {text}");
     }
 }
+
+/// "When you run as a routine" tells Lumi nobody answers: no chips, questions
+/// go on a task with `ask_person`, refused tools go in `skipped`, and a cost
+/// is an estimate at API rates.
+#[test]
+fn the_prompt_says_how_to_run_as_a_routine() {
+    let text = section("\n## When you run as a routine\n");
+    for named in [
+        "`chips`",
+        "`ask_person`",
+        "`skipped`",
+        "`reply`",
+        "Ready",
+        "API rates",
+    ] {
+        assert!(text.contains(named), "the section names {named}: {text}");
+    }
+}

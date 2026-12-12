@@ -19,7 +19,7 @@ use crate::services::{
 };
 
 pub(crate) mod actions;
-mod answer;
+pub(crate) mod answer;
 mod named_tasks;
 mod snapshot;
 mod task_files;
@@ -37,6 +37,12 @@ pub const LUMI_PROMPT: &str = include_str!("lumi.md");
 /// How many conversation turns ride along with a question. Enough to follow a
 /// thread, small enough that the snapshot stays the biggest part.
 const LUMI_HISTORY: i64 = 12;
+
+/// Why Lumi cannot answer in a workspace with no harness picked.
+pub(crate) const NO_HARNESS: &str = "Lumi has no harness yet. Pick one under Settings → Workspace.";
+
+/// Why Lumi cannot answer in a workspace with no repository to run in.
+pub(crate) const NO_REPOSITORY: &str = "Lumi runs inside a repository's dev shell, and this workspace has none. Add a repository to a project first.";
 
 impl Engine {
     pub async fn set_workspace_lumi(
@@ -87,13 +93,13 @@ impl Engine {
     ) -> Result<LumiMessage> {
         let workspace = WorkspaceService::new(&self.db).get(workspace_id).await?;
         let (Some(harness), Some(model)) = (workspace.lumi_harness, workspace.lumi_model) else {
-            bail!("Lumi has no harness yet. Pick one under Settings → Workspace.");
+            bail!(NO_HARNESS);
         };
         let repo = RepoService::new(&self.db)
             .oldest_in_workspace(workspace_id)
             .await?;
         let Some(repo_id) = repo else {
-            bail!("Lumi runs inside a repository's dev shell, and this workspace has none. Add a repository to a project first.");
+            bail!(NO_REPOSITORY);
         };
 
         // The job's id comes first: the question names it, and its folder is
@@ -192,6 +198,11 @@ impl Engine {
         error: Option<&str>,
         tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     ) -> Result<()> {
+        if job_payload["routine"].is_object() {
+            return self
+                .routine_complete(job_id, job_payload, result, error, tx)
+                .await;
+        }
         let Some(workspace_id) = job_payload["workspace_id"]
             .as_str()
             .and_then(|raw| Uuid::parse_str(raw).ok())
