@@ -1,5 +1,5 @@
-//! The routine person tools: the six that change something are asked-only,
-//! so a routine's Lumi can never make, change, stop, start or delete a
+//! The routine person tools: the seven that change something are asked-only,
+//! so a routine's Lumi can never make, change, stop, start, run or delete a
 //! routine or set the time zone, while the two reads stay open to it. Each
 //! refusal test first makes the same call from a conversation, so it cannot
 //! pass against a tool that does not exist.
@@ -11,20 +11,21 @@ use crate::mcp::effects::{self, Effect, ASKED_ONLY};
 use crate::mcp::lumi_caller::{LumiAsk, Origin};
 use crate::mcp::tools::{self, Kind};
 use crate::mcp::{run_call, Caller, Touched};
-use crate::routines::routine::{NewRoutine, Routine};
-use crate::services::{RoutineService, WorkspaceService};
+use crate::routines::routine::{NewRoutine, Routine, RoutineFiring};
+use crate::services::{RoutineFiringService, RoutineService, WorkspaceService};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::{env, fs};
 use uuid::Uuid;
 
-/// The six routine tools that change something.
-const CHANGING: [&str; 6] = [
+/// The seven routine tools that change something.
+const CHANGING: [&str; 7] = [
     "create_routine",
     "update_routine",
     "stop_routine",
     "start_routine",
     "delete_routine",
+    "run_routine",
     "set_time_zone",
 ];
 
@@ -130,6 +131,11 @@ impl World {
     async fn zone(&self) -> Option<String> {
         let service = WorkspaceService::new(&self.engine.db);
         service.get(self.workspace).await.unwrap().time_zone
+    }
+
+    async fn firings(&self) -> Vec<RoutineFiring> {
+        let service = RoutineFiringService::new(&self.engine.db);
+        service.of_routine(self.routine.id, 50).await.unwrap()
     }
 
     fn id(&self) -> String {
@@ -246,6 +252,29 @@ async fn start_routine_works_when_asked_and_is_refused_to_a_routine() {
     );
 }
 
+/// A routine's Lumi cannot run a routine now; a conversation can, offers no
+/// Undo, and gets the firing back. With no harness the firing cannot start,
+/// which is an answer, not an error: `failed` with its reason.
+#[tokio::test]
+async fn run_routine_works_when_asked_and_is_refused_to_a_routine() {
+    let w = world().await;
+    w.engine.stop_routine(w.routine.id, w.user).await.unwrap();
+    let (answer, touched) = w.asked("run_routine", json!({"routine": w.id()})).await;
+    assert_eq!(answer["routine"], "Morning sweep", "{answer}");
+    assert_eq!(answer["status"], "failed", "{answer}");
+    assert_eq!(
+        answer["reason"], "Lumi has no harness yet. Pick one under Settings → Workspace.",
+        "{answer}"
+    );
+    assert!(touched.undo.is_none(), "a run offers no Undo");
+    let firings = w.firings().await;
+    assert_eq!(firings.len(), 1, "the conversation's call fired once");
+    assert_eq!(answer["firing"], firings[0].id.to_string());
+    assert_eq!(firings[0].trigger, "run_now");
+    w.refused("run_routine", json!({"routine": w.id()})).await;
+    assert_eq!(w.firings().await.len(), 1, "the refused call fired nothing");
+}
+
 /// Stopping a stopped routine, or starting an active one, changes nothing,
 /// so it offers no Undo.
 #[tokio::test]
@@ -338,10 +367,11 @@ async fn a_routine_may_list_and_read_routines() {
     assert_eq!(read["id"], w.id());
 }
 
-/// Each of the eight has its own entry; the two reads are reads and the six
-/// others are asked-only changes, `delete_routine` never undone.
+/// Each of the nine has its own entry; the two reads are reads and the seven
+/// others are asked-only changes, `delete_routine` and `run_routine` never
+/// undone.
 #[test]
-fn the_eight_routine_tools_declare_their_effects() {
+fn the_nine_routine_tools_declare_their_effects() {
     for tool in READING {
         assert!(effects::declared(tool), "{tool}");
         assert!(effects::reads(tool), "{tool} reads");
@@ -354,7 +384,8 @@ fn the_eight_routine_tools_declare_their_effects() {
         };
         assert!(change.asked_only, "{tool} is asked-only");
         let never = matches!(change.undo, effects::Undo::Never);
-        assert_eq!(never, tool == "delete_routine", "{tool}");
+        let undone_never = tool == "delete_routine" || tool == "run_routine";
+        assert_eq!(never, undone_never, "{tool}");
     }
 }
 
@@ -367,4 +398,7 @@ fn the_routine_changes_are_told_in_a_sentence() {
     let zone = json!({"time_zone": "Asia/Jakarta"}).to_string();
     let told_zone = told("set_time_zone", &zone, None, false).unwrap();
     assert_eq!(told_zone.text, "Set the time zone to Asia/Jakarta");
+    let run = json!({"routine": "Daily recap"}).to_string();
+    let told_run = told("run_routine", &run, None, false).unwrap();
+    assert_eq!(told_run.text, "Ran the routine Daily recap");
 }
