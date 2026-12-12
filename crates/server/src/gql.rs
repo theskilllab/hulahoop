@@ -25,6 +25,7 @@ use crate::pulls::{
     PullRequestFilter, ReviewEvent, RunDiff,
 };
 use crate::repo_choice::RepoChoice;
+use crate::routines::routine::{Routine, RoutineEdit};
 use crate::run_log;
 use crate::services::agents::{AgentChanges, NewAgent};
 use crate::services::artifacts::TaskFile;
@@ -440,6 +441,15 @@ impl Query {
         workspace_id: Uuid,
     ) -> async_graphql::Result<bool> {
         ready::marker_used(ctx, workspace_id).await
+    }
+
+    /// The workspace's routines, oldest first; members only.
+    async fn routines(
+        &self,
+        ctx: &Context<'_>,
+        workspace_id: Uuid,
+    ) -> async_graphql::Result<Vec<Routine>> {
+        routines::list(ctx, workspace_id).await
     }
 
     async fn issues(
@@ -2143,6 +2153,53 @@ impl Mutation {
         ready: bool,
     ) -> async_graphql::Result<Issue> {
         ready::set(ctx, issue_id, ready).await
+    }
+
+    /// Change a routine; an argument left out stays as it is.
+    #[allow(clippy::too_many_arguments)]
+    async fn update_routine(
+        &self,
+        ctx: &Context<'_>,
+        id: Uuid,
+        name: Option<String>,
+        prompt: Option<String>,
+        every: Option<String>,
+        at: Option<String>,
+        weekday: Option<String>,
+    ) -> async_graphql::Result<Routine> {
+        let edit = RoutineEdit {
+            name,
+            prompt,
+            every,
+            at,
+            weekday,
+        };
+        routines::update(ctx, id, edit).await
+    }
+
+    /// Stop a routine running until it is started again.
+    async fn stop_routine(&self, ctx: &Context<'_>, id: Uuid) -> async_graphql::Result<Routine> {
+        routines::stop(ctx, id).await
+    }
+
+    /// Start a stopped routine again.
+    async fn start_routine(&self, ctx: &Context<'_>, id: Uuid) -> async_graphql::Result<Routine> {
+        routines::start(ctx, id).await
+    }
+
+    /// Delete a routine; it never runs again.
+    async fn delete_routine(&self, ctx: &Context<'_>, id: Uuid) -> async_graphql::Result<bool> {
+        routines::delete(ctx, id).await
+    }
+
+    /// Set the IANA time zone the workspace's routines keep time in; owner only.
+    async fn set_workspace_time_zone(
+        &self,
+        ctx: &Context<'_>,
+        workspace_id: Uuid,
+        time_zone: String,
+    ) -> async_graphql::Result<Workspace> {
+        routines::set_time_zone(ctx, workspace_id, &time_zone).await
     }
 
     /// Accept proposed tasks: each is filed in Backlog in the project it came

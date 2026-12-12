@@ -56,7 +56,7 @@ const RUN_TOOLS: [&str; 18] = [
     "save_note",
     "search_notes",
 ];
-const PERSON_TOOLS: [&str; 44] = [
+const PERSON_TOOLS: [&str; 52] = [
     "abandon_task",
     "accept_proposal",
     "accept_split",
@@ -67,8 +67,10 @@ const PERSON_TOOLS: [&str; 44] = [
     "ask_person",
     "cancel_run",
     "comment",
+    "create_routine",
     "create_sub_task",
     "create_task",
+    "delete_routine",
     "detach_sub_task",
     "dismiss_proposal",
     "link_sub_task",
@@ -77,6 +79,7 @@ const PERSON_TOOLS: [&str; 44] = [
     "list_notes",
     "list_projects",
     "list_proposals",
+    "list_routines",
     "list_runs",
     "list_tasks",
     "mark_task",
@@ -87,6 +90,7 @@ const PERSON_TOOLS: [&str; 44] = [
     "read_comments",
     "read_costs",
     "read_effort",
+    "read_routine",
     "read_run",
     "read_split",
     "read_task",
@@ -98,7 +102,11 @@ const PERSON_TOOLS: [&str; 44] = [
     "set_assignee",
     "set_milestone",
     "set_priority",
+    "set_time_zone",
+    "start_routine",
+    "stop_routine",
     "update_branch",
+    "update_routine",
     "update_task",
     "updates",
 ];

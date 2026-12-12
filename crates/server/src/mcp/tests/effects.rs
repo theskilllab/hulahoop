@@ -9,21 +9,33 @@ use crate::mcp::tools::{self, Kind};
 use uuid::Uuid;
 
 /// The person tools Lumi uses only when a person asks in the conversation.
-const ASKED_ONLY_TOOLS: [&str; 3] = ["mark_task", "rerun_failed_checks", "update_branch"];
+const ASKED_ONLY_TOOLS: [&str; 9] = [
+    "mark_task",
+    "rerun_failed_checks",
+    "update_branch",
+    "create_routine",
+    "update_routine",
+    "stop_routine",
+    "start_routine",
+    "delete_routine",
+    "set_time_zone",
+];
 
 /// The person tools that only read (the parent plan's D4).
-const READS: [&str; 15] = [
+const READS: [&str; 17] = [
     "list_agents",
     "list_milestones",
     "list_notes",
     "list_projects",
     "list_proposals",
+    "list_routines",
     "list_runs",
     "list_tasks",
     "read_checklist",
     "read_comments",
     "read_costs",
     "read_effort",
+    "read_routine",
     "read_run",
     "read_split",
     "read_task",
@@ -35,7 +47,7 @@ const FALLBACK_VERB: &str = "made a change to";
 
 /// Each changing tool's verb, rest and whether it can be undone (the plan's
 /// table P4, placeholders named as the tool's own required arguments).
-const CHANGES: [(&str, &str, &str, bool); 29] = [
+const CHANGES: [(&str, &str, &str, bool); 35] = [
     ("create_task", "created", "", true),
     ("comment", "commented on", "", true),
     ("answer_question", "answered the question on", "", false),
@@ -79,6 +91,17 @@ const CHANGES: [(&str, &str, &str, bool); 29] = [
         "updated the branch of",
         " from its base branch",
         false,
+    ),
+    ("create_routine", "created the routine", " {name}", true),
+    ("update_routine", "changed the routine", " {routine}", true),
+    ("stop_routine", "stopped the routine", " {routine}", true),
+    ("start_routine", "started the routine", " {routine}", true),
+    ("delete_routine", "deleted the routine", " {routine}", false),
+    (
+        "set_time_zone",
+        "set the time zone",
+        " to {time_zone}",
+        true,
     ),
 ];
 
@@ -203,9 +226,10 @@ fn an_asked_only_change_is_refused_outside_a_conversation() {
     assert_eq!(effects::refusal(&Effect::Reads, Some(&routine)), None);
 }
 
-/// Ready marker D7, D8 and the pull request actions: `mark_task`,
-/// `rerun_failed_checks` and `update_branch` are the asked-only tools; every
-/// other person tool is open to a routine's Lumi.
+/// Ready marker D7, D8, the pull request actions and the routine tools:
+/// `mark_task`, `rerun_failed_checks`, `update_branch` and the six routine
+/// tools that change something are the asked-only tools; every other person
+/// tool is open to a routine's Lumi.
 #[test]
 fn only_the_asked_only_tools_are_refused_to_a_routine() {
     let routine = ask(Origin::Routine);

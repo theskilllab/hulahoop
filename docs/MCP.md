@@ -76,7 +76,9 @@ person taken out of a workspace mid-question is refused on the next call.
   does this only when a person asks for it in the conversation." The refusal
   is checked after the arguments validate and before the tool runs, and is
   recorded as a failed call. The `asked_only` tools are `mark_task`,
-  `rerun_failed_checks` and `update_branch`.
+  `rerun_failed_checks`, `update_branch`, `create_routine`,
+  `update_routine`, `stop_routine`, `start_routine`, `delete_routine` and
+  `set_time_zone`.
 - The token opens nothing but `/mcp`: `/graphql`, `/internal/*` and
   `/artifacts/*` answer `401`. Before its job is claimed and once it has
   finished, it is unknown (`401`).
@@ -625,6 +627,14 @@ with a request for the id.
 | `answer_lumi` | **`task`**, **`answer`** | `{"key", "comment"}`; as the Inbox's Answer box: the answer is stored as written as the caller's comment answering the question (`answers_comment_id`), its mentions act as in any comment, and the question closes. The task's status stays and no run starts. Refused for Lumi ("Lumi does not answer its own question"), when blank ("an answer needs words"), and when no question is open ("Lumi has no open question on <KEY>"). A plain `comment` does not close the question |
 | `rerun_failed_checks` | **`task`** | `{"key", "pull_request": {"number", "url", "head", "ci", "behind_by"}}`; below |
 | `update_branch` | **`task`** | `{"key", "pull_request": {"number", "url", "head", "ci", "behind_by"}}`; below |
+| `list_routines` | `workspace` | `{"time_zone", "time_zone_set", "routines": [<routine>]}`; below |
+| `read_routine` | **`routine`**, `workspace` | the routine; below |
+| `create_routine` | **`name`**, **`prompt`**, **`every`**, **`at`**, `weekday`, `workspace` | the routine; below |
+| `update_routine` | **`routine`**, `name`, `prompt`, `every`, `at`, `weekday`, `workspace` | the routine; below |
+| `stop_routine` | **`routine`**, `workspace` | the routine; below |
+| `start_routine` | **`routine`**, `workspace` | the routine; below |
+| `delete_routine` | **`routine`**, `workspace` | `{"deleted": <name>}`; below |
+| `set_time_zone` | **`time_zone`**, `workspace` | `{"time_zone", "routines": [{"name", "next_run"}]}`; below |
 | `plan_again` | **`task`** | `{"key", "run", "agent", "status"}`; runs the planning turn again on a parent, by the agent that proposed its split when it is still there. Refused for a task without sub-tasks, a finished one, one with a live run, or one with an open split |
 | `updates` | **`since`** (RFC 3339), `workspace` | below |
 | `update_task` | **`task`**, `title`, `body` (at least one) | `{"key", "title", "body"}`, read back. As editing the task panel: runs of whitespace in `title` become one space and a blank title is refused ("a task needs a title"); `body` is stored as given |
@@ -694,6 +704,59 @@ up.
 - A refusal from GitHub is "GitHub refused to update #N from <base>:
   <reason>"; a conflict adds that resolving it is an agent's job.
 - `asked_only`, and it cannot be undone.
+
+### Routines
+
+A routine is a prompt Lumi is given daily or weekly, in the workspace's time
+zone, acting for the person who made it. The tools call the engine methods
+the app's GraphQL calls, with the same refusals.
+
+- `routine` is a routine's id, or its exact name in any case, in the
+  `workspace` given (the primary workspace when left out). A routine the
+  caller may not see, or a deleted one, is "no such routine: <as named>".
+- Any member may list, read, make, change, stop, start and delete the
+  workspace's routines. Only an owner sets the time zone: "only an owner can
+  do that".
+- A routine is answered as `{"id", "name", "prompt", "every", "at",
+  "weekday", "schedule", "time_zone", "active", "next_run", "for"}`. `every`
+  is `daily` or `weekly`; `at` is `HH:MM`, 24-hour, in the workspace's zone;
+  `weekday` is `monday` to `sunday`, or null when daily; `schedule` says it in
+  a sentence; `time_zone` is the zone's IANA name (`UTC` when none is set);
+  `next_run` is RFC 3339 with that zone's offset
+  (`2026-12-14T09:00:00+07:00`), or null while it is stopped; `for` is the
+  name of the person it acts for, null once that person is gone.
+- `list_routines` lists those not deleted, oldest first; `time_zone_set` is
+  whether an owner set the zone.
+- `update_routine` changes what is given; the rest stays. A new schedule
+  moves the next run of an active routine. Stopping a stopped routine, or
+  starting an active one, succeeds and changes nothing.
+- `delete_routine`: the routine never runs again and leaves every list.
+- `set_time_zone` moves the next run of every active routine into the new
+  zone, and lists them with their new times.
+- A routine Lumi made records its job, and the reply lists it
+  (`LumiMessage.createdRoutines`).
+- The six that change something are `asked_only`. Undo: `create_routine` by
+  `delete_routine`; `update_routine` by `update_routine` with everything the
+  routine had before; `stop_routine` and `start_routine` by the other, when
+  they changed something; `set_time_zone` by the former zone, `UTC` when none
+  was set. Each inverse names the routine by id. `delete_routine` cannot be
+  undone.
+
+The refusals (`<...>` is the value as written):
+
+- "a routine needs a name"; "a routine's name is at most 80 characters"
+- "a routine needs a prompt: what Lumi should do each time"; "a routine's
+  prompt is at most 4000 bytes"
+- "a routine runs daily or weekly"
+- "<at> is not a time of day; write it as HH:MM, 24-hour, like 18:00"
+- "a weekly routine needs its weekday"; "<weekday> is not a weekday; write it
+  in full, like monday"
+- "there is already a routine named "<name>"; pick another name or change
+  that one"
+- "a workspace has at most 50 routines"
+- "<zone> is not a time zone this server knows; use an IANA name like
+  Asia/Jakarta"
+- "no such routine: <as named>"
 
 ### `read_costs`
 
@@ -843,6 +906,9 @@ cannot move its task, stop a run or start one.
 `move_task` cannot abandon a task (`cancelled` is not a status it accepts);
 that needs a reason and is done with `abandon_task`, which calls the same code
 as the desktop's Abandon button.
+
+The routine tools act only on a routine of a workspace the caller is a member
+of, and `set_time_zone` only for an owner of the workspace.
 
 ## Versioning
 

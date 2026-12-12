@@ -43,7 +43,7 @@ pub(crate) enum Undo {
 
 /// Every tool with an entry below, reading or changing.
 #[cfg(test)]
-const DECLARED: [&str; 44] = [
+const DECLARED: [&str; 52] = [
     "list_projects",
     "list_tasks",
     "read_task",
@@ -88,6 +88,14 @@ const DECLARED: [&str; 44] = [
     "answer_lumi",
     "rerun_failed_checks",
     "update_branch",
+    "list_routines",
+    "read_routine",
+    "create_routine",
+    "update_routine",
+    "stop_routine",
+    "start_routine",
+    "delete_routine",
+    "set_time_zone",
 ];
 
 const fn change(verb: &'static str, rest: &'static str, undo: Undo) -> Effect {
@@ -112,15 +120,26 @@ const fn asked_only(verb: &'static str, rest: &'static str) -> Effect {
     })
 }
 
+/// A change Lumi makes only when a person asks in the conversation, and
+/// that the handler may offer to put back.
+const fn asked_and_undone(verb: &'static str, rest: &'static str) -> Effect {
+    Effect::Changes(Change {
+        verb,
+        rest,
+        group: None,
+        undo: Undo::WhenOffered,
+        asked_only: true,
+    })
+}
+
 /// What `tool` does. A tool with no entry is taken to change something, so an
 /// unlisted tool is never mistaken for a read.
 pub(crate) fn effect(tool: &str) -> Effect {
     match tool {
         "list_projects" | "list_tasks" | "read_task" | "read_comments" | "list_runs"
         | "list_notes" | "updates" | "read_checklist" | "list_proposals" | "read_split"
-        | "list_milestones" | "list_agents" | "read_costs" | "read_run" | "read_effort" => {
-            Effect::Reads
-        }
+        | "list_milestones" | "list_agents" | "read_costs" | "read_run" | "read_effort"
+        | "list_routines" | "read_routine" => Effect::Reads,
         "create_task" => change("created", "", Undo::WhenOffered),
         "comment" => change("commented on", "", Undo::WhenOffered),
         "answer_question" => change("answered the question on", "", Undo::Never),
@@ -166,6 +185,12 @@ pub(crate) fn effect(tool: &str) -> Effect {
         "answer_lumi" => change("answered Lumi's question on", "", Undo::Never),
         "rerun_failed_checks" => asked_only("re-ran the failed checks of", ""),
         "update_branch" => asked_only("updated the branch of", " from its base branch"),
+        "create_routine" => asked_and_undone("created the routine", " {name}"),
+        "update_routine" => asked_and_undone("changed the routine", " {routine}"),
+        "stop_routine" => asked_and_undone("stopped the routine", " {routine}"),
+        "start_routine" => asked_and_undone("started the routine", " {routine}"),
+        "delete_routine" => asked_only("deleted the routine", " {routine}"),
+        "set_time_zone" => asked_and_undone("set the time zone", " to {time_zone}"),
         _ => change("made a change to", "", Undo::WhenOffered),
     }
 }
