@@ -61,6 +61,7 @@ pub use pull_requests::PullRequestService;
 pub use remedies::RemedyService;
 pub use repos::RepoService;
 pub use reviews::ReviewService;
+pub use routines::firings::RoutineFiringService;
 pub use routines::RoutineService;
 pub use run_readings::RunReadingService;
 pub use runner_jobs::RunnerJobService;

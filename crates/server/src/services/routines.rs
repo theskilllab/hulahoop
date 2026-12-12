@@ -6,6 +6,8 @@ use anyhow::{anyhow, Result};
 use chrono::{DateTime, SecondsFormat, Utc};
 use uuid::Uuid;
 
+pub mod firings;
+
 /// Every read and write of a routine. It holds the database; what it
 /// returns is plain data.
 pub struct RoutineService<'a> {
@@ -145,6 +147,22 @@ impl<'a> RoutineService<'a> {
             .execute(&self.db.pool)
             .await?;
         Ok(())
+    }
+
+    /// The active routines whose next run is at or before `now`, soonest first.
+    pub async fn due(&self, _now: DateTime<Utc>) -> Result<Vec<Routine>> {
+        todo!("due is not built yet")
+    }
+
+    /// Move a due routine's next run from `expected` to `next`; false when
+    /// another tick moved it first or the routine stopped.
+    pub async fn claim_due(
+        &self,
+        _id: Uuid,
+        _expected: DateTime<Utc>,
+        _next: DateTime<Utc>,
+    ) -> Result<bool> {
+        todo!("claim_due is not built yet")
     }
 }
 

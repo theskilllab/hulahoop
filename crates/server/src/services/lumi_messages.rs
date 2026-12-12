@@ -16,6 +16,18 @@ pub struct ReplyLists<'a> {
     pub skipped: Option<&'a str>,
 }
 
+/// A routine's report, as its job's answer.
+pub struct Report<'a> {
+    pub workspace: Uuid,
+    pub body: &'a str,
+    /// What Lumi chose not to do, as JSON text.
+    pub skipped: Option<&'a str>,
+    /// The firing's job.
+    pub job: Uuid,
+    pub routine: Uuid,
+    pub title: &'a str,
+}
+
 /// Every read and write of the Lumi conversation. It holds the database;
 /// what it returns is plain data.
 pub struct LumiMessageService<'a> {
@@ -111,6 +123,20 @@ impl<'a> LumiMessageService<'a> {
         .execute(connection)
         .await?;
         Ok(inserted.rows_affected() == 1)
+    }
+
+    /// Store a routine's report inside the transaction that finishes its
+    /// job; `None` when the job already has one.
+    pub async fn report_in(
+        _connection: &mut SqliteConnection,
+        _report: Report<'_>,
+    ) -> Result<Option<Uuid>> {
+        todo!("report_in is not built yet")
+    }
+
+    /// A routine's last `limit` reports, oldest first.
+    pub async fn reports_of(&self, _routine: Uuid, _limit: i64) -> Result<Vec<LumiMessage>> {
+        todo!("reports_of is not built yet")
     }
 }
 
