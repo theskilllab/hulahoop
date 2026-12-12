@@ -30,21 +30,39 @@ pub struct RepoChoice {
     pub created_at: String,
 }
 
-/// One line per repository: `` - `name`: description ``.
+/// What an empty repository's line says it is.
+const EMPTY: &str = "it has no files yet";
+
+/// One line per repository: `` - `name` (`owner/name`): description ``, the
+/// GitHub name only for a repository on GitHub, and a word on an empty one.
 pub(crate) fn repository_lines(repos: &[Repo]) -> String {
     repos
         .iter()
         .map(|repo| {
-            let description = repo
-                .description
-                .as_deref()
-                .map(str::trim)
-                .filter(|text| !text.is_empty())
-                .unwrap_or("no description yet");
-            format!("- `{}`: {description}", repo.name)
+            let full = repo
+                .full_name()
+                .map(|full| format!(" (`{full}`)"))
+                .unwrap_or_default();
+            format!("- `{}`{full}: {}", repo.name, line_text(repo))
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// The text after a repository's name: its description, and whether it is
+/// empty.
+fn line_text(repo: &Repo) -> String {
+    let description = repo
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    match (description, repo.base_empty) {
+        (Some(text), false) => text.to_string(),
+        (None, false) => "no description yet".to_string(),
+        (Some(text), true) => format!("{text} Empty: {EMPTY}."),
+        (None, true) => format!("empty: {EMPTY}"),
+    }
 }
 
 /// The reason as stored: its first line, trimmed, at most [`REASON_MAX`]
@@ -90,7 +108,7 @@ impl Engine {
         let wanted = name.trim();
         let matching: Vec<&Repo> = repos
             .iter()
-            .filter(|repo| repo.name.eq_ignore_ascii_case(wanted))
+            .filter(|repo| repo.answers_to(wanted))
             .collect();
         let repo = match matching.as_slice() {
             [repo] => (*repo).clone(),
@@ -285,6 +303,7 @@ mod tests {
             commands_recorded_at: None,
             cache_variables: String::new(),
             onboarded_at: None,
+            base_empty: false,
         }
     }
 

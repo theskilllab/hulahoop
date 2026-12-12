@@ -134,11 +134,12 @@ impl<'a> RepoService<'a> {
     }
 
     /// Point a repository at another url. What was learned from the old one,
-    /// its base revision and when it was fetched, is forgotten with it.
+    /// its base revision, whether it was empty and when it was fetched, is
+    /// forgotten with it.
     pub async fn set_remote(&self, id: Uuid, remote_url: &str) -> Result<()> {
         sqlx::query(
-            "update repos set remote_url = ?, base_revision = null, fetched_at = null
-             where id = ?",
+            "update repos set remote_url = ?, base_revision = null, fetched_at = null,
+             base_empty = 0 where id = ?",
         )
         .bind(remote_url)
         .bind(id)
@@ -174,6 +175,16 @@ impl<'a> RepoService<'a> {
     pub async fn set_base_revision(&self, id: Uuid, revision: &str) -> Result<()> {
         sqlx::query("update repos set base_revision = ? where id = ?")
             .bind(revision)
+            .bind(id)
+            .execute(&self.db.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Whether the fetched base revision has no files.
+    pub async fn set_base_empty(&self, id: Uuid, empty: bool) -> Result<()> {
+        sqlx::query("update repos set base_empty = ? where id = ?")
+            .bind(empty)
             .bind(id)
             .execute(&self.db.pool)
             .await?;

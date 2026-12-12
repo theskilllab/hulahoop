@@ -204,7 +204,7 @@ static TOOLS: &[Tool] = &[
         name: "list_projects",
         kind: Kind::Person,
         when: When::Always,
-        about: "List a workspace's projects.",
+        about: "List a workspace's projects, each with its repositories: GitHub name, base, whether the base has no files yet and why the last fetch failed.",
         params: &[WORKSPACE],
     },
     Tool {

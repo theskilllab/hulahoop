@@ -132,6 +132,7 @@
     },
     "addRepo": {
       "args": {
+        "baseBookmark": {},
         "name": {},
         "projectId": {},
         "remoteUrl": {}
@@ -2161,6 +2162,17 @@
       ],
       "types": []
     },
+    "githubRepoEmpty": {
+      "args": {
+        "fullName": {}
+      },
+      "screens": [
+        "Misc"
+      ],
+      "types": [
+        "String"
+      ]
+    },
     "githubRepos": {
       "fields": {
         "archived": {},
@@ -2801,9 +2813,12 @@
         "repos": {
           "fields": {
             "baseBookmark": {},
+            "baseEmpty": {},
             "contractVersion": {},
             "description": {},
+            "fetchProblem": {},
             "fetchedAt": {},
+            "fullName": {},
             "id": {},
             "name": {},
             "remoteUrl": {},

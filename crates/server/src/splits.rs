@@ -77,7 +77,7 @@ pub(crate) fn recorded_split(
     let mut checked: Vec<Other> = Vec::with_capacity(others.len());
     for entry in others {
         let wanted = entry.repository.trim();
-        let Some(repo) = repos.iter().find(|r| r.name.eq_ignore_ascii_case(wanted)) else {
+        let Some(repo) = repos.iter().find(|r| r.answers_to(wanted)) else {
             let names: Vec<&str> = repos
                 .iter()
                 .filter(|r| r.id != chosen.id)

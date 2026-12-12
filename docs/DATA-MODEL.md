@@ -85,6 +85,19 @@ be attached to a repository that has no checkout on this machine.
   `$DATA/mirrors/<repo-id>`, the first job clones into it (with a token minted for that
   one repository when it is on GitHub), later runs fetch, and the loop never works
   inside a checkout the user is using.
+- **An empty repository gets its base.** When the base does not resolve after a
+  fetch and the remote advertises no refs at all (`git ls-remote` prints
+  nothing), the fetch job makes one commit with git's empty tree, no parent and
+  the message `Initial commit`, as the GitHub app (`<app id>+<slug>[bot]`, or
+  `hulahoop@hulahoop.invalid` with no app), and pushes it, never forced, to the
+  base. A remote with any ref is never pushed to. A refused push fails the
+  fetch with "This repository is empty and `<base>` could not be created:
+  <git's reason>"; the link stays and the repository's row shows the error
+  (`Repo.fetchProblem`, the error of its newest finished fetch).
+- **`repos.base_empty`** is whether the base revision had no files at the last
+  fetch, whoever made it. While it is set no onboarding task is filed and the
+  repository's tasks start without waiting for onboarding; the first fetch that
+  finds files clears it and files the onboarding task. A new url resets it.
 
 ## Links between tasks
 

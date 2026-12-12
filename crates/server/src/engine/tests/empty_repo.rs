@@ -30,10 +30,13 @@ impl World {
         .await;
     }
 
-    /// A fetch that found files on the base.
+    /// A fetch that found files on the base. Like the runner, it says which
+    /// base it compared with: the one recorded.
     async fn fetched_files(&self) {
+        let (recorded, ..) = self.repo_row().await;
         self.fetched_with(json!({
-            "base_revision": "f1f1f1", "compared_with": "", "readme_line": null, "empty": false,
+            "base_revision": "f1f1f1", "compared_with": recorded.unwrap_or_default(),
+            "readme_line": null, "empty": false,
         }))
         .await;
     }

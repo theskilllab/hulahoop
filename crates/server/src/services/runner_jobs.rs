@@ -210,6 +210,22 @@ impl<'a> RunnerJobService<'a> {
         .map(|(run_id, text)| Pushed { run_id, text }))
     }
 
+    /// Why the repository's newest finished fetch failed; `None` when it
+    /// succeeded or none has finished.
+    pub async fn last_fetch_problem(&self, repo_id: Uuid) -> Result<Option<String>> {
+        let newest: Option<(String, Option<String>)> = sqlx::query_as(
+            "select status, error from runner_jobs
+              where repo_id = ? and kind = 'fetch' and status in ('succeeded', 'failed')
+              order by finished_at desc, id desc limit 1",
+        )
+        .bind(repo_id)
+        .fetch_optional(&self.db.pool)
+        .await?;
+        Ok(newest
+            .filter(|(status, _)| status == "failed")
+            .and_then(|(_, error)| error))
+    }
+
     /// How many cleanups were queued for the task after `since`.
     pub async fn cleanups_since(&self, issue_id: Uuid, since: &str) -> Result<i64> {
         Ok(sqlx::query_scalar(

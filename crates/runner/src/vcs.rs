@@ -787,6 +787,7 @@ fn workspace_name(checkout: &Path) -> String {
 }
 
 mod exclude;
+mod files;
 mod published;
 mod unfinished;
 

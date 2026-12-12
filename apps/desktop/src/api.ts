@@ -300,6 +300,12 @@ export interface Repo {
   toolFolders?: ToolFolder[];
   /** Why the server would refuse to unlink it, in its own words; null when it would not; absent where not loaded. */
   unlinkRefusal?: string | null;
+  /** Whether its base had no files at the last fetch; absent where not loaded. */
+  baseEmpty?: boolean;
+  /** `owner/name` when it is on GitHub; absent where not loaded. */
+  fullName?: string | null;
+  /** Why its newest finished fetch failed; null when it did not; absent where not loaded. */
+  fetchProblem?: string | null;
 }
 
 export interface Agent {
@@ -1241,7 +1247,7 @@ export async function loadWorkspace(workspaceId?: string | null): Promise<Worksp
     data.workspaces.find((entry) => entry.id === workspaceId) ?? data.workspaces[0];
   if (!workspace) throw new Error("the server has no workspace yet");
   const projects = await gql<{ projects: Project[] }>(
-    `query ($id: UUID!) { projects(workspaceId: $id) { id name prefix color repos { id name remoteUrl vcs baseBookmark contractVersion fetchedAt description unlinkRefusal toolFolders { id path onPath why state askedBy issueKey decidedBy createdAt decidedAt } } } }`,
+    `query ($id: UUID!) { projects(workspaceId: $id) { id name prefix color repos { id name remoteUrl vcs baseBookmark contractVersion fetchedAt description unlinkRefusal baseEmpty fullName fetchProblem toolFolders { id path onPath why state askedBy issueKey decidedBy createdAt decidedAt } } } }`,
     { id: workspace.id },
   );
   const agents = await gql<{ agents: Agent[] }>(
@@ -1415,16 +1421,16 @@ export async function loadGithubInstallations(): Promise<GithubInstallation[]> {
   return data.githubInstallations;
 }
 
-/// Link a repository by its url. It has no checkout on this machine, so the
+/// Link a repository by its url, with its base: the first fetch creates that
+/// base in an empty repository. It has no checkout on this machine, so the
 /// runner clones into a mirror it owns on the first run.
 export async function addRepo(projectId: string, repo: NewRepo): Promise<string> {
   const data = await gql<{ addRepo: { id: string } }>(
-    `mutation ($projectId: UUID!, $name: String!, $remoteUrl: String!) {
-       addRepo(projectId: $projectId, name: $name, remoteUrl: $remoteUrl) { id }
+    `mutation ($projectId: UUID!, $name: String!, $remoteUrl: String!, $baseBookmark: String) {
+       addRepo(projectId: $projectId, name: $name, remoteUrl: $remoteUrl, baseBookmark: $baseBookmark) { id }
      }`,
-    { projectId, name: repo.name, remoteUrl: repo.remoteUrl },
+    { projectId, name: repo.name, remoteUrl: repo.remoteUrl, baseBookmark: repo.baseBookmark },
   );
-  if (repo.baseBookmark !== "main") await setBaseBookmark(data.addRepo.id, repo.baseBookmark);
   return data.addRepo.id;
 }
 

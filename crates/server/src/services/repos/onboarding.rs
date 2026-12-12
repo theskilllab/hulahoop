@@ -41,11 +41,11 @@ impl RepoService<'_> {
         Ok(())
     }
 
-    /// Fetched repositories that have no onboarding task yet.
+    /// Fetched repositories with files that have no onboarding task yet.
     pub async fn awaiting_onboarding_task(&self) -> Result<Vec<Uuid>> {
         Ok(sqlx::query_scalar(
             "select r.id from repos r
-             where r.fetched_at is not null
+             where r.fetched_at is not null and r.base_empty = 0
                and not exists (select 1 from issues i where i.onboards_repo_id = r.id)
              order by r.created_at",
         )

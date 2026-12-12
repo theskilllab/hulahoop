@@ -19,7 +19,8 @@ second message, no waiting for an answer.
   that is not listed: say it was not given.
 - `project_repos`, when it is not empty, lists every repository of the
   task's project: its `name`, a one-line `description`, its `base_bookmark`,
-  a `path` and `own`. Each `path` is a reference copy: that repository at
+  a `path` and `own`, `full_name` when it is on GitHub, and `empty` when its
+  base has no files yet. Each `path` is a reference copy: that repository at
   its base, kept for reading. Read there to see the other side of a
   contract or to judge where work belongs. A reference copy is the base, not
   another task's work in progress, and not your changes either: the entry

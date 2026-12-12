@@ -861,6 +861,8 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
                 path: contract::reference_dir(&engine.db.data_dir, &sibling.id),
                 base_bookmark: sibling.base_bookmark.clone(),
                 own: Some(sibling.id) == run.repo_id,
+                full_name: sibling.full_name(),
+                empty: sibling.base_empty,
             })
             .collect(),
         part_of: part_of::run_part_of(engine, issue.id).await?,
@@ -1251,9 +1253,18 @@ async fn build_job_spec(engine: &Engine, job: &RunnerJob) -> anyhow::Result<Valu
         None
     };
 
+    // A fetch of an empty repository makes its first commit as the app.
+    let (commit_app_id, commit_app_slug) = if job.kind == "fetch" {
+        engine.commit_identity().await?
+    } else {
+        (None, None)
+    };
+
     Ok(json!({
         "job_id": job.id,
         "credential": credential,
+        "commit_app_id": commit_app_id,
+        "commit_app_slug": commit_app_slug,
         "mcp_token": lumi_mcp_token(engine, job).await?,
         "kind": job.kind,
         "payload": payload,

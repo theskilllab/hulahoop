@@ -407,7 +407,7 @@ or more; to any other caller it does not exist ("there is no tool named").
 
 | Argument | Type | Required | Meaning |
 | --- | --- | --- | --- |
-| `repository` | string | yes | the repository's name, matched case-insensitively |
+| `repository` | string | yes | the repository's name, or its GitHub `owner/name`, matched case-insensitively |
 | `reason` | string | yes | one line: why the work belongs there |
 | `others` | list of objects | no | the other repositories the work needs, at most 7; see below |
 | `task` | string | no | the run's own task |
@@ -416,7 +416,7 @@ Each `others` entry, with no other key:
 
 | Field | Type | Required | Meaning |
 | --- | --- | --- | --- |
-| `repository` | string | yes | another repository of the task's project, by name, case-insensitive |
+| `repository` | string | yes | another repository of the task's project, by name or GitHub `owner/name`, case-insensitive |
 | `plan` | string | yes | the part of the plan that belongs there, not blank, at most 65536 bytes; the new task's description, unchanged |
 | `merge` | `before` or `after` | yes | whether that repository's change merges before or after this task's |
 | `title` | string | no | the new task's title, at most 200 characters; `<this task's title> (<repository>)` by default |
@@ -530,7 +530,7 @@ Each `sub_tasks` entry:
 | --- | --- | --- | --- |
 | `title` | string | yes | the sub-task's title, at most 200 characters |
 | `plan` | string | yes | its part of the plan, at most 65536 bytes; the sub-task's description |
-| `repository` | string | no | the repository it works in, by name, case-insensitive; required when the project has several, the project's one repository otherwise |
+| `repository` | string | no | the repository it works in, by name or GitHub `owner/name`, case-insensitive; required when the project has several, the project's one repository otherwise |
 | `after` | string | no | what it starts after beyond the order, separated by commas: earlier positions in this list (from 1) or keys of this task's started sub-tasks |
 
 Result: `{"recorded": "split", "sub_tasks": <count>, "takes_effect": "when the
@@ -592,7 +592,7 @@ with a request for the id.
 
 | Tool | Arguments (required in **bold**) | Result |
 | --- | --- | --- |
-| `list_projects` | `workspace` | `{"projects": [{"id", "name", "prefix"}]}` |
+| `list_projects` | `workspace` | `{"projects": [{"id", "name", "prefix", "repositories": [{"name", "full_name", "base", "empty", "problem"}]}]}`; a repository's `full_name` is `owner/name` on GitHub, else null; `empty` is true while its base has no files; `problem` is why its newest finished fetch failed, else null |
 | `list_tasks` | `workspace`, `project` (id), `status`, `include_done` (bool, default false), `ready` (bool) | `{"tasks": [{"id", "key", "title", "status", "priority", "project", "updated_at", "ready", "lumi_asks"}]}`, newest first; `lumi_asks` is true while Lumi's question waits on the task. `ready` is in a task's object only while it is in `backlog`. Given, `ready` keeps only tasks in `backlog` in that state (`true` Ready, `false` Unplanned); `project`, `status` and `include_done` still apply, so `status: todo` with `ready: true` is empty. Left out, every task is listed |
 | `read_task` | **`task`** | as the run tool |
 | `read_comments` | **`task`**, `since` | as the run tool |

@@ -3,6 +3,7 @@
 
 use super::lumi_caller::LumiAsk;
 use super::marker_tools::add_ready;
+use super::project_repositories::project_repositories;
 use super::run_tools::{comments_json, task_json};
 use super::tools::Args;
 use super::{
@@ -166,11 +167,12 @@ pub(super) async fn task_named(
 }
 
 async fn list_projects(engine: &Engine, workspace: Uuid) -> Result<Value> {
-    let rows = ProjectService::new(&engine.db).list(workspace).await?;
-    let projects: Vec<Value> = rows
-        .into_iter()
-        .map(|project| json!({ "id": project.id, "name": project.name, "prefix": project.key_prefix() }))
-        .collect();
+    let mut projects = Vec::new();
+    for project in ProjectService::new(&engine.db).list(workspace).await? {
+        let repositories = project_repositories(engine, project.id).await?;
+        projects.push(json!({ "id": project.id, "name": project.name,
+            "prefix": project.key_prefix(), "repositories": repositories }));
+    }
     Ok(json!({ "projects": projects }))
 }
 

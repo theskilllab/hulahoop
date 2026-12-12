@@ -7,6 +7,8 @@ use async_graphql::SimpleObject;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+mod repo_names;
+
 #[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]
 pub struct Workspace {
     pub id: Uuid,
@@ -126,6 +128,9 @@ pub struct Repo {
     /// When the repository's onboarding run finished. While `None`, only its
     /// onboarding task starts runs in it.
     pub onboarded_at: Option<DateTime<Utc>>,
+    /// Whether the base revision had no files at the last fetch. While it is
+    /// set the repository has nothing to onboard, and its tasks may start.
+    pub base_empty: bool,
 }
 
 impl Repo {

@@ -45,6 +45,11 @@ no `Next:` is final. The parser refuses a document that names an unknown status,
 omits a column, or leaves a `Next` pointing nowhere, because a board that silently
 drops a column lies about where work can go.
 
+A repository's onboarding task is filed by its first fetch that finds files on
+the base. An empty repository (its base has no files yet) has nothing to read:
+its tasks start without waiting, and the fetch after the first files land files
+the onboarding task, from when the repository's other tasks wait for it.
+
 A repository's onboarding run borrows the harness, model and login of the agent
 the document names first: the first turn of the first status that names an agent.
 When that turn says `any`, it is the longest-waiting of the agents the document

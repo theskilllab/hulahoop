@@ -17,7 +17,9 @@ import {
 import Icon from "../Icon";
 import { deriveKey, firstUnusedColor, PROJECT_COLORS, validateKey } from "../projectStats";
 import { isLinked, linkedCount, linkOrRestore, restoreAt, unlinkAt, type DraftRepo } from "../repoLinks";
+import { githubRepoEmpty } from "../repoState";
 import { closeModal } from "../useModal";
+import { RepoNote } from "./RepoNote";
 import { RemovedRepo, UnlinkButton } from "./RepoUnlink";
 
 /** Stores a person's one-line description of a repository; an empty one stays empty. */
@@ -270,6 +272,8 @@ function RepoLinker({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [fetchState, setFetchState] = useState<string | null>(null);
+  /** The urls of GitHub repositories linked here that GitHub says have no commits. */
+  const [emptyUrls, setEmptyUrls] = useState<string[]>([]);
   useEffect(() => {
     if (!panel) return;
     let live = true;
@@ -294,6 +298,14 @@ function RepoLinker({
     setLocal("");
   }
 
+  /** Links a GitHub repository at once; the note about an empty one follows when GitHub answers. */
+  function linkGithub(entry: GithubRepo) {
+    link({ name: entry.name, remoteUrl: entry.cloneUrl, baseBookmark: entry.defaultBranch, description: "" });
+    githubRepoEmpty(entry.fullName)
+      .then((empty) => empty && setEmptyUrls((urls) => [...urls, entry.cloneUrl]))
+      .catch(() => undefined);
+  }
+
   function edit(index: number, change: Partial<DraftRepo>) {
     onChange(repos.map((repo, at) => (at === index ? { ...repo, ...change } : repo)));
   }
@@ -305,6 +317,8 @@ function RepoLinker({
 
   /** Why the server would refuse to unlink a saved repository; one linked in this dialog has none. */
   const refusalOf = (repo: DraftRepo) => self?.repos.find((entry) => entry.id === repo.id)?.unlinkRefusal;
+  /** Why a saved repository's last fetch failed. */
+  const problemOf = (repo: DraftRepo) => self?.repos.find((entry) => entry.id === repo.id)?.fetchProblem;
 
   async function fetchBase(id: string) {
     setFetchState("Fetching…");
@@ -340,6 +354,13 @@ function RepoLinker({
                 </button>
                 <UnlinkButton name={repo.name} refusal={refusalOf(repo)} onUnlink={() => unlink(index)} />
               </div>
+            )}
+            {repo.removed ? null : (
+              <RepoNote
+                empty={!repo.id && emptyUrls.includes(repo.remoteUrl)}
+                base={repo.baseBookmark}
+                problem={problemOf(repo)}
+              />
             )}
             {open === repo.remoteUrl && !repo.removed ? (
               <div className="pj-repo-more">
@@ -405,7 +426,7 @@ function RepoLinker({
                 <button
                   type="button"
                   className="link"
-                  onClick={() => link({ name: entry.name, remoteUrl: entry.cloneUrl, baseBookmark: entry.defaultBranch, description: "" })}
+                  onClick={() => linkGithub(entry)}
                 >
                   Link
                 </button>
