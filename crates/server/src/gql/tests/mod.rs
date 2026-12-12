@@ -2,6 +2,7 @@
 
 use super::*;
 
+mod agent_activity;
 mod empty_repo;
 mod repo_less;
 mod repo_settings;

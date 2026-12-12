@@ -975,6 +975,42 @@ export async function loadRecentRuns(workspaceId: string, limit = 120): Promise<
   return data.recentRuns;
 }
 
+/** One line of an agent's activity log, worded by the server. */
+export interface ActivityLine {
+  /** `<run id>:start`, `<run id>:end` or `pull:<job id>`. */
+  id: string;
+  at: string;
+  /** picked_up, pull_request, finished, asked, failed, timed_out or stopped. */
+  kind: string;
+  text: string;
+  failed: boolean;
+  runId: string;
+  runStatus: string;
+  issueKey: string;
+}
+
+/** A page of an agent's log, newest first, and whether older lines exist. */
+export interface AgentActivity {
+  lines: ActivityLine[];
+  more: boolean;
+}
+
+/** A page of the agent's log: the newest, or the lines older than `before`. */
+export async function loadAgentActivity(
+  workspaceId: string,
+  agentId: string,
+  before?: string,
+  limit = 50,
+): Promise<AgentActivity> {
+  const data = await gql<{ agentActivity: AgentActivity }>(
+    `query ($w: UUID!, $a: UUID!, $n: Int, $b: DateTime) { agentActivity(workspaceId: $w, agentId: $a, limit: $n, before: $b) {
+      lines { id at kind text failed runId runStatus issueKey } more
+    } }`,
+    { w: workspaceId, a: agentId, n: limit, b: before ?? null },
+  );
+  return data.agentActivity;
+}
+
 export interface CostTotals {
   runs: number;
   succeeded: number;

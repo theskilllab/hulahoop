@@ -1,0 +1,55 @@
+.agent-activity {
+  display: grid;
+  gap: var(--s3);
+  align-content: start;
+  padding: var(--s4) var(--s5);
+}
+
+.agent-log {
+  display: grid;
+  gap: var(--s1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  user-select: text;
+}
+
+.agent-log button {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: var(--s3);
+  width: 100%;
+  padding: var(--s1) var(--s2);
+  border-radius: var(--r-sm);
+  text-align: left;
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+
+.agent-log button:hover {
+  background: var(--bg-3);
+}
+
+.agent-log time {
+  padding-top: var(--s0);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+}
+
+.agent-log .bad {
+  color: var(--bad);
+}
+
+.agent-activity-day {
+  padding: var(--s2) var(--s2) 0;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+
+.agent-activity-more {
+  justify-self: start;
+  color: var(--accent-text);
+  font-size: var(--fs-sm);
+}
