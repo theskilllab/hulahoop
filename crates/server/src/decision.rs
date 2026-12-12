@@ -459,7 +459,7 @@ mod tests {
 
     #[test]
     fn every_ending_and_failure_is_an_option_of_its_question() {
-        let turn = turn_questions(0);
+        let turn = turn_questions(&TurnFacts::default());
         for ending in ENDINGS {
             assert!(turn["ending"]["criteria"][ending].is_string(), "{ending}");
         }

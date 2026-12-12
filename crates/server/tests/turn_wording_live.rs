@@ -1,5 +1,7 @@
-//! Asks a real decision model how the five closing messages of 2026-12-10 and
-//! one plain question ended, and checks each against the stop rule. No agent
+//! Asks a real decision model how eight closing messages ended (the five of
+//! 2026-12-10, a plain question, HUL-223's planning turn and a plan that was
+//! not written), each with what its turn was for and produced, and checks
+//! each against the stop rule. No agent
 //! run holds a decision key, so this is ignored by default; a person runs it:
 //!
 //! ```sh
@@ -9,10 +11,10 @@
 //! `HULAHOOP_DECISION_LIVE_MODEL` names another model than the default. The
 //! model is reached through OpenRouter.
 
-use hulahoop_server::decision::{self, Model, Reading, Source};
+use hulahoop_server::decision::{self, Model, Reading, Source, TurnFacts};
 use std::env;
 use std::time::Duration;
-use turn_endings::CASES;
+use turn_endings::{Case, CASES};
 
 #[path = "fixtures/turn_endings.rs"]
 mod turn_endings;
@@ -36,6 +38,15 @@ fn live_model() -> Model {
     }
 }
 
+fn facts(case: &Case) -> TurnFacts {
+    TurnFacts {
+        purpose: case.purpose.map(str::to_string),
+        changed_files: case.changed_files,
+        plan: case.plan,
+        no_repository: false,
+    }
+}
+
 fn shown(reading: Option<&Reading>) -> String {
     reading.map_or("no answer".to_string(), |reading| {
         format!("{} {:.2}", reading.answer, reading.probability)
@@ -47,9 +58,10 @@ fn shown(reading: Option<&Reading>) -> String {
 async fn the_real_model_stops_only_the_turns_that_must_wait() {
     let model = live_model();
     let mut wrong = Vec::new();
-    for (name, message, must_stop) in CASES {
+    for case in &CASES {
+        let name = case.name;
         let asked = model
-            .ask(message, decision::turn_questions(1))
+            .ask(case.message, decision::turn_questions(&facts(case)))
             .await
             .unwrap_or_else(|error| panic!("{name}: {error:#}"));
         let ending = asked.answers.get("ending");
@@ -64,7 +76,7 @@ async fn the_real_model_stops_only_the_turns_that_must_wait() {
             shown(ending),
             shown(needs)
         );
-        if stop.is_some() != must_stop {
+        if stop.is_some() != case.must_stop {
             wrong.push(name);
         }
     }

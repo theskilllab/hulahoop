@@ -34,7 +34,7 @@ use hulahoop_server::auth::CurrentUser;
 use hulahoop_server::db::Db;
 use hulahoop_server::decision;
 use hulahoop_server::engine::Engine;
-use hulahoop_server::services::{IssueService, RunService};
+use hulahoop_server::services::{AgentService, IssueService, RunService};
 use hulahoop_server::tasks::NewIssue;
 use hulahoop_server::{auth, gql};
 use serde_json::{json, Map, Value};
@@ -44,7 +44,9 @@ use std::time::Duration as StdDuration;
 use std::{env, fs};
 use tokio::net::TcpListener;
 use tokio::time;
-use turn_endings::{ASKS, LEFT_FOR_A_PERSON, NOT_TRIED, OVERRULE, UNVERIFIED, WARNING};
+use turn_endings::{
+    ASKS, COULD_NOT_PLAN, LEFT_FOR_A_PERSON, NOT_TRIED, OVERRULE, PLANNED, UNVERIFIED, WARNING,
+};
 use uuid::Uuid;
 
 #[allow(dead_code)]
@@ -1213,4 +1215,139 @@ async fn a_stop_before_a_person_names_no_next_agent() {
     let stopped = &shown["issue"]["stoppedTurn"];
     assert_eq!(stopped["agent"], "Reviewer", "{shown}");
     assert_eq!(stopped["nextAgent"], Value::Null, "{shown}");
+}
+
+// ---------------------------------------------------------------------------
+// The ending question is told what the turn was for and what it produced.
+// ---------------------------------------------------------------------------
+
+/// The Architect's instructions: a heading, then the paragraph that says what
+/// its turn is for.
+const ARCHITECT_MD: &str = "# Architect\n\nYou are the **Architect**. You write the plan in `plan.md`; you build nothing.\n\n## Rules\n\n- Decide, do not code.\n";
+
+/// What the ending question is told of the Architect's turn.
+const ARCHITECT_PURPOSE: &str = "The agent's instructions say what its turn is for: \"You are the Architect. You write the plan in plan.md; you build nothing.\"";
+
+impl Fixture {
+    /// A task in `api`, moved to To do with the Architect's instructions set:
+    /// the Architect's planning turn is queued.
+    async fn planning(&self) -> (Uuid, Uuid) {
+        AgentService::new(&self.engine.db)
+            .set_instructions(self.architect, ARCHITECT_MD)
+            .await
+            .unwrap();
+        let task = self
+            .engine
+            .create_issue(NewIssue {
+                workspace_id: Some(self.workspace),
+                project_id: Some(self.shop),
+                repo_id: Some(self.api),
+                title: "Plan the date parser".into(),
+                body: "Say how ISO dates are parsed.".into(),
+                ..NewIssue::default()
+            })
+            .await
+            .unwrap()
+            .id;
+        self.engine.move_to(task, IssueStatus::Todo).await.unwrap();
+        let run = self.live_run(task).await.expect("the Architect's turn");
+        assert_eq!(self.agent_of(run).await, self.architect);
+        (task, run)
+    }
+
+    /// The `ending` instructions of the last request about a turn.
+    fn ending_asked(&self) -> String {
+        let asked = self.fake.lock().unwrap().asked.clone();
+        let last = asked
+            .iter()
+            .rfind(|body| body["questions"].get("ending").is_some())
+            .expect("the model was asked about the turn");
+        last["questions"]["ending"]["instructions"]
+            .as_str()
+            .expect("the ending question has instructions")
+            .to_string()
+    }
+}
+
+/// A planning turn closes with a plan and no changed files.
+fn planned(message: &str) -> Value {
+    json!({"status": "succeeded", "body": message, "plan": "# Plan\n\nParse with chrono.\n"})
+}
+
+/// HUL-223: a planning turn that stored its plan and changed no files is
+/// told what it was for and that it left a plan, and goes on.
+#[tokio::test]
+async fn a_planning_turn_is_told_its_purpose_and_that_it_left_a_plan() {
+    let f = fixture().await;
+    f.connect_model().await;
+    f.model_reads(reads("done", 0.9, "for_later", 0.62));
+    let (task, run) = f.planning().await;
+    f.ends(run, "done", planned(PLANNED)).await;
+
+    let ending = f.ending_asked();
+    assert!(ending.contains(ARCHITECT_PURPOSE), "{ending}");
+    assert!(
+        ending
+            .contains("The turn changed no files and left a plan, which is stored with the task."),
+        "{ending}"
+    );
+    assert!(
+        !ending.contains("Rules"),
+        "only the first paragraph: {ending}"
+    );
+    assert_eq!(f.status(task).await, "in_progress");
+    assert_eq!(f.server_pin(task).await, None);
+}
+
+/// A building turn says how many files it changed; its agent has no
+/// instructions, so no purpose is said.
+#[tokio::test]
+async fn a_building_turn_is_told_the_files_it_changed() {
+    let f = fixture().await;
+    f.done_turn_read_as(FINISHED, reads("done", 0.95, "nothing", 0.97))
+        .await;
+
+    let ending = f.ending_asked();
+    assert!(ending.contains("The turn changed 1 file(s)."), "{ending}");
+    assert!(!ending.contains("left a plan"), "{ending}");
+    assert!(!ending.contains("instructions say"), "{ending}");
+}
+
+/// A planning turn that says it could not write its plan, read as a sure
+/// `could_not_do`, still goes to a person.
+#[tokio::test]
+async fn a_planning_turn_that_could_not_plan_goes_to_a_person() {
+    let f = fixture().await;
+    f.connect_model().await;
+    f.model_reads(reads("could_not_do", 0.85, "nothing", 0.9));
+    let (task, run) = f.planning().await;
+    f.ends(
+        run,
+        "done",
+        json!({"status": "succeeded", "body": COULD_NOT_PLAN}),
+    )
+    .await;
+
+    let ending = f.ending_asked();
+    assert!(ending.contains(ARCHITECT_PURPOSE), "{ending}");
+    assert!(
+        ending.contains("The turn changed no files. How did the turn end?"),
+        "{ending}"
+    );
+    f.assert_stopped(task, run, &["Architect", "could not be done", "(0.85)"])
+        .await;
+}
+
+/// With no decision model a planning turn moves on and nothing is read.
+#[tokio::test]
+async fn with_no_model_a_planning_turn_moves_on() {
+    let f = fixture().await;
+    let (task, run) = f.planning().await;
+    f.ends(run, "done", planned(PLANNED)).await;
+
+    assert_eq!(f.status(task).await, "in_progress");
+    let next = f.live_run(task).await.expect("the Developer's turn");
+    assert_eq!(f.agent_of(next).await, f.developer);
+    assert_eq!(f.server_pin(task).await, None);
+    assert!(f.decisions(run).await.is_empty());
 }
