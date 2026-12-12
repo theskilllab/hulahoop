@@ -19,6 +19,7 @@ const LAZY_SIDE = new Set([
   "./components/MarkdownView.tsx",
   "./components/MentionEditor.tsx",
   "./components/Transcript.tsx",
+  "./components/TranscriptRows.tsx",
   "./components/WorkflowText.tsx",
 ]);
 

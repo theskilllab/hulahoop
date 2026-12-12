@@ -4025,73 +4025,9 @@ input[type="date"].date-empty::-webkit-datetime-edit { color: var(--line); }
 .richtext-prose th p,
 .richtext-prose td p { margin: 0; }
 
-/* --- transcript --- */
-/* The prototype's 880px reading column. Grids pin their column to
-   `minmax(0, 1fr)` so a long line scrolls inside its own block. */
-.transcript { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); width: 100%; max-width: 880px; min-width: 0; margin: 0 auto; }
-.tx-head { display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap; }
+/* --- transcript: the Tasks screen's link back from it; the rest is in components/Transcript.css --- */
 .tx-back { font-size: var(--fs-sm); color: var(--text-2); }
 .tx-back:hover { background: none; color: var(--text); }
-.tx-head h2 { margin: 0; font-size: var(--fs-lg); }
-.tx-bar {
-  position: sticky;
-  top: calc(-1 * var(--s5));
-  z-index: 1;
-  display: flex;
-  align-items: center;
-  gap: var(--s3);
-  padding: var(--s2) 0;
-  background: var(--bg);
-  border-bottom: 1px solid var(--line);
-}
-.tx-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); min-width: 0; }
-.tx-list > li { min-width: 0; }
-.tx-prompt details,
-.tx-think details { border-radius: var(--r-md); }
-.tx-prompt details { padding: var(--s2) var(--s3); background: var(--accent-soft); }
-.tx-prompt summary,
-.tx-think summary { cursor: default; font-size: var(--fs-xs); font-weight: 600; color: var(--text-2); }
-.tx-prompt pre { margin: var(--s2) 0 0; white-space: pre-wrap; word-break: break-word; font: var(--fs-sm) / 1.5 var(--font-ui); }
-.tx-think p { margin: var(--s1) 0 0; color: var(--muted); font-style: italic; font-size: var(--fs-sm); white-space: pre-wrap; }
-.tx-text { font-size: var(--fs-md); }
-.tx-agent { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: var(--s3); align-items: start; }
-.tx-agent .av { margin-top: 1px; }
-.tx-note { margin: 0; font-size: var(--fs-md); text-align: left; }
-.tx-error { padding: var(--s2) var(--s3); border-radius: var(--r-sm); background: var(--bad-soft); color: var(--bad); font-size: var(--fs-sm); white-space: pre-wrap; }
-.tx-tool { border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--bg-2); }
-.tx-tool.bad { border-color: color-mix(in srgb, var(--bad) 40%, var(--line)); }
-.tx-tool-head {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  width: 100%;
-  min-height: 30px;
-  padding: 0 var(--s2);
-  border: 0;
-  background: none;
-  color: var(--text);
-  font-size: var(--fs-sm);
-  text-align: left;
-}
-.tx-tool-head code { flex: 1 1 auto; min-width: 0; color: var(--text-2); font: var(--fs-xs) var(--font-mono); }
-.tx-state { flex: none; font-size: var(--fs-xs); color: var(--muted); }
-.tx-state.ok { color: var(--ok); }
-.tx-state.bad { color: var(--bad); }
-.tx-tool-body { display: grid; gap: var(--s1); padding: 0 var(--s2) var(--s2); }
-.tx-tool-body pre,
-pre.tx-out {
-  margin: 0;
-  max-height: 360px;
-  overflow: auto;
-  padding: var(--s2);
-  background: var(--bg);
-  border: 1px solid var(--line);
-  border-radius: var(--r-xs);
-  font: var(--fs-xs) / 1.5 var(--font-mono);
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-.tx-live { display: flex; align-items: center; gap: var(--s2); color: var(--accent-text); }
 
 /* --- context menu and toast --- */
 .ctx-menu {

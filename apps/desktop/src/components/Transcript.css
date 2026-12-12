@@ -1,0 +1,64 @@
+/* The prototype's 880px reading column. Grids pin their column to
+   `minmax(0, 1fr)` so a long line scrolls inside its own block. The side
+   panel stays the scroller, so the bar sticks to its top. */
+.transcript { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); width: 100%; max-width: 880px; min-width: 0; margin: 0 auto; }
+.tx-bar {
+  position: sticky;
+  top: calc(-1 * var(--s5));
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s3);
+  padding: var(--s2) 0;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.tx-bar .btn[aria-pressed="true"] { background: var(--bg-3); }
+.tx-now { display: flex; align-items: center; gap: var(--s2); flex: 1 1 240px; min-width: 0; font-size: var(--fs-sm); }
+.tx-now .pulse { flex: none; color: var(--accent); }
+.tx-now code { font: var(--fs-xs) var(--font-mono); color: var(--text-2); }
+.tx-cnt { font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tx-note { margin: 0; font-size: var(--fs-md); text-align: left; }
+
+.tx-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); min-width: 0; }
+.tx-e { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: var(--s3); align-items: start; min-width: 0; }
+.tx-i { display: grid; place-items: center; height: 22px; color: var(--muted); }
+.tx-c { min-width: 0; font-size: var(--fs-sm); }
+.tx-e.bad .tx-i,
+.tx-e.bad .tx-st { color: var(--bad); }
+.tx-working .tx-i { color: var(--accent); }
+
+.tx-user .tx-c { background: var(--bg-2); padding: var(--s2) var(--s3); border-radius: var(--r-md); }
+.tx-l { font-size: var(--fs-xs); font-weight: 600; color: var(--muted); margin-bottom: var(--s0); }
+.tx-prompt { line-height: 1.5; }
+.tx-prompt.clamped { max-height: calc(8 * 1.5em); overflow: hidden; }
+.tx-user .linkbtn { margin-top: var(--s1); }
+
+.tx-think { margin: var(--s1) 0 0; max-width: 680px; color: var(--text-2); font-style: italic; font-size: var(--fs-sm); white-space: pre-wrap; }
+.tx-error { padding: var(--s2) var(--s3); border-radius: var(--r-sm); background: var(--bad-soft); color: var(--bad); font-size: var(--fs-sm); white-space: pre-wrap; }
+
+.tx-tl { display: flex; align-items: center; gap: var(--s2); width: 100%; min-height: var(--h-compact); padding: 0; border: 0; background: none; color: var(--text); text-align: left; font-size: var(--fs-sm); }
+.tx-tl code { flex: 1 1 auto; min-width: 0; color: var(--text-2); font: var(--fs-xs) var(--font-mono); }
+.tx-st { flex: none; font-size: var(--fs-xs); color: var(--muted); }
+.tx-tool pre,
+pre.tx-out {
+  margin: 0;
+  max-height: 360px;
+  overflow: auto;
+  padding: var(--s2);
+  background: var(--bg-2);
+  border-radius: var(--r-xs);
+  font: var(--fs-sm) / 1.5 var(--font-mono);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.tx-tl ~ pre { margin-top: var(--s1); }
+
+.tx-spin { display: grid; place-items: center; animation: tx-spin 0.8s linear infinite; }
+@keyframes tx-spin {
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tx-spin { animation: none; }
+}

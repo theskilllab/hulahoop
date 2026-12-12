@@ -1,80 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { loadTranscript, type TranscriptEntry } from "../api";
+import { loadTranscript } from "../api";
 import { concerns, FALLBACK_POLL_MS, onWorkspaceChange, touches } from "../changes";
-import Icon from "../Icon";
-import MarkdownView from "./MarkdownView";
-import { Avatar, RunStatusChip, plural } from "./TaskBits";
+import { RunStatusChip, plural } from "./TaskBits";
+import TranscriptRows, { runningTool, toRows, type Keyed } from "./TranscriptRows";
+import "./Transcript.css";
 
 /** How soon a failed read is tried again. */
 const RETRY_MS = 3000;
-
-/** One line of a tool's input, enough to tell calls apart. */
-function inputSummary(input: string | null): string {
-  if (!input) return "";
-  try {
-    const parsed = JSON.parse(input) as unknown;
-    if (parsed && typeof parsed === "object") {
-      const record = parsed as Record<string, unknown>;
-      const first =
-        record.command ?? record.file_path ?? record.path ?? record.pattern ?? record.url ?? record.query ?? Object.values(record)[0];
-      if (typeof first === "string") return first.split("\n")[0].slice(0, 160);
-    }
-  } catch {
-    // Not JSON: show it as written.
-  }
-  return input.split("\n")[0].slice(0, 160);
-}
-
-/** One stdout line can yield several entries with the same `seq`, so rows key on arrival order. */
-type Keyed = TranscriptEntry & { key: number };
-
-type Row =
-  | { kind: "entry"; entry: Keyed }
-  | { kind: "tool"; call: Keyed; result: Keyed | null };
-
-/** Pair each tool call with its result, so a tool reads as one row. */
-function toRows(entries: Keyed[]): Row[] {
-  const rows: Row[] = [];
-  const open = new Map<string, Extract<Row, { kind: "tool" }>>();
-  for (const entry of entries) {
-    if (entry.kind === "tool_call") {
-      const row = { kind: "tool" as const, call: entry, result: null };
-      rows.push(row);
-      if (entry.toolId) open.set(entry.toolId, row);
-    } else if (entry.kind === "tool_result" && entry.toolId && open.has(entry.toolId)) {
-      const row = open.get(entry.toolId)!;
-      row.result = entry;
-      open.delete(entry.toolId);
-    } else {
-      rows.push({ kind: "entry", entry });
-    }
-  }
-  return rows;
-}
-
-function ToolRow({ call, result, live, expandAll }: { call: TranscriptEntry; result: TranscriptEntry | null; live: boolean; expandAll: boolean }) {
-  const [open, setOpen] = useState<boolean | null>(null);
-  const expanded = open ?? expandAll;
-  const failed = result?.isError || call.isError;
-  const state = result ? (failed ? "Error" : "Done") : live ? "Running…" : "No result";
-  const output = result?.output ?? result?.text ?? "";
-  return (
-    <li className={`tx-tool${failed ? " bad" : ""}`}>
-      <button type="button" className="tx-tool-head" aria-expanded={expanded} onClick={() => setOpen(!expanded)}>
-        <Icon name={expanded ? "chevdown" : "chevron"} size={12} />
-        <strong>{call.tool ?? "tool"}</strong>
-        <code className="truncate">{inputSummary(call.input) || call.text}</code>
-        <span className={`tx-state${failed ? " bad" : result ? " ok" : ""}`}>{state}</span>
-      </button>
-      {expanded ? (
-        <div className="tx-tool-body">
-          {call.input ? <pre>{call.input}</pre> : null}
-          {output ? <pre className="tx-out">{output}</pre> : null}
-        </div>
-      ) : null}
-    </li>
-  );
-}
 
 /**
  * A run's transcript, normalized across harnesses: the prompt, thinking,
@@ -188,84 +120,83 @@ export default function Transcript({
   const rows = useMemo(() => toRows(entries), [entries]);
   const toolCalls = entries.filter((entry) => entry.kind === "tool_call").length;
   const turns = entries.filter((entry) => entry.kind === "text").length;
+  const phase = live ? (runStatus === "queued" ? "queued" : "running") : runStatus === "running" ? "succeeded" : runStatus;
+  const running = phase === "running" ? runningTool(rows) : null;
 
   return (
     <div className="transcript" ref={root}>
-      <div className="tx-head">
-        <h2>
-          Transcript <span className="dim">· {agentName}</span>
-        </h2>
-      </div>
       <div className="tx-bar">
-        <RunStatusChip status={live ? (runStatus === "queued" ? "queued" : "running") : runStatus === "running" ? "succeeded" : runStatus} />
-        <span className="dim small">
+        <NowLine phase={phase} loaded={loaded} agentName={agentName} running={running} />
+        <span className="tx-cnt">
           {plural(turns, "turn")} · {plural(toolCalls, "tool call")}
           {credentialSource ? ` · Credential: ${credentialSource}` : null}
         </span>
-        <span className="spacer" />
-        <label className="check small">
-          <input type="checkbox" checked={expandAll} onChange={(event) => setExpandAll(event.target.checked)} />
-          Expand tool output
-        </label>
+        <button type="button" className="btn" aria-pressed={expandAll} onClick={() => setExpandAll((pressed) => !pressed)}>
+          {expandAll ? "Collapse tool output" : "Expand tool output"}
+        </button>
       </div>
       {error ? <p className="error">{error}</p> : null}
-      {loaded && entries.length === 0 && !error ? (
-        <p className="tx-note dim">{live ? "Waiting for the agent's first words…" : "This run left no transcript."}</p>
+      {loaded && entries.length === 0 && !error && phase !== "running" ? (
+        <p className="tx-note dim">{phase === "queued" ? "Waiting for the agent's first words…" : "This run left no transcript."}</p>
       ) : null}
-      <ol className="tx-list">
-        {rows.map((row) =>
-          row.kind === "tool" ? (
-            <ToolRow key={row.call.key} call={row.call} result={row.result} live={live} expandAll={expandAll} />
-          ) : (
-            <TranscriptLine key={row.entry.key} entry={row.entry} issueKey={issueKey} agentName={agentName} />
-          ),
-        )}
-      </ol>
-      {live && loaded ? (
-        <p className="tx-live tx-note">
-          <span className="pulse" aria-hidden="true" /> Live — new lines appear as the agent works
-        </p>
-      ) : null}
+      <TranscriptRows
+        rows={rows}
+        live={live}
+        expandAll={expandAll}
+        issueKey={issueKey}
+        agentName={agentName}
+        working={phase === "running" && loaded && !running}
+      />
     </div>
   );
 }
 
-function TranscriptLine({ entry, issueKey, agentName }: { entry: TranscriptEntry; issueKey: string; agentName: string }) {
-  switch (entry.kind) {
-    case "prompt":
-      return (
-        <li className="tx-prompt">
-          <details>
-            <summary>Task prompt · {issueKey}</summary>
-            <pre>{entry.text}</pre>
-          </details>
-        </li>
-      );
-    case "thinking":
-      return (
-        <li className="tx-think">
-          <details>
-            <summary>Thinking</summary>
-            <p>{entry.text}</p>
-          </details>
-        </li>
-      );
-    case "text":
-      return (
-        <li className="tx-text tx-agent">
-          <Avatar name={agentName} kind="agent" />
-          <MarkdownView value={entry.text} />
-        </li>
-      );
-    case "error":
-      return <li className="tx-error">{entry.text}</li>;
-    case "done":
-      return <li className="tx-done tx-note dim">{entry.text || "Run finished"}</li>;
-    default:
-      return (
-        <li className="tx-text">
-          <pre className="tx-out">{entry.output ?? entry.text}</pre>
-        </li>
-      );
+/** How an ended run ended, after the agent's name. */
+const ENDINGS: Record<string, string> = {
+  succeeded: "finished",
+  failed: "failed",
+  cancelled: "was cancelled",
+  timed_out: "timed out",
+};
+
+/** What the agent is doing now, or how its run ended. */
+function NowLine({
+  phase,
+  loaded,
+  agentName,
+  running,
+}: {
+  phase: string;
+  loaded: boolean;
+  agentName: string;
+  running: { tool: string; target: string } | null;
+}) {
+  const name = <strong>{agentName}</strong>;
+  // Until the first read, an ended run must not flash "Thinking…".
+  if (!loaded) return <div className="tx-now">{name}</div>;
+  if (phase === "running") {
+    return (
+      <div className="tx-now">
+        <span className="pulse" aria-hidden="true" />
+        <span className="truncate">
+          {name}{" "}
+          {running ? (
+            <>
+              Running {running.tool}: <code>{running.target}</code>
+            </>
+          ) : (
+            "Thinking…"
+          )}
+        </span>
+      </div>
+    );
   }
+  return (
+    <div className="tx-now">
+      <RunStatusChip status={phase} />
+      <span className="truncate">
+        {name} {phase === "queued" ? "is waiting to start" : (ENDINGS[phase] ?? "ended")}
+      </span>
+    </div>
+  );
 }
