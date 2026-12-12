@@ -75,19 +75,119 @@ pub fn reads_as_stop(
     stops.then_some(("turn_ending", ending.probability))
 }
 
+/// What the server knows about a turn besides its closing message.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TurnFacts {
+    /// What the agent's instructions say its work is; see [`purpose_of`].
+    pub purpose: Option<String>,
+    /// How many paths the turn changed in its checkout.
+    pub changed_files: usize,
+    /// The turn left a plan, which is stored as the task's plan.
+    pub plan: bool,
+    /// The task has no repository: the closing message is the result.
+    pub no_repository: bool,
+}
+
+/// The most characters of an agent's instructions quoted as its purpose, so
+/// the prompt stays short whatever a person wrote.
+pub const PURPOSE_CHARS: usize = 400;
+
+/// What an agent's turn is for: the first paragraph of its instructions with
+/// text, cleaned for a prompt. Instructions open by saying what the agent
+/// produces, and no agent name or role is known to the code.
+pub fn purpose_of(instructions: &str) -> Option<String> {
+    let mut paragraph: Vec<String> = Vec::new();
+    for line in instructions.lines() {
+        if line.trim().is_empty() && !paragraph.is_empty() {
+            break;
+        }
+        if line.trim_start().starts_with('#') {
+            continue;
+        }
+        let prose = prose_of(line);
+        if !prose.is_empty() {
+            paragraph.push(prose);
+        }
+    }
+    if paragraph.is_empty() {
+        return None;
+    }
+    Some(capped(paragraph.join(" ")))
+}
+
+/// A line without markup, its whitespace collapsed. Double quotes become
+/// single so the text cannot close the quote it is put in.
+fn prose_of(line: &str) -> String {
+    let text: String = line
+        .chars()
+        .filter(|c| *c != '*' && *c != '`')
+        .map(|c| if c == '"' { '\'' } else { c })
+        .collect();
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The text cut on a word to [`PURPOSE_CHARS`] characters, with `…` when cut.
+fn capped(text: String) -> String {
+    if text.chars().count() <= PURPOSE_CHARS {
+        return text;
+    }
+    let head: String = text.chars().take(PURPOSE_CHARS + 1).collect();
+    let cut = match head.rfind(' ') {
+        Some(space) => &head[..space],
+        None => {
+            let end = head
+                .char_indices()
+                .nth(PURPOSE_CHARS)
+                .map_or(head.len(), |(at, _)| at);
+            &head[..end]
+        }
+    };
+    format!("{}…", cut.trim_end())
+}
+
+/// The `ending` question's instructions: what the turn was for, when its
+/// agent's instructions say, and what it left behind.
+fn ending_instructions(facts: &TurnFacts) -> String {
+    let mut parts =
+        vec!["This is the closing message of a coding agent's turn on a task.".to_string()];
+    if let Some(purpose) = &facts.purpose {
+        let stop = if purpose.ends_with(['.', '!', '?', '…']) {
+            ""
+        } else {
+            "."
+        };
+        parts.push(format!(
+            "The agent's instructions say what its turn is for: \"{purpose}\"{stop}"
+        ));
+    }
+    let files = match facts.changed_files {
+        0 => "no files".to_string(),
+        n => format!("{n} file(s)"),
+    };
+    let plan = if facts.plan {
+        " and left a plan, which is stored with the task"
+    } else {
+        ""
+    };
+    parts.push(format!("The turn changed {files}{plan}."));
+    if facts.no_repository {
+        parts.push("The task has no repository, so the turn's result is this message.".to_string());
+    }
+    parts.push("How did the turn end?".to_string());
+    parts.join(" ")
+}
+
 /// The two questions asked about a closing message.
-pub fn turn_questions(changed_files: usize) -> Value {
+pub fn turn_questions(facts: &TurnFacts) -> Value {
     json!({
         "ending": {
             "type": "choice",
-            "instructions": format!(
-                "This is the closing message of a coding agent's turn on a task. The turn changed {changed_files} file(s). How did the turn end?"
-            ),
+            "instructions": ending_instructions(facts),
             "criteria": {
                 "done": "The agent says its own work on the task is complete. A warning, something it could not verify, or something left for a person to look at later does not change this.",
                 "handing_over": "The agent did part of the work and passes the rest to the next agent, without asking anyone anything.",
                 "asking_a_person": "The agent puts a question or a decision to a person and says it will not go on until it is answered. Reporting a limit, or naming something a person could do later, is not asking.",
-                "could_not_do": "The agent says it did not do the work this turn was for, or cannot go on. Work that is done with one part left out or passed to someone else is not this.",
+                "could_not_do": "The agent says it did not do the work this turn was for, or cannot go on. What the turn was for is what its instructions say: a turn whose work is a plan, a review or an answer is not this for writing no code or running nothing. Work that is done with one part left out or passed to someone else is not this.",
                 "approved": "The agent reviewed someone else's work and accepts it.",
                 "changes_requested": "The agent reviewed someone else's work and wants it changed before it is accepted."
             }

@@ -61,7 +61,9 @@ stops for a person with a note saying why.
 An agent is its own knowledge: an instructions text, its `AGENTS.md`, and the
 skills attached to it. Skills are workspace knowledge — a convention, a checklist,
 a house rule with the story behind it — written once and carried by whichever
-agents need them.
+agents need them. The first paragraph of the instructions is what a connected
+decision model is told the agent's turn is for, so it should say what the agent
+produces.
 
 What a run leaves behind: a workspace of the repository at the current base, a
 transcript in `agent.jsonl`, the diff, the token count, and a pull request. A task

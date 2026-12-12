@@ -282,7 +282,9 @@ and `needs_person` are recorded since every succeeded turn is read
   0.7 or more, the need is one that stops; else the ending is `could_not_do`;
   else the ending is `asking_a_person` and the need is not surely one that
   goes on. On a parked turn the reading only adds a sentence to the pinned
-  note; `asks()` and `finished()` count only the needs that stop.
+  note; `asks()` and `finished()` count only the needs that stop. The
+  `ending` question is told the first paragraph of the agent's instructions,
+  as what its turn is for, and whether the turn changed files or left a plan.
 - **Wrong how often:** 2026-12-10, under the old question (five needs, the
   ending weighed first): about 21 turns read, 5 stopped: 1 rightly, 2 for
   something worth knowing but not worth stopping for, 2 wrongly. The question

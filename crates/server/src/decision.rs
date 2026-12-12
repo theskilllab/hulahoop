@@ -21,7 +21,8 @@ use std::env;
 mod turn;
 
 pub use turn::{
-    need_blocks, reads_as_stop, turn_questions, BLOCKING_NEEDS, ENDINGS, NEEDS, STOP_THRESHOLD,
+    need_blocks, purpose_of, reads_as_stop, turn_questions, TurnFacts, BLOCKING_NEEDS, ENDINGS,
+    NEEDS, STOP_THRESHOLD,
 };
 
 /// The connector's provider name in the `connectors` table.
