@@ -7,7 +7,7 @@ import "./Routines.css";
 const STATUS: Record<string, { word: string; icon: string; tone: string }> = {
   sent: { word: "Sent", icon: "check", tone: "chip ok" },
   failed: { word: "Failed", icon: "alert", tone: "chip bad" },
-  skipped: { word: "Skipped", icon: "more", tone: "chip warn" },
+  skipped: { word: "Skipped", icon: "minus", tone: "chip dashed" },
   running: { word: "Running", icon: "refresh", tone: "chip info" },
 };
 

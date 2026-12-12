@@ -4,7 +4,7 @@ import "./Routines.css";
 
 /** A chip saying whether the routine runs on its schedule. */
 export function RoutineState({ active }: { active: boolean }) {
-  return <span className={active ? "chip ok" : "chip"}>{active ? "Active" : "Stopped"}</span>;
+  return <span className={active ? "chip ok" : "chip dashed"}>{active ? "Active" : "Stopped"}</span>;
 }
 
 /** The left half of the Routines screen: one card per routine the filter lets through. */

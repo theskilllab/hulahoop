@@ -1,8 +1,13 @@
 import { useId } from "react";
 
-/** Every zone this browser knows, UTC first and only once. */
-function zones(): string[] {
-  return ["UTC", ...Intl.supportedValuesOf("timeZone").filter((zone) => zone !== "UTC")];
+/**
+ * Every zone this browser knows, UTC first and only once, plus the saved zone
+ * when the browser lacks it: the server's zone list and the webview's ICU can
+ * differ, and a select whose value matches no option shows nothing.
+ */
+function zones(saved: string | null): string[] {
+  const known = ["UTC", ...Intl.supportedValuesOf("timeZone").filter((zone) => zone !== "UTC")];
+  return saved === null || known.includes(saved) ? known : [...known, saved];
 }
 
 /** The zone this computer is set to. */
@@ -33,7 +38,7 @@ export default function TimeZoneField({
       <div className="row">
         <select id={id} value={value ?? ""} onChange={(event) => onChange(event.target.value)}>
           {saved === null ? <option value="">UTC (not set)</option> : null}
-          {zones().map((zone) => (
+          {zones(saved).map((zone) => (
             <option key={zone} value={zone}>
               {zone}
             </option>

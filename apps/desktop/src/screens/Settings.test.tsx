@@ -327,6 +327,16 @@ describe("the workspace's time zone", () => {
     expect(labels.filter((label) => label === "UTC")).toHaveLength(1);
   });
 
+  it("still shows a saved zone this browser does not list, and keeps it on Save", async () => {
+    vi.spyOn(Intl, "supportedValuesOf").mockReturnValue(["Asia/Jakarta", "Europe/Berlin"]);
+    const { onClose } = renderWith("America/Coyhaique");
+    expect(select().value).toBe("America/Coyhaique");
+    expect(optionLabels().filter((label) => label === "America/Coyhaique")).toHaveLength(1);
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(routineApi.setWorkspaceTimeZone).not.toHaveBeenCalled();
+  });
+
   it("shows UTC (not set) while no zone is saved", () => {
     renderWith(null);
     expect(select().selectedOptions[0]?.textContent).toBe("UTC (not set)");
