@@ -1,5 +1,7 @@
-//! Lumi's prompt tells it what a routine is: the snapshot's two time zone
-//! keys, and a `## Routines` section between how Lumi acts and how it answers.
+//! Lumi's prompt carries the rules it is judged on: the snapshot's two time
+//! zone keys, how to file work that belongs together as a parent with
+//! sub-tasks, and a `## Routines` section between how Lumi acts and how it
+//! answers.
 
 use crate::lumi::LUMI_PROMPT;
 
@@ -65,4 +67,49 @@ fn the_prompt_says_how_to_run_as_a_routine() {
     ] {
         assert!(text.contains(named), "the section names {named}: {text}");
     }
+}
+
+/// `## Work that belongs together` sits after "How you act" and before
+/// "Routines", and names the tools for filing a parent with sub-tasks, the
+/// `after` link it keeps off siblings, and where checklists go.
+#[test]
+fn the_prompt_says_how_to_file_work_that_belongs_together() {
+    let at = |heading: &str| {
+        LUMI_PROMPT
+            .find(heading)
+            .unwrap_or_else(|| panic!("the prompt has {heading:?}"))
+    };
+    let together = at("\n## Work that belongs together\n");
+    assert!(at("\n## How you act\n") < together, "after How you act");
+    assert!(together < at("\n## Routines\n"), "before Routines");
+    let text = section("\n## Work that belongs together\n");
+    for named in [
+        "`create_task`",
+        "`create_sub_task`",
+        "`update_task`",
+        "`link_sub_task`",
+        "`reorder_sub_tasks`",
+        "`add_after`",
+        "`remove_after`",
+        "`comes_after`",
+        "\"Done when\"",
+        "no checklist",
+        "no list",
+    ] {
+        assert!(text.contains(named), "the section names {named}: {text}");
+    }
+    let tools = section("## Your tools");
+    for named in ["`link_sub_task`", "`remove_after`"] {
+        assert!(tools.contains(named), "Your tools names {named}: {tools}");
+    }
+}
+
+/// The break-down bullet in "How you act" sends Lumi to the new section.
+#[test]
+fn the_break_down_rule_points_at_work_that_belongs_together() {
+    let text = section("\n## How you act\n");
+    assert!(
+        text.contains("\"Work that belongs together\""),
+        "How you act points at the section: {text}"
+    );
 }
