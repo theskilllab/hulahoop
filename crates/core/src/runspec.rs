@@ -128,6 +128,12 @@ pub struct ProjectRepoInput {
     pub base_bookmark: String,
     /// Whether this is the repository the run's checkout belongs to.
     pub own: bool,
+    /// `owner/name` when the repository is on GitHub.
+    #[serde(default)]
+    pub full_name: Option<String>,
+    /// Whether its base had no files at the last fetch.
+    #[serde(default)]
+    pub empty: bool,
 }
 
 /// The state of a pull request a rework has to fix.
@@ -633,6 +639,8 @@ mod tests {
                 path: "/data/reference/01".into(),
                 base_bookmark: "main".into(),
                 own: true,
+                full_name: None,
+                empty: false,
             },
             ProjectRepoInput {
                 name: "web".into(),
@@ -640,6 +648,8 @@ mod tests {
                 path: "/data/reference/02".into(),
                 base_bookmark: "trunk".into(),
                 own: false,
+                full_name: Some("acme/web".into()),
+                empty: true,
             },
         ]
     }

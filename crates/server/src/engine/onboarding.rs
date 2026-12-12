@@ -214,14 +214,18 @@ impl Engine {
     }
 
     /// Why a run of `issue` may not start in `repo`, as an error, while the
-    /// repository is being onboarded by another task. Otherwise whether the
+    /// repository is being onboarded by another task (or waits for its first
+    /// fetch). Otherwise whether the
     /// run needs the agent's probe first: an onboarding run does not.
     pub(super) async fn may_start_in(&self, issue: &Issue, repo: Option<&Repo>) -> Result<bool> {
         let Some(repo) = repo else {
             return Ok(true);
         };
         let onboards = issue.onboards_repo_id == Some(repo.id);
-        if repo.onboarded_at.is_none() && !onboards {
+        // A fetched repository with no files has nothing to onboard yet, and
+        // only a task can give it its first files.
+        let nothing_to_read = repo.base_empty && repo.fetched_at.is_some();
+        if repo.onboarded_at.is_none() && !onboards && !nothing_to_read {
             let key = match IssueService::new(&self.db).onboarding_of(repo.id).await? {
                 Some(task) => task.issue_key,
                 None => "it waits for its first fetch".to_string(),

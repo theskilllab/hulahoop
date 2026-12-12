@@ -51,3 +51,18 @@ fn project_repos_is_listed_after_project_files_in_what_you_were_given() {
         .expect("project_repos is not a bullet of the section");
     assert!(repos > files, "project_repos comes before project_files");
 }
+
+/// A run is told that an entry carries `full_name` for a repository on GitHub
+/// and `empty` while its base has no files.
+#[test]
+fn the_run_contract_names_full_name_and_empty() {
+    let contract = folded();
+    assert!(
+        contract.contains("`full_name` when it is on GitHub"),
+        "the contract does not explain full_name"
+    );
+    assert!(
+        contract.contains("`empty` when its base has no files yet"),
+        "the contract does not explain empty"
+    );
+}

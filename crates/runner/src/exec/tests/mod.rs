@@ -7,6 +7,7 @@ use super::{jobs::*, lumi::*, turn::*};
 mod agent_github_token;
 mod checkout;
 mod concurrent_runs;
+mod first_commit;
 mod hand_back;
 mod handover;
 mod login_sync;

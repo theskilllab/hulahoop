@@ -20,6 +20,7 @@ use uuid::Uuid;
 mod abandon;
 mod connectors;
 mod diff_size;
+mod empty_repo;
 mod event_archive;
 mod failed_turn;
 mod gate;

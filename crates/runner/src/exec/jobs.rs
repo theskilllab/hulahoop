@@ -1,6 +1,7 @@
 //! Jobs the server queues that are not turns: fetching, preflight, bookmarks,
 //! cleanup, landing and reference copies.
 
+use super::first_commit::create_base;
 use super::*;
 use crate::environment::{self, Machine, Tools};
 use std::{env, fs};
@@ -272,13 +273,11 @@ impl Executor {
         vcs.ensure_vcs()?;
         vcs.fetch()?;
         let base_bookmark = span["base_bookmark"].as_str().unwrap_or("main");
-        // After a fetch the remote bookmark is the truth; fall back to the local
-        // one when the repo has no remote.
-        let remote = format!("{base_bookmark}@origin");
-        let revision = vcs
-            .base_revision(&remote)?
-            .or(vcs.base_revision(base_bookmark)?)
-            .unwrap_or_default();
+        let mut revision = fetched_base(&vcs, base_bookmark)?;
+        if revision.is_empty() && create_base(repo_path, span, base_bookmark)? {
+            vcs.fetch()?;
+            revision = fetched_base(&vcs, base_bookmark)?;
+        }
         if revision.is_empty() {
             return Err(anyhow!(
                 "bookmark {base_bookmark} does not exist in the repo; set it in the repo, then fetch again"
@@ -298,8 +297,10 @@ impl Executor {
             .filter_map(|name| vcs.file_at(&revision, name).ok())
             .find(|text| !text.trim().is_empty())
             .and_then(|text| contract::readme_summary(&text));
+        let empty = !vcs.has_files(&revision)?;
         Ok(json!({
             "base_revision": revision,
+            "empty": empty,
             "behind": behind,
             "compared_with": recorded,
             "readme_line": readme_line,
@@ -414,6 +415,17 @@ impl Executor {
         let resolved = vcs.set_bookmark(name, revision)?;
         Ok(json!({ "revision": resolved }))
     }
+}
+
+/// The revision `base` names after a fetch, or empty when it names none. The
+/// remote bookmark is the truth; the local one stands in when the repository
+/// has no remote.
+fn fetched_base(vcs: &Vcs, base: &str) -> Result<String> {
+    let remote = format!("{base}@origin");
+    Ok(vcs
+        .base_revision(&remote)?
+        .or(vcs.base_revision(base)?)
+        .unwrap_or_default())
 }
 
 /// The PATH a job that runs a repository's CLI uses: the one the

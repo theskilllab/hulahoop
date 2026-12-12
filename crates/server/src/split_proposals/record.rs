@@ -94,7 +94,7 @@ fn repository(repos: &[Repo], position: usize, named: Option<&str>) -> Result<Op
             "sub-task {position} needs its repository; this project has: {}",
             names()
         ),
-        (Some(name), _) => match repos.iter().find(|repo| repo.name.eq_ignore_ascii_case(name)) {
+        (Some(name), _) => match repos.iter().find(|repo| repo.answers_to(name)) {
             Some(repo) => Ok(Some(repo.id)),
             None => bail!(
                 "no repository named \"{name}\" in this project (sub-task {position}). Choose one of: {}",

@@ -781,8 +781,9 @@ impl Engine {
 
     /// Give a never-described repository its first description: GitHub's, else
     /// its README's first line. A description already set, even an empty one a
-    /// person chose, is kept. When GitHub could not be asked and the README has
-    /// nothing, the column stays unset so a later fetch tries again.
+    /// person chose, is kept. When GitHub could not be asked or the base has no
+    /// files, and there is nothing to seed, the column stays unset so a later
+    /// fetch tries again.
     pub(super) async fn seed_description(&self, repo_id: Uuid, readme: Option<&str>) -> Result<()> {
         let repos = RepoService::new(&self.db);
         let repo = repos
@@ -794,7 +795,9 @@ impl Engine {
         };
         let host = self.host_description(&repo).await;
         let seed = description_seed(host.as_ref().ok().and_then(Option::as_deref), readme);
-        if seed.is_empty() && host.is_err() {
+        // An empty repository's README is still to come; an empty seed would
+        // keep it from ever being read.
+        if seed.is_empty() && (host.is_err() || repo.base_empty) {
             return Ok(());
         }
         repos.seed_description(repo_id, &seed).await

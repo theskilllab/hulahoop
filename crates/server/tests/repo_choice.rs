@@ -982,3 +982,212 @@ async fn the_task_shows_its_repository_and_that_an_agent_chose_it() {
     assert_eq!(data["issue"]["repoOpen"], false);
     assert!(data["issue"]["repoChoice"].is_null());
 }
+
+// --- An empty repository and GitHub names ---------------------------------------
+
+impl Fixture {
+    /// Puts `repo` on GitHub as `full_name`.
+    async fn on_github(&self, repo: Uuid, full_name: &str) {
+        sqlx::query("update repos set remote_url = ? where id = ?")
+            .bind(format!("https://github.com/{full_name}.git"))
+            .bind(repo)
+            .execute(&self.engine.db.pool)
+            .await
+            .unwrap();
+    }
+
+    /// Records `repo` as having no files on its base, with `description`.
+    async fn empty_with(&self, repo: Uuid, description: Option<&str>) {
+        sqlx::query("update repos set base_empty = 1, description = ? where id = ?")
+            .bind(description)
+            .bind(repo)
+            .execute(&self.engine.db.pool)
+            .await
+            .unwrap();
+    }
+
+    /// The run's input file, as the runner hands it to the agent.
+    async fn input(&self, run: Uuid) -> Value {
+        let spec = self.spec(run).await;
+        let path = spec["input_path"]
+            .as_str()
+            .unwrap_or_else(|| panic!("the spec names no input file: {spec}"));
+        serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+    }
+}
+
+/// Done when "the choosing agent's list … shows a GitHub repository's full
+/// name": a GitHub repository's line carries `owner/name`, a local one's does
+/// not.
+#[tokio::test]
+async fn the_choosing_list_shows_a_github_repositorys_full_name() {
+    let f = fixture().await;
+    f.on_github(f.web, "theskilllab/hulahoop-web").await;
+    let task = f.open_task("").await;
+    let run = f.plan(task).await;
+    let prompt = f.prompt(run).await;
+    assert!(
+        prompt.contains("- `web` (`theskilllab/hulahoop-web`): The storefront."),
+        "{prompt}"
+    );
+    assert!(prompt.contains("- `api`: The billing API."), "{prompt}");
+}
+
+/// Done when "the choosing agent's list says an empty repository is empty":
+/// with no description it says so instead of "no description yet", and with
+/// one it adds it.
+#[tokio::test]
+async fn the_choosing_list_says_an_empty_repository_is_empty() {
+    let f = fixture().await;
+    f.empty_with(f.api, None).await;
+    f.empty_with(f.web, Some("The storefront.")).await;
+    let task = f.open_task("").await;
+    let run = f.plan(task).await;
+    let prompt = f.prompt(run).await;
+    assert!(
+        prompt.contains("- `api`: empty: it has no files yet"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("- `web`: The storefront. Empty: it has no files yet."),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("no description yet"), "{prompt}");
+}
+
+/// The run's `project_repos` say which repository is on GitHub, under what
+/// name, and which is empty.
+#[tokio::test]
+async fn project_repos_carry_the_full_name_and_the_empty_state() {
+    let f = fixture().await;
+    f.on_github(f.web, "theskilllab/hulahoop-web").await;
+    f.empty_with(f.web, Some("The storefront.")).await;
+    let task = f.open_task("").await;
+    let run = f.plan(task).await;
+    let input = f.input(run).await;
+    let entries = input["project_repos"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no project_repos: {input}"));
+    let named = |name: &str| {
+        entries
+            .iter()
+            .find(|entry| entry["name"] == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("{name} is missing: {input}"))
+    };
+    assert_eq!(named("web")["full_name"], "theskilllab/hulahoop-web");
+    assert_eq!(named("web")["empty"], true);
+    assert!(named("api")["full_name"].is_null(), "{input}");
+    assert_eq!(named("api")["empty"], false);
+}
+
+/// A task that names its repository by its GitHub name matches it exactly,
+/// in any case; the short name still works.
+#[tokio::test]
+async fn choose_repository_accepts_the_full_name() {
+    let f = fixture().await;
+    f.on_github(f.web, "theskilllab/hulahoop-web").await;
+    let task = f.open_task("").await;
+    let run = f.plan(task).await;
+    for name in [
+        "theskilllab/hulahoop-web",
+        "THESKILLLAB/HULAHOOP-WEB",
+        "Web",
+    ] {
+        let recorded = f.choose(run, name, "The site lives there.").await;
+        assert_eq!(recorded["repository"], "web", "{name}: {recorded}");
+    }
+}
+
+/// An `others` entry of a split may name a repository by its full name too.
+#[tokio::test]
+async fn a_split_entry_accepts_the_full_name() {
+    let f = fixture().await;
+    f.on_github(f.web, "theskilllab/hulahoop-web").await;
+    let task = f.open_task("").await;
+    let run = f.plan(task).await;
+    let token = f.run_token(run).await;
+    let recorded = f
+        .call(
+            &token,
+            "choose_repository",
+            json!({
+                "repository": "api",
+                "reason": "The work starts there.",
+                "others": [{
+                    "repository": "theskilllab/hulahoop-web",
+                    "plan": "## Site\n\nShow it.\n",
+                    "merge": "after",
+                }],
+            }),
+        )
+        .await
+        .unwrap_or_else(|refusal| panic!("the full name was refused: {refusal}"));
+    assert_eq!(recorded["repository"], "api", "{recorded}");
+}
+
+/// `propose_split` names a piece's repository by its full name as well.
+#[tokio::test]
+async fn propose_split_accepts_the_full_name() {
+    let f = fixture().await;
+    f.on_github(f.web, "theskilllab/hulahoop-web").await;
+    let task = f.open_task("").await;
+    let run = f.plan(task).await;
+    let token = f.run_token(run).await;
+    f.call(
+        &token,
+        "propose_split",
+        json!({
+            "reason": "The parts ship apart.",
+            "sub_tasks": [
+                {"title": "The API", "plan": "## API\n\nServe it.\n", "repository": "api"},
+                {"title": "The site", "plan": "## Site\n\nShow it.\n", "repository": "theskilllab/hulahoop-web"},
+            ],
+        }),
+    )
+    .await
+    .unwrap_or_else(|refusal| panic!("the full name was refused: {refusal}"));
+}
+
+/// `list_projects` gives a person (and Lumi) each project's repositories with
+/// what the app shows: GitHub name, base, whether it is empty, and why its
+/// last fetch failed.
+#[tokio::test]
+async fn list_projects_lists_each_projects_repositories() {
+    let f = fixture().await;
+    f.on_github(f.web, "theskilllab/hulahoop-web").await;
+    f.empty_with(f.web, Some("The storefront.")).await;
+    let person = f.person_token().await;
+    assert!(
+        f.tool_names(&person)
+            .await
+            .contains(&"list_projects".to_string()),
+        "a person is offered list_projects"
+    );
+    let listed = f.ok(&person, "list_projects", json!({})).await;
+    let shop = listed["projects"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no projects: {listed}"))
+        .iter()
+        .find(|project| project["name"] == "Shop")
+        .cloned()
+        .unwrap_or_else(|| panic!("Shop is missing: {listed}"));
+    let repositories = shop["repositories"]
+        .as_array()
+        .unwrap_or_else(|| panic!("Shop lists no repositories: {shop}"));
+    let named = |name: &str| {
+        repositories
+            .iter()
+            .find(|entry| entry["name"] == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("{name} is missing: {shop}"))
+    };
+    assert_eq!(
+        named("web"),
+        json!({"name": "web", "full_name": "theskilllab/hulahoop-web", "base": "trunk", "empty": true, "problem": null})
+    );
+    assert_eq!(
+        named("api"),
+        json!({"name": "api", "full_name": null, "base": "main", "empty": false, "problem": null})
+    );
+}

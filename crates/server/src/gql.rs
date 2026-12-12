@@ -267,6 +267,17 @@ impl Query {
             .map_err(|e| async_graphql::Error::new(e.to_string()))
     }
 
+    /// Whether the GitHub repository `owner/name` has no commits yet, so the
+    /// link dialog can say its base branch will be created.
+    async fn github_repo_empty(
+        &self,
+        ctx: &Context<'_>,
+        full_name: String,
+    ) -> async_graphql::Result<bool> {
+        owner_only(ctx).await?;
+        Ok(repository::github_repo_empty(engine(ctx), &full_name).await?)
+    }
+
     /// Where the GitHub app is installed, and which needed permissions each
     /// installation grants. Empty until an app is stored.
     async fn github_installations(
@@ -1555,6 +1566,8 @@ impl Mutation {
     /// its data directory and every task works in a checkout of that mirror, so
     /// a checkout on this machine is never borrowed. Any url `jj git clone`
     /// accepts works, a local path included; pull requests need a GitHub one.
+    /// `baseBookmark` (default `main`) is set before the first fetch is
+    /// queued, because that fetch creates it in an empty repository.
     async fn add_repo(
         &self,
         ctx: &Context<'_>,
@@ -1562,10 +1575,15 @@ impl Mutation {
         name: String,
         remote_url: String,
         vcs: Option<String>,
+        base_bookmark: Option<String>,
     ) -> async_graphql::Result<Repo> {
         owner_only(ctx).await?;
         let engine = engine(ctx);
         let remote_url = remote_url_to_clone(&remote_url)?;
+        let base_bookmark = base_bookmark
+            .map(|base| base.trim().to_string())
+            .filter(|base| !base.is_empty())
+            .unwrap_or_else(|| "main".to_string());
 
         // A mirror is always cloned with jj (`jj git clone --colocate`), so a
         // repository is jj before it exists on disk.
@@ -1577,7 +1595,7 @@ impl Mutation {
                 name: &name,
                 remote_url: &remote_url,
                 vcs: &vcs,
-                base_bookmark: "main",
+                base_bookmark: &base_bookmark,
             })
             .await?;
 

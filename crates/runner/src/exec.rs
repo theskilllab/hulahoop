@@ -23,6 +23,7 @@ mod capacity;
 mod checkout;
 mod commands;
 mod confine;
+mod first_commit;
 mod github;
 mod home;
 mod jobs;

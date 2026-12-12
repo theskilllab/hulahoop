@@ -833,10 +833,6 @@ impl Engine {
     /// Records what a runner job reported and applies what its kind changes: a
     /// fetch moves the repository's base revision, a pull request job stores the
     /// number it opened, and so on. A cleanup has nothing to record.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "longer than the limit when it was set; split it"
-    )]
     pub async fn complete_job(
         &self,
         job_id: Uuid,
@@ -867,30 +863,8 @@ impl Engine {
 
         match job.kind.as_str() {
             "fetch" => {
-                if let (Some(revision), Some(job_repo)) = (
-                    payload.get("base_revision").and_then(|v| v.as_str()),
-                    job.repo_id,
-                ) {
-                    // A fetch never moves the base back. A remote that is
-                    // behind the base the runner compared with keeps it, and so
-                    // does a base that changed while the fetch ran (a landing
-                    // recorded in between): the fetch only knew the older one.
-                    let behind = payload
-                        .get("behind")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false);
-                    let compared_with = payload
-                        .get("compared_with")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or_default();
-                    RepoService::new(&self.db)
-                        .record_fetch(job_repo, behind, compared_with, revision)
-                        .await?;
-                    let readme = payload.get("readme_line").and_then(|v| v.as_str());
-                    self.seed_description(job_repo, readme).await?;
-                    if let Err(error) = self.ensure_onboarding(job_repo).await {
-                        tracing::warn!(repo = %job_repo, "onboarding the repository: {error:#}");
-                    }
+                if let Some(job_repo) = job.repo_id {
+                    self.after_fetch(job_repo, &payload).await?;
                 }
             }
             "land" => self.landed(&job, &payload, error.as_deref()).await?,

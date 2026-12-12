@@ -1,12 +1,17 @@
 //! A repository's recorded environment and commands: who set each, the
 //! environments a person can choose from, an owner's correction, and the
-//! tool folders its runs may read.
+//! tool folders its runs may read; its GitHub name, why its last fetch failed,
+//! and whether a GitHub repository has any commits.
 
 use super::{engine, owner_only, signed_in};
+use crate::engine::Engine;
+use crate::github;
+use crate::github::{Github, TokenScope};
 use crate::model::Repo;
 use crate::services::repos::settings::{Edit, Recording};
 use crate::services::repos::tool_folders::ToolFolder;
-use crate::services::{IssueService, RepoService};
+use crate::services::{IssueService, RepoService, RunnerJobService};
+use anyhow::{anyhow, Result};
 use async_graphql::{ComplexObject, Context, SimpleObject};
 use hulahoop_core::environment;
 use uuid::Uuid;
@@ -59,6 +64,20 @@ impl Repo {
         Ok(engine(ctx).unlink_refusal(self.id).await?)
     }
 
+    /// `owner/name` when it is on GitHub.
+    #[graphql(name = "fullName")]
+    async fn github_full_name(&self) -> Option<String> {
+        self.full_name()
+    }
+
+    /// Why its newest finished fetch failed; `null` when it succeeded or
+    /// none has finished yet.
+    async fn fetch_problem(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<String>> {
+        Ok(RunnerJobService::new(&engine(ctx).db)
+            .last_fetch_problem(self.id)
+            .await?)
+    }
+
     /// The folders on the runner's machine its runs may read, whatever their
     /// state, oldest first.
     async fn tool_folders(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<ToolFolder>> {
@@ -66,6 +85,34 @@ impl Repo {
             .tool_folders(self.id)
             .await?)
     }
+}
+
+/// Whether the GitHub repository `full_name` (`owner/name`) has no commits,
+/// asked with an installation token of that repository. A repository GitHub
+/// does not show, or no GitHub app, is an error.
+pub(super) async fn github_repo_empty(engine: &Engine, full_name: &str) -> Result<bool> {
+    let (owner, name) = full_name
+        .trim()
+        .split_once('/')
+        .filter(|(owner, name)| !owner.is_empty() && !name.is_empty())
+        .ok_or_else(|| anyhow!("`{full_name}` is not owner/name"))?;
+    let jwt = engine
+        .github_token()
+        .await?
+        .ok_or_else(|| anyhow!("no GitHub app is connected"))?;
+    let token = github::installation_token_at(
+        &github::http_client(),
+        &engine.github_api,
+        &jwt,
+        owner,
+        name,
+        &TokenScope::clone(),
+    )
+    .await?;
+    let has_commits = Github::new(&engine.github_api, &token)
+        .has_commits(owner, name)
+        .await?;
+    Ok(!has_commits)
 }
 
 /// Every environment a repository can record, in the order detection tries them.
