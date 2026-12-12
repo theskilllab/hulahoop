@@ -21,7 +21,6 @@ pub struct Workspace {
     pub lumi_model: Option<String>,
     pub created_at: DateTime<Utc>,
     /// The IANA zone routines keep time in; null reads as UTC.
-    #[graphql(skip)]
     pub time_zone: Option<String>,
 }
 

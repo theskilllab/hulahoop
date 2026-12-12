@@ -1,9 +1,10 @@
 //! Lumi through GraphQL: asking it, and what a question's job read and did,
 //! from the calls it made as the asking person.
 
-use super::{actor, engine, signed_in};
+use super::{actor, engine, routines, signed_in};
 use crate::mcp::effects;
 use crate::model::LumiMessage;
+use crate::routines::routine::Routine;
 use crate::services::mcp_calls::Touch;
 use crate::services::{McpCallService, MemberService};
 use async_graphql::{ComplexObject, Context, SimpleObject};
@@ -103,6 +104,12 @@ impl LumiMessage {
     /// On an answer: what Lumi chose not to do, with its reasons.
     async fn skipped(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<LumiSkipped>> {
         Ok(actions::skipped_of(&engine(ctx).db, self).await?)
+    }
+
+    /// On an answer: the routines its job made, deleted ones too, for the
+    /// panel's routine card.
+    async fn created_routines(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Routine>> {
+        routines::created_by(ctx, self.job_id).await
     }
 }
 

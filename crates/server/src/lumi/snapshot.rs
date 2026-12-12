@@ -2,6 +2,7 @@
 //! question to take one round. Everything else it reads with the person tools.
 
 use crate::engine::Engine;
+use crate::routines::schedule::zone_named;
 use crate::services::issues::OPEN_STATUSES;
 use crate::services::{IssueService, ProjectService, UserService, WorkspaceService};
 use anyhow::Result;
@@ -10,8 +11,9 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 impl Engine {
-    /// The workspace, who asks, today's date, the projects with how many open
-    /// tasks each has, and the open tasks counted by status.
+    /// The workspace, who asks, today's date, the workspace's time zone and
+    /// whether an owner set it, the projects with how many open tasks each
+    /// has, and the open tasks counted by status.
     pub async fn lumi_snapshot(&self, workspace_id: Uuid, asked_by: Uuid) -> Result<Value> {
         let workspace = WorkspaceService::new(&self.db).get(workspace_id).await?;
         let asker = UserService::new(&self.db).find(asked_by).await?;
@@ -53,6 +55,8 @@ impl Engine {
             "workspace": { "id": workspace.id, "name": workspace.name },
             "asked_by": asker.map_or_else(|| "someone".to_string(), |user| user.name),
             "today": Utc::now().date_naive().to_string(),
+            "time_zone": zone_named(workspace.time_zone.as_deref()).name(),
+            "time_zone_set": workspace.time_zone.is_some(),
             "projects": projects,
             "counts": counts,
         }))
