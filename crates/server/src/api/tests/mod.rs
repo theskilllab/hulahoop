@@ -4,6 +4,7 @@ use super::*;
 
 mod claim_spec;
 mod completion_size;
+mod fetch_spec;
 mod hand_back;
 mod login_sync;
 mod onboarding;

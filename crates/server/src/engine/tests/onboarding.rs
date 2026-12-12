@@ -19,7 +19,7 @@ const DOC: &str = "# Workflows\n\nTurns: 6\n\n## Backlog\n\nUsers: human\n\nNext
 
 /// Which agents the workspace has.
 #[derive(PartialEq)]
-enum Agents {
+pub(super) enum Agents {
     /// The Developer ran recently and the Reviewer never did, so the
     /// Reviewer is the least recently run.
     Both,
@@ -33,13 +33,13 @@ enum Agents {
 
 /// A workspace with `agents`, and one project with the repository `api`,
 /// added and never fetched.
-struct World {
+pub(super) struct World {
     directory: PathBuf,
-    engine: Engine,
+    pub(super) engine: Engine,
     workspace: Uuid,
     project: Uuid,
-    repo: Uuid,
-    developer: Uuid,
+    pub(super) repo: Uuid,
+    pub(super) developer: Uuid,
     reviewer: Uuid,
 }
 
@@ -49,7 +49,7 @@ impl Drop for World {
     }
 }
 
-async fn world(tag: &str, agents: Agents) -> World {
+pub(super) async fn world(tag: &str, agents: Agents) -> World {
     let directory = env::temp_dir().join(format!("hulahoop-onboard-{tag}-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
@@ -129,7 +129,7 @@ impl World {
     }
 
     /// The tasks that onboard the repository.
-    async fn onboarding_tasks(&self) -> Vec<Uuid> {
+    pub(super) async fn onboarding_tasks(&self) -> Vec<Uuid> {
         sqlx::query_scalar("select id from issues where onboards_repo_id = ? order by created_at")
             .bind(self.repo)
             .fetch_all(&self.engine.db.pool)
@@ -145,7 +145,7 @@ impl World {
     }
 
     /// The live run on a task: its id and agent.
-    async fn live(&self, issue: Uuid) -> Option<(Uuid, Uuid)> {
+    pub(super) async fn live(&self, issue: Uuid) -> Option<(Uuid, Uuid)> {
         sqlx::query_as(
             "select id, agent_id from runs where issue_id = ? and status in ('queued', 'running')",
         )
@@ -157,7 +157,7 @@ impl World {
 
     /// An ordinary task in the repository, in progress; every agent has
     /// passed its probe there, so only the onboarding gate can hold it back.
-    async fn ordinary_task(&self, number: i64) -> Uuid {
+    pub(super) async fn ordinary_task(&self, number: i64) -> Uuid {
         let issue = Uuid::now_v7();
         let now = Utc::now() - Duration::seconds(5);
         sqlx::query("insert into issues (id, workspace_id, project_id, repo_id, issue_key, number, title, status, created_at, updated_at) values (?,?,?,?,?,?,'Feature','in_progress',?,?)")
@@ -231,7 +231,7 @@ impl World {
             .unwrap()
     }
 
-    async fn count(&self, sql: &str) -> i64 {
+    pub(super) async fn count(&self, sql: &str) -> i64 {
         sqlx::query_scalar(sql)
             .fetch_one(&self.engine.db.pool)
             .await
