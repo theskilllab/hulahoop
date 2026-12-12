@@ -73,6 +73,7 @@ pub(super) fn record(
         mergeable: None,
         mergeable_checked_at: None,
         conflicts_answered: false,
+        behind_by: None,
         created_at: "2026-12-01T10:00:00+00:00".into(),
         updated_at: updated_at.into(),
         merged_at: None,

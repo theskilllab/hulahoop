@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 mod comments;
 mod conflict_checks;
+mod upkeep;
 
 pub use comments::PendingComment;
 
@@ -44,6 +45,9 @@ pub struct CachedPull {
     pub conflict_check_since: Option<DateTime<Utc>>,
     /// Extra reads of the open check that GitHub answered "still computing".
     pub conflict_check_asks: i64,
+    /// Commits the base branch has that this branch lacks; `None` when not
+    /// known, closed or merged.
+    pub behind_by: Option<i64>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub merged_at: Option<DateTime<Utc>>,
@@ -80,6 +84,7 @@ pub struct PullRecord<'a> {
     /// that was waiting on it. False when the answer was carried over or
     /// GitHub is still computing it.
     pub conflicts_answered: bool,
+    pub behind_by: Option<i64>,
     pub created_at: String,
     pub updated_at: String,
     pub merged_at: Option<String>,
@@ -157,9 +162,9 @@ impl<'a> PullRequestService<'a> {
                (repo_id, number, repo_name, title, url, state, draft, merged, author_login,
                 author_avatar_url, head_ref, head_sha, base_ref, additions, deletions, changed_files,
                 review_state, changes_requested, requested_reviewers, ci_state, ci_checked_at,
-                mergeable, mergeable_checked_at, created_at, updated_at, merged_at, closed_at,
-                synced_at)
-             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                mergeable, mergeable_checked_at, behind_by, created_at, updated_at, merged_at,
+                closed_at, synced_at)
+             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              on conflict (repo_id, number) do update set
                repo_name = excluded.repo_name, title = excluded.title, url = excluded.url,
                state = excluded.state, draft = excluded.draft, merged = excluded.merged,
@@ -171,12 +176,12 @@ impl<'a> PullRequestService<'a> {
                requested_reviewers = excluded.requested_reviewers, ci_state = excluded.ci_state,
                ci_checked_at = excluded.ci_checked_at, mergeable = excluded.mergeable,
                mergeable_checked_at = excluded.mergeable_checked_at,
-               created_at = excluded.created_at,
+               behind_by = excluded.behind_by, created_at = excluded.created_at,
                updated_at = excluded.updated_at, merged_at = excluded.merged_at,
                closed_at = excluded.closed_at, synced_at = excluded.synced_at,
-               conflict_check_since = case when ?29 or excluded.state != 'open' or excluded.merged = 1
+               conflict_check_since = case when ?30 or excluded.state != 'open' or excluded.merged = 1
                  then null else pull_requests.conflict_check_since end,
-               conflict_check_asks = case when ?29 or excluded.state != 'open' or excluded.merged = 1
+               conflict_check_asks = case when ?30 or excluded.state != 'open' or excluded.merged = 1
                  then 0 else pull_requests.conflict_check_asks end
              where excluded.updated_at >= pull_requests.updated_at
                and (excluded.merged = 1 or pull_requests.merged = 0)",
@@ -204,6 +209,7 @@ impl<'a> PullRequestService<'a> {
         .bind(pull.ci_checked_at)
         .bind(pull.mergeable)
         .bind(pull.mergeable_checked_at)
+        .bind(pull.behind_by)
         .bind(pull.created_at)
         .bind(pull.updated_at)
         .bind(pull.merged_at)

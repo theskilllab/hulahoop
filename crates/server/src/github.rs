@@ -23,6 +23,8 @@ use std::fmt;
 use std::fmt::{Display, Formatter};
 use std::time::Duration;
 
+mod upkeep;
+
 pub const PROVIDER: &str = "github";
 
 /// The GitHub API base URL this process talks to: `HULAHOOP_GITHUB_API` when

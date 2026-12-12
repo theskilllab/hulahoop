@@ -22,6 +22,8 @@ use tokio::net::TcpListener;
 use tokio::time;
 
 mod conflict_check;
+pub(crate) mod fake_upkeep;
+mod upkeep;
 
 pub(crate) const GOOD: &str = "github_pat_goodtoken1234";
 const ME: &str = "rez";
@@ -30,7 +32,7 @@ const ME: &str = "rez";
 pub(crate) struct Fake {
     pub(crate) pulls: Vec<Value>,
     reviews: HashMap<i64, Vec<Value>>,
-    checks: HashMap<String, Vec<Value>>,
+    pub(crate) checks: HashMap<String, Vec<Value>>,
     statuses: HashMap<String, Value>,
     posted_reviews: Vec<Value>,
     merges: Vec<Value>,
@@ -52,6 +54,8 @@ pub(crate) struct Fake {
     graphql_broken: bool,
     /// Replaces the REST review comments when set.
     rest_comments: Option<Vec<Value>>,
+    /// Compare, workflow runs, re-runs and branch updates.
+    pub(crate) upkeep: fake_upkeep::Upkeep,
 }
 
 pub(crate) type Shared = Arc<Mutex<Fake>>;
@@ -390,8 +394,8 @@ async fn fake_github(fake: Shared) -> String {
             "/repos/{owner}/{repo}/check-runs/{id}/annotations",
             get(annotations),
         )
-        .route("/graphql", routing::post(graphql))
-        .with_state(fake);
+        .route("/graphql", routing::post(graphql));
+    let app = fake_upkeep::routes(app).with_state(fake);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -502,7 +506,7 @@ impl World {
         run
     }
 
-    async fn task(&self, status: &str, pr_number: i64) -> Uuid {
+    pub(crate) async fn task(&self, status: &str, pr_number: i64) -> Uuid {
         let id = Uuid::now_v7();
         let now = Utc::now();
         sqlx::query("insert into issues (id, workspace_id, project_id, repo_id, issue_key, number, title, status, pr_number, created_at, updated_at) values (?,?,?,?, 'WID-1',1,'Task',?,?,?,?)")
@@ -1405,7 +1409,13 @@ async fn a_sync_read_before_a_merge_does_not_reopen_it() {
     let repo = world.engine.linked_repo(world.repo).await.unwrap().unwrap();
     world
         .engine
-        .store_pull(&repo, &read_before, ReviewState::Approved, None, None, None)
+        .store_pull(
+            &repo,
+            &read_before,
+            ReviewState::Approved,
+            AskedNow::default(),
+            None,
+        )
         .await
         .unwrap();
     let cached = world
@@ -1425,7 +1435,13 @@ async fn a_sync_read_before_a_merge_does_not_reopen_it() {
     same_second["updated_at"] = json!(cached.updated_at.to_rfc3339());
     world
         .engine
-        .store_pull(&repo, &same_second, ReviewState::Approved, None, None, None)
+        .store_pull(
+            &repo,
+            &same_second,
+            ReviewState::Approved,
+            AskedNow::default(),
+            None,
+        )
         .await
         .unwrap();
     assert!(

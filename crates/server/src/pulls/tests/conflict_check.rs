@@ -407,8 +407,10 @@ async fn an_old_answer_carried_over_does_not_end_the_check() {
                 &repo,
                 &read_before,
                 ReviewState::Approved,
-                None,
-                mergeable,
+                AskedNow {
+                    mergeable,
+                    ..AskedNow::default()
+                },
                 before.as_ref(),
             )
             .await
@@ -493,6 +495,7 @@ fn waiting_row(checked_at: Option<DateTime<Utc>>, asks: i64) -> CachedPull {
         mergeable_checked_at: checked_at,
         conflict_check_since: Some(t0()),
         conflict_check_asks: asks,
+        behind_by: None,
         created_at: t0(),
         updated_at: t0(),
         merged_at: None,

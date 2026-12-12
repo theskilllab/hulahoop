@@ -75,7 +75,8 @@ person taken out of a workspace mid-question is refused on the next call.
   refused to Lumi when no person asked for it in a conversation, with "Lumi
   does this only when a person asks for it in the conversation." The refusal
   is checked after the arguments validate and before the tool runs, and is
-  recorded as a failed call. `mark_task` is the one `asked_only` tool.
+  recorded as a failed call. The `asked_only` tools are `mark_task`,
+  `rerun_failed_checks` and `update_branch`.
 - The token opens nothing but `/mcp`: `/graphql`, `/internal/*` and
   `/artifacts/*` answer `401`. Before its job is claimed and once it has
   finished, it is unknown (`401`).
@@ -622,6 +623,8 @@ with a request for the id.
 | `mark_task` | **`task`**, **`as`** (`ready` or `unplanned`) | `{"key", "ready"}`; marks a task in Backlog Ready (a person's judgement that the description is good enough to work from) or Unplanned. Nothing that starts work reads it, and it is kept when the task leaves Backlog and returns. Marking the state the task has succeeds. A task in any other status is refused: "<KEY> is <Status>; only a task in Backlog is marked Ready or Unplanned." `asked_only`: Lumi calls it only when a person asked in the conversation. It offers no Undo, and is not listed as one that cannot be undone |
 | `ask_person` | **`task`**, **`question`** (at most 4096 bytes) | `{"id", "key", "created_at"}`; Lumi only: leaves the question on the task as Lumi's comment, and it waits in the Inbox as "Lumi asks · KEY" until a person answers. The task's status stays and no run starts. Refused for any caller but Lumi ("only Lumi asks through the Inbox; use comment to write on a task"), when blank ("a question needs words") or too long ("a question is at most 4096 bytes"), on a finished task ("<KEY> is finished; Lumi asks only about a task that is still open"), and while another of Lumi's questions is open on the task ("Lumi already has a question open on <KEY>, asked <time>: "<the question>". It waits in the Inbox; read_comments shows the answer once there is one."); a refused question leaves no comment. Not asked-only, so a routine may ask |
 | `answer_lumi` | **`task`**, **`answer`** | `{"key", "comment"}`; as the Inbox's Answer box: the answer is stored as written as the caller's comment answering the question (`answers_comment_id`), its mentions act as in any comment, and the question closes. The task's status stays and no run starts. Refused for Lumi ("Lumi does not answer its own question"), when blank ("an answer needs words"), and when no question is open ("Lumi has no open question on <KEY>"). A plain `comment` does not close the question |
+| `rerun_failed_checks` | **`task`** | `{"key", "pull_request": {"number", "url", "head", "ci", "behind_by"}}`; below |
+| `update_branch` | **`task`** | `{"key", "pull_request": {"number", "url", "head", "ci", "behind_by"}}`; below |
 | `plan_again` | **`task`** | `{"key", "run", "agent", "status"}`; runs the planning turn again on a parent, by the agent that proposed its split when it is still there. Refused for a task without sub-tasks, a finished one, one with a live run, or one with an open split |
 | `updates` | **`since`** (RFC 3339), `workspace` | below |
 | `update_task` | **`task`**, `title`, `body` (at least one) | `{"key", "title", "body"}`, read back. As editing the task panel: runs of whitespace in `title` become one space and a blank title is refused ("a task needs a title"); `body` is stored as given |
@@ -656,6 +659,41 @@ with a request for the id.
 - `pull_requests_ready`: every task in review now with a pull request and no
   queued or running run; `since` is when it moved to review.
 - Each list holds at most 100 rows.
+
+### `rerun_failed_checks`
+
+As the pull request's "Re-run failed checks" button: asks GitHub Actions to
+run the failed jobs of the newest commit again, with the caller's own GitHub
+token, one request per failed workflow run, never retried. The task does not
+move, no run starts and no comment is written; the cached pull request reads
+CI as running at once (`ci` is `running`, `failing`, `passing` or `none`).
+
+- A task without a pull request is refused: "<KEY> has no pull request".
+- Refused without a token, on a merged or closed pull request, while CI is
+  running ("CI is still running on #N") or not failing ("CI is not failing on
+  #N"), and when no failed check was run by GitHub Actions.
+- A 403 or 404 from GitHub that is not a rate limit says which permission the
+  token needs ("Actions: Read and write", or the `repo` scope) and what GitHub
+  said; any other refusal is "GitHub refused to re-run the checks on #N:
+  <reason>".
+- `asked_only`, and it cannot be undone.
+
+### `update_branch`
+
+As the pull request's "Update from <base>" button: asks GitHub to merge the
+base branch into the pull request's branch, pinned to the head it read, with
+the caller's own GitHub token. The task does not move, no run starts and no
+comment is written. The result has the new head and `behind_by` 0 once GitHub
+has moved it; when GitHub takes longer, the row as it was and a sync catches
+up.
+
+- A task without a pull request is refused: "<KEY> has no pull request".
+- Refused without a token, on a merged or closed pull request, when it is
+  already up to date, while an agent works on the task, and while the task
+  has work that is not pushed to the pull request yet.
+- A refusal from GitHub is "GitHub refused to update #N from <base>:
+  <reason>"; a conflict adds that resolving it is an agent's job.
+- `asked_only`, and it cannot be undone.
 
 ### `read_costs`
 

@@ -53,6 +53,7 @@ use tokio::sync::broadcast::Receiver;
 use tokio::sync::Notify;
 use tokio::time;
 use tokio::time::Instant;
+use upkeep::{offered, AskedNow};
 
 /// How often the background sync runs.
 pub const SYNC_INTERVAL: Duration = Duration::from_secs(120);
@@ -306,6 +307,16 @@ pub struct PullRequest {
     /// Whether it merges cleanly into `base_ref`; only open pull requests are
     /// asked, so a closed or merged one is `UNKNOWN`.
     pub mergeable: MergeableState,
+    /// Commits the base branch has that this branch lacks; `None` when not
+    /// known, closed or merged.
+    pub behind_by: Option<i64>,
+    /// Whether "Re-run failed checks" is offered: open, and CI failing.
+    pub can_rerun_checks: bool,
+    /// Whether "Update from the base branch" is offered: open, and behind.
+    pub can_update_branch: bool,
+    /// Why neither action can be pressed, when nothing about the pull
+    /// request itself is the reason: the person has no token.
+    pub upkeep_blocked_reason: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub merged_at: Option<DateTime<Utc>>,
@@ -978,6 +989,9 @@ impl CachedPull {
         let review_requested_from_me = me
             .map(|me| requested.iter().any(|login| login.eq_ignore_ascii_case(me)))
             .unwrap_or(false);
+        let ci_state = CiState::parse(&self.ci_state);
+        let (can_rerun_checks, can_update_branch) =
+            offered(self.state == "open", self.merged, ci_state, self.behind_by);
         PullRequest {
             id: ID(format!("{}#{}", self.repo_id, self.number)),
             repo_id: self.repo_id,
@@ -1001,13 +1015,17 @@ impl CachedPull {
             review_state: ReviewState::parse(&self.review_state),
             changes_requested: self.changes_requested,
             review_requested_from_me,
-            ci_state: CiState::parse(&self.ci_state),
+            ci_state,
             mergeable: shown(
                 MergeableState::parse(self.mergeable.as_deref()),
                 self.conflict_check_since,
                 self.conflict_check_asks,
                 Utc::now(),
             ),
+            behind_by: self.behind_by,
+            can_rerun_checks,
+            can_update_branch,
+            upkeep_blocked_reason: me.is_none().then(|| NO_TOKEN_REASON.to_string()),
             created_at: self.created_at,
             updated_at: self.updated_at,
             merged_at: self.merged_at,
@@ -1582,6 +1600,11 @@ impl Engine {
             listed.clone()
         };
         let mergeable = pull.get("mergeable").map(MergeableState::from_github);
+        let behind_by = if conflicts_due {
+            self.read_behind_by(github, repo, &pull).await?
+        } else {
+            None
+        };
 
         let head = pull["head"]["sha"].as_str().unwrap_or_default();
         // Reviews do not always move `updated_at`, so they are read again on
@@ -1612,23 +1635,28 @@ impl Engine {
         } else {
             None
         };
-        self.store_pull(repo, &pull, review, ci, mergeable, before)
-            .await
+        let asked = AskedNow {
+            ci,
+            mergeable,
+            behind_by,
+        };
+        self.store_pull(repo, &pull, review, asked, before).await
     }
 
-    /// Writes one pull request into the cache. `ci` and `mergeable` are `None`
-    /// when they were not asked this time, which keeps what was cached. Only an
-    /// open pull request keeps a conflict check: a closed or merged one has no
-    /// base to conflict with any more.
+    /// Writes one pull request into the cache. What `asked` leaves `None` was
+    /// not asked this time, which keeps what was cached; a count behind the
+    /// base is kept only for the same head. Only an open pull request keeps a
+    /// conflict check or that count: a closed or merged one has no base to
+    /// conflict with or fall behind any more.
     async fn store_pull(
         &self,
         repo: &LinkedRepo,
         pull: &Value,
         review: impl Into<Review>,
-        ci: Option<CiState>,
-        mergeable: Option<MergeableState>,
+        asked: AskedNow,
         before: Option<&CachedPull>,
     ) -> Result<()> {
+        let (ci, mergeable) = (asked.ci, asked.mergeable);
         let number = pull["number"]
             .as_i64()
             .ok_or_else(|| anyhow!("GitHub sent a pull request without a number"))?;
@@ -1660,17 +1688,19 @@ impl Engine {
             mergeable,
             Some(MergeableState::Clean | MergeableState::Conflicting)
         );
-        let (mergeable, mergeable_checked_at) =
-            if pull["state"].as_str() != Some("open") || is_merged(pull) {
-                (None, None)
-            } else if let Some(state) = mergeable {
-                (state.as_db().map(str::to_string), Some(now.clone()))
-            } else {
-                (
-                    before.and_then(|row| row.mergeable.clone()),
-                    before.and_then(|row| row.mergeable_checked_at.map(|at| at.to_rfc3339())),
-                )
-            };
+        let open = pull["state"].as_str() == Some("open") && !is_merged(pull);
+        let head = pull["head"]["sha"].as_str().unwrap_or_default();
+        let behind_by = asked.behind_by_to_store(open, head, before);
+        let (mergeable, mergeable_checked_at) = if !open {
+            (None, None)
+        } else if let Some(state) = mergeable {
+            (state.as_db().map(str::to_string), Some(now.clone()))
+        } else {
+            (
+                before.and_then(|row| row.mergeable.clone()),
+                before.and_then(|row| row.mergeable_checked_at.map(|at| at.to_rfc3339())),
+            )
+        };
         let repo_name = repo.full_name();
         let requested = serde_json::to_string(&requested)?;
         PullRequestService::new(&self.db)
@@ -1686,7 +1716,7 @@ impl Engine {
                 author_login: pull["user"]["login"].as_str().unwrap_or_default(),
                 author_avatar_url: non_empty(&pull["user"]["avatar_url"]),
                 head_ref: pull["head"]["ref"].as_str().unwrap_or_default(),
-                head_sha: pull["head"]["sha"].as_str().unwrap_or_default(),
+                head_sha: head,
                 base_ref: pull["base"]["ref"].as_str().unwrap_or_default(),
                 additions: count("additions", before.map(|row| row.additions)),
                 deletions: count("deletions", before.map(|row| row.deletions)),
@@ -1699,6 +1729,7 @@ impl Engine {
                 mergeable,
                 mergeable_checked_at,
                 conflicts_answered,
+                behind_by,
                 created_at: timestamp(&pull["created_at"]).unwrap_or_else(|| now.clone()),
                 updated_at: timestamp(&pull["updated_at"]).unwrap_or_else(|| now.clone()),
                 merged_at: timestamp(&pull["merged_at"]),
@@ -1966,16 +1997,19 @@ impl Engine {
             .await?;
         // The conflict check is stored too, so the list shows what the person
         // just saw; the gate reads it back from the row.
-        let mergeable = MergeableState::from_github(&pull["mergeable"]);
-        self.store_pull(
-            repo,
-            &pull,
-            review,
-            Some(ci),
-            Some(mergeable),
-            before.as_ref(),
-        )
-        .await?;
+        let open = pull["state"].as_str() == Some("open") && !is_merged(&pull);
+        let behind_by = if open {
+            self.read_behind_by(github, repo, &pull).await?
+        } else {
+            None
+        };
+        let asked = AskedNow {
+            ci: Some(ci),
+            mergeable: Some(MergeableState::from_github(&pull["mergeable"])),
+            behind_by,
+        };
+        self.store_pull(repo, &pull, review, asked, before.as_ref())
+            .await?;
         let pull_request = self
             .load_pull(repo.id, number)
             .await?
@@ -2288,6 +2322,9 @@ impl Engine {
                 pull.state = "closed".to_string();
                 pull.review_state = ReviewState::Merged;
                 pull.mergeable = MergeableState::Unknown;
+                pull.behind_by = None;
+                pull.can_rerun_checks = false;
+                pull.can_update_branch = false;
                 pull.merged_at = Some(Utc::now());
                 Ok(pull)
             }
@@ -2317,8 +2354,7 @@ impl Engine {
                 repo,
                 pull,
                 review_state(pull, &[]),
-                None,
-                None,
+                AskedNow::default(),
                 before.as_ref(),
             )
             .await?;
@@ -2551,3 +2587,4 @@ mod given_text;
 mod merge_state;
 #[cfg(test)]
 pub(crate) mod tests;
+mod upkeep;
