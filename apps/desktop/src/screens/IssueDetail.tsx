@@ -24,6 +24,7 @@ import ReadyMarker from "../components/ReadyMarker";
 import { MarkdownView, RichText } from "../components/prose";
 import Select, { type SelectOption } from "../components/Select";
 import SubTasksSection from "../components/SubTasksSection";
+import TaskPullRequest from "../components/TaskPullRequest";
 import { useFileDragOver } from "../components/useFileDragOver";
 import { type Column } from "../components/TaskBoard";
 import {
@@ -568,6 +569,7 @@ function Properties({
         ) : (
           <span className="dim">None linked</span>
         )}
+        <TaskPullRequest pullRequest={issue.pullRequest} onDone={(said) => void run("pull request", async () => undefined, said)} />
       </dd>
 
       {issue.currentRun ? (

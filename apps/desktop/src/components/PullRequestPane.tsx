@@ -16,6 +16,7 @@ import DiffView, { type CommentAnchor } from "./DiffView";
 import { filesFromGithub, totals } from "./diff";
 import LiveDiff from "./LiveDiff";
 import MergeButton from "./MergeButton";
+import PullRequestActions from "./PullRequestActions";
 import { CiChip, ConflictLine, ReviewChip, Stat, age, checkingConflicts, checkingReason, conflicting, stateClass } from "./PullRequestChips";
 import ReviewBox from "./ReviewBox";
 import { plural } from "./TaskBits";
@@ -239,6 +240,7 @@ export default function PullRequestPane({
               {watchRun ? "Show files" : "Watch live"}
             </button>
           ) : null}
+          {open ? <PullRequestActions pr={pr} onChanged={onChanged} showToast={showToast} disabled={busy !== null} /> : null}
           {reviewable && detail ? (
             <>
               <button

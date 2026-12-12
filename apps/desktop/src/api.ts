@@ -196,6 +196,8 @@ export interface Issue {
   mergeRevision: string | null;
   prUrl: string | null;
   prNumber: number | null;
+  /** The cached row of the task's pull request; only the detail query asks for it. */
+  pullRequest?: IssuePullRequest | null;
   pinnedCommentId: string | null;
   /** The pinned comment itself: an agent's question, or the server's reason for stopping the task. */
   pinnedComment?: Comment | null;
@@ -651,6 +653,7 @@ export const ISSUE_DETAIL_FIELDS = `
   id key number projectId projectPrefix milestoneId
   title body status priority dueDate attempt runCount mergeRevision pinnedCommentId
   blockedBy projectName prUrl prNumber fileCount
+  pullRequest { id repoId repoName number url state merged headSha baseRef ciState mergeable behindBy canRerunChecks canUpdateBranch upkeepBlockedReason }
   mergeAfter mergeBefore
   parent { id key title priority } waitsOnSubTasks ready
   proposedFrom { proposedBy reason fromTask { id key title } }
@@ -1642,6 +1645,14 @@ export interface PullRequest {
   ciState: CiState;
   /** Whether it merges cleanly into `baseRef`; closed and merged ones are `UNKNOWN`. */
   mergeable: MergeableState;
+  /** Commits the base has that the branch lacks; null when unknown, closed or merged. */
+  behindBy: number | null;
+  /** CI failed on the newest commit and the failed checks can be run again. */
+  canRerunChecks: boolean;
+  /** The branch is behind its base and can be brought up to date. */
+  canUpdateBranch: boolean;
+  /** Why neither upkeep action can be taken (no GitHub token); null when they can. */
+  upkeepBlockedReason: string | null;
   createdAt: string;
   updatedAt: string;
   mergedAt: string | null;
@@ -1650,6 +1661,26 @@ export interface PullRequest {
   /** The task's queued or running run, whose working diff can be watched. */
   liveRun: { id: string; agentId: string; status: string } | null;
 }
+
+/** The part of a task's pull request the task panel asks for. */
+export type IssuePullRequest = Pick<
+  PullRequest,
+  | "id"
+  | "repoId"
+  | "repoName"
+  | "number"
+  | "url"
+  | "state"
+  | "merged"
+  | "headSha"
+  | "baseRef"
+  | "ciState"
+  | "mergeable"
+  | "behindBy"
+  | "canRerunChecks"
+  | "canUpdateBranch"
+  | "upkeepBlockedReason"
+>;
 
 export interface PullRequestFile {
   path: string;
@@ -1723,7 +1754,7 @@ export const GITHUB_ACCOUNT_FIELDS = `login name avatarUrl tokenHint validatedAt
 export const PULL_REQUEST_FIELDS = `
   id repoId repoName number title url state draft merged authorLogin authorAvatarUrl byAgent
   headRef headSha baseRef additions deletions changedFiles reviewState changesRequested reviewRequestedFromMe ciState
-  mergeable createdAt updatedAt mergedAt
+  mergeable behindBy canRerunChecks canUpdateBranch upkeepBlockedReason createdAt updatedAt mergedAt
   issue { id key title status }
   liveRun { id agentId status }
 `;

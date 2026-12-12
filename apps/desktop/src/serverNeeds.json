@@ -765,7 +765,10 @@
             "authorAvatarUrl": {},
             "authorLogin": {},
             "baseRef": {},
+            "behindBy": {},
             "byAgent": {},
+            "canRerunChecks": {},
+            "canUpdateBranch": {},
             "changedFiles": {},
             "changesRequested": {},
             "ciState": {},
@@ -801,6 +804,7 @@
             "state": {},
             "title": {},
             "updatedAt": {},
+            "upkeepBlockedReason": {},
             "url": {}
           }
         },
@@ -968,7 +972,10 @@
         "authorAvatarUrl": {},
         "authorLogin": {},
         "baseRef": {},
+        "behindBy": {},
         "byAgent": {},
+        "canRerunChecks": {},
+        "canUpdateBranch": {},
         "changedFiles": {},
         "changesRequested": {},
         "ciState": {},
@@ -1004,6 +1011,7 @@
         "state": {},
         "title": {},
         "updatedAt": {},
+        "upkeepBlockedReason": {},
         "url": {}
       },
       "screens": [
@@ -1208,6 +1216,69 @@
         "UUID"
       ]
     },
+    "rerunFailedChecks": {
+      "args": {
+        "number": {},
+        "repoId": {}
+      },
+      "fields": {
+        "additions": {},
+        "authorAvatarUrl": {},
+        "authorLogin": {},
+        "baseRef": {},
+        "behindBy": {},
+        "byAgent": {},
+        "canRerunChecks": {},
+        "canUpdateBranch": {},
+        "changedFiles": {},
+        "changesRequested": {},
+        "ciState": {},
+        "createdAt": {},
+        "deletions": {},
+        "draft": {},
+        "headRef": {},
+        "headSha": {},
+        "id": {},
+        "issue": {
+          "fields": {
+            "id": {},
+            "key": {},
+            "status": {},
+            "title": {}
+          }
+        },
+        "liveRun": {
+          "fields": {
+            "agentId": {},
+            "id": {},
+            "status": {}
+          }
+        },
+        "mergeable": {},
+        "merged": {},
+        "mergedAt": {},
+        "number": {},
+        "repoId": {},
+        "repoName": {},
+        "reviewRequestedFromMe": {},
+        "reviewState": {},
+        "state": {},
+        "title": {},
+        "updatedAt": {},
+        "upkeepBlockedReason": {},
+        "url": {}
+      },
+      "screens": [
+        "Inbox",
+        "Issue detail",
+        "Pull requests",
+        "Tasks"
+      ],
+      "types": [
+        "Int",
+        "UUID"
+      ]
+    },
     "resumeIssue": {
       "args": {
         "answer": {},
@@ -1281,7 +1352,10 @@
             "authorAvatarUrl": {},
             "authorLogin": {},
             "baseRef": {},
+            "behindBy": {},
             "byAgent": {},
+            "canRerunChecks": {},
+            "canUpdateBranch": {},
             "changedFiles": {},
             "changesRequested": {},
             "ciState": {},
@@ -1317,6 +1391,7 @@
             "state": {},
             "title": {},
             "updatedAt": {},
+            "upkeepBlockedReason": {},
             "url": {}
           }
         },
@@ -1910,6 +1985,69 @@
         "UUID"
       ]
     },
+    "updatePullRequestBranch": {
+      "args": {
+        "number": {},
+        "repoId": {}
+      },
+      "fields": {
+        "additions": {},
+        "authorAvatarUrl": {},
+        "authorLogin": {},
+        "baseRef": {},
+        "behindBy": {},
+        "byAgent": {},
+        "canRerunChecks": {},
+        "canUpdateBranch": {},
+        "changedFiles": {},
+        "changesRequested": {},
+        "ciState": {},
+        "createdAt": {},
+        "deletions": {},
+        "draft": {},
+        "headRef": {},
+        "headSha": {},
+        "id": {},
+        "issue": {
+          "fields": {
+            "id": {},
+            "key": {},
+            "status": {},
+            "title": {}
+          }
+        },
+        "liveRun": {
+          "fields": {
+            "agentId": {},
+            "id": {},
+            "status": {}
+          }
+        },
+        "mergeable": {},
+        "merged": {},
+        "mergedAt": {},
+        "number": {},
+        "repoId": {},
+        "repoName": {},
+        "reviewRequestedFromMe": {},
+        "reviewState": {},
+        "state": {},
+        "title": {},
+        "updatedAt": {},
+        "upkeepBlockedReason": {},
+        "url": {}
+      },
+      "screens": [
+        "Inbox",
+        "Issue detail",
+        "Pull requests",
+        "Tasks"
+      ],
+      "types": [
+        "Int",
+        "UUID"
+      ]
+    },
     "updateRepo": {
       "args": {
         "baseBookmark": {},
@@ -2342,6 +2480,25 @@
             },
             "proposedBy": {},
             "reason": {}
+          }
+        },
+        "pullRequest": {
+          "fields": {
+            "baseRef": {},
+            "behindBy": {},
+            "canRerunChecks": {},
+            "canUpdateBranch": {},
+            "ciState": {},
+            "headSha": {},
+            "id": {},
+            "mergeable": {},
+            "merged": {},
+            "number": {},
+            "repoId": {},
+            "repoName": {},
+            "state": {},
+            "upkeepBlockedReason": {},
+            "url": {}
           }
         },
         "ready": {},
@@ -2883,7 +3040,10 @@
             "authorAvatarUrl": {},
             "authorLogin": {},
             "baseRef": {},
+            "behindBy": {},
             "byAgent": {},
+            "canRerunChecks": {},
+            "canUpdateBranch": {},
             "changedFiles": {},
             "changesRequested": {},
             "ciState": {},
@@ -2919,6 +3079,7 @@
             "state": {},
             "title": {},
             "updatedAt": {},
+            "upkeepBlockedReason": {},
             "url": {}
           }
         },
@@ -2956,7 +3117,10 @@
         "authorAvatarUrl": {},
         "authorLogin": {},
         "baseRef": {},
+        "behindBy": {},
         "byAgent": {},
+        "canRerunChecks": {},
+        "canUpdateBranch": {},
         "changedFiles": {},
         "changesRequested": {},
         "ciState": {},
@@ -2992,6 +3156,7 @@
         "state": {},
         "title": {},
         "updatedAt": {},
+        "upkeepBlockedReason": {},
         "url": {}
       },
       "screens": [

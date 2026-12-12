@@ -1,0 +1,8 @@
+.task-pr-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s1h);
+  min-width: 0;
+  margin-left: var(--s2);
+}

@@ -191,7 +191,7 @@ export function GithubAccountBlock() {
         {account && !replacing
           ? "Reviews, line comments and merges go to GitHub as you."
           : "Used to review, comment on and merge pull requests as you. Without it, line comments stay in Hulahoop."}{" "}
-        A fine-grained token needs Pull requests (read and write), Contents (read and write, to merge), and Checks and Commit statuses (read) on your repositories; a classic token needs <span className="mono">repo</span>. It is stored sealed on the server.
+        A fine-grained token needs Pull requests (read and write), Contents (read and write, to merge), Actions (read and write, to re-run checks), and Checks and Commit statuses (read) on your repositories; a classic token needs <span className="mono">repo</span>. It is stored sealed on the server.
       </p>
     </div>
   );
