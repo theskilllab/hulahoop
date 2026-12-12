@@ -50,11 +50,12 @@ async fn read_agent_activity_reads_the_log_and_refuses_outside_the_workspace() {
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let other = Uuid::now_v7();
+    // Made after the seeded workspace, so that one stays the default.
     sqlx::query(
         "insert into workspaces (id, name, slug, created_at) values (?, 'Other', 'other', ?)",
     )
     .bind(other)
-    .bind(STARTED)
+    .bind("9999-01-01T00:00:00+00:00")
     .execute(&db.pool)
     .await
     .unwrap();

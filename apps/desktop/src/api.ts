@@ -997,12 +997,18 @@ export interface AgentActivity {
 
 /** A page of the agent's log: the newest, or the lines older than `before`. */
 export async function loadAgentActivity(
-  _workspaceId: string,
-  _agentId: string,
-  _before?: string,
-  _limit = 50,
+  workspaceId: string,
+  agentId: string,
+  before?: string,
+  limit = 50,
 ): Promise<AgentActivity> {
-  throw new Error("loadAgentActivity is not built yet");
+  const data = await gql<{ agentActivity: AgentActivity }>(
+    `query ($w: UUID!, $a: UUID!, $n: Int, $b: DateTime) { agentActivity(workspaceId: $w, agentId: $a, limit: $n, before: $b) {
+      lines { id at kind text failed runId runStatus issueKey } more
+    } }`,
+    { w: workspaceId, a: agentId, n: limit, b: before ?? null },
+  );
+  return data.agentActivity;
 }
 
 export interface CostTotals {

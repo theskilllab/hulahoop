@@ -6,7 +6,8 @@ import { useToast } from "../components/Toast";
 import Icon from "../Icon";
 import PageHeader from "../PageHeader";
 import AgentDialog from "./AgentDialog";
-import { DiffTab, LogTab, TranscriptTab } from "./AgentTabs";
+import AgentLog from "../components/AgentLog";
+import { DiffTab, TranscriptTab } from "./AgentTabs";
 import { harnessOf } from "./agentHarness";
 
 interface Preflight {
@@ -20,6 +21,9 @@ interface Preflight {
 export type AgentState = "running" | "blocked" | "idle";
 
 const startedAt = (run: RecentRun) => run.startedAt ?? "";
+
+/** A run whose transcript the Transcript tab shows, wherever it was picked. */
+type PickedRun = { id: string; status: string; issueKey: string };
 
 /** The run an agent is on: its running one, else the newest it started. */
 export function latestRunFor(agentId: string, runs: RecentRun[]): RecentRun | null {
@@ -103,7 +107,7 @@ export default function Agents({
   const [editing, setEditing] = useState<null | "new" | string>(null);
   const [tab, setTab] = useState<"diff" | "tx" | "log">("diff");
   // A run picked on the Activity log; its transcript shows instead of the current run's.
-  const [pickedRun, setPickedRun] = useState<RecentRun | null>(null);
+  const [pickedRun, setPickedRun] = useState<PickedRun | null>(null);
   const [confirmStop, setConfirmStop] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [toast, showToast] = useToast();
@@ -165,7 +169,7 @@ export default function Agents({
   const link = agent ? harnessOf(agent.adapter) : undefined;
   const lost = !connected(link?.harness ?? "");
   const check = agent ? preflight.find((entry) => entry.agentId === agent.id) : undefined;
-  const transcriptRun = pickedRun ?? run;
+  const transcriptRun: PickedRun | null = pickedRun ?? (run ? { id: run.id, status: run.status, issueKey: keyOf(run) } : null);
   const running = runs.filter((entry) => entry.status === "running");
   const runningCount = agents.filter((entry) => running.some((live) => live.agentId === entry.id)).length;
 
@@ -344,14 +348,14 @@ export default function Agents({
             <div className="tab-body">
               {tab === "diff" ? <DiffTab run={run} blocked={state === "blocked"} agentName={agent.name} /> : null}
               {tab === "tx" ? (
-                <TranscriptTab run={transcriptRun} issueKey={transcriptRun ? keyOf(transcriptRun) : ""} agentName={agent.name} />
+                <TranscriptTab run={transcriptRun} issueKey={transcriptRun?.issueKey ?? ""} agentName={agent.name} />
               ) : null}
               {tab === "log" ? (
-                <LogTab
-                  runs={runs.filter((entry) => entry.agentId === agent.id).sort((a, b) => startedAt(b).localeCompare(startedAt(a)))}
-                  keyOf={keyOf}
-                  onOpen={(picked) => {
-                    setPickedRun(picked);
+                <AgentLog
+                  workspaceId={workspaceId}
+                  agentId={agent.id}
+                  onOpen={(line) => {
+                    setPickedRun({ id: line.runId, status: line.runStatus, issueKey: line.issueKey });
                     setTab("tx");
                   }}
                 />

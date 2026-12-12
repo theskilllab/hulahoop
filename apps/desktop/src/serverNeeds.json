@@ -2110,6 +2110,37 @@
     }
   },
   "query": {
+    "agentActivity": {
+      "args": {
+        "agentId": {},
+        "before": {},
+        "limit": {},
+        "workspaceId": {}
+      },
+      "fields": {
+        "lines": {
+          "fields": {
+            "at": {},
+            "failed": {},
+            "id": {},
+            "issueKey": {},
+            "kind": {},
+            "runId": {},
+            "runStatus": {},
+            "text": {}
+          }
+        },
+        "more": {}
+      },
+      "screens": [
+        "Agents"
+      ],
+      "types": [
+        "DateTime",
+        "Int",
+        "UUID"
+      ]
+    },
     "agents": {
       "args": {
         "workspaceId": {}

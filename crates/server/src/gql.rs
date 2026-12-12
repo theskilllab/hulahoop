@@ -36,7 +36,7 @@ use crate::services::repos::NewRepo;
 use crate::services::runs::RunEvent;
 use crate::services::users::UserName;
 use crate::services::{
-    AgentService, ApiTokenService, ArtifactService, CommentService, DecisionService,
+    ActivityPage, AgentService, ApiTokenService, ArtifactService, CommentService, DecisionService,
     IssueLinkService, IssueService, LumiMessageService, McpCallService, MemberService,
     MemoryService, MilestoneService, ProjectService, PullRequestService, RepoService,
     ReviewService, RunService, RunnerJobService, SkillService, UserService, WorkspaceService,
@@ -649,6 +649,19 @@ impl Query {
         Ok(RunService::new(&engine(ctx).db)
             .recent_in_workspace(workspace_id, limit)
             .await?)
+    }
+
+    /// One page of an agent's activity log, newest first: a time and a
+    /// sentence per step of its turns. Another workspace's agent gives nothing.
+    async fn agent_activity(
+        &self,
+        ctx: &Context<'_>,
+        workspace_id: Uuid,
+        agent_id: Uuid,
+        limit: Option<i32>,
+        before: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> async_graphql::Result<ActivityPage> {
+        agent_activity::page(ctx, workspace_id, agent_id, limit, before).await
     }
 
     /// How many runs share the host and the room the runner last reported;
@@ -2850,6 +2863,7 @@ async fn set_issue_project(
     Ok(())
 }
 
+mod agent_activity;
 mod link_loader;
 mod links;
 mod lumi;
