@@ -30,6 +30,7 @@ pub mod pulls;
 pub mod rank;
 pub mod repo_choice;
 pub mod resume;
+pub mod routines;
 pub mod run_log;
 pub mod services;
 pub mod signin;

@@ -18,6 +18,9 @@ pub struct Workspace {
     pub lumi_harness: Option<String>,
     pub lumi_model: Option<String>,
     pub created_at: DateTime<Utc>,
+    /// The IANA zone routines keep time in; null reads as UTC.
+    #[graphql(skip)]
+    pub time_zone: Option<String>,
 }
 
 /// One turn of the Lumi conversation. A `user` row is the question; a `lumi`
