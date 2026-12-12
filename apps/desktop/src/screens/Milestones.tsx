@@ -4,9 +4,11 @@ import { gql, type Artifact, type IssueSummary as Issue, type Milestone, type Pr
 import PageHeader from "../PageHeader";
 import { FALLBACK_COLUMNS, isDoneStatus, type Column } from "../components/TaskBoard";
 import LinkTasksDialog from "../components/LinkTasksDialog";
+import ActiveAllSeg from "../components/ActiveAllSeg";
 import NewMilestoneDialog from "../components/NewMilestoneDialog";
 import { MarkdownView } from "../components/prose";
 import { daysUntilDue, parseDate } from "../milestoneDue";
+import { useShowAllMilestones } from "../milestoneScope";
 import { StatusIcon, plural } from "../components/TaskBits";
 
 interface Props {
@@ -88,6 +90,7 @@ export default function Milestones({ workspaceId, projects, milestones, issues, 
   }, [createRequested, onCreateHandled]);
   const [actionError, setActionError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  const [showAll, setShowAll] = useShowAllMilestones();
 
   /** Run a mutation from the detail pane; a failure is shown there instead of vanishing. */
   async function act(change: () => Promise<unknown>, refreshOnError = false) {
@@ -105,13 +108,16 @@ export default function Milestones({ workspaceId, projects, milestones, issues, 
     }
   }
 
-  const close = (id: string, status: string) =>
-    act(() =>
+  // Pin the selection first: the reload re-sorts closed milestones last, and on All the row must stay selected.
+  const close = (id: string, status: string) => {
+    setSelected(id);
+    return act(() =>
       gql(`mutation ($id: UUID!, $status: String!) { updateMilestone(id: $id, status: $status) { id status } }`, {
         id,
         status,
       }),
     );
+  };
 
   const setMilestone = (issueId: string, milestoneId: string | null) =>
     gql(
@@ -143,7 +149,18 @@ export default function Milestones({ workspaceId, projects, milestones, issues, 
       Number(a.status !== "open") - Number(b.status !== "open") ||
       (a.targetDate ?? "9").localeCompare(b.targetDate ?? "9"),
   );
-  const current = ordered.find((entry) => entry.id === selected) ?? ordered[0] ?? null;
+  const closedCount = milestones.filter((entry) => entry.status !== "open").length;
+  const visible = showAll ? ordered : ordered.filter((entry) => entry.status === "open");
+  const firstVisible = visible[0]?.id ?? null;
+  // An id not loaded yet is left alone: a new milestone is selected before the reload brings it in.
+  const selectedHidden =
+    milestones.some((entry) => entry.id === selected) && !visible.some((entry) => entry.id === selected);
+  useEffect(() => {
+    if (!selectedHidden) return;
+    setSelected(firstVisible);
+    setActionError(null);
+  }, [selectedHidden, firstVisible]);
+  const current = visible.find((entry) => entry.id === selected) ?? visible[0] ?? null;
   const members = current
     ? issues.filter((issue) => issue.milestoneId === current.id).sort((a, b) => statusRank(order, a.status) - statusRank(order, b.status))
     : [];
@@ -165,10 +182,20 @@ export default function Milestones({ workspaceId, projects, milestones, issues, 
         title="Milestones"
         subtitle={`${milestones.filter((entry) => entry.status === "open").length} open`}
         actions={
-          <button type="button" className="primary" onClick={() => setCreating(true)}>
-            <Icon name="plus" size={12} />
-            New milestone
-          </button>
+          <>
+            <ActiveAllSeg
+              all={showAll}
+              hidden={showAll ? 0 : closedCount}
+              onChange={setShowAll}
+              label="Which milestones to show"
+              activeTitle="Open milestones only"
+              allTitle={closedCount ? `Include ${plural(closedCount, "closed milestone")}` : "Include closed milestones"}
+            />
+            <button type="button" className="primary" onClick={() => setCreating(true)}>
+              <Icon name="plus" size={12} />
+              New milestone
+            </button>
+          </>
         }
       />
 
@@ -191,7 +218,12 @@ export default function Milestones({ workspaceId, projects, milestones, issues, 
               <strong>No milestones yet</strong>Create one to group tasks toward a goal.
             </div>
           )}
-          {ordered.map((entry) => {
+          {ordered.length > 0 && visible.length === 0 && (
+            <div className="empty">
+              <strong>No open milestones</strong>Every milestone is closed. Switch to All to see them.
+            </div>
+          )}
+          {visible.map((entry) => {
             const members = issues.filter((issue) => issue.milestoneId === entry.id);
             const { done, pct } = progressOf(members);
             const state = standing(entry, pct);
