@@ -1409,7 +1409,13 @@ async fn a_sync_read_before_a_merge_does_not_reopen_it() {
     let repo = world.engine.linked_repo(world.repo).await.unwrap().unwrap();
     world
         .engine
-        .store_pull(&repo, &read_before, ReviewState::Approved, None, None, None)
+        .store_pull(
+            &repo,
+            &read_before,
+            ReviewState::Approved,
+            AskedNow::default(),
+            None,
+        )
         .await
         .unwrap();
     let cached = world
@@ -1429,7 +1435,13 @@ async fn a_sync_read_before_a_merge_does_not_reopen_it() {
     same_second["updated_at"] = json!(cached.updated_at.to_rfc3339());
     world
         .engine
-        .store_pull(&repo, &same_second, ReviewState::Approved, None, None, None)
+        .store_pull(
+            &repo,
+            &same_second,
+            ReviewState::Approved,
+            AskedNow::default(),
+            None,
+        )
         .await
         .unwrap();
     assert!(

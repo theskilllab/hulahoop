@@ -43,7 +43,7 @@ pub(crate) enum Undo {
 
 /// Every tool with an entry below, reading or changing.
 #[cfg(test)]
-const DECLARED: [&str; 42] = [
+const DECLARED: [&str; 44] = [
     "list_projects",
     "list_tasks",
     "read_task",
@@ -86,6 +86,8 @@ const DECLARED: [&str; 42] = [
     "mark_task",
     "ask_person",
     "answer_lumi",
+    "rerun_failed_checks",
+    "update_branch",
 ];
 
 const fn change(verb: &'static str, rest: &'static str, undo: Undo) -> Effect {
@@ -95,6 +97,18 @@ const fn change(verb: &'static str, rest: &'static str, undo: Undo) -> Effect {
         group: None,
         undo,
         asked_only: false,
+    })
+}
+
+/// A change Lumi makes only when a person asks in the conversation, and
+/// that cannot be put back.
+const fn asked_only(verb: &'static str, rest: &'static str) -> Effect {
+    Effect::Changes(Change {
+        verb,
+        rest,
+        group: None,
+        undo: Undo::Never,
+        asked_only: true,
     })
 }
 
@@ -150,6 +164,8 @@ pub(crate) fn effect(tool: &str) -> Effect {
         }),
         "ask_person" => change("asked a question on", "", Undo::Never),
         "answer_lumi" => change("answered Lumi's question on", "", Undo::Never),
+        "rerun_failed_checks" => asked_only("re-ran the failed checks of", ""),
+        "update_branch" => asked_only("updated the branch of", " from its base branch"),
         _ => change("made a change to", "", Undo::WhenOffered),
     }
 }

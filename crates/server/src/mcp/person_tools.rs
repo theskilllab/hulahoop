@@ -7,7 +7,7 @@ use super::run_tools::{comments_json, task_json};
 use super::tools::Args;
 use super::{
     ask_tools, change_tools, checklist_tools, link_tools, marker_tools, proposal_tools,
-    report_tools, split_tools, turn_tools, updates_tools,
+    pull_action_tools, report_tools, split_tools, turn_tools, updates_tools,
 };
 use super::{undo, Touched};
 use crate::auth;
@@ -94,6 +94,9 @@ pub(super) async fn call(
         }
         other if marker_tools::offers(other) => {
             marker_tools::call(engine, user, other, args, touched).await
+        }
+        other if pull_action_tools::offers(other) => {
+            pull_action_tools::call(engine, user, other, args, touched).await
         }
         other if ask_tools::offers(other) => {
             ask_tools::call(engine, actor, other, args, touched).await

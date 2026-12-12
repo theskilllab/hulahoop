@@ -844,6 +844,28 @@ impl Mutation {
             .await?)
     }
 
+    /// Re-runs the failed checks of a pull request's newest commit on GitHub
+    /// Actions, with the person's token.
+    async fn rerun_failed_checks(
+        &self,
+        ctx: &Context<'_>,
+        repo_id: Uuid,
+        number: i64,
+    ) -> async_graphql::Result<PullRequest> {
+        pull_upkeep::rerun(ctx, repo_id, number).await
+    }
+
+    /// Merges the base branch into a pull request's branch on GitHub, with
+    /// the person's token.
+    async fn update_pull_request_branch(
+        &self,
+        ctx: &Context<'_>,
+        repo_id: Uuid,
+        number: i64,
+    ) -> async_graphql::Result<PullRequest> {
+        pull_upkeep::update(ctx, repo_id, number).await
+    }
+
     /// Deletes the branch a merged pull request left behind, on GitHub, with
     /// the person's token.
     async fn delete_pull_request_branch(
@@ -2252,6 +2274,11 @@ impl Issue {
             .map(|repo| repo.name))
     }
 
+    /// The task's pull request as last synced; none when it has none.
+    async fn pull_request(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<PullRequest>> {
+        pull_upkeep::of_task(ctx, self).await
+    }
+
     /// Who chose the repository and why, when an agent chose it.
     async fn repo_choice(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<RepoChoice>> {
         Ok(engine(ctx).repository_choice(self.id).await?)
@@ -2753,6 +2780,7 @@ mod links;
 mod lumi;
 mod lumi_questions;
 mod proposals;
+mod pull_upkeep;
 mod ready;
 mod repository;
 mod splits;

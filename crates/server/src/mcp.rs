@@ -17,6 +17,7 @@ mod lumi_caller;
 mod marker_tools;
 mod person_tools;
 mod proposal_tools;
+mod pull_action_tools;
 mod pull_request_tools;
 mod report_tools;
 mod repository_tools;
