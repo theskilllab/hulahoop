@@ -27,8 +27,9 @@ const GO_ITEMS: [(&str, &str, &str); 9] = [
 ];
 
 /// Go's destinations without a shortcut, below a separator.
-const GO_MORE: [(&str, &str); 3] = [
+const GO_MORE: [(&str, &str); 4] = [
     ("go.skills", "Skills"),
+    ("go.routines", "Routines"),
     ("go.workflow", "Workflow"),
     ("go.connectors", "Connectors"),
 ];

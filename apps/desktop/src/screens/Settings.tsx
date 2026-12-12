@@ -11,6 +11,8 @@ import {
   type Workspace,
 } from "../api";
 import { Avatar, fmtWhen } from "../components/TaskBits";
+import TimeZoneField from "../components/TimeZoneField";
+import { setWorkspaceTimeZone } from "../routineApi";
 import ApiTokens from "./ApiTokens";
 import Members from "./Members";
 import SoundSetting from "./SoundSetting";
@@ -214,6 +216,7 @@ export default function Settings({ workspace, initialTab, onChanged, onClose }: 
   const [lumiHarness, setLumiHarness] = useState(workspace.lumiHarness ?? "pi");
   const [lumiModel, setLumiModel] = useState(workspace.lumiModel ?? "");
   const [lumiModels, setLumiModels] = useState<ModelOption[]>([]);
+  const [timeZone, setTimeZone] = useState(workspace.timeZone);
 
   useEffect(() => {
     const node = dialog.current;
@@ -258,6 +261,9 @@ export default function Settings({ workspace, initialTab, onChanged, onClose }: 
       }
       if (lumiHarness !== (workspace.lumiHarness ?? "pi") || lumiModel.trim() !== (workspace.lumiModel ?? "")) {
         await setWorkspaceLumi(workspace.id, lumiHarness, lumiModel.trim());
+      }
+      if (timeZone && timeZone !== workspace.timeZone) {
+        await setWorkspaceTimeZone(workspace.id, timeZone);
       }
       await onChanged();
       onClose();
@@ -340,6 +346,7 @@ export default function Settings({ workspace, initialTab, onChanged, onClose }: 
               </div>
               <p className="dim small">Choose the harness and model for Ask Lumi. Changes to tasks still require your approval.</p>
             </div>
+            <TimeZoneField value={timeZone} saved={workspace.timeZone} onChange={setTimeZone} />
           </>
         )}
         {error && <p className="error" role="alert">{error}</p>}

@@ -840,6 +840,17 @@
         "ID"
       ]
     },
+    "deleteRoutine": {
+      "args": {
+        "id": {}
+      },
+      "screens": [
+        "Routines"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
     "deleteSkill": {
       "args": {
         "id": {}
@@ -1441,6 +1452,22 @@
         "UUID"
       ]
     },
+    "runRoutineNow": {
+      "args": {
+        "id": {}
+      },
+      "fields": {
+        "id": {},
+        "reason": {},
+        "status": {}
+      },
+      "screens": [
+        "Routines"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
     "saveCostPlan": {
       "args": {
         "allowanceTokens": {},
@@ -1770,13 +1797,46 @@
         "lumiHarness": {},
         "lumiModel": {},
         "name": {},
-        "slug": {}
+        "slug": {},
+        "timeZone": {}
       },
       "screens": [
         "Settings"
       ],
       "types": [
         "String",
+        "UUID"
+      ]
+    },
+    "setWorkspaceTimeZone": {
+      "args": {
+        "timeZone": {},
+        "workspaceId": {}
+      },
+      "fields": {
+        "id": {},
+        "timeZone": {}
+      },
+      "screens": [
+        "Settings"
+      ],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    },
+    "startRoutine": {
+      "args": {
+        "id": {}
+      },
+      "fields": {
+        "active": {},
+        "id": {}
+      },
+      "screens": [
+        "Routines"
+      ],
+      "types": [
         "UUID"
       ]
     },
@@ -1816,6 +1876,21 @@
       ],
       "types": [
         "String"
+      ]
+    },
+    "stopRoutine": {
+      "args": {
+        "id": {}
+      },
+      "fields": {
+        "active": {},
+        "id": {}
+      },
+      "screens": [
+        "Routines"
+      ],
+      "types": [
+        "UUID"
       ]
     },
     "submitSignInCode": {
@@ -3254,6 +3329,37 @@
       ],
       "types": []
     },
+    "routines": {
+      "args": {
+        "workspaceId": {}
+      },
+      "fields": {
+        "active": {},
+        "id": {},
+        "name": {},
+        "nextRunAt": {},
+        "prompt": {},
+        "runs": {
+          "args": {
+            "limit": {}
+          },
+          "fields": {
+            "id": {},
+            "messageId": {},
+            "reason": {},
+            "startedAt": {},
+            "status": {},
+            "trigger": {}
+          }
+        },
+        "schedule": {},
+        "timeZone": {}
+      },
+      "screens": [],
+      "types": [
+        "UUID"
+      ]
+    },
     "run": {
       "args": {
         "id": {}
@@ -3456,7 +3562,8 @@
         "lumiHarness": {},
         "lumiModel": {},
         "name": {},
-        "slug": {}
+        "slug": {},
+        "timeZone": {}
       },
       "screens": [],
       "types": []

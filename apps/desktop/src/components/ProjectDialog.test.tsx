@@ -35,6 +35,7 @@ const workspace: Workspace = {
   defaultPrefix: "HUL",
   lumiHarness: null,
   lumiModel: null,
+  timeZone: null,
 };
 
 const HISTORY = "This repository has run history, which unlinking would delete.";

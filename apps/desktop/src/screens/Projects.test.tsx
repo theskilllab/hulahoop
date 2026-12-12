@@ -29,6 +29,7 @@ const workspace: Workspace = {
   defaultPrefix: "HUL",
   lumiHarness: null,
   lumiModel: null,
+  timeZone: null,
 };
 
 function projects(extra: Record<string, unknown>) {

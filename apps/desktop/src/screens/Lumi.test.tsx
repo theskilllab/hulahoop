@@ -53,6 +53,7 @@ const workspace = {
   defaultPrefix: "HUL",
   lumiHarness: "pi",
   lumiModel: "opencode-go/deepseek-v4.1-flash",
+  timeZone: null,
 };
 
 function message(id: string, role: "user" | "lumi", body: string) {

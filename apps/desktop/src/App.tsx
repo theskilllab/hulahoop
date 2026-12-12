@@ -38,6 +38,7 @@ import Tasks from "./screens/Tasks";
 import NewTaskDialog, { type NewTaskDraft } from "./components/NewTaskDialog";
 import Milestones from "./screens/Milestones";
 import Skills from "./screens/Skills";
+import Routines from "./screens/Routines";
 import WorkflowScreen from "./screens/Workflow";
 import Lumi from "./screens/Lumi";
 import Settings from "./screens/Settings";
@@ -60,6 +61,7 @@ import { useStatusMenu } from "./useStatusMenu";
 import { useSounds } from "./useSounds";
 import { useDockBadge } from "./dockBadge";
 import { useProposals } from "./useProposals";
+import { useRoutines } from "./useRoutines";
 import { navName } from "./railCount";
 import RailBadge from "./components/RailBadge";
 import { applyTheme, THEMES } from "./theme";
@@ -89,6 +91,7 @@ type View =
   | { name: "artifacts" }
   | { name: "agents" }
   | { name: "skills" }
+  | { name: "routines" }
   | { name: "workflow" }
   | { name: "connectors" }
   | { name: "cost" }
@@ -100,7 +103,7 @@ type View =
 const RAIL_KEY = "hulahoop.rail";
 
 /** Where the Go menu can take the person. */
-const GO_TARGETS: ReadonlySet<string> = new Set([...GO_VIEWS, "skills", "workflow", "connectors"]);
+const GO_TARGETS: ReadonlySet<string> = new Set([...GO_VIEWS, "skills", "routines", "workflow", "connectors"]);
 
 /** The mark: a filled circle in the brand indigo, the same everywhere. */
 /** True when a key press belongs to a field the person is typing in. */
@@ -162,6 +165,8 @@ export default function App() {
   const [artifactToast, showArtifactToast] = useToast();
   const [openArtifactId, setOpenArtifactId] = useState<string | null>(null);
   const [lumi, setLumi] = useState(false);
+  /** A Lumi message to scroll to once the panel shows it. */
+  const [lumiFocus, setLumiFocus] = useState<string | null>(null);
   /** An agent to show on the Agents screen, and on which tab: the menu bar asks
    *  for its transcript, the task panel for its diff. Agents clears it once shown. */
   const [agentFocus, setAgentFocus] = useState<{ id: string; tab: "diff" | "tx" } | null>(null);
@@ -317,6 +322,7 @@ export default function App() {
     onInbox: view.name === "inbox",
   });
   const { proposals, reload: reloadProposals } = useProposals(connected && view.name !== "connect" ? workspaceId : null);
+  const { routines, reload: reloadRoutines } = useRoutines(connected && view.name !== "connect" ? workspaceId : null);
   useDockBadge(connected && view.name !== "connect" && workspaceId ? inboxItems(issues).length + proposals.length : 0);
 
   /**
@@ -505,6 +511,7 @@ export default function App() {
     { name: "artifacts", icon: "file", label: "Artifacts", count: artifacts.length },
     { name: "agents", icon: "bot", label: "Agents", count: running },
     { name: "skills", icon: "book", label: "Skills" },
+    { name: "routines", icon: "clock", label: "Routines", count: routines.filter((routine) => routine.active).length },
     { name: "workflow", icon: "flow", label: "Workflow" },
     { name: "connectors", icon: "plug", label: "Connectors" },
     { name: "cost", icon: "coin", label: "Cost control" },
@@ -679,6 +686,17 @@ export default function App() {
 
         {view.name === "skills" && <Skills workspaceId={workspace.id} />}
 
+        {view.name === "routines" && (
+          <Routines
+            routines={routines}
+            onChanged={reloadRoutines}
+            onOpenReport={(messageId) => {
+              setLumiFocus(messageId);
+              setLumi(true);
+            }}
+          />
+        )}
+
         {view.name === "agents" && (
           <Agents
             workspaceId={workspace.id}
@@ -834,6 +852,8 @@ export default function App() {
         onActed={() => void refresh()}
         onOpenSettings={() => openSettings("workspace")}
         onOpenIssue={(id) => setView({ name: "issue", id })}
+        focusMessage={lumiFocus}
+        onFocused={() => setLumiFocus(null)}
       />
     </div>
   );

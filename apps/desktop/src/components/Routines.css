@@ -1,0 +1,79 @@
+/* The Routines screen borrows the Skills split view (skills-body, skills-roster,
+   skills-pane) and the agent card (acard); these rules are only what it adds. */
+
+.rt-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.rt-sub {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+
+.rt-chips {
+  flex-wrap: wrap;
+  gap: var(--s1h);
+}
+
+/* Last run and Next run side by side, the zone they are read in under both. */
+.rt-when {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s2) var(--s4);
+  font-size: var(--fs-sm);
+}
+
+.rt-when > div {
+  display: grid;
+  gap: var(--s1);
+}
+
+.rt-when > p {
+  grid-column: 1 / -1;
+}
+
+.rt-prompt {
+  margin: var(--s1) 0 0;
+  font-size: var(--fs-sm);
+  white-space: pre-wrap;
+}
+
+.rt-history {
+  list-style: none;
+  margin: var(--s1) 0 0;
+  padding: 0;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+}
+
+.rt-history > li + li {
+  border-top: 1px solid var(--line);
+}
+
+.rt-run {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  width: 100%;
+  padding: var(--s2) var(--s3);
+  text-align: left;
+  font-size: var(--fs-sm);
+}
+
+@media (hover: hover) {
+  button.rt-run:hover {
+    background: var(--bg-3);
+  }
+}
+
+.rt-reason {
+  margin: 0;
+  padding: 0 var(--s3) var(--s2);
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+}

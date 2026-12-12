@@ -40,6 +40,7 @@ const workspace: Workspace = {
   defaultPrefix: "HUL",
   lumiHarness: null,
   lumiModel: null,
+  timeZone: null,
 };
 
 const saved = (overrides: Record<string, unknown>): Repo =>

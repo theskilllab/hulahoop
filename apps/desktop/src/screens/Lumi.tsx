@@ -24,6 +24,8 @@ export default function Lumi({
   onActed,
   onOpenSettings,
   onOpenIssue,
+  focusMessage = null,
+  onFocused,
 }: {
   workspace: Workspace;
   /** What the person is looking at: "Task HUL-3", "the board", a screen name. */
@@ -35,6 +37,10 @@ export default function Lumi({
   onOpenSettings: () => void;
   /** Opens a task Lumi names as a source. */
   onOpenIssue: (id: string) => void;
+  /** A message to scroll into view once the panel is open and has it loaded. */
+  focusMessage?: string | null;
+  /** The message was shown, so the same one can be asked for again. */
+  onFocused?: () => void;
 }) {
   const [messages, setMessages] = useState<LumiMessage[]>([]);
   const [wide, setWide] = useState(false);
@@ -92,6 +98,16 @@ export default function Lumi({
   useEffect(() => {
     if (open) setTimeout(() => inputRef.current?.focus(), 0);
   }, [open]);
+
+  // Declared after the scroll to the bottom, so it wins when both run.
+  useEffect(() => {
+    if (!open || !focusMessage) return;
+    const marked = bodyRef.current?.querySelectorAll<HTMLElement>("[data-message-id]") ?? [];
+    const target = [...marked].find((node) => node.dataset.messageId === focusMessage);
+    if (!target) return;
+    target.scrollIntoView({ block: "start" });
+    onFocused?.();
+  }, [open, focusMessage, messages, onFocused]);
 
   async function send(question: string) {
     const trimmed = question.trim();
@@ -190,7 +206,7 @@ export default function Lumi({
               <div className="as-c">{message.body}</div>
             </div>
           ) : (
-            <div key={message.id} className="as-m bot">
+            <div key={message.id} className="as-m bot" data-message-id={message.id}>
               <span className="av bot">
                 <Icon name="spark" size={14} />
               </span>
