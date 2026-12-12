@@ -16,7 +16,7 @@ export default function TaskPullRequest({
 }) {
   if (!pullRequest) return null;
   return (
-    <div className="task-pr">
+    <div className="task-pr-row">
       {pullRequest.merged ? null : <CiChip state={pullRequest.ciState} />}
       <PullRequestActions pr={pullRequest} showToast={onDone} onChanged={() => {}} />
     </div>
