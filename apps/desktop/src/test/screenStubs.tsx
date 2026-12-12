@@ -16,6 +16,7 @@ export function creating(name: string) {
   };
 }
 
-export function LumiStub({ open }: { open: boolean }) {
-  return <div data-testid="lumi" data-open={open ? "yes" : "no"} />;
+/** A stand-in Lumi panel that shows whether it is open and which message it is asked to show. */
+export function LumiStub({ open, focusMessage }: { open: boolean; focusMessage?: string | null }) {
+  return <div data-testid="lumi" data-open={open ? "yes" : "no"} data-focus={focusMessage ?? ""} />;
 }

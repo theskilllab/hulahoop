@@ -38,6 +38,7 @@ vi.mock("./screens/Inbox", async () => ({ default: (await import("./test/screenS
 vi.mock("./screens/Artifacts", async () => ({ default: (await import("./test/screenStubs")).stub("artifacts") }));
 vi.mock("./screens/Agents", async () => ({ default: (await import("./test/screenStubs")).stub("agents") }));
 vi.mock("./screens/Skills", async () => ({ default: (await import("./test/screenStubs")).stub("skills") }));
+vi.mock("./screens/Routines", async () => ({ default: (await import("./test/screenStubs")).stub("routines") }));
 vi.mock("./screens/Workflow", async () => ({ default: (await import("./test/screenStubs")).stub("workflow") }));
 vi.mock("./screens/Connectors", async () => ({ Connectors: (await import("./test/screenStubs")).stub("connectors") }));
 vi.mock("./screens/Cost", async () => ({ default: (await import("./test/screenStubs")).stub("cost") }));
@@ -152,6 +153,7 @@ describe("menu commands under the desktop shell", () => {
       ["go.prs", "prs"],
       ["go.activity", "activity"],
       ["go.skills", "skills"],
+      ["go.routines", "routines"],
       ["go.workflow", "workflow"],
       ["go.connectors", "connectors"],
       ["go.tasks", "tasks"],

@@ -350,6 +350,8 @@ export interface Workspace {
   /** The harness and model Lumi answers with. Null until somebody picks one. */
   lumiHarness: string | null;
   lumiModel: string | null;
+  /** The IANA zone the workspace's routines keep time in; null when never set, which reads as UTC. */
+  timeZone: string | null;
 }
 
 /** A task Lumi read while answering. */
@@ -1280,7 +1282,7 @@ export interface WorkspaceSnapshot {
  */
 export async function loadWorkspace(workspaceId?: string | null): Promise<WorkspaceSnapshot> {
   const data = await gql<{ workspaces: Workspace[] }>(
-    `{ workspaces { id name slug defaultPrefix lumiHarness lumiModel } }`,
+    `{ workspaces { id name slug defaultPrefix lumiHarness lumiModel timeZone } }`,
   );
   const workspace =
     data.workspaces.find((entry) => entry.id === workspaceId) ?? data.workspaces[0];
@@ -1359,7 +1361,7 @@ export async function setWorkspaceLumi(
   const data = await gql<{ setWorkspaceLumi: Workspace }>(
     `mutation ($id: UUID!, $harness: String!, $model: String!) {
        setWorkspaceLumi(workspaceId: $id, harness: $harness, model: $model) {
-         id name slug defaultPrefix lumiHarness lumiModel
+         id name slug defaultPrefix lumiHarness lumiModel timeZone
        }
      }`,
     { id: workspaceId, harness, model },

@@ -29,6 +29,8 @@ const proposals = vi.hoisted(() => ({ loadProposals: vi.fn() }));
 vi.mock("./api", async (importOriginal) => ({ ...(await importOriginal<typeof import("./api")>()), ...api }));
 vi.mock("./serverCheck", () => check);
 vi.mock("./proposals", async (importOriginal) => ({ ...(await importOriginal<typeof import("./proposals")>()), ...proposals }));
+const routineApi = vi.hoisted(() => ({ loadRoutines: vi.fn() }));
+vi.mock("./routineApi", async (importOriginal) => ({ ...(await importOriginal<typeof import("./routineApi")>()), ...routineApi }));
 vi.mock("./changes", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./changes")>()),
   watchWorkspace: () => () => {},
@@ -97,6 +99,7 @@ function primeApi() {
   api.signOut.mockResolvedValue(undefined);
   api.gql.mockResolvedValue({});
   proposals.loadProposals.mockResolvedValue([]);
+  routineApi.loadRoutines.mockResolvedValue([]);
 }
 
 const CHECKING = "Checking compatibility…";
