@@ -1,6 +1,7 @@
 //! Database access, one module per domain. Resolvers, the runner API, the MCP
 //! tools and the workflow engine call these instead of writing SQL.
 
+pub mod agent_activity;
 pub mod agents;
 pub mod api_tokens;
 pub mod artifacts;
@@ -39,6 +40,7 @@ pub mod users;
 pub mod workflows;
 pub mod workspaces;
 
+pub use agent_activity::{ActivityLine, ActivityPage, AgentActivityService};
 pub use agents::AgentService;
 pub use api_tokens::ApiTokenService;
 pub use artifacts::ArtifactService;
