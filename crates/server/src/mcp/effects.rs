@@ -43,7 +43,7 @@ pub(crate) enum Undo {
 
 /// Every tool with an entry below, reading or changing.
 #[cfg(test)]
-const DECLARED: [&str; 53] = [
+const DECLARED: [&str; 54] = [
     "list_projects",
     "list_tasks",
     "read_task",
@@ -94,6 +94,7 @@ const DECLARED: [&str; 53] = [
     "update_routine",
     "stop_routine",
     "start_routine",
+    "run_routine",
     "delete_routine",
     "set_time_zone",
     "read_agent_activity",
@@ -191,6 +192,7 @@ pub(crate) fn effect(tool: &str) -> Effect {
         "update_routine" => asked_and_undone("changed the routine", " {routine}"),
         "stop_routine" => asked_and_undone("stopped the routine", " {routine}"),
         "start_routine" => asked_and_undone("started the routine", " {routine}"),
+        "run_routine" => asked_only("ran the routine", " {routine}"),
         "delete_routine" => asked_only("deleted the routine", " {routine}"),
         "set_time_zone" => asked_and_undone("set the time zone", " to {time_zone}"),
         _ => change("made a change to", "", Undo::WhenOffered),

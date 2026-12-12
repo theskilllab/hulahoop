@@ -9,7 +9,7 @@ use crate::mcp::tools::{self, Kind};
 use uuid::Uuid;
 
 /// The person tools Lumi uses only when a person asks in the conversation.
-const ASKED_ONLY_TOOLS: [&str; 9] = [
+const ASKED_ONLY_TOOLS: [&str; 10] = [
     "mark_task",
     "rerun_failed_checks",
     "update_branch",
@@ -18,6 +18,7 @@ const ASKED_ONLY_TOOLS: [&str; 9] = [
     "stop_routine",
     "start_routine",
     "delete_routine",
+    "run_routine",
     "set_time_zone",
 ];
 
@@ -48,7 +49,7 @@ const FALLBACK_VERB: &str = "made a change to";
 
 /// Each changing tool's verb, rest and whether it can be undone (the plan's
 /// table P4, placeholders named as the tool's own required arguments).
-const CHANGES: [(&str, &str, &str, bool); 35] = [
+const CHANGES: [(&str, &str, &str, bool); 36] = [
     ("create_task", "created", "", true),
     ("comment", "commented on", "", true),
     ("answer_question", "answered the question on", "", false),
@@ -98,6 +99,7 @@ const CHANGES: [(&str, &str, &str, bool); 35] = [
     ("stop_routine", "stopped the routine", " {routine}", true),
     ("start_routine", "started the routine", " {routine}", true),
     ("delete_routine", "deleted the routine", " {routine}", false),
+    ("run_routine", "ran the routine", " {routine}", false),
     (
         "set_time_zone",
         "set the time zone",
@@ -228,7 +230,7 @@ fn an_asked_only_change_is_refused_outside_a_conversation() {
 }
 
 /// Ready marker D7, D8, the pull request actions and the routine tools:
-/// `mark_task`, `rerun_failed_checks`, `update_branch` and the six routine
+/// `mark_task`, `rerun_failed_checks`, `update_branch` and the seven routine
 /// tools that change something are the asked-only tools; every other person
 /// tool is open to a routine's Lumi.
 #[test]

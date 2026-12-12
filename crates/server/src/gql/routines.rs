@@ -1,12 +1,12 @@
-//! Routines through GraphQL: the list, the changes the app's screens make
-//! and the routines a Lumi reply made. There is no way to make one here: the
+//! Routines through GraphQL: the list, the changes the app's screens make,
+//! running one now, its run history and the routines a Lumi reply made. There is no way to make one here: the
 //! app has no form, a routine is made by asking Lumi. Each call goes through
 //! the engine method its person tool calls, with the same refusals.
 
 use super::{engine, signed_in};
 use crate::model::Workspace;
-use crate::routines::routine::{Routine, RoutineEdit};
-use crate::services::{RoutineService, UserService};
+use crate::routines::routine::{Routine, RoutineEdit, RoutineFiring};
+use crate::services::{RoutineFiringService, RoutineService, UserService};
 use async_graphql::{ComplexObject, Context, Result};
 use uuid::Uuid;
 
@@ -43,6 +43,26 @@ impl Routine {
     async fn is_deleted(&self) -> bool {
         self.deleted()
     }
+
+    /// The run history, newest first; `limit` is kept within 1 to 100.
+    async fn runs(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(default = 20)] limit: i32,
+    ) -> Result<Vec<RoutineFiring>> {
+        let limit = i64::from(limit.clamp(1, 100));
+        Ok(RoutineFiringService::new(&engine(ctx).db)
+            .of_routine(self.id, limit)
+            .await?)
+    }
+
+    /// The newest firing; null when the routine never fired.
+    async fn last_run(&self, ctx: &Context<'_>) -> Result<Option<RoutineFiring>> {
+        let newest = RoutineFiringService::new(&engine(ctx).db)
+            .of_routine(self.id, 1)
+            .await?;
+        Ok(newest.into_iter().next())
+    }
 }
 
 /// `Query.routines`: the workspace's routines, oldest first.
@@ -62,6 +82,11 @@ pub(super) async fn stop(ctx: &Context<'_>, id: Uuid) -> Result<Routine> {
 
 pub(super) async fn start(ctx: &Context<'_>, id: Uuid) -> Result<Routine> {
     Ok(engine(ctx).start_routine(id, signed_in(ctx)?).await?)
+}
+
+/// `Mutation.runRoutineNow`: fires the routine now, active or stopped.
+pub(super) async fn run_now(ctx: &Context<'_>, id: Uuid) -> Result<RoutineFiring> {
+    Ok(engine(ctx).run_routine_now(id, signed_in(ctx)?).await?)
 }
 
 pub(super) async fn delete(ctx: &Context<'_>, id: Uuid) -> Result<bool> {

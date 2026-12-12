@@ -56,7 +56,7 @@ const RUN_TOOLS: [&str; 18] = [
     "save_note",
     "search_notes",
 ];
-const PERSON_TOOLS: [&str; 53] = [
+const PERSON_TOOLS: [&str; 54] = [
     "abandon_task",
     "accept_proposal",
     "accept_split",
@@ -100,6 +100,7 @@ const PERSON_TOOLS: [&str; 53] = [
     "reorder_sub_tasks",
     "rerun_failed_checks",
     "retry_run",
+    "run_routine",
     "set_assignee",
     "set_milestone",
     "set_priority",

@@ -9,8 +9,9 @@ use std::sync::Arc;
 use std::{env, fs};
 use uuid::Uuid;
 
-/// The served schema has `Routine`, `Workspace.timeZone`, the list, the five
-/// mutations and `LumiMessage.createdRoutines`, and no `createRoutine`.
+/// The served schema has `Routine` with its run history, `RoutineFiring`,
+/// `Workspace.timeZone`, the list, the six mutations and
+/// `LumiMessage.createdRoutines`, and no `createRoutine`.
 #[tokio::test]
 async fn the_schema_serves_routines_but_no_create_routine() {
     let directory = env::temp_dir().join(format!("hulahoop-routines-gql-{}", Uuid::now_v7()));
@@ -27,6 +28,10 @@ async fn the_schema_serves_routines_but_no_create_routine() {
         "deleteRoutine(id: UUID!): Boolean!",
         "setWorkspaceTimeZone(workspaceId: UUID!, timeZone: String!): Workspace!",
         "createdRoutines: [Routine!]!",
+        "runRoutineNow(id: UUID!): RoutineFiring!",
+        "type RoutineFiring",
+        "runs(limit: Int! = 20): [RoutineFiring!]!",
+        "lastRun: RoutineFiring\n",
     ] {
         assert!(sdl.contains(served), "the schema serves {served:?}");
     }

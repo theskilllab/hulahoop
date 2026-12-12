@@ -735,7 +735,19 @@ the app's GraphQL calls, with the same refusals.
   (`2026-12-14T09:00:00+07:00`), or null while it is stopped; `for` is the
   name of the person it acts for, null once that person is gone.
 - `list_routines` lists those not deleted, oldest first; `time_zone_set` is
-  whether an owner set the zone.
+  whether an owner set the zone. Each row also has `last_run`: its newest
+  firing, or null when it never fired.
+- `read_routine` also answers `runs`: the newest 20 firings, newest first. A
+  firing is told as `{"id", "trigger", "status", "reason", "due_at",
+  "started_at", "finished_at"}`: `trigger` is `schedule` or `run_now`;
+  `status` and `reason` are as under Firing below; the times are RFC 3339
+  with the workspace zone's offset, like `next_run`, and `finished_at` is
+  null while it runs.
+- `run_routine` fires the routine now, whether it is active or stopped, for
+  the routine's person, and leaves its next scheduled run where it is. It
+  answers `{"routine": <name>, "firing": <firing id>, "status", "reason"}`:
+  `running` when Lumi's job was queued, or `failed` with its reason when the
+  firing could not start. Both are a successful call.
 - `update_routine` changes what is given; the rest stays. A new schedule
   moves the next run of an active routine. Stopping a stopped routine, or
   starting an active one, succeeds and changes nothing.
@@ -744,12 +756,15 @@ the app's GraphQL calls, with the same refusals.
   zone, and lists them with their new times.
 - A routine Lumi made records its job, and the reply lists it
   (`LumiMessage.createdRoutines`).
-- The six that change something are `asked_only`. Undo: `create_routine` by
+- The seven that change something are `asked_only`. Undo: `create_routine` by
   `delete_routine`; `update_routine` by `update_routine` with everything the
   routine had before; `stop_routine` and `start_routine` by the other, when
   they changed something; `set_time_zone` by the former zone, `UTC` when none
-  was set. Each inverse names the routine by id. `delete_routine` cannot be
-  undone.
+  was set. Each inverse names the routine by id. `delete_routine` and
+  `run_routine` cannot be undone.
+- The app reads and does the same through GraphQL: `Routine.runs(limit)`
+  (newest first, 20 when left out, kept within 1 to 100), `Routine.lastRun`
+  and `Mutation.runRoutineNow(id)`, which calls what `run_routine` calls.
 
 Firing:
 
@@ -786,6 +801,7 @@ The refusals (`<...>` is the value as written):
 - "<zone> is not a time zone this server knows; use an IANA name like
   Asia/Jakarta"
 - "no such routine: <as named>"
+- "<name> is still running; wait for it to finish"
 
 ### `read_costs`
 

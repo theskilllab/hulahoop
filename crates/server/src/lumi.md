@@ -137,6 +137,7 @@ asked for it.
 - Change, stop, start or delete a routine only when asked
   (`update_routine`, `stop_routine`, `start_routine`, `delete_routine`).
   Name a routine by its name in tool calls; `list_routines` lists them.
+- Run a routine once now with `run_routine` only when asked.
 - The panel shows a card for a routine you created, so do not repeat its
   details at length.
 

@@ -4,10 +4,11 @@
 
 use crate::engine::Engine;
 use crate::mcp::undo::UndoCall;
-use crate::routines::routine::Routine;
+use crate::routines::routine::{Routine, RoutineFiring};
 use crate::routines::schedule::zone_named;
 use crate::services::{UserService, WorkspaceService};
 use anyhow::Result;
+use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -52,9 +53,25 @@ pub(super) async fn routine_json(engine: &Engine, routine: &Routine, zone: &Zone
 /// The next run in RFC 3339 with `tz`'s offset, since Lumi tells it to a
 /// person who lives in that zone.
 pub(super) fn next_run(routine: &Routine, tz: Tz) -> Option<String> {
-    routine
-        .next_fire_at
-        .map(|at| at.with_timezone(&tz).to_rfc3339())
+    routine.next_fire_at.map(|at| local(at, tz))
+}
+
+/// One firing of the run history as the tools answer it, its times in the
+/// workspace's zone like `next_run`; `finished_at` is null while it runs.
+pub(super) fn firing_json(firing: &RoutineFiring, tz: Tz) -> Value {
+    json!({
+        "id": firing.id,
+        "trigger": firing.trigger,
+        "status": firing.status,
+        "reason": firing.reason,
+        "due_at": local(firing.due_at, tz),
+        "started_at": local(firing.started_at, tz),
+        "finished_at": firing.finished_at.map(|at| local(at, tz)),
+    })
+}
+
+fn local(at: DateTime<Utc>, tz: Tz) -> String {
+    at.with_timezone(&tz).to_rfc3339()
 }
 
 /// `delete_routine` for a routine just made.

@@ -2,6 +2,7 @@
 //! and their refusals are the engine's (`routines.rs`), shared with the
 //! app's GraphQL.
 
+mod runs;
 mod told;
 
 use super::person_tools::{workspace, Actor};
@@ -36,7 +37,7 @@ pub(super) static TOOLS: &[Tool] = &[
         name: "read_routine",
         kind: Kind::Person,
         when: When::Always,
-        about: "Read one routine: its prompt, schedule and next run.",
+        about: "Read one routine: its prompt, schedule, next run and run history.",
         params: &[ROUTINE, WORKSPACE],
     },
     Tool {
@@ -80,6 +81,13 @@ pub(super) static TOOLS: &[Tool] = &[
         kind: Kind::Person,
         when: When::Always,
         about: "Start a stopped routine again. Lumi does this only when asked in the conversation.",
+        params: &[ROUTINE, WORKSPACE],
+    },
+    Tool {
+        name: "run_routine",
+        kind: Kind::Person,
+        when: When::Always,
+        about: "Run a routine now, whether it is active or stopped. Lumi does this only when asked in the conversation.",
         params: &[ROUTINE, WORKSPACE],
     },
     Tool {
@@ -137,7 +145,8 @@ async fn on_routine(
 ) -> Result<Value> {
     let (id, user) = (before.id, actor.user);
     let after = match tool {
-        "read_routine" => before,
+        "read_routine" => return runs::read(engine, &before).await,
+        "run_routine" => return runs::run_now(engine, actor, &before).await,
         "update_routine" => {
             let edit = RoutineEdit {
                 name: text(args, "name"),
@@ -190,7 +199,9 @@ async fn list(engine: &Engine, actor: &Actor, args: &Args, touched: &mut Touched
     let zone = zone(engine, workspace).await?;
     let mut routines = Vec::new();
     for routine in engine.routines(workspace, actor.user).await? {
-        routines.push(routine_json(engine, &routine, &zone).await?);
+        let mut row = routine_json(engine, &routine, &zone).await?;
+        row["last_run"] = runs::last(engine, routine.id, zone.tz).await?;
+        routines.push(row);
     }
     Ok(json!({
         "time_zone": zone.tz.name(),
