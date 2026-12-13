@@ -103,6 +103,7 @@
   --del-fg: #7a1b1b;
 
   --shadow: 0 8px 28px rgba(16, 16, 24, 0.14);
+  --scrim: rgba(0, 0, 0, 0.2);
 }
 
 [data-theme="dark"] {
@@ -4345,6 +4346,23 @@ button.link.new-milestone-choose { justify-self: start; font-size: var(--fs-xs);
 .sp-opt.cur { font-weight: 600; }
 .sp-opt.dis { opacity: 0.5; cursor: default; }
 .sp-empty { padding: var(--s2); color: var(--muted); font-size: var(--fs-sm); }
+/* On a phone a dropdown opens as a sheet from the bottom over a scrim. */
+.sel-scrim { position: fixed; inset: 0; z-index: 199; background: var(--scrim); }
+.sel-pop.sheet {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  max-width: none;
+  max-height: 70dvh;
+  overflow-y: auto;
+  border-radius: var(--r-lg) var(--r-lg) 0 0;
+  padding-bottom: var(--safe-bottom);
+  animation: sheet-up 0.2s ease-out;
+}
+.sel-pop.sheet .sp-list { max-height: none; }
+.sel-pop.sheet .sp-opt { height: var(--h-opt); }
+@keyframes sheet-up { from { transform: translateY(100%); } to { transform: none; } }
 
 /* ---------- New artifact dialog ---------- */
 .new-artifact-dialog { width: min(600px, calc(100vw - 2 * var(--s4))); }

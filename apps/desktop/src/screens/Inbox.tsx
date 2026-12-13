@@ -16,6 +16,7 @@ import { useToast } from "../components/Toast";
 import { entryId, inboxEntries, inboxItems, pullRequestOf, selectionAfter, type InboxEntry, type InboxItem } from "../inbox";
 import { useProposalTriage } from "../inboxProposals";
 import type { TaskProposal } from "../proposals";
+import { useDevice } from "../useDevice";
 import { LIST_REFRESH_MS } from "./PullRequests";
 
 const reason = (cause: unknown) => String(cause instanceof Error ? cause.message : cause);
@@ -55,6 +56,11 @@ export default function Inbox({
   const triage = useProposalTriage({ proposals, onProposalsChanged, onChanged, showToast });
   const entries = useMemo(() => inboxEntries(issues, proposals, triage.filter), [issues, proposals, triage.filter]);
   const selected = useSelection(entries);
+  const phone = useDevice() === "phone";
+  // A phone selects nothing until a row is tapped, and an opened item that
+  // leaves the list closes its detail rather than showing the next one.
+  const [openedId, setOpenedId] = useState<string | null>(null);
+  const shownId = phone ? (entries.some((entry) => entryId(entry) === openedId) ? openedId : null) : selected.id;
   const hasReview = items.some((item) => item.kind === "review");
   const { prs, seen, reload, remember } = useOpenPullRequests(hasReview, showToast);
   const count = (kind: InboxItem["kind"]) => items.filter((item) => item.kind === kind).length;
@@ -128,7 +134,8 @@ export default function Inbox({
     );
   }
 
-  const current = entries.find((entry) => entryId(entry) === selected.id);
+  const current = entries.find((entry) => entryId(entry) === shownId);
+  const filed = triage.filed.length > 0 ? <ProposalFiled tasks={triage.filed} onOpenTask={onOpenTask} /> : null;
   const proposed = proposals.length > 0 ? ` · ${proposals.length} proposed` : "";
   const checked = [...triage.checked];
   return (
@@ -146,8 +153,10 @@ export default function Inbox({
       ) : (
         <SplitPane
           label="Waiting for you"
+          pushed={{ open: phone && shownId !== null, onBack: () => setOpenedId(null), back: "Inbox" }}
           list={
             <>
+              {phone ? filed : null}
               {proposals.length > 0 ? (
                 <InboxFilter
                   filter={triage.filter}
@@ -169,8 +178,8 @@ export default function Inbox({
               ) : null}
               <InboxList
                 entries={entries}
-                selectedId={selected.id}
-                onSelect={selected.select}
+                selectedId={shownId}
+                onSelect={phone ? setOpenedId : selected.select}
                 checked={triage.checked}
                 onCheck={triage.check}
               />
@@ -178,7 +187,7 @@ export default function Inbox({
           }
           detail={
             <>
-              {triage.filed.length > 0 ? <ProposalFiled tasks={triage.filed} onOpenTask={onOpenTask} /> : null}
+              {phone ? null : filed}
               {current ? detail(current) : null}
             </>
           }

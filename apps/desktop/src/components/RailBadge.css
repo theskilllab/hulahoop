@@ -4,9 +4,15 @@
 }
 
 .rail.collapsed nav button .pip {
-  position: absolute;
   top: var(--s0);
   right: var(--s1h);
+  box-shadow: 0 0 0 var(--s0) var(--side-bg);
+}
+
+/* The badge's look, on the folded rail and on the phone's tab bar. */
+.rail.collapsed nav button .pip,
+.tab-bar-tab .pip {
+  position: absolute;
   min-width: var(--s4);
   height: var(--s4);
   padding: 0 var(--s1);
@@ -18,7 +24,6 @@
   line-height: var(--s4);
   text-align: center;
   font-variant-numeric: tabular-nums;
-  box-shadow: 0 0 0 var(--s0) var(--side-bg);
   pointer-events: none;
   overflow: visible;
 }

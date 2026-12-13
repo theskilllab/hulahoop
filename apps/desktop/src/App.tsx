@@ -66,6 +66,9 @@ import { navName } from "./railCount";
 import RailBadge from "./components/RailBadge";
 import { applyTheme, THEMES } from "./theme";
 import { isMobileShell } from "./shell";
+import { navOf, SCREEN_INFO, shows, showsView, type ScreenName } from "./devices";
+import { useDevice } from "./useDevice";
+import TabBar from "./components/TabBar";
 
 /** The tables behind what the rail and the board draw: tasks, runs, shelves and counts. */
 const SHELL_TABLES = [
@@ -174,11 +177,22 @@ export default function App() {
   const [settingsTab, setSettingsTab] = useState<"personal" | "workspace" | null>(null);
   const [creatingWorkspace, setCreatingWorkspace] = useState(false);
   const settingsReturnFocus = useRef<HTMLElement | null>(null);
+  const device = useDevice();
+  const workspaceSettings = shows(device, "workspace-settings");
   const openSettings = useCallback((tab: "personal" | "workspace" = "personal") => {
     settingsReturnFocus.current = document.activeElement as HTMLElement | null;
     setPalette(false);
-    setSettingsTab(tab);
-  }, []);
+    setSettingsTab(workspaceSettings ? tab : "personal");
+  }, [workspaceSettings]);
+
+  useEffect(() => {
+    document.documentElement.dataset.device = device;
+  }, [device]);
+
+  // A screen the device does not have falls back to Tasks.
+  useEffect(() => {
+    if (!showsView(device, view.name)) setView({ name: "tasks" });
+  }, [device, view.name]);
   const openPersonalSettings = useCallback(() => openSettings("personal"), [openSettings]);
   const closeSettings = () => {
     setSettingsTab(null);
@@ -509,21 +523,19 @@ export default function App() {
   const openTasks = issues.filter((issue) => !["done", "cancelled"].includes(issue.status)).length;
   const running = runners.filter((run) => run.status === "running").length;
 
-  const items: { name: View["name"]; icon: string; label: string; count?: number; hot?: boolean }[] = [
-    { name: "inbox", icon: "inbox", label: "Inbox", count: inboxCount, hot: true },
-    { name: "tasks", icon: "tasks", label: "Tasks", count: openTasks },
-    { name: "projects", icon: "folder", label: "Projects" },
-    { name: "milestones", icon: "flag", label: "Milestones", count: milestones.filter((m) => m.status === "open").length },
-    { name: "artifacts", icon: "file", label: "Artifacts", count: artifacts.length },
-    { name: "agents", icon: "bot", label: "Agents", count: running },
-    { name: "skills", icon: "book", label: "Skills" },
-    { name: "routines", icon: "clock", label: "Routines", count: routines.filter((routine) => routine.active).length },
-    { name: "workflow", icon: "flow", label: "Workflow" },
-    { name: "connectors", icon: "plug", label: "Connectors" },
-    { name: "cost", icon: "coin", label: "Cost control" },
-    { name: "prs", icon: "pr", label: "Pull requests", count: openPrs, hot: true },
-    { name: "activity", icon: "activity", label: "Activity" },
-  ];
+  const counts: Partial<Record<ScreenName, number>> = {
+    inbox: inboxCount,
+    tasks: openTasks,
+    milestones: milestones.filter((m) => m.status === "open").length,
+    artifacts: artifacts.length,
+    agents: running,
+    routines: routines.filter((routine) => routine.active).length,
+    prs: openPrs,
+  };
+  const hot: readonly ScreenName[] = ["inbox", "prs"];
+  const items = navOf("desktop").map((name) => ({ name, ...SCREEN_INFO[name], count: counts[name], hot: hot.includes(name) }));
+  const phone = device === "phone";
+  const tabs = navOf("phone").map((name) => ({ name, ...SCREEN_INFO[name], count: hot.includes(name) ? counts[name] : undefined }));
 
   const initial = workspaces.find((entry) => entry.id === workspace.id)?.name?.[0] ?? "H";
 
@@ -536,10 +548,10 @@ export default function App() {
         : view.name;
 
   return (
-    <div className={collapsed ? "shell collapsed" : "shell"}>
+    <div className={phone ? "shell phone" : collapsed ? "shell collapsed" : "shell"}>
       <ConnectionBanner onSignIn={() => void logOut()} />
       <UpdateBanner />
-      <aside className={collapsed ? "rail collapsed" : "rail"}>
+      {phone ? null : <aside className={collapsed ? "rail collapsed" : "rail"}>
         <div className="brand" data-drag>
           {collapsed ? null : <Logo />}
           {collapsed ? null : <span className="name">Hulahoop</span>}
@@ -612,7 +624,7 @@ export default function App() {
             />
           ) : null}
         </footer>
-      </aside>
+      </aside>}
 
       {palette ? (
         <Palette
@@ -800,11 +812,20 @@ export default function App() {
 
       </main>
 
+      {phone ? (
+        <TabBar
+          tabs={tabs}
+          current={settingsTab ? "settings" : view.name === "issue" ? "tasks" : view.name}
+          onPick={(name) => (name === "settings" ? openSettings() : setView({ name } as View))}
+        />
+      ) : null}
+
       {settingsTab && (
         <Settings
           key={`${workspace.id}-${settingsTab}`}
           workspace={workspace}
           initialTab={settingsTab}
+          workspaceTab={workspaceSettings}
           onChanged={reload}
           onClose={closeSettings}
         />

@@ -199,16 +199,18 @@ export function GithubAccountBlock() {
   );
 }
 
-export default function Settings({ workspace, initialTab, onChanged, onClose }: {
+export default function Settings({ workspace, initialTab, workspaceTab: offersWorkspace = true, onChanged, onClose }: {
   workspace: Workspace;
   initialTab: Tab;
+  /** Offer the Workspace tab; without it the sheet is Personal only. */
+  workspaceTab?: boolean;
   onChanged: () => Promise<void>;
   onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const firstTab = useRef<HTMLButtonElement>(null);
   const workspaceTab = useRef<HTMLButtonElement>(null);
-  const [tab, setTab] = useState<Tab>(initialTab);
+  const [tab, setTab] = useState<Tab>(offersWorkspace ? initialTab : "personal");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [wsName, setWsName] = useState(workspace.name);
@@ -285,7 +287,7 @@ export default function Settings({ workspace, initialTab, onChanged, onClose }: 
     >
       <div className="settings-head">
         <h2 id="settings-title" className="fill">Settings</h2>
-        <div className="seg settings-tabs" role="tablist" aria-label="Settings section"
+        {offersWorkspace ? <div className="seg settings-tabs" role="tablist" aria-label="Settings section"
           onKeyDown={(event) => {
             if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
               event.preventDefault();
@@ -301,9 +303,10 @@ export default function Settings({ workspace, initialTab, onChanged, onClose }: 
           <button ref={workspaceTab} id="settings-workspace-tab" role="tab" aria-controls="settings-panel"
             aria-selected={tab === "workspace"} tabIndex={tab === "workspace" ? 0 : -1}
             onClick={() => switchTab("workspace")}>Workspace</button>
-        </div>
+        </div> : null}
       </div>
-      <div id="settings-panel" className="settings-content" role="tabpanel" aria-labelledby={`settings-${tab}-tab`}>
+      <div id="settings-panel" className="settings-content" role={offersWorkspace ? "tabpanel" : undefined}
+        aria-labelledby={offersWorkspace ? `settings-${tab}-tab` : undefined}>
         {tab === "personal" ? (
           <>
             <GithubAccountBlock />

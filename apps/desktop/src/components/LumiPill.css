@@ -33,3 +33,6 @@
   color: var(--accent-fg);
   font-size: var(--fs-xs);
 }
+
+/* On a phone the round Lumi button stands alone; the notice has no room. */
+[data-device="phone"] .as-peek { display: none; }

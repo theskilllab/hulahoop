@@ -1,0 +1,82 @@
+/* The phone layout: what it changes in the global sheet. App sets
+   `data-device` on <html>, so every rule here is scoped to it, never to a
+   width media query; component-owned classes keep their phone rules beside
+   the component. */
+
+/* Touch sizes, re-valued as a theme re-values colours. */
+[data-device="phone"] {
+  --fs-2xs: 11px;
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-md: 16px;
+  --fs-lg: 17px;
+  --fs-xl: 20px;
+  --fs-title: 22px;
+  --h-compact: 36px;
+  --h-control: 44px;
+  --h-row: 44px;
+  --h-tap: 44px;
+  --h-opt: 52px;
+  --tabbar-h: 52px;
+  --tabbar-clear: calc(var(--tabbar-h) + 2 * var(--s4));
+}
+
+/* Every control a finger presses is at least a tap tall; a text link and a
+   checkbox keep their own size. */
+[data-device="phone"] :is(button):not(.linkbtn),
+[data-device="phone"] [role="tab"],
+[data-device="phone"] [role="option"],
+[data-device="phone"] .sel-btn,
+[data-device="phone"] input:not([type="checkbox"]):not([type="radio"]),
+[data-device="phone"] select {
+  min-height: var(--h-tap);
+}
+[data-device="phone"] .icon-btn { min-width: var(--h-tap); }
+
+/* One column: no rail, and the stage leaves the tab bar's strip free. */
+[data-device="phone"] .shell { grid-template-columns: minmax(0, 1fr); }
+[data-device="phone"] .stage { padding-bottom: var(--tabbar-clear); }
+/* The search field is a keyboard door to screens the phone does not have. */
+[data-device="phone"] .page-search { display: none; }
+
+/* Lumi is a round glass button beside the tab bar. */
+[data-device="phone"] .as-pill {
+  right: var(--s4);
+  bottom: calc(var(--s4) + var(--safe-bottom));
+  z-index: 10;
+  width: var(--tabbar-h);
+  height: var(--tabbar-h);
+  padding: 0;
+  justify-content: center;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--bg-2) 82%, transparent);
+  -webkit-backdrop-filter: blur(24px) saturate(1.4);
+  backdrop-filter: blur(24px) saturate(1.4);
+}
+[data-device="phone"] .as-pill > span:not(.as-ic):not(.as-badge),
+[data-device="phone"] .as-pill kbd { display: none; }
+[data-device="phone"] .as-pill .as-badge { position: absolute; top: calc(-1 * var(--s1)); right: calc(-1 * var(--s1)); }
+
+/* A task covers the whole screen, the tab bar included. */
+[data-device="phone"] .side-panel {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  z-index: 20;
+  border-left: 0;
+  padding: var(--safe-top) 0 var(--safe-bottom);
+}
+
+/* The task page in one column: where it sits, its title, its properties, the rest. */
+[data-device="phone"] .tpage { display: flex; flex-direction: column; gap: var(--s5); }
+[data-device="phone"] .tpage-main { display: contents; }
+[data-device="phone"] .tpage-main > .crumb { order: -3; }
+[data-device="phone"] .tpage-title { order: -2; }
+[data-device="phone"] .tpage-side { order: -1; position: static; }
+
+/* Settings fill the screen. */
+[data-device="phone"] .settings-dialog {
+  width: 100%;
+  max-height: 100dvh;
+  border-radius: 0;
+}
