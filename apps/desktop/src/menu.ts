@@ -6,6 +6,7 @@
  * there is no menu, so the key handler maps the same shortcuts to the same ids
  * with `commandForKey`; either way App runs them through one function.
  */
+import { hasDesktopShell } from "./shell";
 import { savedPalette, THEMES } from "./theme";
 
 /** `settings`, `new.<thing>`, `view.<toggle>`, `go.<view>` or `theme:<theme id>`. */
@@ -32,7 +33,7 @@ function bridge(): ShellBridge | undefined {
 
 /** True under the desktop shell, where the native menu owns the shortcuts. */
 export function hasShell(): boolean {
-  return bridge() !== undefined;
+  return hasDesktopShell();
 }
 
 /** The menu command a key press stands for, or null when the menu does not own it. */
@@ -58,7 +59,7 @@ export function themeMenuEntries(): { id: string; label: string; group: string }
 /** Tells the shell which themes to list and which one to check. Without a shell it does nothing. */
 export function syncThemeMenu(): void {
   const shell = bridge();
-  if (!shell) return;
+  if (!shell || !hasShell()) return;
   const args = { themes: themeMenuEntries(), current: savedPalette() };
   // An older shell without the command must not break the page.
   Promise.resolve()

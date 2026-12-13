@@ -15,7 +15,7 @@ use std::process::Command;
 use std::sync::OnceLock;
 use std::thread;
 
-use crate::data_dir;
+use crate::desktop::data_dir;
 
 /// The sounds the page can ask for. `Both` is the Inbox notes with the Done
 /// notes after a short gap, in one file, so the gap is exact.

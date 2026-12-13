@@ -4,6 +4,7 @@ import inboxCss from "./components/InboxList.css?raw";
 import railBadgeCss from "./components/RailBadge.css?raw";
 import splitPaneCss from "./components/SplitPane.css?raw";
 import subTasksCss from "./components/SubTasksSection.css?raw";
+import welcomeCss from "./components/Welcome.css?raw";
 import css from "./styles.css?raw";
 
 // Stylesheet text checks for the layout rules no jsdom render can measure:
@@ -192,5 +193,49 @@ describe("the folded sidebar's count badge", () => {
     expect(bodies.some((body) => declares(body, "position", "absolute"))).toBe(true);
     expect(bodies.some((body) => declares(body, "background", "var(--accent)"))).toBe(true);
     expect(bodies.some((body) => declares(body, "color", "var(--accent-fg)"))).toBe(true);
+  });
+});
+
+describe("safe areas on a phone", () => {
+  const sides = ["top", "right", "bottom", "left"] as const;
+
+  it("the viewport covers the whole screen, notch included", async () => {
+    const { default: html } = await import("../index.html?raw");
+    const viewport = html.match(/<meta\s+name="viewport"\s+content="([^"]*)"/)?.[1] ?? "";
+    expect(viewport.split(",").map((part: string) => part.trim())).toContain("viewport-fit=cover");
+    expect(viewport).toContain("width=device-width");
+  });
+
+  it("each safe-area token is its env() inset, zero where there is none", () => {
+    const root = bodiesFor(css, ":root").join(";");
+    for (const side of sides) {
+      expect(root, side).toMatch(new RegExp(`--safe-${side}:\\s*env\\(safe-area-inset-${side},\\s*0px\\)`));
+    }
+  });
+
+  it("#root is padded by the four tokens", () => {
+    const paddings = bodiesFor(css, "#root")
+      .flatMap((body) => body.split(";"))
+      .filter((declaration) => /^\s*padding(-(top|right|bottom|left))?\s*:/.test(declaration))
+      .join(";");
+    for (const side of sides) expect(paddings, side).toContain(`var(--safe-${side})`);
+  });
+
+  it("the full-height frames fill #root instead of the viewport", () => {
+    const frames: [string, string][] = [
+      [css, ".shell"],
+      [css, ".boot"],
+      [welcomeCss, ".welcome"],
+    ];
+    for (const [sheet, selector] of frames) {
+      const bodies = bodiesFor(sheet, selector);
+      expect(bodies.length, selector).toBeGreaterThan(0);
+      for (const body of bodies) expect(body, selector).not.toContain("100vh");
+      expect(bodies.some((body) => declares(body, "height", "100%")), selector).toBe(true);
+    }
+  });
+
+  it("the page paints its own surface on the mobile shell", () => {
+    expect(bodiesFor(css, 'html[data-shell="mobile"] body').some((body) => declares(body, "background", "var(--bg)"))).toBe(true);
   });
 });

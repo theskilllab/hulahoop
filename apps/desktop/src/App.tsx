@@ -65,6 +65,7 @@ import { useRoutines } from "./useRoutines";
 import { navName } from "./railCount";
 import RailBadge from "./components/RailBadge";
 import { applyTheme, THEMES } from "./theme";
+import { isMobileShell } from "./shell";
 
 /** The tables behind what the rail and the board draw: tasks, runs, shelves and counts. */
 const SHELL_TABLES = [
@@ -157,7 +158,7 @@ export default function App() {
   /// On macOS the traffic lights sit inside the folded rail's 56px, so they go
   /// with the labels. Everywhere else this is a no-op.
   useEffect(() => {
-    invoke("set_traffic_lights", { visible: !collapsed }).catch(() => undefined);
+    if (hasShell()) invoke("set_traffic_lights", { visible: !collapsed }).catch(() => undefined);
   }, [collapsed]);
   const [wsMenu, setWsMenu] = useState(false);
   const [palette, setPalette] = useState(false);
@@ -287,6 +288,11 @@ export default function App() {
     (async () => {
       try {
         if (cancelled) return;
+        // A phone has no server of its own to fall back to: without a saved one it signs in first.
+        if (isMobileShell() && !savedRemote()) {
+          setView({ name: "connect" });
+          return;
+        }
         await load();
         setConnected(true);
       } catch (cause) {

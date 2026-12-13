@@ -1,4 +1,5 @@
 import { invoke } from "./api";
+import { hasShell } from "./menu";
 
 /// The desktop webview ignores `target="_blank"`, so a link to GitHub or a
 /// sign-in page did nothing. Every such link is handed to the system browser
@@ -8,7 +9,7 @@ export function installExternalLinks(): void {
     if (event.defaultPrevented || event.button !== 0) return;
     const link = (event.target as HTMLElement | null)?.closest<HTMLAnchorElement>("a[target='_blank']");
     if (!link || !/^https?:\/\//i.test(link.href)) return;
-    if (!(window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__) return;
+    if (!hasShell()) return;
     event.preventDefault();
     void invoke("open_url", { url: link.href }).catch(() => undefined);
   });

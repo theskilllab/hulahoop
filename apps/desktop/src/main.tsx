@@ -7,11 +7,7 @@ import { installExternalLinks } from "./links";
 import { installPageZoomGuard } from "./pageZoom";
 import "./styles.css";
 
-// The window's title bar is an overlay on macOS: the traffic lights float over
-// our first row, so that row has to make room for them.
-if (/Mac/i.test(navigator.platform) || /Mac OS X/i.test(navigator.userAgent)) {
-  document.documentElement.dataset.os = "mac";
-}
+import { loadShell, shellKind } from "./shell";
 import { applyTheme, watchSystemTheme } from "./theme";
 
 applyTheme();
@@ -61,13 +57,29 @@ window.addEventListener("dragover", (event) => {
 });
 window.addEventListener("drop", (event) => event.preventDefault());
 
-createRoot(document.getElementById("root")!).render(
-  <React.StrictMode>
-    <Boundary>
-      <App />
-    </Boundary>
-  </React.StrictMode>,
-);
+/** Marks the root with what the page runs in, for the stylesheet. */
+function markShell() {
+  const kind = shellKind();
+  document.documentElement.dataset.shell = kind;
+  // The window's title bar is an overlay on macOS: the traffic lights float over
+  // our first row, so that row has to make room for them. An iPhone's user agent
+  // also says "Mac OS X", and it has no traffic lights.
+  if (kind !== "mobile" && (/Mac/i.test(navigator.platform) || /Mac OS X/i.test(navigator.userAgent))) {
+    document.documentElement.dataset.os = "mac";
+  }
+}
+
+// The page has to know which shell it is in before App decides what to call.
+void loadShell().finally(() => {
+  markShell();
+  createRoot(document.getElementById("root")!).render(
+    <React.StrictMode>
+      <Boundary>
+        <App />
+      </Boundary>
+    </React.StrictMode>,
+  );
+});
 
 // The editor is not needed for the first screen, so it loads once that screen is
 // up. A failure here is left to the component that needs it, which reports it.

@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- longer than the limit when it was set; split it */
+import { hasDesktopShell, isMobileShell } from "./shell";
 import { outdatedMessage, reportOutdated, unknownToServer } from "./serverAge";
 import type { Effort } from "./effortRoll";
 import type { ToolFolder } from "./toolFolders";
@@ -543,8 +544,7 @@ export async function connect(): Promise<Connection> {
     return connection;
   }
 
-  const bridge = (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
-  if (bridge) {
+  if (hasDesktopShell()) {
     const { invoke } = await import("@tauri-apps/api/core");
     const info = await invoke<Connection>("connection");
     connection = info;
@@ -576,7 +576,9 @@ export function normalizeServer(input: string): string {
   if (!trimmed) {
     throw new Error("enter the server address, for example 192.168.1.19:9000");
   }
-  const withScheme = trimmed.includes("://") ? trimmed : `http://${trimmed}`;
+  // iOS refuses plain http and the app asks for no exception.
+  const scheme = isMobileShell() ? "https" : "http";
+  const withScheme = trimmed.includes("://") ? trimmed : `${scheme}://${trimmed}`;
   let parsed: URL;
   try {
     parsed = new URL(withScheme);

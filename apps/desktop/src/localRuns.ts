@@ -1,4 +1,5 @@
 import { invoke, type Connection } from "./api";
+import { isMobileShell } from "./shell";
 
 /**
  * Asked of the app's own server, whatever server the app is connected to: an
@@ -23,6 +24,8 @@ export type LocalRuns = "idle" | "active" | "unreachable";
  * decides whether to install anyway.
  */
 export async function localRuns(): Promise<LocalRuns> {
+  // A phone never runs a server of its own.
+  if (isMobileShell()) return "idle";
   let local: Connection;
   try {
     local = await invoke<Connection>("connection");
