@@ -3611,14 +3611,13 @@ button.link.danger-link { color: var(--bad); }
   display: flex;
   align-items: center;
   gap: var(--s2);
-  height: 34px;
-  padding: 0 var(--s3);
+  padding: var(--s1h) var(--s2);
   font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--text);
 }
 .task-col-head .n { color: var(--muted); font-weight: 500; font-variant-numeric: tabular-nums; }
-.task-col-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 0 var(--s1) var(--s1); }
+.task-col-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; border-radius: 0 0 var(--r-sm) var(--r-sm); }
 .task-col-empty { padding: var(--s3); font-size: var(--fs-sm); color: var(--muted); text-align: center; }
 .task-col-empty button.link { font-size: inherit; }
 
@@ -3627,8 +3626,7 @@ button.link.danger-link { color: var(--bad); }
   flex-direction: column;
   gap: var(--s1h);
   width: 100%;
-  /* stylelint-disable-next-line scale-unlimited/declaration-strict-value -- a board card's height; the scale has no step between 8 and 12 */
-  padding: 10px var(--s3);
+  padding: var(--s2);
   border: 0;
   border-bottom: 0.5px solid var(--line);
   border-radius: 0;
@@ -3638,8 +3636,7 @@ button.link.danger-link { color: var(--bad); }
   cursor: default;
   transition: background var(--t-fast);
 }
-.task-card:first-child { border-top-left-radius: var(--r-xs); border-top-right-radius: var(--r-xs); }
-.task-card:last-child { border-bottom: 0; border-bottom-left-radius: var(--r-xs); border-bottom-right-radius: var(--r-xs); }
+.task-card:last-child { border-bottom: 0; }
 .task-card:hover { background: color-mix(in srgb, var(--bg-3) 45%, var(--bg)); }
 .task-card[aria-current="true"] { background: var(--accent-soft); }
 .task-card.dragging { opacity: 0.45; }
