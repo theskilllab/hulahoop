@@ -40,14 +40,17 @@ export default function Routines({
   routines,
   onChanged,
   onOpenReport,
+  initialSelectedId = null,
 }: {
   routines: Routine[];
   /** Loads the list again after a change. */
   onChanged: () => Promise<void>;
   onOpenReport: (messageId: string) => void;
+  /** The routine to open first; an id not in the list opens the first routine shown. */
+  initialSelectedId?: string | null;
 }) {
   const [filter, setFilter] = useState<Filter>("all");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(initialSelectedId);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const now = new Date();

@@ -14,6 +14,7 @@ vi.mock("../lumiApi", () => lumiApi);
 
 import Lumi from "./Lumi";
 import type { LumiAction, LumiSkipped } from "../lumiApi";
+import type { CreatedRoutine } from "../routineApi";
 import { publishTaskLinks } from "../taskLinks";
 import { announce } from "../changes";
 
@@ -69,6 +70,9 @@ function message(id: string, role: "user" | "lumi", body: string) {
     actions: [] as LumiAction[],
     chips: [] as string[],
     skipped: [] as LumiSkipped[],
+    routineId: null as string | null,
+    title: null as string | null,
+    createdRoutines: [] as CreatedRoutine[],
   };
 }
 
@@ -84,6 +88,7 @@ function renderLumi(onOpenTask = vi.fn(), onActed = vi.fn()) {
       onActed={onActed}
       onOpenSettings={() => {}}
       onOpenIssue={onOpenIssue}
+      onOpenRoutine={() => {}}
     />,
   );
   return { container, onOpenTask, onOpenIssue, onActed };
@@ -426,6 +431,7 @@ describe("a report opened from elsewhere", () => {
         onActed={() => {}}
         onOpenSettings={() => {}}
         onOpenIssue={() => {}}
+        onOpenRoutine={() => {}}
         focusMessage={focusMessage}
         onFocused={onFocused}
       />,
@@ -478,6 +484,7 @@ describe("a report opened from elsewhere", () => {
         onActed={() => {}}
         onOpenSettings={() => {}}
         onOpenIssue={() => {}}
+        onOpenRoutine={() => {}}
         focusMessage="a"
         onFocused={onFocused}
       />,

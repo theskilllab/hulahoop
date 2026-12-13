@@ -29,6 +29,26 @@ export interface Routine {
   runs: RoutineFiring[];
 }
 
+/** A routine as a Lumi reply lists it: enough for the panel's card. */
+export interface CreatedRoutine {
+  id: string;
+  name: string;
+  /** "Daily at 18:00" */
+  schedule: string;
+  /** "18:00", the value of a time field. */
+  at: string;
+  deleted: boolean;
+}
+
+/** What `updateRoutine` can change; a key left out stays as it is. */
+export interface RoutineEdit {
+  name?: string;
+  prompt?: string;
+  every?: string;
+  at?: string;
+  weekday?: string;
+}
+
 const FIRING_FIELDS = "id trigger status reason startedAt messageId";
 
 /** A workspace's routines, oldest first, each with its last 20 firings. */
@@ -75,4 +95,15 @@ export async function setWorkspaceTimeZone(workspaceId: string, timeZone: string
     { workspaceId, timeZone },
   );
   return data.setWorkspaceTimeZone;
+}
+
+/** Changes a routine; what is left out stays. Returns the routine as the card shows it. */
+export async function updateRoutine(id: string, edit: RoutineEdit): Promise<CreatedRoutine> {
+  const data = await gql<{ updateRoutine: CreatedRoutine }>(
+    `mutation ($id: UUID!, $name: String, $prompt: String, $every: String, $at: String, $weekday: String) {
+       updateRoutine(id: $id, name: $name, prompt: $prompt, every: $every, at: $at, weekday: $weekday) { id name schedule at deleted }
+     }`,
+    { id, ...edit },
+  );
+  return data.updateRoutine;
 }
