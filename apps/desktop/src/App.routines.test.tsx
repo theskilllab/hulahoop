@@ -44,11 +44,19 @@ vi.mock("./screens/Inbox", async () => ({ default: (await import("./test/screenS
 vi.mock("./screens/Artifacts", async () => ({ default: (await import("./test/screenStubs")).stub("artifacts") }));
 vi.mock("./screens/Agents", async () => ({ default: (await import("./test/screenStubs")).stub("agents") }));
 vi.mock("./screens/Skills", async () => ({ default: (await import("./test/screenStubs")).stub("skills") }));
-// A stand-in that shows how many routines it was given and opens one report.
+// A stand-in that shows how many routines it was given and which it starts on, and opens one report.
 vi.mock("./screens/Routines", () => ({
-  default: function RoutinesStub({ routines, onOpenReport }: { routines: unknown[]; onOpenReport: (id: string) => void }) {
+  default: function RoutinesStub({
+    routines,
+    onOpenReport,
+    initialSelectedId,
+  }: {
+    routines: unknown[];
+    onOpenReport: (id: string) => void;
+    initialSelectedId?: string | null;
+  }) {
     return (
-      <div data-testid="screen-routines" data-count={routines.length}>
+      <div data-testid="screen-routines" data-count={routines.length} data-selected={initialSelectedId ?? ""}>
         <button onClick={() => onOpenReport("m1")}>Open report m1</button>
       </div>
     );
@@ -166,5 +174,22 @@ describe("opening a report from the Routines screen", () => {
     const lumi = screen.getByTestId("lumi");
     expect(lumi.dataset.open).toBe("yes");
     expect(lumi.dataset.focus).toBe("m1");
+  });
+});
+
+describe("opening a routine from Lumi's panel", () => {
+  it("shows the Routines screen on that routine and leaves the panel as it was", async () => {
+    routineApi.loadRoutines.mockResolvedValue([routine("r1", true), routine("r2", true)]);
+    await boot();
+    await userEvent.click(screen.getByRole("button", { name: "Open routine r2" }));
+    const routines = await screen.findByTestId("screen-routines");
+    expect(routines.dataset.selected).toBe("r2");
+    expect(screen.queryByTestId("screen-tasks")).toBeNull();
+  });
+
+  it("starts the screen on no routine in particular from the sidebar", async () => {
+    await boot();
+    await userEvent.click(row("Routines"));
+    expect((await screen.findByTestId("screen-routines")).dataset.selected).toBe("");
   });
 });

@@ -16,7 +16,22 @@ export function creating(name: string) {
   };
 }
 
-/** A stand-in Lumi panel that shows whether it is open and which message it is asked to show. */
-export function LumiStub({ open, focusMessage }: { open: boolean; focusMessage?: string | null }) {
-  return <div data-testid="lumi" data-open={open ? "yes" : "no"} data-focus={focusMessage ?? ""} />;
+/**
+ * A stand-in Lumi panel that shows whether it is open and which message it is
+ * asked to show, and opens routine r2 as a routine card's Open routine does.
+ */
+export function LumiStub({
+  open,
+  focusMessage,
+  onOpenRoutine,
+}: {
+  open: boolean;
+  focusMessage?: string | null;
+  onOpenRoutine?: (id: string) => void;
+}) {
+  return (
+    <div data-testid="lumi" data-open={open ? "yes" : "no"} data-focus={focusMessage ?? ""}>
+      <button onClick={() => onOpenRoutine?.("r2")}>Open routine r2</button>
+    </div>
+  );
 }

@@ -14,6 +14,7 @@ vi.mock("../lumiApi", () => lumiApi);
 
 import Lumi from "./Lumi";
 import type { LumiAction, LumiSkipped } from "../lumiApi";
+import type { CreatedRoutine } from "../routineApi";
 import { publishTaskLinks } from "../taskLinks";
 import { announce } from "../changes";
 
@@ -69,6 +70,9 @@ function message(id: string, role: "user" | "lumi", body: string) {
     actions: [] as LumiAction[],
     chips: [] as string[],
     skipped: [] as LumiSkipped[],
+    routineId: null as string | null,
+    title: null as string | null,
+    createdRoutines: [] as CreatedRoutine[],
   };
 }
 

@@ -370,3 +370,20 @@ describe("the empty screen", () => {
     expect(screen.queryByRole("button", { name: /New routine/i })).toBeNull();
   });
 });
+
+describe("opening the screen on a routine", () => {
+  it("starts on the routine it is given", () => {
+    const { container } = render(
+      <Routines routines={[recap(), digest()]} onChanged={async () => {}} onOpenReport={() => {}} initialSelectedId="r2" />,
+    );
+    expect(paneTitle(container)).toContain("Weekly digest");
+    expect(rowOf(container, "Weekly digest").getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("falls back to the first routine for an id it does not have", () => {
+    const { container } = render(
+      <Routines routines={[recap(), digest()]} onChanged={async () => {}} onOpenReport={() => {}} initialSelectedId="gone" />,
+    );
+    expect(paneTitle(container)).toContain("Daily recap");
+  });
+});
