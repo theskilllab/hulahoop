@@ -22,7 +22,7 @@ pub(crate) mod actions;
 pub(crate) mod answer;
 mod named_tasks;
 mod snapshot;
-mod task_files;
+pub(crate) mod task_files;
 
 use answer::Answer;
 use task_files::JobFiles;

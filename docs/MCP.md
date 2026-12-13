@@ -608,6 +608,8 @@ with a request for the id.
 | `read_comments` | **`task`**, `since` | as the run tool |
 | `list_runs` | **`task`** | `{"runs": [{"id", "agent", "status", "attempt", "started_at", "finished_at", "summary", "error"}]}`, newest first |
 | `read_agent_activity` | **`agent`** (id or name), `limit` (default 50, at most 200), `before` (a line's `at`), `workspace` | `{"lines": [{"at", "kind", "text", "task", "run"}], "more"}`, newest first: the lines of the Agents screen's Activity log (`kind` is `picked_up`, `pull_request`, `finished`, `asked`, `failed`, `timed_out` or `stopped`); `more` is true while older lines exist. An agent outside the workspace is "no such agent" |
+| `list_artifacts` | `milestone` (id), `project` (id), `task` (id or key), `workspace` | `{"artifacts": [{"id", "title", "kind", "text_size", "updated_at", "files": [{"id", "filename", "mime", "size", "zip"}]}]}`, oldest first, sizes in bytes: what the milestone, the project itself (not its milestones or tasks) or the task keeps. Exactly one of `milestone`, `project` and `task`, else "name one of milestone, project or task". `kind` is the artifact's type; `text_size` is the length of its Markdown text, 0 when none. `workspace`, when given, must be the owner's |
+| `read_artifact` | **`artifact`** (id), `file` (a file id from the listing), `entry` (a path inside a zip), `offset` (bytes, default 0) | Always `"artifact"` and `"title"`, and for a file `"file"`, `"filename"`, `"mime"`, `"size"`. Without `file`: the artifact's text when it has any, else its only file, else refused with how many it holds. Text: `{"text", "offset", "next_offset", "remaining"}`, at most 64 KiB cut on a character boundary; `next_offset` is null at the end; an `offset` past the end, inside a character or negative is refused. A zip (by mime or a `.zip` name) without `entry`: `{"entries": [{"path", "size"}], "entries_left_out"}`, at most 500 files, no directories, uncompressed sizes; `offset` is ignored. A file that gives no text: `{"unread": <reason>}`, one of "not text (<mime>)" (an entry's name stands in for its mime), "over the 10 MB limit (<size>)", "not valid UTF-8", "could not be read" |
 | `create_task` | **`title`**, `body`, `project` (id), `workspace`, `priority` (`urgent`, `high`, `medium` or `low`; default `medium`) | `{"id", "key", "status": "backlog"}`; without a project, a task with no repository |
 | `comment` | **`task`**, **`body`** | `{"id", "created_at"}`; mentions act as in the desktop |
 | `answer_question` | **`task`**, **`answer`** | `{"key", "status"}`; refused when blank or when the task is not blocked. On a task that waits on a proposed split the result adds `"split": "accepted" \| "rejected" \| "unclear"` and, when the person is told something, `"note"`. The answer is read by the decision model: a sure yes accepts (as `accept_split`); a sure no rejects, and the answer is the reason the next planning turn reads; a yes that asks for a different split rejects with that reason; anything else, or no decision model, or one that does not answer, is `unclear`: nothing changes, the text is kept as a comment and the person is told once per proposal. An answer that is exactly `accept_split` or `reject_split` (backticks and quotes aside, any case) accepts, or rejects with no reason, without being read |
@@ -954,6 +956,12 @@ as the desktop's Abandon button.
 
 The routine tools act only on a routine of a workspace the caller is a member
 of, and `set_time_zone` only for an owner of the workspace.
+
+`list_artifacts` and `read_artifact` only read. A milestone, project, task or
+artifact outside the caller's workspaces is "no such milestone", "no such
+project", "no such task" or "no such artifact", the same text as one that does
+not exist. They are separate from the run tools of the same names, which read
+only the run's own task and its project.
 
 ## Versioning
 

@@ -232,7 +232,7 @@ fn job_filename(name: &str) -> String {
     }
 }
 
-fn is_text(mime: &str, name: &str) -> bool {
+pub(crate) fn is_text(mime: &str, name: &str) -> bool {
     let extension = name.rsplit_once('.').map(|(_, extension)| extension);
     mime.starts_with("text/")
         || mime == "application/json"
