@@ -30,8 +30,73 @@ pnpm tauri ios build --target aarch64-sim --debug   # or: pnpm tauri ios dev
 ```
 
 CI does the same in `.github/workflows/ios.yml`, started by hand
-(`gh workflow run ios.yml`) or by the TestFlight workflow. It does not run on
-pull requests.
+(`gh workflow run ios.yml`). It does not run on pull requests.
+
+## TestFlight
+
+`.github/workflows/testflight.yml` builds the app for devices on a GitHub
+macOS runner (`macos-26`, for Xcode 26, the oldest Apple accepts), lets Apple
+sign it and uploads it to TestFlight. It starts by hand
+(`gh workflow run testflight.yml --repo theskilllab/hulahoop`) and on every
+pushed `v*` tag, pre-releases included. It never runs on pull requests, and
+the Mac release (`release.yml`) does not depend on it.
+
+### Secrets
+
+Repository secrets on `theskilllab/hulahoop` (Settings, Secrets and variables,
+Actions), all from the App Store Connect API key named `hulahoop-testflight`
+(Admin access):
+
+| Secret | What it must contain |
+| --- | --- |
+| `TESTFLIGHT_API_KEY_ID` | The key's Key ID, as shown in the Key ID column (10 characters). |
+| `TESTFLIGHT_API_ISSUER_ID` | The Issuer ID shown above the keys table (a UUID). |
+| `TESTFLIGHT_API_KEY_P8` | The whole text of the downloaded `AuthKey_<Key ID>.p8` file, including the `-----BEGIN PRIVATE KEY-----` and `-----END PRIVATE KEY-----` lines. Not base64. |
+
+```sh
+gh secret set TESTFLIGHT_API_KEY_P8 --repo theskilllab/hulahoop < AuthKey_XXXXXXXXXX.p8
+gh secret set TESTFLIGHT_API_KEY_ID --repo theskilllab/hulahoop
+gh secret set TESTFLIGHT_API_ISSUER_ID --repo theskilllab/hulahoop
+```
+
+A run with one of them missing fails in its first step and names it. The Mac
+release's `APPLE_API_*` secrets belong to another key and are not read here.
+To receive builds, a person must be an internal tester of the app in
+TestFlight.
+
+### Signing
+
+Signing is automatic. Tauri reads the key through `APPLE_API_KEY`,
+`APPLE_API_ISSUER` and `APPLE_API_KEY_PATH` (set only in the build step) and
+exports with `-allowProvisioningUpdates`, so Xcode asks Apple for a
+cloud-managed distribution certificate and an App Store profile and renews
+them itself. Nobody creates a certificate or a profile, and nothing stored in
+the repository expires. The key file is written to
+`~/.appstoreconnect/private_keys` for the build and the upload, and removed at
+the end of the run whether it passed or not.
+
+### Version and build number
+
+- The version is the tag of a tag run, or, for a manual run, the nearest `v*`
+  tag behind the commit (`scripts/ios-version.sh`). The `v` and any
+  pre-release suffix are dropped: `v0.3.0-rc1` is delivered as `0.3.0`. A run
+  with no such tag fails.
+- The build number is the workflow's run number (`github.run_number`), so it
+  rises by one on every run.
+- Re-running a run whose upload succeeded is refused by the store, because the
+  build number is the same: start a new run instead. Renaming or recreating
+  the workflow file restarts the count.
+
+### Encryption and processing
+
+`apps/desktop/src-tauri/Info.ios.plist` sets `ITSAppUsesNonExemptEncryption`
+to `false`, a statement to Apple that the app uses only exempt encryption (the
+system's HTTPS). Without it each build waits at "Missing Compliance" in
+TestFlight until someone answers on the website.
+
+The run ends when the upload is accepted (`scripts/testflight-upload.sh`
+fails it with the store's message otherwise). It does not wait for Apple's
+processing; a processing failure arrives by Apple's e-mail.
 
 ## Regenerate `gen/apple`
 
