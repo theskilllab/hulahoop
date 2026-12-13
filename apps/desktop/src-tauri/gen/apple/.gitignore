@@ -1,3 +1,5 @@
 xcuserdata/
 build/
 Externals/
+Pods/
+Podfile.lock
