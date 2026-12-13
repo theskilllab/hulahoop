@@ -932,9 +932,19 @@ mod memory_tests;
 #[path = "resources/tests/rank.rs"]
 mod rank_tests;
 
+#[cfg(all(test, target_os = "linux"))]
+#[path = "resources/tests/grandchild.rs"]
+mod grandchild;
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "resources/tests/session.rs"]
+mod session_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    use crate::resources::grandchild;
     #[cfg(target_os = "linux")]
     use crate::shares::Groups;
     #[cfg(target_os = "linux")]
@@ -1043,11 +1053,10 @@ mod tests {
             let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
             Some(stat[stat.rfind(')')? + 2..].split(' ').next()?.to_string())
         };
-        let mut agent = Command::new("sh")
-            .args(["-c", "setsid sleep 30 & wait"])
-            .process_group(0)
-            .spawn()
-            .unwrap();
+        let mut command = Command::new("sleep");
+        command.arg("30").process_group(0);
+        grandchild::in_own_session(&mut command, "exec sleep 30");
+        let mut agent = command.spawn().unwrap();
         let pgid = agent.id() as i64;
         let meter = Meter::new(Need::DEFAULT);
         meter.agent_is(pgid);
@@ -1114,14 +1123,10 @@ mod tests {
         let meter = Meter::new(Need::DEFAULT);
         meter.join(groups.for_run("test-run").unwrap());
         // A child that fills memory in a group of its own, as a build would.
-        let mut agent = Command::new("sh")
-            .args([
-                "-c",
-                "sleep 0.5; setsid sh -c 'tail /dev/zero' ; echo done; sleep 30",
-            ])
-            .process_group(0)
-            .spawn()
-            .unwrap();
+        let mut command = Command::new("sleep");
+        command.arg("30").process_group(0);
+        grandchild::in_own_session(&mut command, "sleep 0.5; exec tail /dev/zero");
+        let mut agent = command.spawn().unwrap();
         let pgid = agent.id() as i64;
         meter.sample(pgid);
         meter.limit(64 << 20, None);
@@ -1167,11 +1172,10 @@ mod tests {
     #[test]
     fn a_real_grandchild_in_its_own_group_is_measured_with_the_run() {
         use std::os::unix::process::CommandExt;
-        let mut child = Command::new("sh")
-            .args(["-c", "setsid sleep 30 & wait"])
-            .process_group(0)
-            .spawn()
-            .unwrap();
+        let mut command = Command::new("sleep");
+        command.arg("30").process_group(0);
+        grandchild::in_own_session(&mut command, "exec sleep 30");
+        let mut child = command.spawn().unwrap();
         let pgid = child.id() as i64;
         let meter = Meter::new(Need::DEFAULT);
         let mut groups = Vec::new();
