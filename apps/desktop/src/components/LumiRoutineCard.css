@@ -1,0 +1,14 @@
+.as-rt {
+  display: grid;
+  gap: var(--s2);
+  padding: var(--s3);
+  background: var(--bg-2);
+  border-radius: var(--r-md);
+}
+
+.as-rt-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+}

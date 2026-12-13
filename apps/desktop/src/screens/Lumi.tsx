@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { askLumi, loadLumiMessages, type LumiMessage, type Workspace } from "../api";
 import Icon from "../Icon";
-import LumiActions from "../components/LumiActions";
 import LumiChips from "../components/LumiChips";
-import LumiSources, { LumiReading } from "../components/LumiSources";
-import { MarkdownView } from "../components/prose";
+import LumiPill from "../components/LumiPill";
+import LumiReply from "../components/LumiReply";
+import { LumiReading } from "../components/LumiSources";
 import { touches, useReloadOnChange } from "../changes";
+import { useLumiUnread } from "../useLumiUnread";
+
+const NONE: LumiMessage[] = [];
 
 /**
  * Lumi, the workspace's assistant: a pill in the corner, a panel over the page.
@@ -14,7 +17,8 @@ import { touches, useReloadOnChange } from "../changes";
  * question lands at once; the answer is a turn of the workspace's own harness,
  * so the panel polls until the reply row arrives. Lumi changes things only
  * when asked, through the person's own tools, and a reply lists what it did
- * while answering.
+ * while answering. A routine's report is Lumi speaking first: it is never an
+ * answer to the question waiting, and the closed pill counts the unread ones.
  */
 export default function Lumi({
   workspace,
@@ -24,6 +28,7 @@ export default function Lumi({
   onActed,
   onOpenSettings,
   onOpenIssue,
+  onOpenRoutine,
   focusMessage = null,
   onFocused,
 }: {
@@ -37,12 +42,18 @@ export default function Lumi({
   onOpenSettings: () => void;
   /** Opens a task Lumi names as a source. */
   onOpenIssue: (id: string) => void;
+  /** Opens a routine Lumi created, on the Routines screen. */
+  onOpenRoutine: (id: string) => void;
   /** A message to scroll into view once the panel is open and has it loaded. */
   focusMessage?: string | null;
   /** The message was shown, so the same one can be asked for again. */
   onFocused?: () => void;
 }) {
-  const [messages, setMessages] = useState<LumiMessage[]>([]);
+  // Kept with the workspace it was loaded for, so a switch never shows or marks seen the other's.
+  const [loaded, setLoaded] = useState<{ workspaceId: string; messages: LumiMessage[] } | null>(null);
+  const mine = loaded?.workspaceId === workspace.id ? loaded.messages : null;
+  const messages = mine ?? NONE;
+  const unread = useLumiUnread(workspace.id, mine, open);
   const [wide, setWide] = useState(false);
   const [text, setText] = useState("");
   const [failure, setFailure] = useState<string | null>(null);
@@ -62,9 +73,9 @@ export default function Lumi({
 
   const refresh = useCallback(async () => {
     try {
-      const loaded = await loadLumiMessages(workspace.id);
-      setMessages(loaded);
-      const acted = loaded.filter((m) => m.actions.length > 0).map((m) => m.id);
+      const fresh = await loadLumiMessages(workspace.id);
+      setLoaded({ workspaceId: workspace.id, messages: fresh });
+      const acted = fresh.filter((m) => m.actions.length > 0).map((m) => m.id);
       const known = actedIds.current;
       actedIds.current = new Set(acted);
       // The first load shows what was already done; only a new reply's changes are news.
@@ -79,15 +90,19 @@ export default function Lumi({
   }, [refresh]);
   // A question is stored as a message and answered by a job; either one changing is news here.
   // Each lookup Lumi makes is a recorded call, and the reading state follows them.
+  // A routine card says when its routine was deleted.
   useReloadOnChange(refresh, (change) =>
-    touches(change, ["lumi_messages", "runner_jobs", "mcp_calls"]),
+    touches(change, ["lumi_messages", "runner_jobs", "mcp_calls", "routines"]),
   );
 
+  // A report can land while a question waits; it is not the answer, so the talk ignores it.
+  const talk = messages.filter((message) => !message.routineId);
+  const asked = talk[talk.length - 1];
   /** The server stores the question at once; a trailing user row means Lumi owes an answer. */
-  const thinking = messages.length > 0 && messages[messages.length - 1].role === "user";
+  const thinking = asked?.role === "user";
 
   const last = messages[messages.length - 1];
-  const quickReplies = last?.role === "lumi" ? last.chips : [];
+  const quickReplies = last?.role === "lumi" && !last.routineId ? last.chips : [];
 
   // New words go where the eye already is: the bottom.
   useEffect(() => {
@@ -127,22 +142,7 @@ export default function Lumi({
     onActed();
   }
 
-  if (!open) {
-    return (
-      <button
-        className="as-pill"
-        onClick={() => onToggle(true)}
-        aria-expanded={false}
-        aria-label="Open Lumi"
-      >
-        <span className="as-ic">
-          <Icon name="spark" size={18} />
-        </span>
-        <span>Ask Lumi</span>
-        <kbd>⌘J</kbd>
-      </button>
-    );
-  }
+  if (!open) return <LumiPill unread={unread} onOpen={() => onToggle(true)} />;
 
   return (
     <aside
@@ -206,24 +206,16 @@ export default function Lumi({
               <div className="as-c">{message.body}</div>
             </div>
           ) : (
-            <div key={message.id} className="as-m bot" data-message-id={message.id}>
-              <span className="av bot">
-                <Icon name="spark" size={14} />
-              </span>
-              <div className="as-c">
-                <MarkdownView className="as-md" value={message.body} mentions={[]} />
-                <LumiActions
-                  actions={message.actions}
-                  skipped={message.skipped}
-                  onOpen={onOpenIssue}
-                  onUndone={() => void undone()}
-                />
-                <LumiSources sources={message.sources} onOpen={onOpenIssue} />
-                {message === last && quickReplies.length > 0 ? (
-                  <LumiChips chips={quickReplies} onPick={(chip) => void send(chip)} />
-                ) : null}
-              </div>
-            </div>
+            <LumiReply
+              key={message.id}
+              message={message}
+              chips={message === last ? quickReplies : NO_CHIPS}
+              onOpenIssue={onOpenIssue}
+              onOpenRoutine={onOpenRoutine}
+              onUndone={() => void undone()}
+              onExpand={() => setWide(true)}
+              onPick={(chip) => void send(chip)}
+            />
           ),
         )}
         {messages.length === 0 && configured ? (
@@ -235,7 +227,7 @@ export default function Lumi({
               <Icon name="spark" size={14} />
             </span>
             <div className="as-c">
-              <LumiReading task={messages[messages.length - 1].reading} />
+              <LumiReading task={asked?.reading ?? null} />
             </div>
           </div>
         ) : null}
@@ -273,6 +265,8 @@ export default function Lumi({
     </aside>
   );
 }
+
+const NO_CHIPS: string[] = [];
 
 /** What a person new to Lumi might ask first. */
 const STARTERS = ["What needs my attention?", "Clean up the board", "Which agent is free?"];

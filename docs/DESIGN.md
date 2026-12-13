@@ -221,15 +221,15 @@ A routine is a scheduled report that Lumi posts in the Lumi panel. Routines can 
 
 ## 13. Lumi interactions
 
-Built in the app, except three parts: the routine card and Lumi speaking first wait for Routines (HUL-66), and Lumi's questions in the Inbox are HUL-135. Each is marked below.
+Built in the app, except Lumi's questions in the Inbox, which are HUL-135 and marked below.
 
 Lumi acts when asked and then shows what it did. There is no Apply card (HUL-101). In the app: `screens/Lumi.tsx`, `components/LumiActions.tsx`, `LumiSources.tsx`, `LumiChips.tsx`, `LumiActivityRow.tsx`. Lumi works only through the person tools (`AGENTS.md`, Person tools), so what it can do is what the person can do.
 
 - **Reading state:** a reply with `reading` shows a spinner row, then fills in the answer and `sources` (links that open the task). See `asReply` lookup rule.
 - **Action list (`m.acts`):** one row per action with a glyph and a hidden word, so state never relies on colour: done (green check), skipped (grey dash, with reason), refused (red cross, with reason). Rows link task IDs. Reversible rows carry `undo` and show an Undo link. Cancelling a run acts at once and is marked "This can't be undone".
 - **Asking back:** a plain question plus quick-reply chips (`chips`), which send themselves as the answer.
-- **Not built yet (HUL-66).** **Routine card (`m.rtCard`):** created at once, with Change time (inline time field) and Open routine.
-- **Not built yet (HUL-66).** **Lumi speaks first:** `rtPost` adds a message with `from:'routine'`, a "routine" tag and a Full report button. While Lumi is closed it counts as unread: the Ask Lumi pill shows a badge and a small peek chip above it.
+- **Routine card (`m.rtCard`):** created at once, with Change time (inline time field) and Open routine.
+- **Lumi speaks first:** `rtPost` adds a message with `from:'routine'`, a "routine" tag and a Full report button. Full report opens the report in place and the panel goes wide. While Lumi is closed it counts as unread: the Ask Lumi pill shows a badge and a small peek chip above it.
 - **Not built yet (HUL-135).** **Inbox:** `k:'ask'` items ("Lumi asks · REL-110") show the question and an Answer box. Answering adds your reply to the task.
 - **Task activity:** comments with `act` render as "Lumi, for you · started this task" on a soft accent row, separate from your own comments and from agents. Use `lumiLog` / `lumiUnlog` when Lumi changes a task.
 - Sample data uses ATL, REL, DOC and TSK IDs, so the examples use those.

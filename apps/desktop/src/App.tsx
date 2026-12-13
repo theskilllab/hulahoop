@@ -91,7 +91,7 @@ type View =
   | { name: "artifacts" }
   | { name: "agents" }
   | { name: "skills" }
-  | { name: "routines" }
+  | { name: "routines"; selected?: string }
   | { name: "workflow" }
   | { name: "connectors" }
   | { name: "cost" }
@@ -688,6 +688,9 @@ export default function App() {
 
         {view.name === "routines" && (
           <Routines
+            // A new key starts the screen again, so a second Open routine lands too.
+            key={view.selected ?? "list"}
+            initialSelectedId={view.selected ?? null}
             routines={routines}
             onChanged={reloadRoutines}
             onOpenReport={(messageId) => {
@@ -852,6 +855,7 @@ export default function App() {
         onActed={() => void refresh()}
         onOpenSettings={() => openSettings("workspace")}
         onOpenIssue={(id) => setView({ name: "issue", id })}
+        onOpenRoutine={(id) => setView({ name: "routines", selected: id })}
         focusMessage={lumiFocus}
         onFocused={() => setLumiFocus(null)}
       />

@@ -4,6 +4,7 @@ import type { Effort } from "./effortRoll";
 import type { ToolFolder } from "./toolFolders";
 import type { LumiAction, LumiSkipped } from "./lumiApi";
 import type { ProposalTask } from "./proposals";
+import type { CreatedRoutine } from "./routineApi";
 
 /** The six columns of the board, plus the states a task can leave it through. */
 export type IssueStatus =
@@ -380,6 +381,12 @@ export interface LumiMessage {
   chips: string[];
   /** On an answer: what Lumi chose not to do, and why. */
   skipped: LumiSkipped[];
+  /** On a routine's report: the routine. Null on every other message. */
+  routineId: string | null;
+  /** On a routine's report: its title, "Daily recap · 11 Dec". */
+  title: string | null;
+  /** On a reply: the routines its job created, deleted ones too. */
+  createdRoutines: CreatedRoutine[];
 }
 
 export type WorkflowSection = {
@@ -1328,7 +1335,7 @@ export async function updateWorkspace(
   return data.updateWorkspace;
 }
 
-const LUMI_FIELDS = `id role body context createdAt askedBy reading { issueId key title } sources { issueId key title } actions { ${LUMI_ACTION_FIELDS} } chips skipped { task { issueId key title } reason }`;
+const LUMI_FIELDS = `id role body context createdAt askedBy reading { issueId key title } sources { issueId key title } actions { ${LUMI_ACTION_FIELDS} } chips skipped { task { issueId key title } reason } routineId title createdRoutines { id name schedule at deleted }`;
 
 export async function loadLumiMessages(workspaceId: string): Promise<LumiMessage[]> {
   const data = await gql<{ lumiMessages: LumiMessage[] }>(

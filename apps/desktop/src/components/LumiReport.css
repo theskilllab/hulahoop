@@ -1,0 +1,13 @@
+.as-from {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+/* A max-height, not a line clamp: the body is markdown with block children, and a line clamp does not hold across them. */
+.as-clamp {
+  max-height: calc(1.55em * 6);
+  overflow: hidden;
+  mask-image: linear-gradient(#000 70%, transparent);
+}

@@ -88,6 +88,7 @@ function renderLumi(onOpenTask = vi.fn(), onActed = vi.fn()) {
       onActed={onActed}
       onOpenSettings={() => {}}
       onOpenIssue={onOpenIssue}
+      onOpenRoutine={() => {}}
     />,
   );
   return { container, onOpenTask, onOpenIssue, onActed };
@@ -430,6 +431,7 @@ describe("a report opened from elsewhere", () => {
         onActed={() => {}}
         onOpenSettings={() => {}}
         onOpenIssue={() => {}}
+        onOpenRoutine={() => {}}
         focusMessage={focusMessage}
         onFocused={onFocused}
       />,
@@ -482,6 +484,7 @@ describe("a report opened from elsewhere", () => {
         onActed={() => {}}
         onOpenSettings={() => {}}
         onOpenIssue={() => {}}
+        onOpenRoutine={() => {}}
         focusMessage="a"
         onFocused={onFocused}
       />,

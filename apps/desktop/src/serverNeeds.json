@@ -228,6 +228,15 @@
         "chips": {},
         "context": {},
         "createdAt": {},
+        "createdRoutines": {
+          "fields": {
+            "at": {},
+            "deleted": {},
+            "id": {},
+            "name": {},
+            "schedule": {}
+          }
+        },
         "id": {},
         "reading": {
           "fields": {
@@ -237,6 +246,7 @@
           }
         },
         "role": {},
+        "routineId": {},
         "skipped": {
           "fields": {
             "reason": {},
@@ -255,7 +265,8 @@
             "key": {},
             "title": {}
           }
-        }
+        },
+        "title": {}
       },
       "screens": [
         "Lumi"
@@ -2141,6 +2152,30 @@
         "UUID"
       ]
     },
+    "updateRoutine": {
+      "args": {
+        "at": {},
+        "every": {},
+        "id": {},
+        "name": {},
+        "prompt": {},
+        "weekday": {}
+      },
+      "fields": {
+        "at": {},
+        "deleted": {},
+        "id": {},
+        "name": {},
+        "schedule": {}
+      },
+      "screens": [
+        "Lumi"
+      ],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    },
     "updateSkill": {
       "args": {
         "description": {},
@@ -2954,6 +2989,15 @@
         "chips": {},
         "context": {},
         "createdAt": {},
+        "createdRoutines": {
+          "fields": {
+            "at": {},
+            "deleted": {},
+            "id": {},
+            "name": {},
+            "schedule": {}
+          }
+        },
         "id": {},
         "reading": {
           "fields": {
@@ -2963,6 +3007,7 @@
           }
         },
         "role": {},
+        "routineId": {},
         "skipped": {
           "fields": {
             "reason": {},
@@ -2981,7 +3026,8 @@
             "key": {},
             "title": {}
           }
-        }
+        },
+        "title": {}
       },
       "screens": [
         "Lumi"
