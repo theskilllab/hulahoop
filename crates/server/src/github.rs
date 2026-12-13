@@ -1839,6 +1839,12 @@ mod installation_tests {
             missing_permission(review).map(|n| n.key),
             Some("pull_requests")
         );
+        let reviews =
+            "github refused the reviews (403 Forbidden): Resource not accessible by integration";
+        assert_eq!(
+            missing_permission(reviews).map(|n| n.key),
+            Some("pull_requests")
+        );
         let verdict = "github refused the verdict comment (403 Forbidden): Resource not accessible by integration";
         assert_eq!(
             missing_permission(verdict).map(|n| n.key),

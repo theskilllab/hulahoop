@@ -11,9 +11,11 @@ use tokio::time;
 
 mod checks;
 mod published;
+mod reviews;
 
 use checks::failing_checks;
 use published::{push_keeping_published, Push};
+use reviews::read_reviews;
 
 /// Environment that makes git and jj send the token, without it ever appearing in
 /// `ps` or in a stored remote URL.
@@ -381,19 +383,7 @@ pub(super) async fn open_change_requests(
     repo: &str,
     number: i64,
 ) -> Result<Vec<String>> {
-    let response = http
-        .get(format!(
-            "{}/repos/{owner}/{repo}/pulls/{number}/reviews?per_page=100",
-            github_api()
-        ))
-        .header("accept", "application/vnd.github+json")
-        .header("user-agent", "hulahoop")
-        .bearer_auth(token)
-        .send()
-        .await
-        .context("reading the reviews")?;
-    let answer: Value = response.json().await.unwrap_or(Value::Null);
-    let reviews = answer.as_array().cloned().unwrap_or_default();
+    let reviews = read_reviews(http, token, owner, repo, number).await?;
     let mut latest: BTreeMap<String, String> = BTreeMap::new();
     for review in &reviews {
         let author = review["user"]["login"].as_str().unwrap_or("someone");

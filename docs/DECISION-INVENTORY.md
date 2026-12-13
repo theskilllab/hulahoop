@@ -41,7 +41,7 @@ function, not by line, so they can be found after the code moves.
 
 A ruling is one of: `Decision model` (with the task that follows, M1 to M7),
 `Decision model, already planned` (with the HUL-177 sub-task), `Keep` (with the
-reason) or `Keep, with a defect` (with the defect, F1 to F8, listed at the end).
+reason) or `Keep, with a defect` (with the defect, F3 to F8, listed at the end).
 
 **How often a reading is wrong** can only be told where both readings are
 stored. Only `read_failure` stores Hulahoop's own reading beside the model's
@@ -554,12 +554,11 @@ and `needs_person` are recorded since every succeeded turn is read
   `open_change_requests`.
 - **Today:** failing = `failure`, `timed_out`, `cancelled`,
   `action_required`; it polls every 20 s for at most 45 minutes.
-  `open_change_requests` does not look at the HTTP status, so a refused
-  request reads as "nobody asks for changes".
+  A refused reviews request fails the job.
 - **Wrong how often:** not recorded: nothing stores this reading.
-- **A wrong answer costs:** "success" reported for a pull request with open
-  change requests.
-- **Ruling:** Keep, with a defect (F1), and F5: the server counts `stale` and
+- **A wrong answer costs:** "success" reported for a check that ended `stale`
+  or `startup_failure`, which the server counts as failing.
+- **Ruling:** Keep, with a defect (F5): the server counts `stale` and
   `startup_failure` as failing, the runner does not.
 
 ### E4. Whom to ask for a review again
@@ -801,7 +800,6 @@ Fixed code, none of them for the model.
 
 | # | Defect | Why it matters |
 |---|---|---|
-| F1 | `open_change_requests` ignores the HTTP status, so a refused request reads as "no change requests" (E3). | `watch_checks` can report success wrongly. |
 | F3 | The runner tells the server why a run stopped in sentences the server matches (`host_lost`, `persist_run_metrics`, `setup_output`): the lone-run memory stop is filed `runner`; the runner's "the server refused this run's report" never matches the server's `refused the runner's report`; a signal reads "the agent exited with None" (A5, A9, H1). | The kind of failure should be a field of the completion; a reworded sentence silently changes retries and the run cap. |
 | F4 | `is_any` is a prefix match (D5). | An agent named "Anya" makes a status "any agent". |
 | F5 | `stale` and `startup_failure` fail a check on the server and pass in the runner (E3). | Two answers for one pull request. |
