@@ -29,5 +29,6 @@ mod setup_failure;
 mod stop;
 mod tool_folders;
 mod unread_ending;
+mod watch_checks;
 mod write_memories;
 mod write_skills;
