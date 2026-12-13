@@ -3,6 +3,7 @@
 //! The state machine in this module is the only authority on issue status: the
 //! server calls [`next`] for every transition, so a client cannot skip the gate.
 
+pub mod checks;
 pub mod contract;
 pub mod credential;
 pub mod diff;

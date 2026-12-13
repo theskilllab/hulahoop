@@ -279,10 +279,6 @@ pub(super) async fn update_pull_request(
 /// Polls the checks GitHub runs on the head, and the reviews the team has left.
 /// Ready means: every check concluded without a failure, and nobody is still
 /// asking for changes.
-#[expect(
-    clippy::too_many_lines,
-    reason = "longer than the limit when it was set; split it"
-)]
 pub(super) async fn job_watch_checks(spec: &Value) -> Result<Value> {
     let pull = &spec["pull_request"];
     let number = pull["number"]

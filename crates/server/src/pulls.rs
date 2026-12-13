@@ -23,6 +23,7 @@ use std::time::Duration;
 use anyhow::{anyhow, bail, Context as _, Result};
 use async_graphql::{ComplexObject, Context, Enum, SimpleObject, ID};
 use chrono::{DateTime, Utc};
+use hulahoop_core::checks::is_failing_conclusion;
 use hulahoop_core::runspec::{CheckAnnotation, FailingCheck, PullRequestInput, ReviewCommentInput};
 use hulahoop_core::IssueStatus;
 use serde_json::Value;
@@ -729,16 +730,6 @@ fn latest_reviews(reviews: &[Value]) -> HashMap<String, &Value> {
     latest
 }
 
-/// Conclusions that make a check a failure. `neutral` and `skipped` pass.
-const FAILED_CONCLUSIONS: &[&str] = &[
-    "failure",
-    "cancelled",
-    "timed_out",
-    "action_required",
-    "startup_failure",
-    "stale",
-];
-
 /// One CI state out of check runs and the older commit statuses. A commit
 /// nothing reported on is `NONE`, which the merge gate lets through.
 pub fn ci_state(check_runs: &[Value], combined: &Value) -> CiState {
@@ -750,10 +741,11 @@ pub fn ci_state(check_runs: &[Value], combined: &Value) -> CiState {
     if check_runs.is_empty() && statuses == 0 {
         return CiState::None;
     }
-    let failed = check_runs
-        .iter()
-        .any(|run| FAILED_CONCLUSIONS.contains(&run["conclusion"].as_str().unwrap_or_default()))
-        || (statuses > 0 && matches!(combined_state, "failure" | "error"));
+    let failed = check_runs.iter().any(|run| {
+        run["conclusion"]
+            .as_str()
+            .is_some_and(is_failing_conclusion)
+    }) || (statuses > 0 && matches!(combined_state, "failure" | "error"));
     if failed {
         return CiState::Failing;
     }
