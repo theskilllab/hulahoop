@@ -43,3 +43,30 @@ impl McpCallService<'_> {
         .await?)
     }
 }
+
+/// An artifact a Lumi job read with `read_artifact`.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct ArtifactTouch {
+    pub artifact_id: Uuid,
+    pub workspace_id: Uuid,
+    pub title: String,
+    pub milestone_id: Option<Uuid>,
+    pub project_id: Option<Uuid>,
+    pub issue_id: Option<Uuid>,
+}
+
+impl McpCallService<'_> {
+    /// The artifacts the Lumi job `job` read, one row a read, oldest first.
+    /// An artifact deleted since is left out.
+    pub async fn artifacts_read_by_job(&self, job: Uuid) -> Result<Vec<ArtifactTouch>> {
+        Ok(sqlx::query_as::<_, ArtifactTouch>(
+            "select c.artifact_id, a.workspace_id, a.title, a.milestone_id, a.project_id, a.issue_id
+               from mcp_calls c join artifacts a on a.id = c.artifact_id
+              where c.lumi_job_id = ? and c.ok = 1 and c.tool = 'read_artifact'
+              order by c.created_at, c.rowid",
+        )
+        .bind(job)
+        .fetch_all(&self.db.pool)
+        .await?)
+    }
+}

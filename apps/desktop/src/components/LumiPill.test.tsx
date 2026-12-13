@@ -18,6 +18,7 @@ function report(id: string, title: string | null, createdAt: string): LumiMessag
     askedBy: null,
     reading: null,
     sources: [],
+    artifactSources: [],
     actions: [],
     chips: [],
     skipped: [],

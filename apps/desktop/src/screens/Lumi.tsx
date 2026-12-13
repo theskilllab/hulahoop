@@ -28,6 +28,7 @@ export default function Lumi({
   onActed,
   onOpenSettings,
   onOpenIssue,
+  onOpenArtifact,
   onOpenRoutine,
   focusMessage = null,
   onFocused,
@@ -42,6 +43,8 @@ export default function Lumi({
   onOpenSettings: () => void;
   /** Opens a task Lumi names as a source. */
   onOpenIssue: (id: string) => void;
+  /** Opens an artifact Lumi names as a source. */
+  onOpenArtifact: (id: string) => void;
   /** Opens a routine Lumi created, on the Routines screen. */
   onOpenRoutine: (id: string) => void;
   /** A message to scroll into view once the panel is open and has it loaded. */
@@ -211,6 +214,7 @@ export default function Lumi({
               message={message}
               chips={message === last ? quickReplies : NO_CHIPS}
               onOpenIssue={onOpenIssue}
+              onOpenArtifact={onOpenArtifact}
               onOpenRoutine={onOpenRoutine}
               onUndone={() => void undone()}
               onExpand={() => setWide(true)}

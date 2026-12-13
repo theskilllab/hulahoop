@@ -1139,3 +1139,75 @@ async fn the_calls_are_recorded_with_the_workspace_and_copy_nothing() {
         .count();
     assert_eq!(on_disk, 1, "the zip was extracted to disk");
 }
+
+// --- The artifact a read names, for an answer's sources --------------------------
+
+/// Each `read_artifact` call in order: who made it, whether it worked, and
+/// the artifact it recorded.
+async fn reads_recorded(f: &Fixture) -> Vec<(String, bool, Option<Uuid>)> {
+    sqlx::query_as(
+        "select caller, ok, artifact_id from mcp_calls where tool = 'read_artifact' order by created_at, rowid",
+    )
+    .fetch_all(&f.db().pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_lumi_read_that_returned_text_or_entries_records_the_artifact() {
+    let f = fixture().await;
+    let token = f.lumi().await;
+    let text = f.read(&token, json!({"artifact": id(f.own.notes)})).await;
+    assert_eq!(text["text"], NOTES);
+    let listing = f
+        .read(&token, json!({"artifact": id(f.own.prototype)}))
+        .await;
+    assert!(listing["entries"].is_array(), "{listing}");
+    assert_eq!(
+        reads_recorded(&f).await,
+        [
+            ("lumi".to_string(), true, Some(f.own.notes)),
+            ("lumi".to_string(), true, Some(f.own.prototype)),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_lumi_read_that_answered_unread_or_was_refused_records_no_artifact() {
+    let f = fixture().await;
+    let token = f.lumi().await;
+    let unread = f.read(&token, json!({"artifact": id(f.own.logo)})).await;
+    assert!(unread["unread"].is_string(), "{unread}");
+    f.refused(
+        &token,
+        "read_artifact",
+        json!({"artifact": id(f.foreign.artifact)}),
+    )
+    .await;
+    assert_eq!(
+        reads_recorded(&f).await,
+        [
+            ("lumi".to_string(), true, None),
+            ("lumi".to_string(), false, None),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_persons_read_records_the_artifact_and_a_listing_records_none() {
+    let f = fixture().await;
+    let token = f.person().await;
+    f.read(&token, json!({"artifact": id(f.own.brief)})).await;
+    f.ok(&token, "list_artifacts", json!({"project": id(f.project)}))
+        .await;
+    assert_eq!(
+        reads_recorded(&f).await,
+        [("person".to_string(), true, Some(f.own.brief))]
+    );
+    let listed: Vec<Option<Uuid>> =
+        sqlx::query_scalar("select artifact_id from mcp_calls where tool = 'list_artifacts'")
+            .fetch_all(&f.db().pool)
+            .await
+            .unwrap();
+    assert_eq!(listed, [None]);
+}

@@ -223,6 +223,13 @@
             "undo": {}
           }
         },
+        "artifactSources": {
+          "fields": {
+            "artifactId": {},
+            "attachedTo": {},
+            "title": {}
+          }
+        },
         "askedBy": {},
         "body": {},
         "chips": {},
@@ -2982,6 +2989,13 @@
             },
             "text": {},
             "undo": {}
+          }
+        },
+        "artifactSources": {
+          "fields": {
+            "artifactId": {},
+            "attachedTo": {},
+            "title": {}
           }
         },
         "askedBy": {},

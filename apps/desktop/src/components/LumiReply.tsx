@@ -15,6 +15,7 @@ export default function LumiReply({
   message,
   chips,
   onOpenIssue,
+  onOpenArtifact,
   onOpenRoutine,
   onUndone,
   onExpand,
@@ -24,6 +25,7 @@ export default function LumiReply({
   /** The quick replies to draw under this message; empty for all but the last reply. */
   chips: string[];
   onOpenIssue: (id: string) => void;
+  onOpenArtifact: (id: string) => void;
   onOpenRoutine: (id: string) => void;
   onUndone: () => void;
   /** A report asked to be read whole: the panel goes wide. */
@@ -36,7 +38,12 @@ export default function LumiReply({
       {message.createdRoutines.map((routine) => (
         <LumiRoutineCard key={routine.id} routine={routine} onOpenRoutine={onOpenRoutine} />
       ))}
-      <LumiSources sources={message.sources} onOpen={onOpenIssue} />
+      <LumiSources
+        sources={message.sources}
+        artifacts={message.artifactSources}
+        onOpen={onOpenIssue}
+        onOpenArtifact={onOpenArtifact}
+      />
     </>
   );
   return (

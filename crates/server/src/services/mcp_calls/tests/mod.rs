@@ -25,6 +25,7 @@ async fn calls_are_listed_newest_first_and_a_failed_one_is_not_ok() {
                 arguments: "{}",
                 error,
                 undo: None,
+                artifact_id: None,
             })
             .await
             .unwrap();

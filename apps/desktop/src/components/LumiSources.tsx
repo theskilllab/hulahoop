@@ -1,15 +1,19 @@
-import type { LumiSource } from "../api";
+import type { LumiArtifactSource, LumiSource } from "../api";
 import "./LumiSources.css";
 
-/** The tasks an answer was read from, as links that open them. */
+/** The tasks and artifacts an answer was read from, as links that open them: tasks first. */
 export default function LumiSources({
   sources,
+  artifacts,
   onOpen,
+  onOpenArtifact,
 }: {
   sources: LumiSource[];
+  artifacts: LumiArtifactSource[];
   onOpen: (issueId: string) => void;
+  onOpenArtifact: (artifactId: string) => void;
 }) {
-  if (sources.length === 0) return null;
+  if (sources.length === 0 && artifacts.length === 0) return null;
   return (
     <div className="as-src">
       <span>Sources:</span>
@@ -22,6 +26,17 @@ export default function LumiSources({
           onClick={() => onOpen(source.issueId)}
         >
           {source.key}
+        </button>
+      ))}
+      {artifacts.map((artifact) => (
+        <button
+          key={artifact.artifactId}
+          type="button"
+          className="linkbtn"
+          title={artifact.attachedTo || undefined}
+          onClick={() => onOpenArtifact(artifact.artifactId)}
+        >
+          {artifact.title}
         </button>
       ))}
     </div>

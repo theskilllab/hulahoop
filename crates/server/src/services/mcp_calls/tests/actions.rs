@@ -42,6 +42,7 @@ async fn record(db: &Db, user: Uuid, call: Call<'_>) {
             arguments: "{}",
             error: call.error,
             undo: call.undo,
+            artifact_id: None,
         })
         .await
         .unwrap();

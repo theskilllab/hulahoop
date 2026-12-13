@@ -362,6 +362,13 @@ export interface LumiSource {
   title: string;
 }
 
+/** An artifact Lumi read while answering. */
+export interface LumiArtifactSource {
+  artifactId: string;
+  title: string;
+  attachedTo: string;
+}
+
 /** One turn of the Lumi conversation. A `lumi` row lists what Lumi did while answering. */
 export interface LumiMessage {
   id: string;
@@ -375,6 +382,8 @@ export interface LumiMessage {
   reading: LumiSource | null;
   /** On an answer: the tasks Lumi read for it, first read first, at most 8. */
   sources: LumiSource[];
+  /** On an answer: the artifacts Lumi read for it, first read first, at most 8. */
+  artifactSources: LumiArtifactSource[];
   /** On an answer: the changes Lumi made or tried, in order. */
   actions: LumiAction[];
   /** On an answer: quick replies the person can pick as the next question. */
@@ -1335,7 +1344,7 @@ export async function updateWorkspace(
   return data.updateWorkspace;
 }
 
-const LUMI_FIELDS = `id role body context createdAt askedBy reading { issueId key title } sources { issueId key title } actions { ${LUMI_ACTION_FIELDS} } chips skipped { task { issueId key title } reason } routineId title createdRoutines { id name schedule at deleted }`;
+const LUMI_FIELDS = `id role body context createdAt askedBy reading { issueId key title } sources { issueId key title } artifactSources { artifactId title attachedTo } actions { ${LUMI_ACTION_FIELDS} } chips skipped { task { issueId key title } reason } routineId title createdRoutines { id name schedule at deleted }`;
 
 export async function loadLumiMessages(workspaceId: string): Promise<LumiMessage[]> {
   const data = await gql<{ lumiMessages: LumiMessage[] }>(

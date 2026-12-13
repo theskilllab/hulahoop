@@ -95,6 +95,8 @@ pub(crate) struct Touched {
     pub issue: Option<Uuid>,
     /// The call that would put the change back, when the handler knows one.
     pub undo: Option<UndoCall>,
+    /// The artifact the call read, when it read one.
+    pub artifact: Option<Uuid>,
 }
 
 pub fn router(state: Arc<ApiState>) -> Router {
@@ -388,6 +390,7 @@ async fn record(
             arguments: &arguments,
             error,
             undo: undo.as_deref(),
+            artifact_id: touched.artifact.filter(|_| error.is_none()),
         })
         .await
 }

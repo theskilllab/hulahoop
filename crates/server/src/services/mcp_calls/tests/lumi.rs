@@ -1,7 +1,7 @@
 use super::super::NewMcpCall;
 use crate::db::{now_rfc3339, Db};
 use crate::services::testing::TestDb;
-use crate::services::McpCallService;
+use crate::services::{ArtifactService, McpCallService};
 use uuid::Uuid;
 
 async fn job(db: &Db, status: &str) -> Uuid {
@@ -38,6 +38,7 @@ async fn call(db: &Db, job: Uuid, tool: &str, issue: Option<Uuid>, error: Option
             arguments: "{}",
             error,
             undo: None,
+            artifact_id: None,
         })
         .await
         .unwrap();
@@ -79,4 +80,81 @@ async fn a_finished_job_reads_nothing() {
     let calls = McpCallService::new(&db);
     assert!(calls.reading_of_job(done).await.unwrap().is_none());
     assert_eq!(calls.touched_by_job(done).await.unwrap().len(), 1);
+}
+
+/// A file artifact of `workspace` attached to nothing, with invented bytes.
+async fn artifact(db: &Db, workspace: Uuid, title: &str) -> Uuid {
+    ArtifactService::new(db)
+        .store(
+            workspace,
+            None,
+            None,
+            None,
+            title.into(),
+            "notes.txt".into(),
+            Some("text/plain".into()),
+            b"Invented notes.\n",
+        )
+        .await
+        .unwrap()
+        .id
+}
+
+async fn read(db: &Db, job: Uuid, tool: &str, artifact: Uuid, error: Option<&str>) {
+    McpCallService::new(db)
+        .record(NewMcpCall {
+            workspace_id: None,
+            run_id: None,
+            issue_id: None,
+            user_id: None,
+            lumi_job_id: Some(job),
+            caller: "lumi",
+            tool,
+            arguments: "{}",
+            error,
+            undo: None,
+            artifact_id: Some(artifact),
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_jobs_artifact_reads_are_its_working_read_artifact_calls_oldest_first() {
+    let (db, workspace) = TestDb::new("mcp-calls-lumi-artifacts").await;
+    let (brief, spec, gone) = (
+        artifact(&db, workspace, "Brief").await,
+        artifact(&db, workspace, "Spec").await,
+        artifact(&db, workspace, "Gone").await,
+    );
+    let (running, other) = (job(&db, "running").await, job(&db, "running").await);
+    read(&db, running, "read_artifact", spec, None).await;
+    read(&db, running, "read_artifact", brief, Some("refused")).await;
+    read(&db, running, "read_artifact", gone, None).await;
+    read(&db, running, "list_artifacts", brief, None).await;
+    read(&db, running, "read_artifact", brief, None).await;
+    read(&db, running, "read_artifact", spec, None).await;
+    read(&db, other, "read_artifact", brief, None).await;
+    ArtifactService::new(&db).delete(gone).await.unwrap();
+
+    let touches = McpCallService::new(&db)
+        .artifacts_read_by_job(running)
+        .await
+        .unwrap();
+    let titles: Vec<&str> = touches.iter().map(|touch| touch.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        ["Spec", "Brief", "Spec"],
+        "a repeat read is listed twice; the service does not dedupe"
+    );
+    assert_eq!(touches[0].artifact_id, spec);
+    assert_eq!(touches[0].workspace_id, workspace);
+    assert_eq!(
+        (
+            touches[0].milestone_id,
+            touches[0].project_id,
+            touches[0].issue_id
+        ),
+        (None, None, None)
+    );
 }
