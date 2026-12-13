@@ -107,14 +107,14 @@ beforeEach(() => {
 
 // Done 1
 describe("proposals in the Inbox list", () => {
-  it("lists them after the task items, with title, reason, agent and source task", () => {
-    render(<Inbox {...props([asking], [proposal(2), retry])} />);
+  it("lists them after the task items, newest first, with title, reason, agent and source task", () => {
+    render(<Inbox {...props([asking], [retry, proposal(2)])} />);
     const listed = rows();
     expect(listed).toHaveLength(3);
     expect(listed[0].textContent).toContain("HUL-1");
-    expect(listed[1].textContent).toContain("Retry a failed upload");
-    expect(listed[2].textContent).toContain("Proposal 2");
-    const row = listed[1];
+    expect(listed[1].textContent).toContain("Proposal 2");
+    expect(listed[2].textContent).toContain("Retry a failed upload");
+    const row = listed[2];
     expect(row.textContent).toContain("Seen in the log, outside this task");
     expect(row.textContent).toContain("Proposed");
     expect(row.textContent).toContain("Reviewer");
@@ -159,10 +159,17 @@ describe("proposals in the Inbox list", () => {
   it("drops a proposal that is no longer open and opens the next", async () => {
     const handlers = props([], [retry, proposal(2)]);
     const { rerender } = render(<Inbox {...handlers} />);
-    expect(selectedRow()?.textContent).toContain("Retry a failed upload");
-    rerender(<Inbox {...handlers} proposals={[proposal(2)]} />);
-    await waitFor(() => expect(rows()).toHaveLength(1));
     expect(selectedRow()?.textContent).toContain("Proposal 2");
+    rerender(<Inbox {...handlers} proposals={[retry]} />);
+    await waitFor(() => expect(rows()).toHaveLength(1));
+    expect(selectedRow()?.textContent).toContain("Retry a failed upload");
+  });
+
+  it("keeps the Proposed filter's number when only proposals are open", () => {
+    render(<Inbox {...props([], [retry, proposal(2), proposal(3)])} />);
+    const filter = screen.getByRole("group", { name: "Show" });
+    expect(within(filter).getByRole("button", { name: /Proposed · 3/ })).toBeTruthy();
+    expect(screen.getByText(/· 3 proposed/)).toBeTruthy();
   });
 });
 

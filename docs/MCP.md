@@ -502,25 +502,39 @@ the list does not have is refused with the range it does have.
 
 ### `propose_task`
 
-For work a turn noticed and will not do itself: a follow-up, a bug outside the
-task, debt.
+For work a turn found and will not do itself: a bug outside the task, work the
+task leaves unfinished, or debt that will cost someone later. Not for polish, a
+nicety or a small tidy-up: those are named in the handover.
 
 | Argument | Type | Required | Meaning |
 | --- | --- | --- | --- |
 | `title` | string | yes | what changes, in a line a person can read alone; at most 120 characters |
 | `body` | string | yes | what to do and how to tell it is done; at most 8 KiB |
 | `reason` | string | yes | one line, at most 300 characters: why this is worth a task |
+| `seen` | string | no | the `newest` id from the open proposals this tool showed; left out on the first call |
 
 Result: `{"proposed": true, "id": <proposal id>, "takes_effect": "when a person accepts it"}`.
 
 A proposal is not a task. It has no key and is on no board until a person
 accepts it with `accept_proposal`, which files it in Backlog; nothing starts
-from there until a person moves it. At most 3 per run; the fourth is refused.
+from there until a person moves it. One per run; a second is refused with what
+the run already proposed: `this run already proposed "<title>"; a run proposes
+one task`.
 
 A proposal with the same title (letters compared without case) that is still
 open, or that a person dismissed, is not filed again: the result is
 `{"proposed": false, "already": "open" | "dismissed", "id": <that proposal>}`,
-and it does not count against the 3.
+and it does not count against the one.
+
+When the task's project has open proposals (a task with no project: the open
+proposals with no project), a call whose `seen` is not the id of the newest of
+them files nothing and shows them: `{"proposed": false, "open": [{"title",
+"from_task"}, …], "newest": <id of open[0]>, "not_shown": <n>, "next": …}`.
+`open` is the 30 newest, newest first; `not_shown` counts the older ones left
+out. The agent judges whether one of them is the same work in other words; if
+none is, it calls again with `seen` set to `newest`. If another proposal was
+filed in between, the list is shown again. A shown list does not count against
+the one.
 
 ### `propose_split`
 

@@ -6,7 +6,8 @@ import "./ProposalRow.css";
 /**
  * A proposed task in the Inbox's list: a box to check it for a bulk decision,
  * beside a row that opens it. The box sits outside the row's button, since a
- * checkbox may not sit inside a button.
+ * checkbox may not sit inside a button, so the highlight is painted on the
+ * whole row rather than on the button.
  */
 export default function ProposalRow({
   proposal,
@@ -22,7 +23,7 @@ export default function ProposalRow({
   onCheck: (id: string, on: boolean) => void;
 }) {
   return (
-    <div className="proposal-row">
+    <div className="proposal-row" data-current={selected}>
       <input
         type="checkbox"
         className="proposal-row-check"

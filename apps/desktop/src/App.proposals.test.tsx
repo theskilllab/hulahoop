@@ -1,7 +1,8 @@
 /**
- * Done 5 of HUL-38: open proposals count in the Inbox. The rail's count and
- * badge and the Dock badge are task items plus open proposals, and they follow
- * a `task_proposals` change with no reload of the app.
+ * Open proposals are not counted in the Inbox: the rail's count and the Dock
+ * badge are the task items only, a `task_proposals` change leaves them alone,
+ * and a proposal arriving plays no sound. A proposal is a suggestion, not
+ * something that waits for the person.
  */
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -170,55 +171,105 @@ const pip = (label: string) => row(label).querySelector(".pip")?.textContent ?? 
 
 const proposalChange = () => announce({ tables: ["task_proposals"], issueIds: [], runIds: [], reloadAll: false });
 
+const played = (bridge: Bridge) =>
+  bridge.invoke.mock.calls.filter(([command]) => command === "play_sound").map(([, args]) => args);
+const issuesChange = () => announce({ tables: ["issues"], issueIds: [], runIds: [], reloadAll: false });
+
 describe("the Inbox count with proposals", () => {
-  it("adds open proposals to the task items, in the rail and on the Dock", async () => {
+  it("counts only the task items, in the folded rail and on the Dock", async () => {
     const bridge = withShell();
     localStorage.setItem("hulahoop.rail", "collapsed");
     api.loadWorkspaceIssues.mockResolvedValue(waiting(2));
     proposals.loadProposals.mockResolvedValue(proposed(3));
     await boot();
-    await waitFor(() => expect(pip("Inbox")).toBe("5"));
-    await waitFor(() => expect(lastBadge(bridge)).toEqual({ count: 5 }));
-    expect(proposals.loadProposals).toHaveBeenCalledWith("w1");
+    await waitFor(() => expect(proposals.loadProposals).toHaveBeenCalledWith("w1"));
+    await waitFor(() => expect(pip("Inbox")).toBe("2"));
+    await waitFor(() => expect(lastBadge(bridge)).toEqual({ count: 2 }));
+    expect(badgeCalls(bridge)).not.toContainEqual({ count: 5 });
   });
 
-  it("says the count in the Inbox row's name, expanded", async () => {
+  it("counts only the task items in the Inbox row's name, expanded", async () => {
+    localStorage.setItem("hulahoop.rail", "expanded");
+    api.loadWorkspaceIssues.mockResolvedValue(waiting(2));
+    proposals.loadProposals.mockResolvedValue(proposed(3));
+    await boot();
+    expect(await screen.findByRole("button", { name: "Inbox, 2" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Inbox, 5" })).toBeNull();
+  });
+
+  it("shows no count and a Dock badge of zero when only proposals are open", async () => {
+    const bridge = withShell();
+    localStorage.setItem("hulahoop.rail", "collapsed");
+    proposals.loadProposals.mockResolvedValue(proposed(3));
+    await boot();
+    await waitFor(() => expect(proposals.loadProposals).toHaveBeenCalledWith("w1"));
+    await waitFor(() => expect(lastBadge(bridge)).toEqual({ count: 0 }));
+    expect(pip("Inbox")).toBeNull();
+    expect(badgeCalls(bridge)).not.toContainEqual({ count: 3 });
+  });
+
+  it("shows no count in the expanded rail when only proposals are open", async () => {
     localStorage.setItem("hulahoop.rail", "expanded");
     proposals.loadProposals.mockResolvedValue(proposed(4));
     await boot();
-    expect(await screen.findByRole("button", { name: "Inbox, 4" })).toBeTruthy();
+    await waitFor(() => expect(proposals.loadProposals).toHaveBeenCalledWith("w1"));
+    expect(await screen.findByRole("button", { name: "Inbox" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Inbox, 4" })).toBeNull();
   });
 
-  it("follows a task_proposals change without a reload", async () => {
+  it("leaves the count alone when a task_proposals change raises the proposals", async () => {
     const bridge = withShell();
     localStorage.setItem("hulahoop.rail", "collapsed");
     api.loadWorkspaceIssues.mockResolvedValue(waiting(1));
     proposals.loadProposals.mockResolvedValue(proposed(2));
     await boot();
-    await waitFor(() => expect(pip("Inbox")).toBe("3"));
+    await waitFor(() => expect(pip("Inbox")).toBe("1"));
     const shell = screen.getByTestId("screen-tasks");
 
+    const loads = proposals.loadProposals.mock.calls.length;
     proposals.loadProposals.mockResolvedValue(proposed(5));
     act(() => proposalChange());
-    await waitFor(() => expect(pip("Inbox")).toBe("6"));
-    await waitFor(() => expect(lastBadge(bridge)).toEqual({ count: 6 }));
-
-    proposals.loadProposals.mockResolvedValue([]);
-    act(() => proposalChange());
+    await waitFor(() => expect(proposals.loadProposals.mock.calls.length).toBeGreaterThan(loads));
     await waitFor(() => expect(lastBadge(bridge)).toEqual({ count: 1 }));
     expect(pip("Inbox")).toBe("1");
+    expect(badgeCalls(bridge)).not.toContainEqual({ count: 6 });
     expect(screen.getByTestId("screen-tasks")).toBe(shell);
   });
 
-  it("follows a proposal change while the app is not in front", async () => {
+  it("plays no sound when a proposal arrives, while a new task item does", async () => {
+    const bridge = withShell();
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    api.loadWorkspaceIssues.mockResolvedValue(waiting(1));
+    await boot();
+    await waitFor(() => expect(lastBadge(bridge)).toEqual({ count: 1 }));
+
+    const loads = proposals.loadProposals.mock.calls.length;
+    proposals.loadProposals.mockResolvedValue(proposed(3));
+    act(() => proposalChange());
+    await waitFor(() => expect(proposals.loadProposals.mock.calls.length).toBeGreaterThan(loads));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 30)));
+    expect(played(bridge)).toEqual([]);
+
+    // The same observation hears a task item arrive, so the silence above is the proposal's.
+    api.loadWorkspaceIssues.mockResolvedValue(waiting(2));
+    act(() => issuesChange());
+    await waitFor(() => expect(played(bridge)).toEqual([{ sound: "inbox" }]));
+    vi.restoreAllMocks();
+  });
+
+  it("leaves the Dock badge at zero when a proposal arrives while the app is not in front", async () => {
     const bridge = withShell();
     await boot();
     await waitFor(() => expect(lastBadge(bridge)).toEqual({ count: 0 }));
     showDocument = hideDocument();
 
+    const loads = proposals.loadProposals.mock.calls.length;
     proposals.loadProposals.mockResolvedValue(proposed(2));
     act(() => proposalChange());
-    await waitFor(() => expect(lastBadge(bridge)).toEqual({ count: 2 }));
+    await waitFor(() => expect(proposals.loadProposals.mock.calls.length).toBeGreaterThan(loads));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 30)));
+    expect(lastBadge(bridge)).toEqual({ count: 0 });
+    expect(badgeCalls(bridge)).not.toContainEqual({ count: 2 });
   });
 
   it("keeps the task items counted when proposals cannot be loaded", async () => {

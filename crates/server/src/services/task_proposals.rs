@@ -155,14 +155,46 @@ impl<'a> TaskProposalService<'a> {
         self.get(id).await
     }
 
-    /// How many proposals a run has filed.
-    pub async fn count_of_run(&self, run_id: Uuid) -> Result<i64> {
-        Ok(
-            sqlx::query_scalar("select count(*) from task_proposals where run_id = ?")
-                .bind(run_id)
-                .fetch_one(&self.db.pool)
-                .await?,
+    /// The proposal a run filed, or `None` before it filed one.
+    pub async fn of_run(&self, run_id: Uuid) -> Result<Option<TaskProposal>> {
+        Ok(sqlx::query_as::<_, TaskProposal>(
+            "select * from task_proposals where run_id = ?
+              order by created_at, id limit 1",
         )
+        .bind(run_id)
+        .fetch_optional(&self.db.pool)
+        .await?)
+    }
+
+    /// A project's open proposals, newest first, at most `limit`. `None` is
+    /// the proposals that belong to no project.
+    pub async fn open_in(
+        &self,
+        workspace_id: Uuid,
+        project_id: Option<Uuid>,
+        limit: i64,
+    ) -> Result<Vec<Listed>> {
+        Ok(sqlx::query_as::<_, Listed>(&format!(
+            "{LISTED} where p.workspace_id = ? and p.project_id is ? and p.state = 'open'
+              order by p.created_at desc, p.id desc limit ?"
+        ))
+        .bind(workspace_id)
+        .bind(project_id)
+        .bind(limit)
+        .fetch_all(&self.db.pool)
+        .await?)
+    }
+
+    /// How many open proposals `open_in` would list without a limit.
+    pub async fn count_open_in(&self, workspace_id: Uuid, project_id: Option<Uuid>) -> Result<i64> {
+        Ok(sqlx::query_scalar(
+            "select count(*) from task_proposals
+              where workspace_id = ? and project_id is ? and state = 'open'",
+        )
+        .bind(workspace_id)
+        .bind(project_id)
+        .fetch_one(&self.db.pool)
+        .await?)
     }
 
     /// A proposal with this title that is still open or was dismissed, letters
