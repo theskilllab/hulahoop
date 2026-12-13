@@ -1,12 +1,17 @@
-//! What a turn left in its checkout, read once the agent has finished.
+//! How a turn ended: what it left in its checkout, read once the agent has
+//! finished, and how a harness that ended by itself is reported.
 //!
-//! The reading decides whether the turn's commit is published, kept for a
+//! The checkout reading decides whether the turn's commit is published, kept for a
 //! person or abandoned. A jj error is its own answer: read as "nothing
 //! changed" it would abandon the work, read as "no conflicts" it would publish
 //! a head nobody can merge.
 
 use crate::vcs::Vcs;
+use hulahoop_core::StopKind;
+#[cfg(unix)]
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
+use std::process::ExitStatus;
 
 /// What the checkout holds once the agent has finished.
 pub(super) enum Left {
@@ -49,14 +54,18 @@ impl Left {
         matches!(self, Left::Work)
     }
 
-    /// The run's error, when what the turn left keeps it from publishing.
-    pub(super) fn error(&self) -> Option<String> {
+    /// The run's stop kind and error, when what the turn left keeps it from
+    /// publishing.
+    pub(super) fn error(&self) -> Option<(StopKind, String)> {
         match self {
-            Left::Conflicts(paths) => Some(format!(
-                "the turn left conflicts in {}, so its work was not published",
-                paths.join(", ")
+            Left::Conflicts(paths) => Some((
+                StopKind::Conflicts,
+                format!(
+                    "the turn left conflicts in {}, so its work was not published",
+                    paths.join(", ")
+                ),
             )),
-            Left::Unread(message) => Some(unread(message)),
+            Left::Unread(message) => Some((StopKind::RunnerError, unread(message))),
             Left::Nothing | Left::Work => None,
         }
     }
@@ -67,4 +76,35 @@ pub(super) fn unread(message: &str) -> String {
     format!(
         "jj could not read what the turn left, so its work was not published and stays in its commit: {message}"
     )
+}
+
+/// The kind and the sentence for a harness that ended with `status` (none
+/// when it could not be read) without the runner stopping it. `tail` is the
+/// last of what it printed, oldest line first.
+pub(super) fn harness_ending(status: Option<ExitStatus>, tail: &[&str]) -> (StopKind, String) {
+    let (kind, opening) = match (status.and_then(|s| s.code()), status.and_then(signal_of)) {
+        (Some(code), _) => (
+            StopKind::Quit,
+            format!("the agent exited with status {code}."),
+        ),
+        (None, Some(signal)) => (
+            StopKind::Signal,
+            format!("the agent was killed by signal {signal}."),
+        ),
+        (None, None) => (
+            StopKind::Quit,
+            "the agent ended without an exit status.".to_string(),
+        ),
+    };
+    (kind, format!("{opening}\n{}", tail.join("\n")))
+}
+
+#[cfg(unix)]
+fn signal_of(status: ExitStatus) -> Option<i32> {
+    status.signal()
+}
+
+#[cfg(not(unix))]
+fn signal_of(_: ExitStatus) -> Option<i32> {
+    None
 }

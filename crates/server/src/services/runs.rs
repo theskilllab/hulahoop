@@ -150,21 +150,19 @@ impl<'a> RunService<'a> {
     }
 
     /// A task's two newest runs, newest first: `(agent, status, lost)`, where
-    /// `lost` says the run's error contains one of the three phrases.
+    /// `lost` says the run stopped with one of the three `kinds`.
     pub async fn newest_two_with_loss(
         &self,
         issue_id: Uuid,
-        phrases: [&str; 3],
+        kinds: [&str; 3],
     ) -> Result<Vec<(Uuid, String, bool)>> {
         Ok(sqlx::query_as(
-            "select agent_id, status,
-                    coalesce(error, '') like ? or coalesce(error, '') like ?
-                    or coalesce(error, '') like ? from runs
+            "select agent_id, status, coalesce(stop_kind, '') in (?, ?, ?) from runs
               where issue_id = ? order by created_at desc limit 2",
         )
-        .bind(phrases[0])
-        .bind(phrases[1])
-        .bind(phrases[2])
+        .bind(kinds[0])
+        .bind(kinds[1])
+        .bind(kinds[2])
         .bind(issue_id)
         .fetch_all(&self.db.pool)
         .await?)

@@ -65,6 +65,8 @@ pub struct Finished<'a> {
     pub tokens_out: i64,
     pub summary: Option<&'a str>,
     pub finished_at: &'a str,
+    /// Why the run stopped, a `StopKind` name; none for a run that succeeded.
+    pub stop_kind: Option<&'a str>,
 }
 
 /// The lines a run's published head adds and removes against the task's base.
@@ -184,7 +186,7 @@ impl RunService<'_> {
             "update runs set status = ?, exit_code = ?, error = ?, diff_sha = ?, flags = ?,
                 changed_paths = ?, head_revision = coalesce(?, head_revision),
                 commit_name = ?, commit_email = ?, tokens_in = ?, tokens_out = ?,
-                summary = ?, finished_at = ? where id = ?",
+                summary = ?, finished_at = ?, stop_kind = ? where id = ?",
         )
         .bind(finished.status)
         .bind(finished.exit_code)
@@ -199,6 +201,7 @@ impl RunService<'_> {
         .bind(finished.tokens_out)
         .bind(finished.summary)
         .bind(finished.finished_at)
+        .bind(finished.stop_kind)
         .bind(id)
         .execute(&self.db.pool)
         .await?;
@@ -206,23 +209,26 @@ impl RunService<'_> {
     }
 
     /// End a run that sent no completion report: one a person cancelled, one
-    /// whose runner went silent, one the server could not finish. `tokens` is
-    /// what its transcript shows it spent, in and out, when that was read.
+    /// whose runner went silent, one the server could not finish. `stop_kind`
+    /// names why it stopped (none for a cancel); `tokens` is what its
+    /// transcript shows it spent, in and out, when that was read.
     pub async fn end_without_report(
         &self,
         id: Uuid,
         status: &str,
         error: &str,
+        stop_kind: Option<&str>,
         tokens: Option<(i64, i64)>,
     ) -> Result<()> {
         match tokens {
             Some((tokens_in, tokens_out)) => {
                 sqlx::query(
-                    "update runs set status = ?, finished_at = ?, error = ?, tokens_in = ?, tokens_out = ? where id = ?",
+                    "update runs set status = ?, finished_at = ?, error = ?, stop_kind = ?, tokens_in = ?, tokens_out = ? where id = ?",
                 )
                 .bind(status)
                 .bind(now_rfc3339())
                 .bind(error)
+                .bind(stop_kind)
                 .bind(tokens_in)
                 .bind(tokens_out)
                 .bind(id)
@@ -230,10 +236,13 @@ impl RunService<'_> {
                 .await?;
             }
             None => {
-                sqlx::query("update runs set status = ?, error = ?, finished_at = ? where id = ?")
-                    .bind(status)
-                    .bind(error)
-                    .bind(now_rfc3339())
+                sqlx::query(
+                    "update runs set status = ?, error = ?, stop_kind = ?, finished_at = ? where id = ?",
+                )
+                .bind(status)
+                .bind(error)
+                .bind(stop_kind)
+                .bind(now_rfc3339())
                     .bind(id)
                     .execute(&self.db.pool)
                     .await?;

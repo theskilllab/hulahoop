@@ -88,7 +88,9 @@ impl Executor {
         }
         self.post_completion(
             turn.run_id,
-            turn.watch.meter.attach(ended_before_agent(&failure.reason)),
+            turn.watch
+                .meter
+                .attach(ended_before_agent(StopKind::Setup, &failure.reason)),
         )
         .await?;
         Ok(None)

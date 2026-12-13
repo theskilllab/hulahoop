@@ -59,12 +59,13 @@ and `needs_person` are recorded since every succeeded turn is read
 - **Place:** `crates/server/src/engine.rs`, `persist_run_metrics`; called from
   `complete_run` (`engine/runner_api.rs`), the reaper (`engine/housekeeping.rs`),
   `finish_server_error` (`engine/issues.rs`) and a cancel (`engine/runs.rs`).
-- **Today:** the first line of the error, `contains`, in this order:
-  `could not reach Hulahoop's tools` or `refused the runner's report` →
-  `runner`; `timed out` → `timeout`; `heartbeating`, `host ran out of memory`
-  or `the server could not finish this run` → `runner`; `frozen test` →
-  `frozen_tests`; `provider` or `model` → `provider`; `artifact` →
-  `artifact_limit`; anything else → `other`.
+- **Today:** the run's stop kind, through `failures/kind.rs` `category`:
+  `host_lost`, `tools_unreachable`, `memory_queued`, `report_refused` and
+  `server_error` → `runner`; `memory_lone` → `out_of_memory`; `setup` →
+  `setup`; `timeout` → `timeout`; `output_limit` → `artifact_limit`;
+  `signal` → `killed`. Only a run with no such kind (`quit`, `conflicts`,
+  `disk`, `runner_error`, none) is read from its words: the error's first
+  line `contains` `provider` or `model` → `provider`, else `other`.
 - **Wrong how often:** for the failures the model read, the query at the end of
   this page compares the two readings; 18 of 28 failures were never read, so
   their keyword category was never checked.
@@ -119,29 +120,27 @@ and `needs_person` are recorded since every succeeded turn is read
 
 ### A5. A run the host lost
 
-- **Place:** `crates/server/src/resume.rs`, `host_lost` and `resume_one`;
-  the query `newest_two_with_loss` in `services/runs.rs`.
-- **Today:** the error `starts_with` `the runner stopped heartbeating`,
-  `the host ran out of memory` or `the run could not reach Hulahoop's tools`.
-  One such failure is run again by itself; two in a row go to a person.
+- **Place:** `crates/server/src/resume.rs`, `resume_one`; the query
+  `newest_two_with_loss` in `services/runs.rs`; `failures/kind.rs`,
+  `host_lost` and `HOST_LOST`.
+- **Today:** the run's `stop_kind` is `host_lost`, `tools_unreachable` or
+  `memory_queued`. One such failure is run again by itself; two in a row go
+  to a person.
 - **Wrong how often:** not recorded: nothing stores this reading.
 - **A wrong answer costs:** a real failure read as a lost host costs one more
   run; the reverse leaves a task Blocked that only needed to run again.
-- **Ruling:** Keep, with a defect (F3): these are Hulahoop's own sentences,
-  matched as text in three places; the reason a run stopped should be a field
-  of the completion.
+- **Ruling:** Keep: a field of the completion (`stop_kind`) or one the
+  server writes itself; the sentences beside it are for people (F3, fixed).
 
 ### A6. A failed setup command's output
 
 - **Place:** `crates/server/src/engine/failed_turn.rs`, `setup_output`.
-- **Today:** the error `starts_with` `SETUP_FAILURE_OPENING` (`The repository's
-  setup command`, a constant shared through `hulahoop_core`); the note then
-  quotes the last 20 lines.
+- **Today:** the run's `stop_kind` is `setup`; the note then quotes the last
+  20 lines of the error.
 - **Wrong how often:** not recorded: nothing stores this reading.
 - **A wrong answer costs:** wording only: the note quotes the output or not.
-- **Ruling:** Keep: Hulahoop's own wording from a shared constant (F3 covers
-  sentences as signals). What caused the setup failure, inside its log, is
-  A2's question (the HUL-150 case).
+- **Ruling:** Keep: a field of the completion (F3, fixed). What caused the
+  setup failure, inside its log, is A2's question (the HUL-150 case).
 
 ### A7. A provider refusal the harness recorded
 
@@ -172,16 +171,16 @@ and `needs_person` are recorded since every succeeded turn is read
 
 - **Place:** `crates/runner/src/exec/turn.rs`, `spawn_and_stream`;
   `crates/runner/src/exec/turn/again.rs`, `try_again_if_cut_off`.
-- **Today:** a non-zero exit (a signal's `None` included) with no error the
-  runner set is `quit`: the turn is started once more in the same session
+- **Today:** a non-zero exit, or an end by a signal, with no error the runner
+  set is `quit` (reported as kind `quit` or `signal`, with "the agent exited
+  with status N." or "the agent was killed by signal N."): the turn is started once more in the same session
   after 20 s, and once more besides when the session expired (A4). A run the
   runner or the server stopped (its wall clock `timeout_minutes`, memory,
   disk, the artifact limit, a person) is never tried again.
 - **Wrong how often:** not recorded: nothing stores this reading.
 - **A wrong answer costs:** one extra turn's tokens.
-- **Ruling:** Keep, with a defect (F3): an exit status, bounded at one try of
-  each kind; the defect is that a signal is reported as "the agent exited with
-  None".
+- **Ruling:** Keep: an exit status, bounded at one try of each kind. A
+  signal is reported as a signal (F3, fixed).
 
 ### A10. Whether a failed setup lets the agent start
 
@@ -648,14 +647,13 @@ Gone: Lumi files a task with the person tool `create_task`.
   `crates/runner/src/exec/memory_stop.rs`.
 - **Today:** numbers (512 MiB, a reserve, a 20 % stall share, 10 minutes
   paused): pause, resume, or stop the newest run. A stopped run beside others
-  opens its error with `the host ran out of memory` and is queued again; the
-  only run opens it with `this run was stopped because the host ran out of
-  memory` and goes to a person.
+  reports kind `memory_queued` and is queued again; the only run reports
+  `memory_lone`, counts toward the run cap and goes to a person (after the
+  one larger-memory try of `out_of_memory`).
 - **Wrong how often:** not recorded: nothing stores this reading.
 - **A wrong answer costs:** a run paused or stopped that could have gone on.
-- **Ruling:** Keep, with a defect (F3): the lone-run stop is meant for a
-  person, but the server's `contains("host ran out of memory")` files it as
-  `runner`, out of the run cap and never read by the model.
+- **Ruling:** Keep: numbers, and the server decides from the stop kind
+  (F3, fixed).
 
 ### H2. The disk guard and clean-up
 
@@ -800,7 +798,7 @@ Fixed code, none of them for the model.
 
 | # | Defect | Why it matters |
 |---|---|---|
-| F3 | The runner tells the server why a run stopped in sentences the server matches (`host_lost`, `persist_run_metrics`, `setup_output`): the lone-run memory stop is filed `runner`; the runner's "the server refused this run's report" never matches the server's `refused the runner's report`; a signal reads "the agent exited with None" (A5, A9, H1). | The kind of failure should be a field of the completion; a reworded sentence silently changes retries and the run cap. |
+| F3 | The runner tells the server why a run stopped in sentences the server matches (`host_lost`, `persist_run_metrics`, `setup_output`): the lone-run memory stop is filed `runner`; the runner's "the server refused this run's report" never matches the server's `refused the runner's report`; a signal reads "the agent exited with None" (A5, A9, H1). | The kind of failure should be a field of the completion; a reworded sentence silently changes retries and the run cap. Fixed: the completion carries `stop_kind`, stored in `runs.stop_kind`, and `failures/kind.rs` decides from it. |
 | F4 | `is_any` is a prefix match (D5). | An agent named "Anya" makes a status "any agent". |
 | F5 | `stale` and `startup_failure` fail a check on the server and pass in the runner (E3). | Two answers for one pull request. |
 | F6 | A dismissed proposal refuses the same title for good (F-1). | A silent loss. |

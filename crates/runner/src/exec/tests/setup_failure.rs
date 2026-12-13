@@ -248,6 +248,7 @@ async fn a_failed_setup_on_the_base_s_tree_ends_the_run_with_its_output() {
     assert_eq!(turn.completions.len(), 1, "{:#?}", turn.completions);
     let completion = turn.completion();
     assert_eq!(completion["status"], "failed", "{completion}");
+    assert_eq!(completion["stop_kind"], "setup", "{completion}");
     let error = completion["error"].as_str().unwrap_or_default();
     assert!(
         error.starts_with("The repository's setup command"),

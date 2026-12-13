@@ -228,6 +228,11 @@ What Hulahoop does about a failed run by itself, by its reading
 - `runs.not_before`: no runner claims the queued run before this time.
 - `runs.memory_floor_bytes`: the queued run is admitted with at least this
   much memory, above its prediction.
+- `runs.stop_kind`: why the run stopped, a `hulahoop_core::StopKind` name
+  (`host_lost`, `memory_lone`, `setup` and the rest in `docs/DECISIONS.md`);
+  null for a run that succeeded or was cancelled. Its `failure_category`, the
+  sweep's one retry and Hulahoop's own reading come from it, never from
+  `runs.error`.
 
 ## A repository's tools
 

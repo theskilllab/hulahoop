@@ -1,13 +1,12 @@
 //! What a run the memory guard stopped reports, and what the guard logs.
 //!
-//! The server reads the opening words of a failed run's error: a run that
-//! opens with [`QUEUED_STOP_OPENS`] lost to the host and is queued
-//! again; any other failure goes to a person. A lone run is stopped only when
-//! the host is nearly out with nothing else to give way, and restarting it
-//! would meet the same wall, so its message opens otherwise on purpose. Each
-//! message is one line, since the server pins the first line as the note.
+//! The server decides from the run's kind, not from these words: a queued
+//! stop is the host's loss and is queued again; a lone run is stopped only
+//! when the host is nearly out with nothing else to give way, and restarting
+//! it would meet the same wall, so it goes to a person. The words are for
+//! people. Each message is one line, since the server pins the first line as
+//! the note.
 
-use crate::resources::{LONE_STOP_OPENS, QUEUED_STOP_OPENS};
 use crate::shares::MemoryGuard;
 
 /// The host's stall figure in words.
@@ -21,7 +20,7 @@ fn stall_words(stalled: Option<f64>) -> String {
 /// Why a run stopped beside others ended: it is queued again.
 pub(super) fn memory_stop_queued(free_mb: u64, stalled: Option<f64>) -> String {
     format!(
-        "{QUEUED_STOP_OPENS}, so this run was stopped: it was the lowest-ranked one running. It is queued again and starts by itself when there is room. The host had {free_mb} MB available ({}).",
+        "the host ran out of memory, so this run was stopped: it was the lowest-ranked one running. It is queued again and starts by itself when there is room. The host had {free_mb} MB available ({}).",
         stall_words(stalled)
     )
 }
@@ -39,7 +38,7 @@ pub(super) fn memory_stop_lone(
         .map(|(name, mb)| format!(", {mb} MB of it in {name}"))
         .unwrap_or_default();
     format!(
-        "{LONE_STOP_OPENS} and it was the only run, so it is not started again by itself. The host had {free_mb} MB available of {total_mb} MB ({}); the run held {held_mb} MB{largest}. Free memory on the host or give the build fewer jobs, then resume.",
+        "this run was stopped because the host ran out of memory and it was the only run, so it is not started again by itself. The host had {free_mb} MB available of {total_mb} MB ({}); the run held {held_mb} MB{largest}. Free memory on the host or give the build fewer jobs, then resume.",
         stall_words(stalled)
     )
 }

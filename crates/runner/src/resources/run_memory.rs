@@ -1,22 +1,17 @@
 //! A run's memory as its control group sees it: keeping every process of the
-//! run in the group, what the run holds, its largest process, and the words
-//! a run the memory guard stopped opens with.
+//! run in the group, what the run holds and its largest process.
 
 use super::{Meter, ProcessUse};
+use hulahoop_core::StopKind;
+use serde_json::Value;
 use std::collections::HashSet;
 use std::fs;
 use std::process::Command;
 
-/// How the error of a run stopped beside others opens: the server reads it
-/// as the host's loss and queues the run again.
-pub const QUEUED_STOP_OPENS: &str = "the host ran out of memory";
-/// How the error of the only run stopped opens: anything else than
-/// [`QUEUED_STOP_OPENS`], so the server hands the run to a person.
-pub const LONE_STOP_OPENS: &str = "this run was stopped because the host ran out of memory";
-
-/// Whether `error` is the memory guard's reason for stopping a run.
-pub fn is_memory_stop(error: &str) -> bool {
-    error.starts_with(QUEUED_STOP_OPENS) || error.starts_with(LONE_STOP_OPENS)
+/// Whether a completion's `stop_kind` says the memory guard stopped the run.
+pub(super) fn is_memory_stop(kind: Option<&Value>) -> bool {
+    let kind = kind.and_then(Value::as_str).and_then(StopKind::parse);
+    matches!(kind, Some(StopKind::MemoryQueued | StopKind::MemoryLone))
 }
 
 impl Meter {

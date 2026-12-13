@@ -5,6 +5,7 @@ use crate::db;
 use crate::engine::Engine;
 use async_graphql::SimpleObject;
 use chrono::{DateTime, Utc};
+use hulahoop_core::StopKind;
 use uuid::Uuid;
 
 mod repo_names;
@@ -428,6 +429,10 @@ pub struct Run {
     /// The least memory the run is admitted with, above its prediction.
     #[graphql(skip)]
     pub memory_floor_bytes: Option<i64>,
+    /// Why the run stopped, a [`StopKind`] name; null for a run that
+    /// succeeded, was cancelled, or ended for a reason no kind names.
+    #[graphql(skip)]
+    pub stop_kind: Option<String>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -438,6 +443,11 @@ impl Run {
             .as_deref()
             .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
             .is_some_and(|at| at > now)
+    }
+
+    /// Why the run stopped, when its stored kind is one this build knows.
+    pub fn stop(&self) -> Option<StopKind> {
+        self.stop_kind.as_deref().and_then(StopKind::parse)
     }
 
     pub fn status_enum(&self) -> hulahoop_core::RunStatus {

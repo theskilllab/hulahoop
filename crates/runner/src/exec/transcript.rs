@@ -257,22 +257,30 @@ pub(super) fn minimal_completion(completion: &Value) -> Value {
 }
 
 /// The report of a run that ended before its agent started: failed, with
-/// `error` as the reason, and every list and text the server defaults given,
-/// so no field reaches it as `null`.
-pub(super) fn ended_before_agent(error: &str) -> Value {
-    json!({ "status": "failed", "error": error, "diff": "", "changed_paths": [] })
+/// `kind` and `error` as the reason, and every list and text the server
+/// defaults given, so no field reaches it as `null`.
+pub(super) fn ended_before_agent(kind: StopKind, error: &str) -> Value {
+    json!({
+        "status": "failed",
+        "error": error,
+        "stop_kind": kind.as_str(),
+        "diff": "",
+        "changed_paths": [],
+    })
 }
 
 /// What a report keeps when the server could not read it: its status and
 /// reason, and nothing the server could refuse again. A refused success
-/// cannot stand, since its work was not recorded, so it arrives as a failure.
-/// `refusal` is the server's text.
+/// cannot stand, since its work was not recorded, so it arrives as a failure
+/// of kind `report_refused`; a refused failure keeps its own kind. `refusal`
+/// is the server's text.
 pub(super) fn bare_report(completion: &Value, refusal: &str) -> Value {
     let status = completion["status"].as_str().unwrap_or("failed");
     let error = completion["error"].as_str().unwrap_or_default();
-    let (status, error) = if status == "succeeded" {
+    let (status, kind, error) = if status == "succeeded" {
         (
             "failed".to_string(),
+            json!(StopKind::ReportRefused.as_str()),
             format!(
                 "the server refused this run's report, so its work was not recorded: {refusal}"
             ),
@@ -281,13 +289,15 @@ pub(super) fn bare_report(completion: &Value, refusal: &str) -> Value {
         let error = hulahoop_core::trim_text(error, MINIMAL_BODY_CHARS);
         (
             status.to_string(),
+            completion["stop_kind"].clone(),
             format!("{error}\nThe server refused the full report of this run: {refusal}")
                 .trim_start()
                 .to_string(),
         )
     };
-    let mut bare = ended_before_agent(&error);
+    let mut bare = ended_before_agent(StopKind::ReportRefused, &error);
     bare["status"] = json!(status);
+    bare["stop_kind"] = kind;
     if let Some(code) = completion.get("exit_code").filter(|code| code.is_i64()) {
         bare["exit_code"] = code.clone();
     }

@@ -1,10 +1,9 @@
 //! Acting on a failed run's reading: the remedy of [`remedy_for`], within
 //! its bound, or what Hulahoop did before failures were read.
 
-use super::{bound, ran_again_line, remedy_for, wait, FailureReading, Remedy};
+use super::{bound, kind, ran_again_line, remedy_for, wait, FailureReading, Remedy};
 use crate::engine::{Ended, Engine};
 use crate::model::Run;
-use crate::resume;
 use crate::services::remedies::NewRemedy;
 use crate::services::runs::Hold;
 use crate::services::{IssueService, RemedyService, RunService};
@@ -52,7 +51,7 @@ impl Engine {
     /// is left for the sweep, which tries it once more by itself
     /// (`resume_owed_turns`). Any other goes to a person.
     async fn as_before(&self, run: &Run, ended: Ended) {
-        if run.error.as_deref().is_some_and(resume::host_lost) {
+        if kind::host_lost(run.stop()) {
             let _ = self.transition(run.issue_id, IssueEvent::CancelRun).await;
             return;
         }

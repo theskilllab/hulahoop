@@ -1,9 +1,7 @@
 use super::repo_less::{fixture, task};
 use super::{Engine, RunCompletion};
 use crate::engine::failed_turn::{failure_note, Ended};
-use crate::resume::host_lost;
 use crate::services::{IssueService, RunService};
-use chrono::{Duration, Utc};
 use std::fs;
 use uuid::Uuid;
 
@@ -38,7 +36,7 @@ async fn a_failed_run_goes_to_a_person_with_its_reason() {
         run.id,
         serde_json::json!({
             "status": "failed",
-            "error": "the agent exited with Some(1).\n{\"error\":\"authentication_failed\",\"error_status\":401}",
+            "error": "the agent exited with status 1.\n{\"error\":\"authentication_failed\",\"error_status\":401}",
             "tried_again": true,
         }),
     )
@@ -51,7 +49,7 @@ async fn a_failed_run_goes_to_a_person_with_its_reason() {
         note.starts_with("Developer's run failed, and failed again"),
         "{note}"
     );
-    assert!(note.contains("> the agent exited with Some(1)."), "{note}");
+    assert!(note.contains("> the agent exited with status 1."), "{note}");
     assert!(!note.contains("authentication_failed"), "{note}");
     assert!(note.contains("Resume runs Developer again"), "{note}");
     let issue = IssueService::new(&engine.db).get(issue).await.unwrap();
@@ -94,7 +92,8 @@ async fn resuming_a_failed_run_starts_its_agent_again() {
 }
 
 /// A run the host cut short is not handed to a person: the sweep tries it
-/// once more by itself, so the task stays where it is.
+/// once more by itself, so the task stays where it is. Its kind says so,
+/// not its words.
 #[tokio::test]
 async fn a_run_the_host_cut_short_is_left_for_the_sweep() {
     let (directory, engine, workspace, developer) = fixture("failed-lost").await;
@@ -108,7 +107,8 @@ async fn a_run_the_host_cut_short_is_left_for_the_sweep() {
         run.id,
         serde_json::json!({
             "status": "failed",
-            "error": "the host ran out of memory, so the runner stopped this run",
+            "error": "Reworded: the runner made room on the host by stopping this run.",
+            "stop_kind": "memory_queued",
         }),
     )
     .await;
@@ -130,7 +130,7 @@ async fn the_note_says_what_to_do_about_a_refused_login() {
         .start_run(issue, Some(developer), None)
         .await
         .unwrap();
-    run.error = Some("the agent exited with Some(1).".to_string());
+    run.error = Some("the agent exited with status 1.".to_string());
     run.credential_source = Some("Claude subscription".to_string());
 
     run.failure_category = Some("auth".to_string());
@@ -146,74 +146,4 @@ async fn the_note_says_what_to_do_about_a_refused_login() {
     assert!(plain.starts_with("Developer's run failed:"), "{plain}");
 
     let _ = fs::remove_dir_all(directory);
-}
-
-/// What the runner reports when it stopped the only run on a host out of
-/// memory. Restarting it would meet the same wall, so it opens differently
-/// from the stop that is queued again.
-const LONE_MEMORY_STOP: &str = "this run was stopped because the host ran out of memory and it was the only run, so it is not started again by itself. The host had 498 MB available of 15934 MB (stalled 31% of the time); the run held 8120 MB, 5210 MB of it in rustc. Free memory on the host or give the build fewer jobs, then resume.";
-
-/// A lone run the memory guard stopped is run again once by itself, with the
-/// larger memory need recorded; stopped the same way again, the task is
-/// blocked with the runner's line pinned for a person, the run counts as
-/// the runner's failure, and the sweep leaves it alone.
-#[tokio::test]
-async fn a_lone_run_stopped_for_memory_goes_to_a_person() {
-    let (directory, engine, workspace, developer) = fixture("failed-lone-memory").await;
-    let issue = task(&engine, workspace, 1).await;
-    let first = engine
-        .start_run(issue, Some(developer), None)
-        .await
-        .unwrap();
-    let stopped = serde_json::json!({ "status": "failed", "error": LONE_MEMORY_STOP });
-    fail(&engine, first.id, stopped.clone()).await;
-    let run = RunService::new(&engine.db)
-        .live_on(issue)
-        .await
-        .unwrap()
-        .expect("run again once by itself");
-    assert!(run.memory_floor_bytes.is_some());
-    fail(&engine, run.id, stopped).await;
-
-    let task_now = IssueService::new(&engine.db).get(issue).await.unwrap();
-    assert_eq!(task_now.status, "blocked");
-    let (note, author, tied) = pinned(&engine, issue).await.expect("the reason is pinned");
-    assert_eq!(author, "server");
-    assert_eq!(tied, Some(run.id));
-    assert!(note.contains(LONE_MEMORY_STOP), "{note}");
-    let finished = RunService::new(&engine.db).get(run.id).await.unwrap();
-    assert_eq!(finished.failure_category.as_deref(), Some("runner"));
-
-    // Long enough ago for the sweep to look at it.
-    let then = Utc::now() - Duration::minutes(5);
-    sqlx::query("update issues set updated_at = ? where id = ?")
-        .bind(then)
-        .bind(issue)
-        .execute(&engine.db.pool)
-        .await
-        .unwrap();
-    sqlx::query("update runs set finished_at = ? where id = ?")
-        .bind(then)
-        .bind(run.id)
-        .execute(&engine.db.pool)
-        .await
-        .unwrap();
-    assert!(!engine.resume_owed_turns().await.unwrap().contains(&issue));
-    assert!(RunService::new(&engine.db)
-        .live_on(issue)
-        .await
-        .unwrap()
-        .is_none());
-
-    let _ = fs::remove_dir_all(directory);
-}
-
-/// The opening words are the contract between runner and server: the stop
-/// that is queued again is the host's loss, the lone one is not.
-#[test]
-fn only_the_stop_that_is_queued_again_reads_as_the_hosts_loss() {
-    assert!(host_lost(
-        "the host ran out of memory, so this run was stopped: it was the lowest-ranked one running. It is queued again and starts by itself when there is room. The host had 498 MB available (stalled 31% of the time)."
-    ));
-    assert!(!host_lost(LONE_MEMORY_STOP));
 }

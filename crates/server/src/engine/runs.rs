@@ -257,10 +257,11 @@ impl Engine {
                 run_id,
                 "cancelled",
                 "cancelled by a human",
+                None,
                 Some((tokens_in, tokens_out)),
             )
             .await?;
-        persist_run_metrics(&self.db, &run, &usage, Some("cancelled by a human")).await?;
+        persist_run_metrics(&self.db, &run, &usage, None, Some("cancelled by a human")).await?;
         self.publish_diff(run_id);
         // Cancelling a run leaves the issue where it was: a misclick costs one
         // run, never the issue.

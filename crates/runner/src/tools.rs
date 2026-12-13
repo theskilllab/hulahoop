@@ -21,12 +21,12 @@ use std::{env, fs};
 /// tools in Claude Code (`mcp__hulahoop__<tool>`).
 pub const SERVER_NAME: &str = "hulahoop";
 
-/// The phrase the server recognises as a host failure. Must stay in sync with
-/// `persist_run_metrics` in the server's `engine.rs`.
+/// The phrase a person reads when the run's tools could not be reached. The
+/// server decides from the run's `tools_unreachable` kind, not from it.
 pub const UNREACHABLE: &str = "could not reach Hulahoop's tools";
 
-/// A run's error when its tools cannot be reached. The first words are what
-/// the server matches; the rest is for the person reading the run card.
+/// A run's error when its tools cannot be reached, for the person reading
+/// the run card.
 pub fn unreachable_error(reason: &str) -> String {
     format!(
         "the run {UNREACHABLE}: {reason}. The agent was not started, so nothing was spent \

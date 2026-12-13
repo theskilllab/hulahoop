@@ -14,6 +14,7 @@ use std::time::Instant;
 use uuid::Uuid;
 
 mod evidence;
+mod kind;
 mod remedies;
 mod ways;
 
@@ -192,7 +193,8 @@ fn session_expired() -> Value {
 fn out_of_memory() -> Value {
     json!({
         "status": "failed",
-        "error": "the host ran out of memory, so this run was stopped: 9 GB in use",
+        "error": "Reworded: the runner made room on the host by stopping this run (9 GB in use).",
+        "stop_kind": "memory_queued",
         "peakMemoryBytes": 4_000_000_000_i64,
     })
 }
@@ -201,9 +203,7 @@ fn out_of_memory() -> Value {
 fn setup_failed() -> Value {
     json!({
         "status": "failed",
-        "error": format!(
-            "{} failed with exit status 1: `pnpm install --frozen-lockfile`\nERR_PNPM_LOCKFILE_BREAKING_CHANGE  Lockfile is broken",
-            hulahoop_core::SETUP_FAILURE_OPENING
-        ),
+        "error": "Reworded: preparing the checkout failed with exit status 1: `pnpm install --frozen-lockfile`\nERR_PNPM_LOCKFILE_BREAKING_CHANGE  Lockfile is broken",
+        "stop_kind": "setup",
     })
 }

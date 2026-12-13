@@ -269,11 +269,11 @@ impl Executor {
             MemoryGuard::Resume(_) => run.watch.meter.resume(),
             MemoryGuard::Stop(_) => run
                 .watch
-                .stop_for_memory(memory_stop_queued(free_mb, stalled)),
-            MemoryGuard::StopLone(_) => {
-                run.watch
-                    .stop_for_memory(lone_stop_message(&run.watch.meter, host, stalled))
-            }
+                .stop_for_memory(StopKind::MemoryQueued, memory_stop_queued(free_mb, stalled)),
+            MemoryGuard::StopLone(_) => run.watch.stop_for_memory(
+                StopKind::MemoryLone,
+                lone_stop_message(&run.watch.meter, host, stalled),
+            ),
         }
     }
 
@@ -303,6 +303,7 @@ impl Executor {
                     .post_completion(
                         &run.run_id,
                         run.watch.meter.attach(ended_before_agent(
+                            StopKind::RunnerError,
                             "the runner failed while executing the run",
                         )),
                     )
@@ -325,8 +326,13 @@ impl Executor {
             .event(run_id, "stderr", json!({ "line": error }))
             .await
             .ok();
-        self.post_completion(run_id, watch.meter.attach(ended_before_agent(error)))
-            .await
+        self.post_completion(
+            run_id,
+            watch
+                .meter
+                .attach(ended_before_agent(StopKind::ToolsUnreachable, error)),
+        )
+        .await
     }
 
     /// A job on a thread of its own: jobs block on jj, git, the dev shell and

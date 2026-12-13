@@ -112,6 +112,7 @@ async fn a_refused_failure_report_is_logged_and_posted_again_bare() {
     let report = json!({
         "status": "failed",
         "error": SETUP_FAILED,
+        "stop_kind": "setup",
         "exit_code": 101,
         "plan": null,
         "peakMemoryBytes": 10,
@@ -132,6 +133,10 @@ async fn a_refused_failure_report_is_logged_and_posted_again_bare() {
     );
     assert_eq!(bare["status"], "failed", "{bare}");
     assert_eq!(bare["exit_code"], 101, "{bare}");
+    assert_eq!(
+        bare["stop_kind"], "setup",
+        "keeps the failure's kind: {bare}"
+    );
     assert_eq!(bare["diff"], "", "{bare}");
     assert_eq!(bare["changed_paths"], json!([]), "{bare}");
     let error = bare["error"].as_str().unwrap_or_default();
@@ -176,6 +181,7 @@ async fn a_refused_succeeded_report_arrives_as_failed_naming_the_refusal() {
     assert_eq!(posts.len(), 2, "{posts:#?}");
     let bare = &posts[1];
     assert_eq!(bare["status"], "failed", "{bare}");
+    assert_eq!(bare["stop_kind"], "report_refused", "{bare}");
     let error = bare["error"].as_str().unwrap_or_default();
     assert!(
         error.starts_with("the server refused this run's report, so its work was not recorded: ")

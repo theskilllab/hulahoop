@@ -43,11 +43,39 @@ is still asked, so the two can be compared.
 | --- | --- |
 | `timeout` | the runner reports the run timed out |
 | `auth` | the harness ended with its own expired-session error (`session_expired`) |
-| `out_of_memory` | the runner's memory guard stopped the run (its error opens with "the host ran out of memory" or "this run was stopped because the host ran out of memory") |
-| `setup` | the repository's setup command failed (the error opens with "The repository's setup command") |
+| `out_of_memory` | the runner's memory guard stopped the run (stop kind `memory_queued` or `memory_lone`) |
+| `setup` | the repository's setup command failed (stop kind `setup`) |
 
-A keyword match on the error (the category the cost screen shows) is not a
-certain reading: it is stored as the `marker` and never starts a remedy.
+The category the cost screen shows is not a certain reading: it is stored as
+the `marker` and never starts a remedy. It comes from the run's stop kind;
+only a run with no kind of its own is read from the error's first line
+(`provider` or `model` there gives `provider`).
+
+### Why a run stopped
+
+Every run that stops without succeeding carries a stop kind: the runner sends
+it as `stop_kind` in its completion, and the server writes it for the endings
+it declares itself. The server decides from the kind and never from the
+error's wording, which is for people. A completion with no kind (an older
+runner) or one this server does not know is an ordinary failure: it goes to a
+person and counts. Code: `crates/server/src/failures/kind.rs`.
+
+| Kind | Set by | Category | In the run cap | Sweep tries once more |
+| --- | --- | --- | --- | --- |
+| `host_lost` | the server: the runner stopped heartbeating | `runner` | no | yes |
+| `tools_unreachable` | the runner: Hulahoop's tools did not answer | `runner` | no | yes |
+| `memory_queued` | the runner: stopped for memory beside other runs | `runner` | no | yes |
+| `memory_lone` | the runner: the only run, stopped for memory | `out_of_memory` | yes | no |
+| `report_refused` | the server or the runner: the report of the run's end was refused | `runner` | no | no |
+| `server_error` | the server: it could not finish the run | `runner` | no | no |
+| `setup` | the runner: the setup command failed and the agent did not start | `setup` | yes | no |
+| `timeout` | the runner, or the server for a timed-out run with no kind | `timeout` | yes | no |
+| `output_limit` | the runner, or the server for too many artifacts | `artifact_limit` | yes | no |
+| `signal` | the runner: the harness was killed by a signal | `killed` | yes | no |
+| `quit`, `conflicts`, `disk`, `runner_error`, none | the runner | `provider` or `other` | yes | no |
+
+A run that succeeded, one a person cancelled, and the server's own "the agent
+changed no files" failure carry no kind.
 
 ### The answers and their remedies
 
@@ -62,8 +90,8 @@ certain reading: it is stored as the `marker` and never starts a remedy.
 | `task` | the task cannot be done as written | Blocked, the note saying "Read as: the task cannot be done as written" | - | - |
 | `quota`, `wrong_model`, `killed`, `timeout`, `test_failure`, `other` | as named | as without a model | - | - |
 
-"As without a model": a run the host cut short (lost heartbeat, the memory
-guard's stop of one run among others, unreachable tools) is left to the sweep,
+"As without a model": a run the host cut short (stop kind `host_lost`,
+`memory_queued` or `tools_unreachable`) is left to the sweep,
 which starts it once more; any other failed run blocks its task with the
 reason pinned.
 

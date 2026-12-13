@@ -2,6 +2,7 @@
 //! completion, and what a completed turn sets off.
 
 use super::diff_size::diff_size;
+use super::stop_kind::final_stop;
 use super::turn_reading::turn_marker;
 use super::*;
 use crate::services::reviews::NewReview;
@@ -213,7 +214,8 @@ impl Engine {
         let owed = final_status == RunStatus::Succeeded && !asked && !answered;
         let silent = owed && changed_paths.is_empty() && summary.is_none() && !planned;
         let parked = owed && !silent && adapter_failure(&payload).is_none();
-        if owed && !parked {
+        let server_failed = owed && !parked;
+        if server_failed {
             final_status = RunStatus::Failed;
             error = Some(match adapter_failure(&payload) {
                 Some(reason) => format!(
@@ -223,7 +225,8 @@ impl Engine {
                 None => "the agent changed no files and said nothing. A turn that edits nothing did no work; check its transcript in the run log, then retry.".to_string(),
             });
         }
-        if final_status == RunStatus::Succeeded && payload.artifact_limit_hit {
+        let over_limit = final_status == RunStatus::Succeeded && payload.artifact_limit_hit;
+        if over_limit {
             final_status = RunStatus::Failed;
             error = Some(format!(
                 "the run wrote more than {} MB of artifacts and was stopped",
@@ -246,6 +249,7 @@ impl Engine {
             _ => None,
         };
 
+        let stop = final_stop(payload.stop(), final_status, server_failed, over_limit);
         let finished = Utc::now().to_rfc3339();
         RunService::new(&self.db)
             .finish(
@@ -264,18 +268,14 @@ impl Engine {
                     tokens_out,
                     summary: summary.as_deref(),
                     finished_at: &finished,
+                    stop_kind: stop.map(StopKind::as_str),
                 },
             )
             .await?;
         // Whoever watches the run live sees the diff it finished with, and
         // learns from `live: false` that nothing more is coming.
         self.publish_diff(run_id);
-        let category_reason = if final_status == RunStatus::TimedOut {
-            Some("timed out")
-        } else {
-            error.as_deref()
-        };
-        persist_run_metrics(&self.db, &run, &usage, category_reason).await?;
+        persist_run_metrics(&self.db, &run, &usage, stop, error.as_deref()).await?;
         // Why it failed: Hulahoop's own reading, or a decision model's when
         // one is connected and sure. A cancelled run never gets here.
         let failure = if matches!(final_status, RunStatus::Failed | RunStatus::TimedOut) {

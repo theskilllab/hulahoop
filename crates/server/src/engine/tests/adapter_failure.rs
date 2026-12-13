@@ -5,6 +5,7 @@ fn completion(transcript: &str) -> RunCompletion {
         status: "succeeded".into(),
         exit_code: Some(0),
         error: None,
+        stop_kind: None,
         diff: String::new(),
         changed_paths: Vec::new(),
         commit: None,

@@ -10,20 +10,14 @@ use crate::decision;
 use crate::engine::Ended;
 use crate::model::Run;
 use chrono::{DateTime, Utc};
-use hulahoop_core::{RunStatus, SETUP_FAILURE_OPENING};
+use hulahoop_core::{RunStatus, StopKind};
 use std::time::Duration;
 use uuid::Uuid;
 
 mod act;
 mod evidence;
+pub(crate) mod kind;
 mod read;
-
-/// How the runner's memory guard opens the error of a run it stopped among
-/// others: `hulahoop_runner::resources::QUEUED_STOP_OPENS`.
-const QUEUED_STOP_OPENS: &str = "the host ran out of memory";
-/// How it opens the error of the only run it stopped:
-/// `hulahoop_runner::resources::LONE_STOP_OPENS`.
-const LONE_STOP_OPENS: &str = "this run was stopped because the host ran out of memory";
 
 /// What Hulahoop does about a reading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,14 +160,11 @@ pub(crate) fn own_reading(run: &Run, ended: Ended) -> Option<&'static str> {
     if ended.session_expired {
         return Some("auth");
     }
-    let error = run.error.as_deref().unwrap_or_default();
-    if error.starts_with(QUEUED_STOP_OPENS) || error.starts_with(LONE_STOP_OPENS) {
-        return Some("out_of_memory");
+    match run.stop()? {
+        StopKind::MemoryQueued | StopKind::MemoryLone => Some("out_of_memory"),
+        StopKind::Setup => Some("setup"),
+        _ => None,
     }
-    if error.starts_with(SETUP_FAILURE_OPENING) {
-        return Some("setup");
-    }
-    None
 }
 
 /// The task's line for a turn Hulahoop ran again by itself.
