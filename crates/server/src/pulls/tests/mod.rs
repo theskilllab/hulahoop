@@ -21,6 +21,7 @@ use std::{env, fs};
 use tokio::net::TcpListener;
 use tokio::time;
 
+mod ci_state;
 mod conflict_check;
 pub(crate) mod fake_upkeep;
 mod upkeep;
