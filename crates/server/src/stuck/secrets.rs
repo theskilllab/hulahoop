@@ -1,5 +1,5 @@
 //! Every secret the server stores, gathered into a redactor, so none of them
-//! reaches the decision model inside a run's output.
+//! reaches the decision model inside what it is shown of a run.
 
 use crate::engine::Engine;
 use crate::services::{ConnectorService, PersonalTokenService};
@@ -14,7 +14,7 @@ const SEALED_FIELDS: [&str; 5] = ["secret", "token", "contents", "oauth", "priva
 impl Engine {
     /// A redactor that knows every connector secret and personal token the
     /// server holds.
-    pub(super) async fn stored_secrets(&self) -> Result<Redactor> {
+    pub(crate) async fn stored_secrets(&self) -> Result<Redactor> {
         let vault = self.vault()?;
         let redactor = Redactor::default();
         for row in ConnectorService::new(&self.db).list().await? {
