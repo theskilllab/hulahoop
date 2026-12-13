@@ -9,8 +9,10 @@ use std::fs;
 use std::time::{Duration, Instant};
 use tokio::time;
 
+mod checks;
 mod published;
 
+use checks::failing_checks;
 use published::{push_keeping_published, Push};
 
 /// Environment that makes git and jj send the token, without it ever appearing in
@@ -277,10 +279,6 @@ pub(super) async fn update_pull_request(
 /// Polls the checks GitHub runs on the head, and the reviews the team has left.
 /// Ready means: every check concluded without a failure, and nobody is still
 /// asking for changes.
-#[expect(
-    clippy::too_many_lines,
-    reason = "longer than the limit when it was set; split it"
-)]
 pub(super) async fn job_watch_checks(spec: &Value) -> Result<Value> {
     let pull = &spec["pull_request"];
     let number = pull["number"]
@@ -329,19 +327,7 @@ pub(super) async fn job_watch_checks(spec: &Value) -> Result<Value> {
             .iter()
             .filter(|check| check["status"].as_str() != Some("completed"))
             .count();
-        let failing: Vec<String> = runs
-            .iter()
-            .filter(|check| {
-                matches!(
-                    check["conclusion"].as_str(),
-                    Some("failure")
-                        | Some("timed_out")
-                        | Some("cancelled")
-                        | Some("action_required")
-                )
-            })
-            .filter_map(|check| check["name"].as_str().map(str::to_string))
-            .collect();
+        let failing = failing_checks(&runs);
         if !failing.is_empty() {
             return Ok(json!({
                 "sha": sha,
