@@ -5,19 +5,26 @@ The macOS bundler needs a real `.icns` (it refuses to build a `.app` without one
 Windows wants a `.ico`, and Tauri's own config lists PNGs as well. Everything is
 generated from the same drawing so the sizes never drift apart.
 
+The iOS AppIcon set is written too, one file for each entry its asset catalog lists.
+iOS masks the icon itself and App Store Connect refuses any alpha channel, so that
+drawing is a full, opaque white square with the dot alone, saved as plain RGB.
+
 Only the standard library is used: PNGs are written by hand and the icon containers
 are just length-prefixed chunks around those PNGs.
 """
 
 from __future__ import annotations
 
+import json
 import math
 import struct
 import sys
 import zlib
 from pathlib import Path
 
-OUT = Path(__file__).resolve().parent.parent / "apps/desktop/src-tauri/icons"
+ROOT = Path(__file__).resolve().parent.parent
+OUT = ROOT / "apps/desktop/src-tauri/icons"
+IOS_ICONSET = ROOT / "apps/desktop/src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset"
 
 # The mark from the prototype: a white rounded tile with the brand dot in the
 # middle. The dot is 53% of the tile's width, and its colour never changes with
@@ -32,6 +39,12 @@ INSET = 100 / 1024
 TILE_WIDTH = 1.0 - 2 * INSET
 CORNER_RADIUS = 185.4 / 824 * TILE_WIDTH
 DOT_RADIUS = 0.53 / 2 * TILE_WIDTH
+# On iOS the system draws the rounded tile, so the whole canvas is the tile.
+IOS_DOT_RADIUS = 0.53 / 2
+# PNG colour types: RGBA for the Mac, which needs the transparent margin, and
+# RGB for iOS, which must have no alpha channel at all.
+RGBA = 6
+RGB = 2
 
 
 def _rounded_rect_sd(x: float, y: float, half: float, radius: float) -> float:
@@ -76,7 +89,21 @@ def render(size: int) -> bytes:
     return bytes(rows)
 
 
-def png(size: int) -> bytes:
+def render_ios(size: int) -> bytes:
+    """Renders one square size of the iOS icon as raw RGB rows."""
+    rows = bytearray()
+    pixel = 1.0 / size
+    for y in range(size):
+        rows.append(0)  # PNG filter: none
+        py = -0.5 + (y + 0.5) * pixel
+        for x in range(size):
+            px = -0.5 + (x + 0.5) * pixel
+            dot = _coverage(math.hypot(px, py) - IOS_DOT_RADIUS, pixel)
+            rows.extend(_byte(TILE[i] * (1.0 - dot) + DOT[i] * dot) for i in range(3))
+    return bytes(rows)
+
+
+def encode_png(size: int, colour_type: int, rows: bytes) -> bytes:
     def chunk(kind: bytes, payload: bytes) -> bytes:
         return (
             struct.pack(">I", len(payload))
@@ -85,9 +112,17 @@ def png(size: int) -> bytes:
             + struct.pack(">I", zlib.crc32(kind + payload) & 0xFFFFFFFF)
         )
 
-    header = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
-    body = zlib.compress(render(size), 9)
+    header = struct.pack(">IIBBBBB", size, size, 8, colour_type, 0, 0, 0)
+    body = zlib.compress(rows, 9)
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", body) + chunk(b"IEND", b"")
+
+
+def png(size: int) -> bytes:
+    return encode_png(size, RGBA, render(size))
+
+
+def ios_png(size: int) -> bytes:
+    return encode_png(size, RGB, render_ios(size))
 
 
 def icns(payloads: dict[bytes, bytes]) -> bytes:
@@ -108,6 +143,31 @@ def ico(payloads: dict[int, bytes]) -> bytes:
         blobs += data
         offset += len(data)
     return struct.pack("<HHH", 0, 1, len(payloads)) + entries + blobs
+
+
+def _ios_pixels(image: dict) -> int:
+    """Pixel width of a catalog entry: `"83.5x83.5"` at `"2x"` is 167."""
+    points = float(image["size"].split("x")[0])
+    scale = float(image["scale"].rstrip("x"))
+    return round(points * scale)
+
+
+def write_ios_icons() -> list[str]:
+    """Writes every file the iOS asset catalog lists, at its listed size. The
+    catalog decides the names and sizes, so a later `tauri ios init` that lists
+    other sizes is followed without a table here to update."""
+    catalog = IOS_ICONSET / "Contents.json"
+    if not catalog.is_file():
+        raise SystemExit(f"make-icons: {catalog} is missing; the iOS asset catalog is checked in")
+    cache: dict[int, bytes] = {}
+    written: list[str] = []
+    for image in json.loads(catalog.read_text())["images"]:
+        size = _ios_pixels(image)
+        if size not in cache:
+            cache[size] = ios_png(size)
+        (IOS_ICONSET / image["filename"]).write_bytes(cache[size])
+        written.append(image["filename"])
+    return written
 
 
 def main() -> int:
@@ -153,6 +213,7 @@ def main() -> int:
     written.append("icon.ico")
 
     print("wrote " + ", ".join(written) + f" in {OUT}")
+    print("wrote " + ", ".join(write_ios_icons()) + f" in {IOS_ICONSET}")
     return 0
 
 
