@@ -457,7 +457,7 @@ pub(crate) mod tests {
     use tokio::time;
 
     const DOC: &str = "# Workflows\n\nTurns: 6\n\n## Backlog\n\nUsers: human\n\nNext: To do\n\n## To do\n\nUsers: human\n\nNext: In progress\n\n## In progress\n\nUsers: @Developer, @Reviewer\n\nNext: In progress - @Reviewer asks @Developer to work on it again\n\nNext: In review\n\n## Blocked\n\nUsers: human\n\nNext: In progress\n\n## In review\n\nUsers: human\n\nNext: Done\n\n## Done\n\nUsers: human\n\nNext: none\n";
-    const KEY: &str = "sk-or-good-key";
+    pub(crate) const KEY: &str = "sk-or-good-key";
 
     /// What the fake Decisions API answers, and what it was asked.
     #[derive(Default)]

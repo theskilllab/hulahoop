@@ -124,18 +124,32 @@ async fn a_run_the_server_could_not_finish_is_read_and_nothing_else_changes() {
 /// A run whose runner went quiet during setup: no run log, and the cause in
 /// the setup log of its folder.
 async fn dead_in_setup(stage: &Stage) {
-    let directory: String = sqlx::query_scalar("select artifact_dir from runs where id = ?")
+    dead_with_setup_log(
+        stage,
+        &format!("$ pnpm install --frozen-lockfile\n{LOCKFILE_CAUSE}\n"),
+    )
+    .await;
+}
+
+/// The line of a setup log that says why the install failed.
+const LOCKFILE_CAUSE: &str = "ERR_PNPM_OUTDATED_LOCKFILE  Cannot install with \"frozen-lockfile\" because pnpm-lock.yaml is not up to date";
+
+/// A run whose runner went quiet during setup, leaving `log` as its setup
+/// log and no run log.
+async fn dead_with_setup_log(stage: &Stage, log: &str) {
+    let directory = artifact_dir(stage).await;
+    fs::create_dir_all(&directory).unwrap();
+    fs::write(format!("{directory}/setup.log"), log).unwrap();
+    stage.engine.reap_dead_runs().await.unwrap();
+}
+
+/// The folder of the stage's run.
+async fn artifact_dir(stage: &Stage) -> String {
+    sqlx::query_scalar("select artifact_dir from runs where id = ?")
         .bind(stage.run)
         .fetch_one(&stage.engine.db.pool)
         .await
-        .unwrap();
-    fs::create_dir_all(&directory).unwrap();
-    fs::write(
-        format!("{directory}/setup.log"),
-        "$ pnpm install --frozen-lockfile\nERR_PNPM_OUTDATED_LOCKFILE  Cannot install with \"frozen-lockfile\" because pnpm-lock.yaml is not up to date\n",
-    )
-    .unwrap();
-    stage.engine.reap_dead_runs().await.unwrap();
+        .unwrap()
 }
 
 /// The task and its runs, untouched for long enough that the sweep looks at
@@ -196,4 +210,86 @@ async fn without_a_model_a_dead_run_is_started_once_by_the_sweep_as_today() {
 
     assert_eq!(later_runs(&stage).await.len(), 1);
     assert!(stage.decisions().await.is_empty());
+}
+
+/// The state of the one `failure` request, after asserting the request as a
+/// whole holds no stored key.
+fn state_without_the_key(stage: &Stage) -> String {
+    let asked = failure_requests(stage);
+    assert_eq!(asked.len(), 1, "the model was asked once");
+    let sent = asked[0].to_string();
+    assert!(
+        !sent.contains(KEY),
+        "the key was sent to the model:\n{sent}"
+    );
+    let state = asked[0]["state"].as_str().unwrap_or_default().to_string();
+    assert!(state.contains("[redacted]"), "{state}");
+    state
+}
+
+#[tokio::test]
+async fn a_stored_secret_in_the_setup_log_is_not_sent() {
+    let stage = ready("secret-setup").await;
+    stage.connect().await;
+    stage.answers(json!({ "failure": choice("setup", 0.93) }));
+
+    dead_with_setup_log(
+        &stage,
+        &format!(
+            "$ pnpm install --frozen-lockfile\ncurl -H 'Authorization: Bearer {KEY}' https://example.test\n{LOCKFILE_CAUSE}\n"
+        ),
+    )
+    .await;
+
+    let state = state_without_the_key(&stage);
+    assert!(
+        state.contains("Cannot install with \"frozen-lockfile\""),
+        "{state}"
+    );
+}
+
+#[tokio::test]
+async fn a_stored_secret_in_the_error_and_the_run_log_is_not_sent() {
+    let stage = ready("secret-output").await;
+    stage.connect().await;
+    stage.answers(json!({ "failure": choice("other", 0.95) }));
+    let directory = artifact_dir(&stage).await;
+    fs::create_dir_all(&directory).unwrap();
+    let line = json!({
+        "type": "message",
+        "text": format!("calling the API with Authorization: Bearer {KEY}"),
+    });
+    fs::write(format!("{directory}/agent.jsonl"), format!("{line}\n")).unwrap();
+
+    stage
+        .finish(json!({
+            "status": "failed",
+            "error": format!("the agent exited with Some(1): token={KEY}"),
+        }))
+        .await;
+
+    let state = state_without_the_key(&stage);
+    assert!(state.contains("the agent exited with Some(1)"), "{state}");
+    assert!(state.contains("calling the API with"), "{state}");
+}
+
+#[tokio::test]
+async fn when_the_stored_secrets_cannot_be_read_the_model_is_not_asked() {
+    let stage = ready("secret-unreadable").await;
+    stage.connect().await;
+    stage.answers(json!({ "failure": choice("other", 0.95) }));
+    sqlx::query("alter table personal_tokens rename to personal_tokens_gone")
+        .execute(&stage.engine.db.pool)
+        .await
+        .unwrap();
+
+    stage
+        .finish(json!({ "status": "failed", "error": "the agent exited with Some(1)" }))
+        .await;
+
+    assert!(
+        failure_requests(&stage).is_empty(),
+        "nothing unredacted is sent"
+    );
+    assert!(failure_rows(&stage, stage.run).await.is_empty());
 }

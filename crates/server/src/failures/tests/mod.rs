@@ -1,7 +1,7 @@
 //! Every way a run fails is read, and the reading's remedy happens within
 //! its bound: with a decision model connected and with none.
 
-use crate::decisions::tests::{choice, stage, Stage};
+use crate::decisions::tests::{choice, stage, Stage, KEY};
 use crate::decisions::Decision;
 use crate::engine::RunCompletion;
 use crate::model::Run;
@@ -13,6 +13,7 @@ use std::time::Duration as StdDuration;
 use std::time::Instant;
 use uuid::Uuid;
 
+mod evidence;
 mod remedies;
 mod ways;
 
