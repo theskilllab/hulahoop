@@ -239,3 +239,39 @@ describe("safe areas on a phone", () => {
     expect(bodiesFor(css, 'html[data-shell="mobile"] body').some((body) => declares(body, "background", "var(--bg)"))).toBe(true);
   });
 });
+
+describe("board cards run edge to edge in their column", () => {
+  const boardRules = () => rules(css).filter((rule) => rule.selectors.some((selector) => selector.startsWith(".task-card")));
+
+  it("the column body has no padding, so the cards touch its left, right and bottom edges", () => {
+    const bodies = bodiesFor(css, ".task-col-body");
+    expect(bodies.length).toBeGreaterThan(0);
+    for (const body of bodies) expect(body).not.toMatch(/(^|[;\s])padding[\w-]*\s*:/);
+  });
+
+  it("a card is padded 8px all round and the column header 6px by 8px, with no fixed height", () => {
+    expect(bodiesFor(css, ".task-card").some((body) => declares(body, "padding", "var(--s2)"))).toBe(true);
+    const head = bodiesFor(css, ".task-col-head");
+    expect(head.some((body) => declares(body, "padding", "var(--s1h) var(--s2)"))).toBe(true);
+    for (const body of head) expect(body).not.toMatch(/(^|[;\s])height\s*:/);
+  });
+
+  it("the column body takes the column's bottom corners and clips the last card to them", () => {
+    expect(bodiesFor(css, ".task-col").some((body) => declares(body, "border-radius", "var(--r-sm)"))).toBe(true);
+    const body = bodiesFor(css, ".task-col-body");
+    expect(body.some((b) => declares(b, "border-radius", "0 0 var(--r-sm) var(--r-sm)"))).toBe(true);
+    expect(body.some((b) => declares(b, "overflow-y", "auto"))).toBe(true);
+  });
+
+  it("cards have no corners of their own: the first is square under the header", () => {
+    expect(bodiesFor(css, ".task-card").some((body) => declares(body, "border-radius", "0"))).toBe(true);
+    expect(bodiesFor(css, ".task-card:first-child")).toEqual([]);
+    for (const rule of boardRules()) {
+      for (const match of rule.body.matchAll(/([\w-]*radius[\w-]*)\s*:\s*([^;]+)/g)) {
+        expect(`${rule.selectors.join(", ")} { ${match[1]}: ${match[2].trim()} }`).toBe(
+          `${rule.selectors.join(", ")} { border-radius: 0 }`,
+        );
+      }
+    }
+  });
+});
