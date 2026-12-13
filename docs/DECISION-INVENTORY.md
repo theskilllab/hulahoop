@@ -684,22 +684,24 @@ Gone: Lumi files a task with the person tool `create_task`.
 - **Place:** `crates/runner/src/vcs.rs`, `conflicted_paths`;
   `crates/runner/src/exec/turn.rs`, the end of a turn.
 - **Today:** `jj resolve --list` failing with stderr containing `No
-  conflicts` → none. In `turn.rs` the call ends in `unwrap_or_default()`, so
-  any other jj error also reads as "no conflicts" and the head is published.
+  conflicts` → none. Any other jj error fails the turn with jj's message;
+  nothing is published and the work stays in its commit.
 - **Wrong how often:** not recorded: nothing stores this reading.
-- **A wrong answer costs:** a head with conflicts published and pushed.
-- **Ruling:** Keep, with a defect (F2): it leads to a push.
+- **A wrong answer costs:** a turn failed over a transient jj error; its
+  commit stays in the mirror for a person.
+- **Ruling:** Keep.
 
 ### I2. Whether a turn changed anything
 
 - **Place:** `crates/runner/src/exec/turn.rs`, the calls of
-  `changed_paths(..).unwrap_or_default()`.
-- **Today:** a jj error reads as "nothing changed"; the working-copy commit is
-  then abandoned and no head is published.
+  `changed_paths`; `crates/runner/src/exec/turn/ending.rs`.
+- **Today:** a jj error at the end of a turn fails the turn with jj's
+  message; the working-copy commit is neither abandoned nor published. Before
+  the reminder for a commit title an error only skips the reminder.
 - **Wrong how often:** not recorded: nothing stores this reading.
-- **A wrong answer costs:** a turn's work dropped from what is published.
-- **Ruling:** Keep, with a defect (F2): an error must not read as "no
-  changes".
+- **A wrong answer costs:** a turn failed over a transient jj error; its
+  commit stays in the mirror for a person.
+- **Ruling:** Keep.
 
 ### I3. Bases, ancestry and jobs
 
@@ -800,7 +802,6 @@ Fixed code, none of them for the model.
 | # | Defect | Why it matters |
 |---|---|---|
 | F1 | `open_change_requests` ignores the HTTP status, so a refused request reads as "no change requests" (E3). | `watch_checks` can report success wrongly. |
-| F2 | `exec/turn.rs` reads a jj error from `conflicted_paths` as "no conflicts" and from `changed_paths` as "no changes" (I1, I2). | A head may be published with conflicts, or a turn's work dropped. |
 | F3 | The runner tells the server why a run stopped in sentences the server matches (`host_lost`, `persist_run_metrics`, `setup_output`): the lone-run memory stop is filed `runner`; the runner's "the server refused this run's report" never matches the server's `refused the runner's report`; a signal reads "the agent exited with None" (A5, A9, H1). | The kind of failure should be a field of the completion; a reworded sentence silently changes retries and the run cap. |
 | F4 | `is_any` is a prefix match (D5). | An agent named "Anya" makes a status "any agent". |
 | F5 | `stale` and `startup_failure` fail a check on the server and pass in the runner (E3). | Two answers for one pull request. |

@@ -28,5 +28,6 @@ mod setup_failure;
 #[cfg(unix)]
 mod stop;
 mod tool_folders;
+mod unread_ending;
 mod write_memories;
 mod write_skills;
