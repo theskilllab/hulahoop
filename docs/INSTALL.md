@@ -205,3 +205,15 @@ set. Keep the private key safe: if it is lost, installed apps can no longer
 update, and every one of them needs a manual reinstall. The releases must be
 public, since the app reads `latest.json` from the latest release without a
 token. To stop offering a release, delete `latest.json` from it.
+
+The release workflow runs on every pushed `v*` tag. When the release's page
+already exists (a release made in Hulahoop), it adds its files to that page and
+keeps the notes as they are, appending a Downloads part once; a tag pushed by
+hand gets a page with a one-line text. It builds nothing when CI on the tagged
+commit has not passed on a push: the run says why and leaves the page without
+downloads. Rerun it once CI is green, or delete the page and the tag. When a
+job is cancelled (the Mac job sometimes gets no machine), use "Re-run failed
+jobs": the files already on the page are kept, and `latest.json`, GitHub's
+"latest" and the `stable` branch only move once every file is there. A complete
+release (one with `SHA256SUMS`) is not rebuilt; delete `SHA256SUMS` from its
+page first.

@@ -29,5 +29,13 @@ jobs:
             echo "attempt $ATTEMPT already; leaving it for a human" 
             exit 0
           fi
+          # A refusal (CI not green, or the release already complete) would only
+          # be refused again; a person reruns it once the reason is gone.
+          START=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs" \
+            --jq '.jobs[] | select(.name == "start") | .conclusion')
+          if [ "$START" = "failure" ]; then
+            echo "the release was refused by its start job; not re-queued"
+            exit 0
+          fi
           gh run rerun "$RUN_ID" --failed || gh run rerun "$RUN_ID"
           echo "re-queued $RUN_ID (attempt $ATTEMPT)"
