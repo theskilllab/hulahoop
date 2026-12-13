@@ -10,7 +10,7 @@ mod actions;
 mod lumi;
 
 pub use actions::LumiCall;
-pub use lumi::Touch;
+pub use lumi::{ArtifactTouch, Touch};
 
 /// A call to record.
 pub struct NewMcpCall<'a> {
@@ -30,6 +30,8 @@ pub struct NewMcpCall<'a> {
     /// The inverse person tool call as JSON `{"tool", "arguments"}`, never
     /// cut; only on a call that worked and can be put back.
     pub undo: Option<&'a str>,
+    /// The artifact a `read_artifact` call read; only on a call that worked.
+    pub artifact_id: Option<Uuid>,
 }
 
 /// Reads and writes of the call log. It holds the database.
@@ -45,8 +47,8 @@ impl<'a> McpCallService<'a> {
     /// Add a call to the log.
     pub async fn record(&self, call: NewMcpCall<'_>) -> Result<()> {
         sqlx::query(
-            "insert into mcp_calls (id, workspace_id, run_id, issue_id, user_id, lumi_job_id, caller, tool, arguments, ok, error, undo, created_at)
-             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "insert into mcp_calls (id, workspace_id, run_id, issue_id, user_id, lumi_job_id, caller, tool, arguments, ok, error, undo, artifact_id, created_at)
+             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(Uuid::now_v7())
         .bind(call.workspace_id)
@@ -60,6 +62,7 @@ impl<'a> McpCallService<'a> {
         .bind(call.error.is_none())
         .bind(call.error)
         .bind(call.undo)
+        .bind(call.artifact_id)
         .bind(now_rfc3339())
         .execute(&self.db.pool)
         .await?;

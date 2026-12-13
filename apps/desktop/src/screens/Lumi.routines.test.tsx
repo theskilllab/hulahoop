@@ -46,6 +46,7 @@ function message(id: string, role: "user" | "lumi", body: string, createdAt: str
     askedBy: null,
     reading: null,
     sources: [],
+    artifactSources: [],
     actions: [],
     chips: [],
     skipped: [],
@@ -91,6 +92,7 @@ function panel(open: boolean, onOpenRoutine = vi.fn(), ws = workspace) {
       onActed={() => {}}
       onOpenSettings={() => {}}
       onOpenIssue={() => {}}
+      onOpenArtifact={() => {}}
       onOpenRoutine={onOpenRoutine}
     />
   );

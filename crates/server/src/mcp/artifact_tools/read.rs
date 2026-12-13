@@ -42,7 +42,8 @@ pub(super) async fn read(
             .find(|file| parsed(given) == Some(file.id))
             .ok_or_else(|| no_such("file in this artifact", given))?,
         None if entry.is_none() && !artifact.content.is_empty() => {
-            return Ok(joined(head, window(&artifact.content, offset)?));
+            let result = joined(head, window(&artifact.content, offset)?);
+            return Ok(noted(result, artifact.id, touched));
         }
         None => only_file(&files)?,
     };
@@ -52,7 +53,17 @@ pub(super) async fn read(
                 "mime": file.mime, "size": file.size }),
     );
     let path = ArtifactService::new(&engine.db).file_path(file);
-    Ok(joined(head, from_file(path, file, entry, offset).await?))
+    let result = joined(head, from_file(path, file, entry, offset).await?);
+    Ok(noted(result, artifact.id, touched))
+}
+
+/// `result`, after noting `artifact` as read when the call gave its text or a
+/// zip's file list. An `unread` answer read nothing a source could name.
+fn noted(result: Value, artifact: Uuid, touched: &mut Touched) -> Value {
+    if result.get("text").is_some() || result.get("entries").is_some() {
+        touched.artifact = Some(artifact);
+    }
+    result
 }
 
 /// The artifact named, when the caller is a member of its workspace.

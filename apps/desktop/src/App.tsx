@@ -855,6 +855,10 @@ export default function App() {
         onActed={() => void refresh()}
         onOpenSettings={() => openSettings("workspace")}
         onOpenIssue={(id) => setView({ name: "issue", id })}
+        onOpenArtifact={(id) => {
+          setOpenArtifactId(id);
+          setView({ name: "artifacts" });
+        }}
         onOpenRoutine={(id) => setView({ name: "routines", selected: id })}
         focusMessage={lumiFocus}
         onFocused={() => setLumiFocus(null)}

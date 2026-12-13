@@ -11,9 +11,11 @@ use async_graphql::{ComplexObject, Context, SimpleObject};
 use uuid::Uuid;
 
 mod actions;
+mod sources;
 
 use actions::LumiSkipped;
 pub(super) use actions::{undo, LumiAction};
+use sources::LumiArtifactSource;
 
 /// How many sources an answer lists.
 const MOST_SOURCES: usize = 8;
@@ -90,6 +92,15 @@ impl LumiMessage {
         }
         Ok(sources)
     }
+
+    /// On an answer: the artifacts Lumi read for it, first read first.
+    async fn artifact_sources(
+        &self,
+        ctx: &Context<'_>,
+    ) -> async_graphql::Result<Vec<LumiArtifactSource>> {
+        Ok(sources::artifacts_of(&engine(ctx).db, self).await?)
+    }
+
     /// On an answer: the changes its job made or tried to make, oldest
     /// first.
     async fn actions(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<LumiAction>> {

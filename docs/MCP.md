@@ -914,7 +914,10 @@ reads what Lumi is reading and an answer's sources from those rows
 read from the same rows: `LumiMessage.actions` lists a reply's job's changing
 calls, done or refused with the call's error as the reason, and
 `Issue.lumiActions` the changes Lumi made on a task (its comments left out),
-each with the person it acted for.
+each with the person it acted for. A `read_artifact` call that returned
+text or a zip's file list also names the artifact it read in `artifact_id`;
+an answer's `LumiMessage.artifactSources` is read from it, each artifact once
+and only those of the answer's own workspace.
 
 A call that worked and can be put back stores its inverse in `undo`, as JSON
 `{"tool", "arguments"}` with ids, never cut; `undone_at` is when a person ran

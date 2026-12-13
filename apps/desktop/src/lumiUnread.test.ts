@@ -17,6 +17,7 @@ function message(id: string, createdAt: string, over: Partial<LumiMessage> = {})
     askedBy: null,
     reading: null,
     sources: [],
+    artifactSources: [],
     actions: [],
     chips: [],
     skipped: [],
