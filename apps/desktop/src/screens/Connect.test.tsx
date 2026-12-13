@@ -1,6 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import css from "../styles.css?raw";
 
@@ -241,4 +241,68 @@ describe("Connect: while the app checks the server", () => {
     render(<Connect onConnected={vi.fn()} status={null} />);
     expect(screen.queryByText("Checking compatibility…")).toBeNull();
   });
+});
+
+describe("Connect: under the mobile shell", () => {
+  type Bridge = { invoke: (command: string) => Promise<unknown> };
+  const shellWindow = window as unknown as { __TAURI_INTERNALS__?: Bridge };
+
+  async function under(kind: "mobile" | "desktop") {
+    shellWindow.__TAURI_INTERNALS__ = {
+      invoke: (command) =>
+        command === "shell_info" ? Promise.resolve({ kind }) : Promise.reject(new Error(`Command ${command} not found`)),
+    };
+    const { loadShell } = await import("../shell");
+    await loadShell();
+  }
+
+  afterEach(() => {
+    delete shellWindow.__TAURI_INTERNALS__;
+  });
+
+  // The shell module keeps the first answer it got, so the desktop case runs before any mobile one.
+
+  it("is as before on the desktop shell", async () => {
+    await under("desktop");
+    render(<Connect onConnected={vi.fn()} />);
+    expect(screen.getByText("Choose where your workspace lives.")).toBeTruthy();
+    expect(screen.getByRole("radiogroup", { name: "Where should Hulahoop connect?" })).toBeTruthy();
+    expect((screen.getByRole("radio", { name: /This Mac/ }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it("offers no choice and no This Mac, only the server form", async () => {
+    await under("mobile");
+    render(<Connect onConnected={vi.fn()} />);
+    expect(screen.queryByRole("radiogroup")).toBeNull();
+    expect(screen.queryAllByRole("radio")).toHaveLength(0);
+    expect(screen.queryByText(/This Mac/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
+    expect(address()).toBeTruthy();
+    expect(email()).toBeTruthy();
+    expect(password()).toBeTruthy();
+  });
+
+  it("asks to sign in to a server and leaves out the plain HTTP advice", async () => {
+    await under("mobile");
+    render(<Connect onConnected={vi.fn()} />);
+    expect(screen.getByText("Sign in to your server.")).toBeTruthy();
+    expect(screen.queryByText("Choose where your workspace lives.")).toBeNull();
+    expect(screen.queryByText(/plain HTTP/)).toBeNull();
+    expect(screen.queryByText(/SSH tunnel/)).toBeNull();
+  });
+
+  it("signs in with the address, email and password", async () => {
+    await under("mobile");
+    api.signIn.mockResolvedValue(undefined);
+    const onConnected = vi.fn();
+    render(<Connect onConnected={onConnected} />);
+    await userEvent.type(address(), ADDRESS);
+    await userEvent.type(email(), "ada@example.com");
+    await userEvent.type(password(), "secret");
+    await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(api.signIn).toHaveBeenCalledWith(ADDRESS, "ada@example.com", "secret");
+    expect(onConnected).toHaveBeenCalled();
+  });
+
+
 });
