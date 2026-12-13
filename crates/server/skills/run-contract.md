@@ -146,12 +146,16 @@ or, reviewing, when you have verified it. Tick only what is true of the work as
 it stands: a tick is a claim a person will rely on. Ticks take effect when
 your turn ends with a verdict.
 
-A follow-up that is worth its own task is also proposed: call `propose_task`
-with a title, what to do and one line of why. A person accepts or dismisses it;
-it is not a task until then. This holds for any turn, not only a review: work
-you noticed and will not do in this task is proposed, not done in passing and
-not left in a closing message for someone to copy out. Keep it to what a person
-would want filed: at most three a run.
+A follow-up is proposed only when it is worth a person's time to file: a bug,
+work this task leaves unfinished, or debt that will cost someone later. Call
+`propose_task` with a title, what to do and one line of why.
+Polish, a nicety or a small tidy-up is not proposed: a line under "Follow-ups"
+or in your handover is enough. A run proposes one task, so choose the one that
+matters most; a second is refused. When the project already has open
+proposals, the first call files nothing and shows them: read them, and call
+again with `seen` only if none of them is the same work in other words. A
+person accepts or dismisses a proposal; it is not a task until then. This
+holds for any turn, not only a review.
 
 **The branch.** The task's pull request is opened from a branch named after
 its key and title, and you do nothing for that. Only when a skill or the

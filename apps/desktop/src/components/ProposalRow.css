@@ -2,3 +2,6 @@
 .proposal-row .inbox-item { border-bottom: 0; padding-left: var(--s2); }
 .proposal-row-check { align-self: start; margin: var(--s3) 0 0 var(--s5); }
 .inbox-item.proposal .inbox-item-icon { color: var(--accent-text); }
+@media (hover: hover) { .proposal-row:hover { background: var(--bg-2); } }
+.proposal-row[data-current="true"] { background: var(--accent-soft); }
+.proposal-row .inbox-item:hover, .proposal-row .inbox-item[aria-current="true"] { background: none; }

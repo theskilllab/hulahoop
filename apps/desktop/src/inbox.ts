@@ -94,12 +94,13 @@ export const entryId = (entry: InboxEntry) => (entry.kind === "proposal" ? entry
 
 /**
  * The Inbox's rows. Task items come first, so dozens of proposals never bury a
- * question; proposals follow, oldest first, as every item waits longest first.
+ * question; proposals follow, newest first, since a fresh suggestion is the
+ * likeliest still to matter.
  */
 export function inboxEntries(issues: IssueSummary[], proposals: TaskProposal[], filter: InboxFilter): InboxEntry[] {
   const items = filter === "proposed" ? [] : inboxItems(issues);
   const proposed = [...proposals]
-    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id.localeCompare(b.id))
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.id.localeCompare(a.id))
     .map((proposal): ProposalEntry => ({ kind: "proposal", proposal, since: proposal.createdAt }));
   return [...items, ...proposed];
 }

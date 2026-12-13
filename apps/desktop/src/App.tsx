@@ -323,7 +323,7 @@ export default function App() {
   });
   const { proposals, reload: reloadProposals } = useProposals(connected && view.name !== "connect" ? workspaceId : null);
   const { routines, reload: reloadRoutines } = useRoutines(connected && view.name !== "connect" ? workspaceId : null);
-  useDockBadge(connected && view.name !== "connect" && workspaceId ? inboxItems(issues).length + proposals.length : 0);
+  useDockBadge(connected && view.name !== "connect" && workspaceId ? inboxItems(issues).length : 0);
 
   /**
    * Every menu command, from the native menu or its shortcut in a browser tab.
@@ -499,7 +499,7 @@ export default function App() {
     );
   }
 
-  const inboxCount = inboxItems(issues).length + proposals.length;
+  const inboxCount = inboxItems(issues).length;
   const openTasks = issues.filter((issue) => !["done", "cancelled"].includes(issue.status)).length;
   const running = runners.filter((run) => run.status === "running").length;
 

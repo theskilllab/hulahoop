@@ -578,7 +578,9 @@ and `needs_person` are recorded since every succeeded turn is read
 - **Place:** `crates/server/src/mcp/proposal_tools.rs`, `propose`;
   `crates/server/src/services/task_proposals.rs`, `standing`.
 - **Today:** the same title, compared with `lower()`, among the workspace's
-  open and dismissed proposals. Existing tasks are not compared.
+  open and dismissed proposals. Existing tasks are not compared. Before one
+  is filed, the agent is shown the 30 newest open proposals of the task's
+  project and judges a repeat in other words itself.
 - **Wrong how often:** not recorded: nothing stores this reading.
 - **A wrong answer costs:** a reworded duplicate is filed for a person to
   dismiss; a dismissed title is refused for good (F6).

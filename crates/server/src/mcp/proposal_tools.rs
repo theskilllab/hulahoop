@@ -11,9 +11,9 @@ use anyhow::{bail, Result};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-/// How many tasks one run may propose. A turn that finds more than this has
-/// found a theme, and one proposal that names the theme serves better.
-const PROPOSALS_PER_RUN: i64 = 3;
+/// How many open proposals an agent is shown before it may file one: enough
+/// to spot a repeat in other words, few enough to read in one go.
+const SHOWN_MAX: i64 = 30;
 const TITLE_MAX: usize = 120;
 const BODY_MAX: usize = 8 * 1024;
 const REASON_MAX: usize = 300;
@@ -23,11 +23,12 @@ pub(super) static TOOLS: &[Tool] = &[
         name: "propose_task",
         kind: Kind::Run,
         when: When::Always,
-        about: "Propose a task for work this turn noticed and will not do: a follow-up, a bug outside the task, debt. It is not filed: a person accepts or dismisses it. At most 3 per run.",
+        about: "Propose a task for work this turn found and will not do: a bug outside the task, work the task leaves unfinished, or debt that will cost someone later. Not for polish, a nicety or a small tidy-up: name those in your handover. One per run. When the project has open proposals, the first call files nothing and shows them: call again with `seen` only if none of them is the same work in other words. A proposal is not a task: a person accepts or dismisses it.",
         params: &[
             required("title", Type::Text, "What changes, in a line a person can read alone."),
             required("body", Type::Text, "What to do and how to tell it is done. Name files and what you saw."),
             required("reason", Type::Text, "One line: why this is worth a task."),
+            optional("seen", Type::Text, "The `newest` id from the open proposals this tool showed you. Leave it out on the first call."),
         ],
     },
     Tool {
@@ -84,6 +85,7 @@ pub(super) async fn propose(
     if reason.is_empty() || reason.chars().count() > REASON_MAX {
         bail!("a reason is one line of 1 to {REASON_MAX} characters");
     }
+    let seen = args.id("seen")?;
     let proposals = TaskProposalService::new(&engine.db);
     if let Some(standing) = proposals.standing(issue.workspace_id, title).await? {
         // Not an error: the turn carries on, and learns it need not ask again.
@@ -93,8 +95,14 @@ pub(super) async fn propose(
             "id": standing.id,
         }));
     }
-    if proposals.count_of_run(run.id).await? >= PROPOSALS_PER_RUN {
-        bail!("a run proposes at most {PROPOSALS_PER_RUN} tasks");
+    if let Some(earlier) = proposals.of_run(run.id).await? {
+        bail!(
+            "this run already proposed \"{}\"; a run proposes one task",
+            earlier.title
+        );
+    }
+    if let Some(shown) = unseen(&proposals, issue, seen).await? {
+        return Ok(shown);
     }
     let filed = proposals
         .create(NewTaskProposal {
@@ -113,6 +121,41 @@ pub(super) async fn propose(
         "id": filed.id,
         "takes_effect": "when a person accepts it",
     }))
+}
+
+/// The project's open proposals, as the result that files nothing, unless
+/// `seen` names the newest of them. `None` when the proposal may be filed:
+/// the project has none open, or the agent was shown them all.
+async fn unseen(
+    proposals: &TaskProposalService<'_>,
+    issue: &Issue,
+    seen: Option<Uuid>,
+) -> Result<Option<Value>> {
+    let open = proposals
+        .open_in(issue.workspace_id, issue.project_id, SHOWN_MAX)
+        .await?;
+    let Some(newest) = open.first().map(|row| row.proposal.id) else {
+        return Ok(None);
+    };
+    if seen == Some(newest) {
+        return Ok(None);
+    }
+    let total = proposals
+        .count_open_in(issue.workspace_id, issue.project_id)
+        .await?;
+    let not_shown = total - open.len() as i64;
+    let open: Vec<Value> = open
+        .into_iter()
+        .map(|row| json!({ "title": row.proposal.title, "from_task": row.from_key }))
+        .collect();
+    // Not an error: the agent reads the list and decides whether to call again.
+    Ok(Some(json!({
+        "proposed": false,
+        "open": open,
+        "newest": newest,
+        "not_shown": not_shown,
+        "next": format!("If one of these is the same work in other words, do not propose it again. Otherwise call propose_task again with seen set to {newest}."),
+    })))
 }
 
 /// `list_proposals`.
