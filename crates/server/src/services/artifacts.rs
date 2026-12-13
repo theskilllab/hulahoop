@@ -54,6 +54,29 @@ impl<'a> ArtifactService<'a> {
         .await?)
     }
 
+    /// What a milestone keeps, oldest first: the artifacts the app shows on
+    /// the milestone.
+    pub async fn of_milestone(&self, milestone_id: Uuid) -> Result<Vec<Artifact>> {
+        Ok(sqlx::query_as::<_, Artifact>(
+            "select * from artifacts where milestone_id = ? order by created_at, id",
+        )
+        .bind(milestone_id)
+        .fetch_all(&self.db.pool)
+        .await?)
+    }
+
+    /// What is attached to the project itself, oldest first: neither a
+    /// task's nor a milestone's.
+    pub async fn of_project_only(&self, project_id: Uuid) -> Result<Vec<Artifact>> {
+        Ok(sqlx::query_as::<_, Artifact>(
+            "select * from artifacts where project_id = ? and issue_id is null
+              and milestone_id is null order by created_at, id",
+        )
+        .bind(project_id)
+        .fetch_all(&self.db.pool)
+        .await?)
+    }
+
     /// Everything a task keeps, documents and files alike, oldest first.
     pub async fn of_issue(&self, issue_id: Uuid) -> Result<Vec<Artifact>> {
         Ok(sqlx::query_as::<_, Artifact>(

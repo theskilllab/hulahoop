@@ -43,7 +43,9 @@ pub(crate) enum Undo {
 
 /// Every tool with an entry below, reading or changing.
 #[cfg(test)]
-const DECLARED: [&str; 54] = [
+const DECLARED: [&str; 56] = [
+    "list_artifacts",
+    "read_artifact",
     "list_projects",
     "list_tasks",
     "read_task",
@@ -142,7 +144,7 @@ pub(crate) fn effect(tool: &str) -> Effect {
         | "list_notes" | "updates" | "read_checklist" | "list_proposals" | "read_split"
         | "list_milestones" | "list_agents" | "read_costs" | "read_run" | "read_effort"
         | "list_routines" | "read_routine" => Effect::Reads,
-        "read_agent_activity" => Effect::Reads,
+        "read_agent_activity" | "list_artifacts" | "read_artifact" => Effect::Reads,
         "create_task" => change("created", "", Undo::WhenOffered),
         "comment" => change("commented on", "", Undo::WhenOffered),
         "answer_question" => change("answered the question on", "", Undo::Never),
