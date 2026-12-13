@@ -165,6 +165,30 @@ impl<'a> TaskProposalService<'a> {
         )
     }
 
+    /// The proposal a run filed, or `None` before it filed one.
+    pub async fn of_run(&self, run_id: Uuid) -> Result<Option<TaskProposal>> {
+        let _ = run_id;
+        todo!("the oldest proposal of the run, limit 1")
+    }
+
+    /// A project's open proposals, newest first, at most `limit`. `None` is
+    /// the proposals that belong to no project.
+    pub async fn open_in(
+        &self,
+        workspace_id: Uuid,
+        project_id: Option<Uuid>,
+        limit: i64,
+    ) -> Result<Vec<Listed>> {
+        let _ = (workspace_id, project_id, limit);
+        todo!("LISTED where workspace, project is ?, open, newest first, limit")
+    }
+
+    /// How many open proposals `open_in` would list without a limit.
+    pub async fn count_open_in(&self, workspace_id: Uuid, project_id: Option<Uuid>) -> Result<i64> {
+        let _ = (workspace_id, project_id);
+        todo!("the open_in filter, counted")
+    }
+
     /// A proposal with this title that is still open or was dismissed, letters
     /// compared without case. An accepted one does not count: its task is
     /// what stands for it now.

@@ -17,7 +17,7 @@ use hulahoop_server::auth;
 use hulahoop_server::db::Db;
 use hulahoop_server::engine::Engine;
 use hulahoop_server::services::{IssueService, RepoService, RunService};
-use hulahoop_server::skills::TOOLS_SKILL;
+use hulahoop_server::skills::{CONTRACT, TOOLS_SKILL};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -2497,39 +2497,17 @@ async fn a_run_proposes_a_task_and_a_person_accepts_it() {
     assert!(again.contains("already accepted"), "{again}");
 }
 
-/// A dismissed idea is not filed again, an open one is not filed twice, and a
-/// run proposes at most three.
+/// A dismissed idea is not filed again and an open one is not filed twice:
+/// the exact-title check stands beside the list of open proposals.
 #[tokio::test]
-async fn a_proposal_is_not_repeated_and_a_run_proposes_at_most_three() {
+async fn a_proposal_of_the_same_title_is_not_repeated() {
     let f = fixture().await;
     let run = f.run_token(f.run).await;
     let person = f.person_token().await;
-    let propose = |title: &'static str| {
-        let (f, run) = (&f, run.clone());
-        async move {
-            f.call(
-                &run,
-                "propose_task",
-                json!({"title": title, "body": "what to do", "reason": "why"}),
-            )
-            .await
-        }
-    };
 
-    let first = f
-        .ok(
-            &run,
-            "propose_task",
-            json!({"title": "Rename the module", "body": "what to do", "reason": "why"}),
-        )
-        .await;
-    let twice = f
-        .ok(
-            &run,
-            "propose_task",
-            json!({"title": "rename the MODULE", "body": "again", "reason": "why"}),
-        )
-        .await;
+    let first = propose(&f, &run, "Rename the module", None).await;
+    assert_eq!(first["proposed"], json!(true), "{first}");
+    let twice = propose(&f, &run, "rename the MODULE", None).await;
     assert_eq!(
         (twice["proposed"].clone(), twice["already"].clone()),
         (json!(false), json!("open"))
@@ -2544,28 +2522,8 @@ async fn a_proposal_is_not_repeated_and_a_run_proposes_at_most_three() {
         )
         .await;
     assert_eq!(dismissed["state"], "dismissed");
-    let after = f
-        .ok(
-            &run,
-            "propose_task",
-            json!({"title": "Rename the module", "body": "once more", "reason": "why"}),
-        )
-        .await;
+    let after = propose(&f, &run, "Rename the module", None).await;
     assert_eq!(after["already"], "dismissed");
-
-    // The repeats did not count: two more are filed, and the next is refused.
-    for title in ["Second idea", "Third idea"] {
-        let filed = propose(title).await;
-        assert_eq!(filed["isError"], json!(false), "{filed}");
-    }
-    let refused = f
-        .refused(
-            &run,
-            "propose_task",
-            json!({"title": "Fourth idea", "body": "what to do", "reason": "why"}),
-        )
-        .await;
-    assert!(refused.contains("at most 3"), "{refused}");
 
     // A person cannot propose, and a run cannot accept.
     assert!(!f
@@ -2576,6 +2534,289 @@ async fn a_proposal_is_not_repeated_and_a_run_proposes_at_most_three() {
         .tool_names(&run)
         .await
         .contains(&"accept_proposal".to_string()));
+}
+
+/// `propose_task` with `title`, a body and a reason, and `seen` when given.
+async fn propose(f: &Fixture, token: &str, title: &str, seen: Option<&Value>) -> Value {
+    let mut arguments = json!({"title": title, "body": "what to do", "reason": "why"});
+    if let Some(seen) = seen {
+        arguments["seen"] = seen.clone();
+    }
+    f.ok(token, "propose_task", arguments).await
+}
+
+/// An open proposal another run filed `minutes` ago from TSK-2, in `project`.
+async fn proposed_before(f: &Fixture, project: Option<Uuid>, title: &str, minutes: i64) -> Uuid {
+    proposal_in_state(f, project, title, minutes, "open").await
+}
+
+async fn proposal_in_state(
+    f: &Fixture,
+    project: Option<Uuid>,
+    title: &str,
+    minutes: i64,
+    state: &str,
+) -> Uuid {
+    let id = Uuid::now_v7();
+    let at = (Utc::now() - Duration::minutes(minutes)).to_rfc3339();
+    sqlx::query("insert into task_proposals (id, workspace_id, project_id, issue_id, title, body, reason, state, created_at) values (?,?,?,?,?,'what','why',?,?)")
+        .bind(id).bind(f.workspace).bind(project).bind(f.other).bind(title).bind(state).bind(at)
+        .execute(&f.engine.db.pool).await.unwrap();
+    id
+}
+
+/// A project in the fixture's workspace.
+async fn new_project(f: &Fixture, name: &str, prefix: &str) -> Uuid {
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "insert into projects (id, workspace_id, name, prefix, created_at) values (?,?,?,?,?)",
+    )
+    .bind(id)
+    .bind(f.workspace)
+    .bind(name)
+    .bind(prefix)
+    .bind(Utc::now().to_rfc3339())
+    .execute(&f.engine.db.pool)
+    .await
+    .unwrap();
+    id
+}
+
+/// How many proposals the fixture's run has filed.
+async fn filed_by_run(f: &Fixture) -> i64 {
+    sqlx::query_scalar("select count(*) from task_proposals where run_id = ?")
+        .bind(f.run)
+        .fetch_one(&f.engine.db.pool)
+        .await
+        .unwrap()
+}
+
+fn shown_titles(result: &Value) -> Vec<String> {
+    result["open"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no open list: {result}"))
+        .iter()
+        .map(|entry| entry["title"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_run_files_at_once_when_its_project_has_no_open_proposal() {
+    let f = fixture().await;
+    let run = f.run_token(f.run).await;
+    // Neither of these is an open proposal of the task's project (it has none).
+    let elsewhere = new_project(&f, "Elsewhere", "ELS").await;
+    proposed_before(&f, Some(elsewhere), "In another project", 5).await;
+    proposal_in_state(&f, None, "Turned down", 5, "dismissed").await;
+
+    let filed = propose(&f, &run, "Retry a failed upload", None).await;
+    assert_eq!(filed["proposed"], json!(true), "{filed}");
+    assert_eq!(filed["takes_effect"], "when a person accepts it");
+    assert_eq!(filed_by_run(&f).await, 1);
+}
+
+#[tokio::test]
+async fn open_proposals_are_shown_first_and_a_call_naming_the_newest_files() {
+    let f = fixture().await;
+    let run = f.run_token(f.run).await;
+    proposed_before(&f, None, "Oldest idea", 30).await;
+    let newest = proposed_before(&f, None, "Newest idea", 10).await;
+    proposed_before(&f, None, "Middle idea", 20).await;
+
+    let shown = propose(&f, &run, "Retry a failed upload", None).await;
+    assert_eq!(shown["proposed"], json!(false), "{shown}");
+    assert_eq!(
+        shown_titles(&shown),
+        ["Newest idea", "Middle idea", "Oldest idea"]
+    );
+    assert_eq!(shown["open"][0]["from_task"], "TSK-2");
+    assert_eq!(
+        shown["open"][0].as_object().map(|entry| entry.len()),
+        Some(2),
+        "an entry is its title and from_task: {shown}"
+    );
+    assert_eq!(shown["newest"], json!(newest.to_string()));
+    assert_eq!(shown["not_shown"], json!(0));
+    let next = shown["next"].as_str().unwrap_or_default();
+    assert!(
+        next.contains("seen") && next.contains(&newest.to_string()),
+        "{next}"
+    );
+    assert_eq!(filed_by_run(&f).await, 0, "a shown list files nothing");
+
+    let filed = propose(&f, &run, "Retry a failed upload", Some(&shown["newest"])).await;
+    assert_eq!(filed["proposed"], json!(true), "{filed}");
+    assert_eq!(filed_by_run(&f).await, 1);
+}
+
+#[tokio::test]
+async fn a_stale_seen_shows_the_list_again_with_the_newer_one_first() {
+    let f = fixture().await;
+    let run = f.run_token(f.run).await;
+    proposed_before(&f, None, "First idea", 20).await;
+    let shown = propose(&f, &run, "Retry a failed upload", None).await;
+    let seen = shown["newest"].clone();
+
+    // Another run files one between the two calls.
+    let newer = proposed_before(&f, None, "Filed in between", 1).await;
+    let again = propose(&f, &run, "Retry a failed upload", Some(&seen)).await;
+    assert_eq!(again["proposed"], json!(false), "{again}");
+    assert_eq!(shown_titles(&again), ["Filed in between", "First idea"]);
+    assert_eq!(again["newest"], json!(newer.to_string()));
+    assert_eq!(filed_by_run(&f).await, 0);
+
+    let filed = propose(&f, &run, "Retry a failed upload", Some(&again["newest"])).await;
+    assert_eq!(filed["proposed"], json!(true), "{filed}");
+}
+
+#[tokio::test]
+async fn a_seen_that_is_not_an_id_is_refused() {
+    let f = fixture().await;
+    let run = f.run_token(f.run).await;
+    proposed_before(&f, None, "First idea", 20).await;
+    let refused = f
+        .refused(
+            &run,
+            "propose_task",
+            json!({"title": "Retry", "body": "what", "reason": "why", "seen": "the newest"}),
+        )
+        .await;
+    assert!(refused.contains("seen is not an id"), "{refused}");
+}
+
+/// The bound: the same project as the run's task, open only, the 30 newest.
+#[tokio::test]
+async fn the_shown_list_is_the_projects_thirty_newest_open_proposals() {
+    let f = fixture().await;
+    let run = f.run_token(f.run).await;
+    let shop = new_project(&f, "Shop", "SHP").await;
+    sqlx::query("update issues set project_id = ? where id = ?")
+        .bind(shop)
+        .bind(f.task)
+        .execute(&f.engine.db.pool)
+        .await
+        .unwrap();
+    for n in 1..=32 {
+        proposed_before(&f, Some(shop), &format!("Shop idea {n}"), 100 + n).await;
+    }
+    let elsewhere = new_project(&f, "Elsewhere", "ELS").await;
+    proposed_before(&f, Some(elsewhere), "Another project's idea", 1).await;
+    proposed_before(&f, None, "An idea of no project", 1).await;
+    proposal_in_state(&f, Some(shop), "Accepted idea", 1, "accepted").await;
+    proposal_in_state(&f, Some(shop), "Dismissed idea", 1, "dismissed").await;
+
+    let shown = propose(&f, &run, "Retry a failed upload", None).await;
+    let titles = shown_titles(&shown);
+    assert_eq!(titles.len(), 30, "{shown}");
+    assert_eq!(shown["not_shown"], json!(2));
+    let expected: Vec<String> = (1..=30).map(|n| format!("Shop idea {n}")).collect();
+    assert_eq!(titles, expected, "the 30 newest, newest first");
+}
+
+/// One per run: the second is refused with what the run already proposed. A
+/// same-title repeat and a shown list file nothing and do not use up the one.
+#[tokio::test]
+async fn a_run_proposes_one_task_and_a_second_is_refused_by_name() {
+    let f = fixture().await;
+    let run = f.run_token(f.run).await;
+    proposed_before(&f, None, "Existing idea", 10).await;
+
+    let repeat = propose(&f, &run, "existing IDEA", None).await;
+    assert_eq!(repeat["already"], "open", "{repeat}");
+    let shown = propose(&f, &run, "Rename the module", None).await;
+    assert_eq!(shown["proposed"], json!(false), "{shown}");
+    let filed = propose(&f, &run, "Rename the module", Some(&shown["newest"])).await;
+    assert_eq!(filed["proposed"], json!(true), "{filed}");
+
+    // Refused at once, whether or not it names the newest: no list first.
+    for seen in [None, Some(filed["id"].clone())] {
+        let mut arguments = json!({"title": "A second idea", "body": "what", "reason": "why"});
+        if let Some(seen) = seen {
+            arguments["seen"] = seen;
+        }
+        let refused = f.refused(&run, "propose_task", arguments).await;
+        assert!(
+            refused.contains(r#"this run already proposed "Rename the module""#)
+                && refused.contains("a run proposes one task"),
+            "{refused}"
+        );
+    }
+    assert_eq!(filed_by_run(&f).await, 1);
+}
+
+/// The higher bar, in the tool's description and in the run contract.
+#[tokio::test]
+async fn propose_task_says_one_per_run_and_not_for_polish() {
+    let f = fixture().await;
+    let token = f.run_token(f.run).await;
+    let (status, body) = f.rpc(&token, "tools/list", json!({})).await;
+    assert_eq!(status, 200, "{body}");
+    let tool = body["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "propose_task")
+        .cloned()
+        .unwrap();
+    let about = tool["description"].as_str().unwrap_or_default();
+    for phrase in [
+        "a bug outside the task, work the task leaves unfinished, or debt that will cost someone later",
+        "Not for polish, a nicety or a small tidy-up",
+        "One per run.",
+        "the first call files nothing and shows them",
+    ] {
+        assert!(about.contains(phrase), "{phrase:?} not in {about}");
+    }
+    assert!(!about.contains("At most 3"), "{about}");
+    let seen = &tool["inputSchema"]["properties"]["seen"];
+    assert_eq!(seen["type"], "string", "{tool}");
+    let required = tool["inputSchema"]["required"].to_string();
+    assert!(!required.contains("seen"), "seen is optional: {required}");
+
+    for phrase in [
+        "Polish, a nicety or a small tidy-up is not proposed",
+        "A run proposes one task",
+        "the first call files nothing and shows them",
+    ] {
+        assert!(
+            CONTRACT.contains(phrase),
+            "{phrase:?} not in the run contract"
+        );
+    }
+    assert!(!CONTRACT.contains("at most three a run"));
+}
+
+/// The docs that describe proposals say the same as the tool.
+#[test]
+fn the_docs_describe_the_higher_bar_and_the_shown_list() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mcp = fs::read_to_string(root.join("docs/MCP.md")).unwrap();
+    let section = &mcp[mcp.find("### `propose_task`").unwrap()..];
+    let section = &section[..section[4..]
+        .find("\n### ")
+        .map_or(section.len(), |end| end + 4)];
+    for phrase in ["One per run", "`seen`", "not_shown", "30", "polish"] {
+        assert!(
+            section.contains(phrase),
+            "{phrase:?} not in docs/MCP.md's propose_task"
+        );
+    }
+    assert!(!section.contains("At most 3 per run"), "{section}");
+
+    let design = fs::read_to_string(root.join("docs/DESIGN.md")).unwrap();
+    let line = design
+        .lines()
+        .find(|line| line.contains("**Proposed tasks in the Inbox**"))
+        .unwrap();
+    assert!(
+        line.contains("newest first") && !line.contains("oldest first"),
+        "{line}"
+    );
+    assert!(
+        line.contains("not counted in the Inbox badge or the Dock badge"),
+        "{line}"
+    );
+    assert!(!line.contains("count in the Inbox badge"), "{line}");
 }
 
 const DONE_WHEN: &str = "## Done when\n\n- [ ] The form is centred\n- [ ] There are no tabs\n";
