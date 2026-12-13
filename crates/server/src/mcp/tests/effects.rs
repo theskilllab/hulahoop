@@ -23,8 +23,9 @@ const ASKED_ONLY_TOOLS: [&str; 10] = [
 ];
 
 /// The person tools that only read (the parent plan's D4).
-const READS: [&str; 18] = [
+const READS: [&str; 20] = [
     "list_agents",
+    "list_artifacts",
     "list_milestones",
     "list_notes",
     "list_projects",
@@ -33,6 +34,7 @@ const READS: [&str; 18] = [
     "list_runs",
     "list_tasks",
     "read_agent_activity",
+    "read_artifact",
     "read_checklist",
     "read_comments",
     "read_costs",
