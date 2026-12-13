@@ -1,0 +1,237 @@
+/**
+ * App at a phone's width and at the Mac's: the phone shows a tab bar with five
+ * tabs and no rail, cannot reach Workspace settings, and falls back to Tasks
+ * for a screen it does not have; the Mac width keeps the rail as it is today.
+ * Screens are stand-ins, as in App.rail.test.tsx.
+ */
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const api = vi.hoisted(() => ({
+  connect: vi.fn(),
+  loadWorkspace: vi.fn(),
+  loadWorkspaceIssues: vi.fn(),
+  loadDoneIssueCount: vi.fn(),
+  loadMilestones: vi.fn(),
+  loadArtifacts: vi.fn(),
+  loadWorkflow: vi.fn(),
+  loadSkills: vi.fn(),
+  loadRecentRuns: vi.fn(),
+  loadOpenPullRequestCount: vi.fn(),
+  savedRemote: vi.fn(),
+  signOut: vi.fn(),
+  gql: vi.fn(),
+}));
+vi.mock("./api", async (importOriginal) => ({ ...(await importOriginal<typeof import("./api")>()), ...api }));
+vi.mock("./changes", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./changes")>()),
+  watchWorkspace: () => () => {},
+}));
+
+vi.mock("./screens/Tasks", async () => ({ default: (await import("./test/screenStubs")).stub("tasks") }));
+vi.mock("./screens/Milestones", async () => ({ default: (await import("./test/screenStubs")).creating("milestones") }));
+vi.mock("./screens/Misc", async () => {
+  const { stub, creating } = await import("./test/screenStubs");
+  return { Projects: creating("projects"), Activity: stub("activity") };
+});
+vi.mock("./screens/Inbox", async () => ({ default: (await import("./test/screenStubs")).stub("inbox") }));
+vi.mock("./screens/Artifacts", async () => ({ default: (await import("./test/screenStubs")).stub("artifacts") }));
+vi.mock("./screens/Agents", async () => ({ default: (await import("./test/screenStubs")).stub("agents") }));
+vi.mock("./screens/Skills", async () => ({ default: (await import("./test/screenStubs")).stub("skills") }));
+vi.mock("./screens/Routines", async () => ({ default: (await import("./test/screenStubs")).stub("routines") }));
+vi.mock("./screens/Workflow", async () => ({ default: (await import("./test/screenStubs")).stub("workflow") }));
+vi.mock("./screens/Connectors", async () => ({ Connectors: (await import("./test/screenStubs")).stub("connectors") }));
+vi.mock("./screens/Cost", async () => ({ default: (await import("./test/screenStubs")).stub("cost") }));
+vi.mock("./screens/PullRequests", async () => ({ default: (await import("./test/screenStubs")).stub("prs") }));
+vi.mock("./screens/Connect", async () => ({ default: (await import("./test/screenStubs")).stub("connect") }));
+vi.mock("./screens/Settings", async () => ({ default: (await import("./test/screenStubs")).SettingsProbe }));
+vi.mock("./screens/Palette", async () => ({ default: (await import("./test/screenStubs")).stub("palette") }));
+vi.mock("./screens/CreateWorkspace", async () => ({ default: (await import("./test/screenStubs")).stub("create-workspace") }));
+vi.mock("./screens/Lumi", async () => ({ default: (await import("./test/screenStubs")).LumiSettingsStub }));
+vi.mock("./components/NewTaskDialog", async () => ({ default: (await import("./test/screenStubs")).stub("new-task") }));
+vi.mock("./components/NewArtifactDialog", async () => ({ default: (await import("./test/screenStubs")).stub("new-artifact") }));
+vi.mock("./components/WorkspaceMenu", async () => ({ default: (await import("./test/screenStubs")).stub("workspace-menu") }));
+
+import App from "./App";
+import { atPhoneWidth, resetWidth } from "./test/device";
+
+const workspace = { id: "w1", name: "Acme", slug: "acme", defaultPrefix: "HUL", lumiHarness: null, lumiModel: null };
+
+const task = (number: number, status: string) => ({
+  id: `t${number}`,
+  key: `HUL-${number}`,
+  number,
+  title: `Task ${number}`,
+  status,
+  priority: "medium",
+  projectId: null,
+  milestoneId: null,
+  dueDate: null,
+  assignee: null,
+  currentRun: null,
+  blockedBy: null,
+  pinnedCommentId: null,
+  pinnedComment: null,
+  moves: [],
+  updatedAt: new Date().toISOString(),
+});
+
+function primeApi() {
+  api.connect.mockResolvedValue({ url: "http://localhost", token: "t" });
+  api.loadWorkspace.mockResolvedValue({ workspaces: [workspace], workspace, projects: [], agents: [] });
+  // Two tasks in review: two Inbox items.
+  api.loadWorkspaceIssues.mockResolvedValue([task(1, "in_review"), task(2, "in_review")]);
+  api.loadDoneIssueCount.mockResolvedValue(0);
+  api.loadMilestones.mockResolvedValue([]);
+  api.loadArtifacts.mockResolvedValue([]);
+  api.loadWorkflow.mockResolvedValue(null);
+  api.loadSkills.mockResolvedValue([]);
+  api.loadRecentRuns.mockResolvedValue([]);
+  api.loadOpenPullRequestCount.mockResolvedValue(3);
+  api.savedRemote.mockReturnValue(null);
+  api.signOut.mockResolvedValue(undefined);
+  api.gql.mockResolvedValue({});
+}
+
+async function boot() {
+  render(<App />);
+  await screen.findByTestId("screen-tasks");
+}
+
+function menu(id: string) {
+  act(() => {
+    window.dispatchEvent(new CustomEvent("hulahoop:menu", { detail: id }));
+  });
+}
+
+const tabBar = () => screen.getByRole("navigation", { name: "Tabs" });
+const tabs = () => within(tabBar()).getAllByRole("button");
+const tab = (name: string | RegExp) => within(tabBar()).getByRole("button", { name });
+const settings = () => screen.getByTestId("screen-settings");
+
+beforeEach(() => {
+  localStorage.clear();
+  primeApi();
+});
+afterEach(() => resetWidth());
+
+describe("App on a phone", () => {
+  beforeEach(() => atPhoneWidth());
+
+  it("marks the page as a phone and draws no rail", async () => {
+    await boot();
+    expect(document.documentElement.dataset.device).toBe("phone");
+    expect(document.querySelector(".rail")).toBeNull();
+  });
+
+  it("has a tab bar with Inbox, Tasks, Pull requests, Cost and Settings, in that order", async () => {
+    await boot();
+    await waitFor(() => expect(tab("Inbox, 2")).toBeTruthy());
+    await waitFor(() => expect(tab("Pull requests, 3")).toBeTruthy());
+    expect(tabs().map((button) => button.getAttribute("aria-label"))).toEqual([
+      "Inbox, 2",
+      "Tasks",
+      "Pull requests, 3",
+      "Cost control",
+      "Settings",
+    ]);
+  });
+
+  it("shows the Inbox and Pull requests counts as pips, and no other", async () => {
+    await boot();
+    await waitFor(() => expect(tab("Inbox, 2").querySelector(".pip")?.textContent).toBe("2"));
+    await waitFor(() => expect(tab("Pull requests, 3").querySelector(".pip")?.textContent).toBe("3"));
+    expect(tabBar().querySelectorAll(".pip")).toHaveLength(2);
+  });
+
+  it("opens Tasks first, marked as the page", async () => {
+    await boot();
+    expect(tab("Tasks").getAttribute("aria-current")).toBe("page");
+  });
+
+  it("shows the screen of the picked tab and marks it as the page", async () => {
+    await boot();
+    await userEvent.click(tab(/^Pull requests/));
+    expect(screen.getByTestId("screen-prs")).toBeTruthy();
+    expect(tab(/^Pull requests/).getAttribute("aria-current")).toBe("page");
+    expect(tab("Tasks").hasAttribute("aria-current")).toBe(false);
+
+    await userEvent.click(tab("Cost control"));
+    expect(screen.getByTestId("screen-cost")).toBeTruthy();
+    expect(tab("Cost control").getAttribute("aria-current")).toBe("page");
+
+    await userEvent.click(tab(/^Inbox/));
+    expect(screen.getByTestId("screen-inbox")).toBeTruthy();
+    expect(tab(/^Inbox/).getAttribute("aria-current")).toBe("page");
+  });
+
+  it("still renders Lumi", async () => {
+    await boot();
+    expect(screen.getByTestId("lumi")).toBeTruthy();
+  });
+
+  it("opens Settings from its tab on Personal, without the Workspace tab", async () => {
+    await boot();
+    await userEvent.click(tab("Settings"));
+    expect(settings().dataset.initialTab).toBe("personal");
+    expect(settings().dataset.workspaceTab).toBe("no");
+    expect(tab("Settings").getAttribute("aria-current")).toBe("page");
+  });
+
+  it("cannot reach Workspace settings, even from a link that asks for them", async () => {
+    await boot();
+    await userEvent.click(screen.getByRole("button", { name: "Lumi settings" }));
+    expect(settings().dataset.initialTab).toBe("personal");
+    expect(settings().dataset.workspaceTab).toBe("no");
+  });
+
+  it("goes to Tasks for a screen the phone does not have", async () => {
+    await boot();
+    await userEvent.click(tab("Cost control"));
+    menu("go.milestones");
+    await waitFor(() => expect(screen.getByTestId("screen-tasks")).toBeTruthy());
+    expect(screen.queryByTestId("screen-milestones")).toBeNull();
+    expect(tab("Tasks").getAttribute("aria-current")).toBe("page");
+  });
+});
+
+describe("App at the Mac width", () => {
+  it("draws the rail with its 13 rows and no tab bar", async () => {
+    await boot();
+    expect(document.documentElement.dataset.device).toBe("desktop");
+    expect(document.querySelectorAll(".rail nav button")).toHaveLength(13);
+    expect(screen.queryByRole("navigation", { name: "Tabs" })).toBeNull();
+  });
+
+  it("still offers the Workspace tab in Settings, and opens it when asked", async () => {
+    await boot();
+    menu("settings");
+    expect(settings().dataset.workspaceTab).toBe("yes");
+    expect(settings().dataset.initialTab).toBe("personal");
+  });
+
+  it("opens Workspace settings from a link that asks for them", async () => {
+    await boot();
+    await userEvent.click(screen.getByRole("button", { name: "Lumi settings" }));
+    expect(settings().dataset.initialTab).toBe("workspace");
+    expect(settings().dataset.workspaceTab).toBe("yes");
+  });
+
+  it("still goes to Milestones", async () => {
+    await boot();
+    menu("go.milestones");
+    expect(screen.getByTestId("screen-milestones")).toBeTruthy();
+  });
+
+  it("switches to the phone layout when the window narrows, and back", async () => {
+    await boot();
+    act(() => atPhoneWidth());
+    expect(document.documentElement.dataset.device).toBe("phone");
+    expect(screen.getByRole("navigation", { name: "Tabs" })).toBeTruthy();
+    act(() => resetWidth());
+    await waitFor(() => expect(document.documentElement.dataset.device).toBe("desktop"));
+    expect(document.querySelector(".rail")).toBeTruthy();
+    expect(screen.queryByRole("navigation", { name: "Tabs" })).toBeNull();
+  });
+});
