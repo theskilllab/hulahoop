@@ -17,6 +17,7 @@ use tokio::task::JoinHandle;
 use tokio::{task, time};
 
 mod again;
+mod ending;
 mod setup;
 mod start;
 
@@ -724,11 +725,13 @@ impl Executor {
             let changed = may_remind(outcome, watch) && {
                 let _turn = mirror_turn.lock().await;
                 restored = leave_tracked(&vcs, &checkout, &tracked);
+                // An error here only costs the reminder for a commit title:
+                // the ending reads the checkout again and fails the turn if
+                // jj still cannot answer.
                 restored.is_ok()
-                    && !vcs
+                    && vcs
                         .changed_paths(&checkout, &base)
-                        .unwrap_or_default()
-                        .is_empty()
+                        .is_ok_and(|paths| !paths.is_empty())
             };
             let pass = ReminderPass { changed, ..pass };
             self.remind_if_owed(run_id, watch, outcome, pass).await;
@@ -765,27 +768,14 @@ impl Executor {
                     author_name
                 )
             })?;
-        // Did this turn change anything? A turn that read, answered and left the
-        // checkout alone produced no commit, so it publishes no head: the next turn
+        // A turn that left the checkout alone publishes no head: the next turn
         // in line still starts from the last head that carried a change.
-        let touched = !vcs
-            .changed_paths(&checkout, &base)
-            .unwrap_or_default()
-            .is_empty();
-        // A head with conflicts cannot be pushed or merged, so a turn that leaves
-        // any behind fails instead of publishing one.
-        let unresolved = if touched {
-            vcs.conflicted_paths(&checkout).unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        if !unresolved.is_empty() {
-            outcome.error = Some(format!(
-                "the turn left conflicts in {}, so its work was not published",
-                unresolved.join(", ")
-            ));
+        let left = ending::left(&vcs, &checkout, &base);
+        if let Some(error) = left.error() {
+            outcome.error = Some(error);
         }
-        let changed = touched && unresolved.is_empty();
+        let touched = left.touched();
+        let mut changed = left.publishable();
         // A commit with no message cannot be pushed and reads as noise in `jj log`.
         // The author says who; the subject the agent gave the turn says what it
         // changed, so every turn on a task reads differently in the log. A turn
@@ -828,7 +818,16 @@ impl Executor {
 
         let diff = vcs.diff_from(&checkout, &base).unwrap_or_default();
         let size = diff::summarize(&diff);
-        let changed_paths = vcs.changed_paths(&checkout, &base).unwrap_or_default();
+        let changed_paths = match vcs.changed_paths(&checkout, &base) {
+            Ok(paths) => paths,
+            Err(error) => {
+                if changed {
+                    outcome.error = Some(ending::unread(&format!("{error:#}")));
+                    changed = false;
+                }
+                Vec::new()
+            }
+        };
         let commit = vcs.working_copy_revision(&checkout).unwrap_or_default();
 
         // The bookmark the server will resolve later. It is created here because
@@ -850,8 +849,8 @@ impl Executor {
         // merge only measured the diff, and a turn that changed nothing published
         // nothing, so its working copy has no reason to outlive it. The next turn
         // brings the stale checkout back with `jj workspace update-stale`. A turn
-        // that left conflicts published nothing either, but its work stays in its
-        // commit for a person to look at. Both go before the run is reported:
+        // that left conflicts, or that jj could not read, published nothing
+        // either, but its work stays in its commit for a person to look at. Both go before the run is reported:
         // the server starts the task's next turn the moment it hears, and that
         // turn must find the mirror as this one leaves it.
         if !touched && !commit.is_empty() {
