@@ -1,8 +1,9 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import css from "../styles.css?raw";
+import { atPhoneWidth, resetWidth } from "../test/device";
 import Select, { MultiSelect, type SelectOption } from "./Select";
 
 // Contract for the shared searchable dropdown: `<Select label value options onChange />`.
@@ -332,5 +333,63 @@ describe("MultiSelect", () => {
     await userEvent.click(trigger);
     fireEvent.mouseDown(document.body);
     expect(document.querySelector(".sel-pop")).toBeNull();
+  });
+});
+
+// Contract: the plan's `Select` on a phone — the list opens as a sheet from the
+// bottom over a scrim, with no inline position (it would beat the sheet's), and
+// still chooses and closes as it does on the Mac.
+describe("Select on a phone", () => {
+  afterEach(() => resetWidth());
+
+  it("opens as a sheet over a scrim, with no inline left or top", async () => {
+    atPhoneWidth();
+    const { trigger } = setup(few);
+    await userEvent.click(trigger);
+    const pop = document.querySelector<HTMLElement>(".sel-pop");
+    expect(pop?.classList.contains("sheet")).toBe(true);
+    expect(pop?.style.left).toBe("");
+    expect(pop?.style.top).toBe("");
+    expect(document.querySelector(".sel-scrim")).toBeTruthy();
+  });
+
+  it("still calls onChange with the chosen option and closes", async () => {
+    atPhoneWidth();
+    const { trigger, onChange } = setup(few);
+    await userEvent.click(trigger);
+    await userEvent.click(screen.getByRole("option", { name: /Spec/ }));
+    expect(onChange).toHaveBeenCalledWith("spec");
+    expect(document.querySelector(".sel-pop")).toBeNull();
+  });
+
+  it("closes when the scrim is pressed", async () => {
+    atPhoneWidth();
+    const { trigger, onChange } = setup(few);
+    await userEvent.click(trigger);
+    fireEvent.mouseDown(document.querySelector(".sel-scrim")!);
+    expect(document.querySelector(".sel-pop")).toBeNull();
+    expect(document.querySelector(".sel-scrim")).toBeNull();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("is positioned beside its trigger, with no sheet or scrim, at the Mac width", async () => {
+    const { trigger } = setup(few);
+    await userEvent.click(trigger);
+    const pop = document.querySelector<HTMLElement>(".sel-pop");
+    expect(pop?.classList.contains("sheet")).toBe(false);
+    expect(pop?.style.left).not.toBe("");
+    expect(document.querySelector(".sel-scrim")).toBeNull();
+  });
+
+  it("styles the sheet fixed to the bottom, at most 70dvh tall, clear of the safe area", () => {
+    const plain = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    const bodies = [...plain.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+      .filter((match) => match[1].split(",").some((selector) => /\.sel-pop\.sheet\s*$/.test(selector.trim())))
+      .map((match) => match[2])
+      .join(";");
+    expect(bodies).toMatch(/position:\s*fixed/);
+    expect(bodies).toMatch(/bottom:\s*0/);
+    expect(bodies).toMatch(/max-height:\s*70dvh/);
+    expect(bodies).toMatch(/padding-bottom:\s*var\(--safe-bottom\)/);
   });
 });

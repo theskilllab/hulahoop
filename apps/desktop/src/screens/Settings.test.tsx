@@ -206,6 +206,42 @@ describe("Settings", () => {
     expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
     expect(screen.queryByText("Session")).toBeNull();
   });
+
+  // Contract: the plan's D9 — on a phone or tablet the Workspace tab is not
+  // rendered, and the sheet stays on Personal even when asked for Workspace.
+  describe("without the Workspace tab", () => {
+    const renderWithout = (initialTab: "personal" | "workspace") =>
+      render(
+        <Settings
+          workspace={workspace}
+          initialTab={initialTab}
+          workspaceTab={false}
+          onChanged={async () => undefined}
+          onClose={() => undefined}
+        />,
+      );
+
+    it("has no tab named Workspace and no Workspace field", async () => {
+      renderWithout("personal");
+      await screen.findByText("Theme", { selector: ".field-label" });
+      expect(screen.queryByRole("tab", { name: "Workspace" })).toBeNull();
+      expect(screen.queryByRole("tablist")).toBeNull();
+      expect(screen.queryByLabelText("Workspace name")).toBeNull();
+      expect(screen.queryByRole("list", { name: "Members" })).toBeNull();
+    });
+
+    it("opens on Personal when asked for Workspace", async () => {
+      renderWithout("workspace");
+      expect(await screen.findByText("Theme", { selector: ".field-label" })).toBeTruthy();
+      expect(screen.queryByLabelText("Workspace name")).toBeNull();
+      expect(screen.queryByRole("radiogroup", { name: "Registration" })).toBeNull();
+    });
+  });
+
+  it("keeps both tabs when `workspaceTab` is left out", () => {
+    renderSettings("personal");
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Personal", "Workspace"]);
+  });
 });
 
 /** The declarations of every rule whose selector list is exactly `selector`. */

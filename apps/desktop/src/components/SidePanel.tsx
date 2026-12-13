@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import Icon from "../Icon";
+import { useDevice } from "../useDevice";
 import "./SidePanel.css";
 
 /** Whether a press landed on its target's own scrollbar, outside its content box. */
@@ -35,6 +36,9 @@ function onScrollbar(event: MouseEvent): boolean {
  *
  * The parent must be `position: relative`, and a flex container when docking
  * is offered; the floating panel covers it.
+ *
+ * On a phone the panel covers the whole screen, is never docked or maximized,
+ * and its header starts with a Back button in place of the window buttons.
  */
 export default function SidePanel({
   label,
@@ -65,9 +69,11 @@ export default function SidePanel({
   children: ReactNode;
 }) {
   const ref = useRef<HTMLElement>(null);
-  const [maximized, setMaximized] = useState(false);
+  const phone = useDevice() === "phone";
+  const [wantsMax, setMaximized] = useState(false);
+  const maximized = wantsMax && !phone;
   const opener = useRef<Element | null>(null);
-  const isDocked = Boolean(docked && onDockChange);
+  const isDocked = Boolean(docked && onDockChange) && !phone;
   const escape = useRef({ onEscape, onClose, maximized, docked: isDocked });
   escape.current = { onEscape, onClose, maximized, docked: isDocked };
   const restore = useRef(returnFocus);
@@ -152,47 +158,88 @@ export default function SidePanel({
       aria-modal="false"
       tabIndex={-1}
     >
-      <header className="side-panel-head">
-        <div className="side-panel-title">{title}</div>
-        {actions}
-        {onDockChange && (
-          <button
-            type="button"
-            className="icon-btn side-panel-dock"
-            aria-label={isDocked ? "Float the panel over the page" : "Dock the panel beside the page"}
-            aria-pressed={isDocked}
-            title={isDocked ? "Float over the page" : "Dock beside the page"}
-            onClick={() => {
-              if (!isDocked) setMaximized(false);
-              onDockChange(!isDocked);
-            }}
-          >
-            <Icon name="dock" size={14} />
+      {phone ? (
+        <header className="side-panel-head">
+          <button type="button" className="icon-btn side-panel-back" aria-label="Back" onClick={onClose}>
+            <Icon name="back" />
           </button>
-        )}
-        {!isDocked && (
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label={maximized ? "Restore panel size" : "Maximize panel"}
-            aria-pressed={maximized}
-            title={maximized ? "Restore" : "Maximize"}
-            onClick={() => setMaximized((value) => !value)}
-          >
-            <Icon name={maximized ? "shrink" : "expand"} size={14} />
-          </button>
-        )}
+          <div className="side-panel-title">{title}</div>
+          {actions}
+        </header>
+      ) : (
+        <WindowHead
+          title={title}
+          actions={actions}
+          docked={isDocked}
+          maximized={maximized}
+          onDockChange={onDockChange}
+          onMaximize={setMaximized}
+          onClose={onClose}
+        />
+      )}
+      <div className="side-panel-body">{children}</div>
+    </aside>
+  );
+}
+
+/** The header of a panel in a window: its title, then dock, maximize and close. */
+function WindowHead({
+  title,
+  actions,
+  docked,
+  maximized,
+  onDockChange,
+  onMaximize,
+  onClose,
+}: {
+  title: ReactNode;
+  actions?: ReactNode;
+  docked: boolean;
+  maximized: boolean;
+  onDockChange?: (docked: boolean) => void;
+  onMaximize: (maximized: boolean) => void;
+  onClose: () => void;
+}) {
+  return (
+    <header className="side-panel-head">
+      <div className="side-panel-title">{title}</div>
+      {actions}
+      {onDockChange && (
+        <button
+          type="button"
+          className="icon-btn side-panel-dock"
+          aria-label={docked ? "Float the panel over the page" : "Dock the panel beside the page"}
+          aria-pressed={docked}
+          title={docked ? "Float over the page" : "Dock beside the page"}
+          onClick={() => {
+            if (!docked) onMaximize(false);
+            onDockChange(!docked);
+          }}
+        >
+          <Icon name="dock" size={14} />
+        </button>
+      )}
+      {!docked && (
         <button
           type="button"
           className="icon-btn"
-          aria-label="Close (Esc)"
-          title="Close (Esc)"
-          onClick={onClose}
+          aria-label={maximized ? "Restore panel size" : "Maximize panel"}
+          aria-pressed={maximized}
+          title={maximized ? "Restore" : "Maximize"}
+          onClick={() => onMaximize(!maximized)}
         >
-          <Icon name="close" size={14} />
+          <Icon name={maximized ? "shrink" : "expand"} size={14} />
         </button>
-      </header>
-      <div className="side-panel-body">{children}</div>
-    </aside>
+      )}
+      <button
+        type="button"
+        className="icon-btn"
+        aria-label="Close (Esc)"
+        title="Close (Esc)"
+        onClick={onClose}
+      >
+        <Icon name="close" size={14} />
+      </button>
+    </header>
   );
 }

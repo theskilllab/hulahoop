@@ -6,6 +6,7 @@ import { installDrag } from "./drag";
 import { installExternalLinks } from "./links";
 import { installPageZoomGuard } from "./pageZoom";
 import "./styles.css";
+import "./phone.css";
 
 import { loadShell, shellKind } from "./shell";
 import { applyTheme, watchSystemTheme } from "./theme";

@@ -35,3 +35,17 @@ export function LumiStub({
     </div>
   );
 }
+
+/** A stand-in Settings sheet that shows the tab it opened on and whether it offers the Workspace tab. */
+export function SettingsProbe({ initialTab, workspaceTab }: { initialTab: string; workspaceTab?: boolean }) {
+  return <div data-testid="screen-settings" data-initial-tab={initialTab} data-workspace-tab={workspaceTab === false ? "no" : "yes"} />;
+}
+
+/** A stand-in Lumi panel whose one button asks for Workspace settings, as Lumi's own settings link does. */
+export function LumiSettingsStub({ onOpenSettings }: { onOpenSettings?: () => void }) {
+  return (
+    <div data-testid="lumi">
+      <button onClick={() => onOpenSettings?.()}>Lumi settings</button>
+    </div>
+  );
+}

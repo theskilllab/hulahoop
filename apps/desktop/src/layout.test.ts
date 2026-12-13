@@ -275,3 +275,55 @@ describe("board cards run edge to edge in their column", () => {
     }
   });
 });
+
+// Contract: the plan's `src/phone.css` (D2, D5) and the pushed Inbox detail.
+// Read through a glob so the file's absence fails these tests, not the others.
+const phoneSheets = import.meta.glob<string>("./phone.css", { query: "?raw", import: "default", eager: true });
+const phoneCss = phoneSheets["./phone.css"] ?? "";
+const PHONE = '[data-device="phone"]';
+
+describe("the phone stylesheet", () => {
+  it("exists and is read as text by the tests", () => {
+    expect(phoneCss.trim().length).toBeGreaterThan(0);
+  });
+
+  it("scopes every selector to the phone, with no width media query", () => {
+    const all = rules(phoneCss);
+    expect(all.length).toBeGreaterThan(0);
+    for (const rule of all) for (const selector of rule.selectors) expect(selector.startsWith(PHONE), selector).toBe(true);
+    expect(phoneCss).not.toMatch(/@media[^{]*width/);
+  });
+
+  it("re-values the tokens for touch: 16px body text and 44px tap targets", () => {
+    const tokens = bodiesFor(phoneCss, PHONE).join(";");
+    expect(declares(tokens.split(";").find((part) => part.includes("--fs-md")) ?? "", "--fs-md", "16px")).toBe(true);
+    expect(declares(tokens.split(";").find((part) => part.includes("--h-tap")) ?? "", "--h-tap", "44px")).toBe(true);
+  });
+
+  it("gives buttons and controls a tap floor of --h-tap", () => {
+    const floor = rules(phoneCss).filter(
+      (rule) => rule.selectors.some((selector) => selector.startsWith(`${PHONE} :is(`) && selector.includes("button")) && declares(rule.body, "min-height", "var(--h-tap)"),
+    );
+    expect(floor.length).toBeGreaterThan(0);
+  });
+
+  it("pads the full-screen task panel by the safe areas", () => {
+    const panel = bodiesFor(phoneCss, `${PHONE} .side-panel`).join(";");
+    expect(panel).toMatch(/var\(--safe-top\)/);
+    expect(panel).toMatch(/var\(--safe-bottom\)/);
+    expect(panel).toMatch(/position:\s*fixed/);
+  });
+
+  it("reserves the tab bar's strip under the stage", () => {
+    expect(bodiesFor(phoneCss, `${PHONE} .stage`).some((body) => declares(body, "padding-bottom", "var(--tabbar-clear)"))).toBe(true);
+  });
+});
+
+describe("the pushed Inbox detail", () => {
+  it("covers the screen and pads by the safe areas, on the phone only", () => {
+    const bodies = bodiesFor(splitPaneCss, `${PHONE} .split-pane-detail.pushed`).join(";");
+    expect(bodies).toMatch(/position:\s*fixed/);
+    expect(bodies).toMatch(/var\(--safe-top\)/);
+    expect(bodies).toMatch(/var\(--safe-bottom\)/);
+  });
+});

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import Icon from "../Icon";
+import { useDevice } from "../useDevice";
 
 export interface SelectOption {
   value: string;
@@ -215,6 +216,8 @@ function Popover({
   const [active, setActive] = useState(() => (multi ? 0 : Math.max(0, options.findIndex((option) => isSelected(option.value) && !option.disabled))));
   const [place, setPlace] = useState<{ left: number; top: number; minWidth: number }>(() => anchor(trigger));
   const host = trigger.closest("dialog") ?? document.body;
+  // On a phone the list is a sheet from the bottom; an inline position would beat the sheet's.
+  const sheet = useDevice() === "phone";
 
   useLayoutEffect(() => {
     setPlace(fit(trigger, pop.current));
@@ -290,27 +293,30 @@ function Popover({
   });
 
   return createPortal(
-    <div ref={pop} className="sel-pop" style={place} tabIndex={-1} onKeyDown={onKeyDown}>
-      {searchable ? (
-        <div className="sp-search">
-          <input
-            ref={searchBox}
-            type="text"
-            placeholder="Search…"
-            aria-label={`Search ${label}`}
-            value={query}
-            onChange={(event) => {
-              setQuery(event.target.value);
-              setActive(0);
-            }}
-          />
+    <>
+      {sheet ? <div className="sel-scrim" /> : null}
+      <div ref={pop} className={sheet ? "sel-pop sheet" : "sel-pop"} style={sheet ? undefined : place} tabIndex={-1} onKeyDown={onKeyDown}>
+        {searchable ? (
+          <div className="sp-search">
+            <input
+              ref={searchBox}
+              type="text"
+              placeholder="Search…"
+              aria-label={`Search ${label}`}
+              value={query}
+              onChange={(event) => {
+                setQuery(event.target.value);
+                setActive(0);
+              }}
+            />
+          </div>
+        ) : null}
+        <div role="listbox" aria-label={label} aria-multiselectable={multi || undefined} className="sp-list">
+          {rows}
+          {shown.length === 0 ? <div className="sp-empty">No matches</div> : null}
         </div>
-      ) : null}
-      <div role="listbox" aria-label={label} aria-multiselectable={multi || undefined} className="sp-list">
-        {rows}
-        {shown.length === 0 ? <div className="sp-empty">No matches</div> : null}
       </div>
-    </div>,
+    </>,
     host,
   );
 }

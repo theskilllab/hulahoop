@@ -1,0 +1,42 @@
+/* The phone's floating glass bar, inset from the screen's edges and leaving
+   room on the right for the round Lumi button. */
+.tab-bar {
+  position: fixed;
+  z-index: 10;
+  left: var(--s4);
+  right: calc(var(--s4) + var(--tabbar-h) + var(--s2));
+  bottom: calc(var(--s4) + var(--safe-bottom));
+  display: flex;
+  height: var(--tabbar-h);
+  padding: var(--s1);
+  border-radius: calc(var(--tabbar-h) / 2);
+  background: color-mix(in srgb, var(--bg-2) 82%, transparent);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  -webkit-backdrop-filter: blur(24px) saturate(1.4);
+  backdrop-filter: blur(24px) saturate(1.4);
+}
+
+.tab-bar-tab {
+  position: relative;
+  flex: 1 1 0;
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: calc(var(--tabbar-h) / 2 - var(--s1));
+  background: none;
+  color: var(--muted);
+  transition: background var(--t-fast) ease, color var(--t-fast) ease;
+}
+
+.tab-bar-tab[aria-current="page"] {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.tab-bar-tab .pip {
+  top: var(--s0);
+  left: calc(50% + var(--s1h));
+}
