@@ -1,7 +1,7 @@
 # Builds the iOS app for the simulator, to prove the Tauri project still builds
 # for iOS. It is not part of ci.yml: it needs a macOS runner and a full Xcode
 # build, which is too slow and too dear for every pull request, so it runs only
-# when started by hand or by the TestFlight workflow.
+# when started by hand.
 #
 # It does not use nix: the nix shell has no iOS Rust target, and flake.nix is
 # not edited for this, so Rust comes from rustup instead.
@@ -9,7 +9,6 @@ name: iOS
 
 on:
   workflow_dispatch:
-  workflow_call:
 
 permissions:
   contents: read
