@@ -28,7 +28,10 @@ A cancelled run is never read.
 
 The model is shown what a person would read: the run's error (or "timed out" /
 "it left no reason"), then the last 40 lines of the run's output, or, when the
-agent left none, the last 60 lines of the run's `setup.log`.
+agent left none, the last 60 lines of the run's `setup.log`. Every connector
+secret and personal token the server stores is redacted from that text first,
+as `[redacted]`, the same way as for the stuck reading; when the stored secrets
+cannot be read, the model is not asked.
 
 ### Hulahoop's own reading comes first
 

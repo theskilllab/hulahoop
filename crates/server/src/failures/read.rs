@@ -53,9 +53,18 @@ impl Engine {
 
     /// Asks the decision model why `run` failed and stores the answer with
     /// Hulahoop's own reading as its marker. The answer, when it is sure and
-    /// one of the categories; `None` without a model or a sure answer.
+    /// one of the categories; `None` without a model or a sure answer. When
+    /// the stored secrets cannot be read the model is not asked, so nothing
+    /// unredacted is sent.
     async fn ask_about_failure(&self, run: &Run, marker: Option<&str>) -> Option<FailureReading> {
-        let state = evidence(run).await;
+        let redactor = match self.stored_secrets().await {
+            Ok(redactor) => redactor,
+            Err(error) => {
+                tracing::warn!(run_id = %run.id, %error, "could not read the stored secrets, so the model is not asked");
+                return None;
+            }
+        };
+        let state = evidence(run, &redactor).await;
         let asked = self
             .ask_decision_model(run, "failure", &state, decision::failure_questions())
             .await?;
