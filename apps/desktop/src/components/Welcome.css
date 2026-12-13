@@ -2,7 +2,7 @@
    panel for the chosen tile. */
 
 .welcome {
-  height: 100vh;
+  height: 100%;
   display: grid;
   place-items: center;
   padding: var(--s5);

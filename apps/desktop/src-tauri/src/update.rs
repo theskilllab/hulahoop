@@ -11,7 +11,7 @@ use serde_json::Value;
 use tauri::{AppHandle, State, Url};
 use tauri_plugin_updater::{Error, Update, UpdaterExt};
 
-use crate::stop_children;
+use crate::desktop::stop_children;
 
 /// Set at run time to read `latest.json` from somewhere else. The download is
 /// still checked against the built-in key, so this only helps testing.

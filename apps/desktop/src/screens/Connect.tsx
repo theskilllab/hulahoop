@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { forgetRemoteServer, probe, savedRemote, saveRemote, signIn, signUp } from "../api";
 import Welcome, { WelcomeChoices, WelcomeField, type Where } from "../components/Welcome";
+import { isMobileShell } from "../shell";
 
 type View = "signin" | "token" | "register";
 
@@ -25,7 +26,9 @@ export default function Connect({
 }) {
   // A person who logged out of a server, or whose server failed, lands back on its form.
   const [saved] = useState(savedRemote);
-  const [where, setWhere] = useState<Where>(saved ? "server" : "local");
+  // A phone runs no server of its own, so a server is the only place work can live.
+  const [mobile] = useState(isMobileShell);
+  const [where, setWhere] = useState<Where>(saved || mobile ? "server" : "local");
   const [view, setView] = useState<View>("signin");
   const [url, setUrl] = useState(saved?.url ?? "");
   const [token, setToken] = useState("");
@@ -83,8 +86,11 @@ export default function Connect({
   );
 
   return (
-    <Welcome title="Welcome to Hulahoop" subtitle="Choose where your workspace lives.">
-      <WelcomeChoices value={where} onChange={choose} />
+    <Welcome
+      title="Welcome to Hulahoop"
+      subtitle={mobile ? "Sign in to your server." : "Choose where your workspace lives."}
+    >
+      {!mobile && <WelcomeChoices value={where} onChange={choose} />}
       {status && <p className="hint">{status}</p>}
       {where === "local" ? (
         <div className="wl-panel">
@@ -184,10 +190,12 @@ export default function Connect({
             ))}
             {cancel}
           </div>
-          <p className="hint">
-            Your password and the token travel over plain HTTP unless the server sits behind HTTPS, so keep the port on a
-            private network: a Tailscale address, or an SSH tunnel like <code>ssh -L 9000:localhost:9000 host</code>.
-          </p>
+          {!mobile && (
+            <p className="hint">
+              Your password and the token travel over plain HTTP unless the server sits behind HTTPS, so keep the port on a
+              private network: a Tailscale address, or an SSH tunnel like <code>ssh -L 9000:localhost:9000 host</code>.
+            </p>
+          )}
         </form>
       )}
     </Welcome>

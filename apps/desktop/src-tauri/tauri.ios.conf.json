@@ -1,0 +1,13 @@
+{
+  "identifier": "dev.hulahoop.ui",
+  "app": {
+    "windows": [{ "title": "Hulahoop" }]
+  },
+  "bundle": {
+    "externalBin": [],
+    "iOS": {
+      "developmentTeam": "92UMMZW83F",
+      "minimumSystemVersion": "17.0"
+    }
+  }
+}

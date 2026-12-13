@@ -9,6 +9,12 @@
  */
 
 :root {
+  /* The notch and the home indicator on a phone; zero on the Mac and Linux. */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+
   --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", system-ui, sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 
@@ -415,6 +421,15 @@ body,
   background: transparent;
 }
 
+#root {
+  padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
+}
+
+/* There is no window vibrancy behind the page on iOS, so the page paints its own surface. */
+html[data-shell="mobile"] body {
+  background: var(--bg);
+}
+
 body {
   font: var(--fs-md) / 1.5 var(--font-ui);
   color: var(--text);
@@ -477,7 +492,7 @@ h3 {
 .shell {
   display: grid;
   grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
-  height: 100vh;
+  height: 100%;
 }
 
 .rail {
@@ -1091,7 +1106,7 @@ label > select {
 .boot {
   display: grid;
   place-items: center;
-  height: 100vh;
+  height: 100%;
   padding: var(--s5);
   background: var(--bg-2);
 }
