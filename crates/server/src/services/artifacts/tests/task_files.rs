@@ -3,7 +3,7 @@
 
 use crate::db::Db;
 use crate::engine::Engine;
-use crate::gql::build_schema;
+use crate::gql::testing::schema_as_owner;
 use crate::services::ArtifactService;
 use serde_json::Value;
 use std::sync::Arc;
@@ -20,7 +20,7 @@ async fn task(db: &Db, workspace: Uuid) -> Uuid {
 
 /// A plain upload through `createArtifact`, as the desktop sends it: no `kind`.
 async fn upload(engine: &Arc<Engine>, workspace: Uuid, issue: Uuid) -> Uuid {
-    let response = build_schema(engine.clone())
+    let response = schema_as_owner(engine.clone()).await
         .execute(format!(
             r#"mutation {{ createArtifact(workspaceId: "{workspace}", issueId: "{issue}", title: "Upload", filename: "upload.bin", contentBase64: "aGk=") {{ id }} }}"#
         ))
@@ -91,7 +91,7 @@ async fn a_document_lists_every_file_and_an_upload_is_whole() {
     assert_eq!(artifacts.count_files_of_issue(issue).await.unwrap(), 3);
 
     // The task panel reads the same list through `Issue.files`.
-    let response = build_schema(engine.clone())
+    let response = schema_as_owner(engine.clone()).await
         .execute(format!(
             r#"{{ issue(id: "{issue}") {{ fileCount files {{ id artifactId title filename whole }} }} }}"#
         ))

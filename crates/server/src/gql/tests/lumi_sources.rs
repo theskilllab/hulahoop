@@ -3,9 +3,9 @@
 //! a deleted artifact and one of another workspace are left out, and the
 //! task sources are not changed by them.
 
-use super::build_schema;
 use crate::db::{now_rfc3339, Db};
 use crate::engine::Engine;
+use crate::gql::testing::schema_as_owner;
 use crate::services::lumi_messages::ReplyLists;
 use crate::services::mcp_calls::NewMcpCall;
 use crate::services::{ArtifactService, LumiMessageService, McpCallService};
@@ -156,7 +156,10 @@ impl Fixture {
             r#"{{ lumiMessages(workspaceId: "{}") {{ role sources {{ key }} artifactSources {{ artifactId title attachedTo }} }} }}"#,
             self.workspace
         );
-        let response = build_schema(self.engine.clone()).execute(query).await;
+        let response = schema_as_owner(self.engine.clone())
+            .await
+            .execute(query)
+            .await;
         assert!(response.errors.is_empty(), "{:?}", response.errors);
         let data = response.data.into_json().unwrap();
         let answers: Vec<&Value> = data["lumiMessages"]

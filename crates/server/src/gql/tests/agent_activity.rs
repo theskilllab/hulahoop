@@ -1,9 +1,10 @@
 //! `agentActivity`: an agent's log over GraphQL, the service's lines as they
-//! are, and nothing for an agent asked for under another workspace.
+//! are, and a refusal for an agent asked for under a workspace the caller is
+//! not a member of.
 
-use super::build_schema;
 use crate::db::Db;
 use crate::engine::Engine;
+use crate::gql::testing::schema_as_owner;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::{env, fs};
@@ -12,18 +13,20 @@ use uuid::Uuid;
 const STARTED: &str = "2026-12-11T10:00:00+00:00";
 const FINISHED: &str = "2026-12-11T10:10:00+00:00";
 
-/// The log of `agent` asked for under `workspace`.
-async fn activity(engine: &Arc<Engine>, workspace: Uuid, agent: Uuid) -> Value {
+/// The log of `agent` asked for under `workspace`, or the first error.
+async fn activity(engine: &Arc<Engine>, workspace: Uuid, agent: Uuid) -> Result<Value, String> {
     let query = format!(
         r#"{{ agentActivity(workspaceId: "{workspace}", agentId: "{agent}") {{ lines {{ id at kind text failed runId runStatus issueKey }} more }} }}"#
     );
-    let response = build_schema(engine.clone()).execute(query).await;
-    assert!(response.errors.is_empty(), "{:?}", response.errors);
-    response.data.into_json().unwrap()["agentActivity"].clone()
+    let response = schema_as_owner(engine.clone()).await.execute(query).await;
+    if let Some(error) = response.errors.first() {
+        return Err(error.message.clone());
+    }
+    Ok(response.data.into_json().unwrap()["agentActivity"].clone())
 }
 
 #[tokio::test]
-async fn agent_activity_serves_the_lines_of_a_turn_in_its_workspace_only() {
+async fn agent_activity_serves_the_lines_of_a_turn_to_a_member_only() {
     let directory = env::temp_dir().join(format!("hulahoop-gql-activity-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
@@ -36,7 +39,7 @@ async fn agent_activity_serves_the_lines_of_a_turn_in_its_workspace_only() {
         .bind(run).bind(issue).bind(agent).bind(STARTED).bind(FINISHED).bind(STARTED).execute(&db.pool).await.unwrap();
     let engine = Arc::new(Engine::new(db));
 
-    let page = activity(&engine, workspace, agent).await;
+    let page = activity(&engine, workspace, agent).await.unwrap();
     let elsewhere = activity(&engine, Uuid::now_v7(), agent).await;
     let _ = fs::remove_dir_all(&directory);
 
@@ -51,5 +54,8 @@ async fn agent_activity_serves_the_lines_of_a_turn_in_its_workspace_only() {
             "more": false,
         })
     );
-    assert_eq!(elsewhere, json!({ "lines": [], "more": false }));
+    assert_eq!(
+        elsewhere.unwrap_err(),
+        "you are not a member of this workspace"
+    );
 }

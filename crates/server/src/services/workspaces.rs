@@ -44,6 +44,19 @@ impl<'a> WorkspaceService<'a> {
         )
     }
 
+    /// The workspaces a person is a member of, oldest first.
+    pub async fn of_member(&self, user: Uuid) -> Result<Vec<Workspace>> {
+        Ok(sqlx::query_as::<_, Workspace>(
+            "select w.* from workspaces w
+             join workspace_members m on m.workspace_id = w.id
+             where m.user_id = ?
+             order by w.created_at, w.id",
+        )
+        .bind(user)
+        .fetch_all(&self.db.pool)
+        .await?)
+    }
+
     /// The ids of every workspace, read through a transaction the caller
     /// holds: the pool would wait on the lock that transaction has.
     pub async fn ids_in(connection: &mut SqliteConnection) -> Result<Vec<Uuid>> {

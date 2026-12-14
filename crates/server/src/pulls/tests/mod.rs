@@ -6,6 +6,7 @@ use crate::db;
 use crate::db::Db;
 use crate::engine::RunCompletion;
 use crate::gql;
+use crate::gql::testing::schema_as_owner;
 use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing;
@@ -1238,7 +1239,7 @@ async fn run_diff_streams_the_current_diff_then_changes_then_the_final_one() {
 
     world.engine.record_live_diff(run, "first\n").await.unwrap();
 
-    let schema = gql::build_schema(world.engine.clone());
+    let schema = schema_as_owner(world.engine.clone()).await;
     let mut stream = schema.execute_stream(format!(
         "subscription {{ runDiff(runId: \"{run}\") {{ runId patch sha live updatedAt }} }}"
     ));
@@ -1517,7 +1518,7 @@ async fn a_review_the_gate_does_not_allow_is_refused_before_github() {
 async fn run_diff_ends_when_a_run_is_cancelled_or_reaped() {
     let world = world().await;
     let issue = world.task("in_progress", 1).await;
-    let schema = gql::build_schema(world.engine.clone());
+    let schema = schema_as_owner(world.engine.clone()).await;
     let watch = |run: Uuid| {
         schema.execute_stream(format!(
             "subscription {{ runDiff(runId: \"{run}\") {{ patch live }} }}"
@@ -1570,7 +1571,7 @@ async fn a_watcher_that_falls_behind_reads_the_diff_again() {
     let issue = world.task("in_progress", 1).await;
     let run = world.run(issue, "running").await;
     world.engine.record_live_diff(run, "first\n").await.unwrap();
-    let schema = gql::build_schema(world.engine.clone());
+    let schema = schema_as_owner(world.engine.clone()).await;
     let mut stream = schema.execute_stream(format!(
         "subscription {{ runDiff(runId: \"{run}\") {{ patch live }} }}"
     ));

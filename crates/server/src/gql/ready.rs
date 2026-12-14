@@ -24,6 +24,7 @@ pub(super) async fn marker_used(
     ctx: &Context<'_>,
     workspace_id: Uuid,
 ) -> async_graphql::Result<bool> {
+    access::member(ctx, workspace_id).await?;
     Ok(IssueService::new(&engine(ctx).db)
         .any_ready(workspace_id)
         .await?)

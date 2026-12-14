@@ -1,10 +1,10 @@
 //! `Issue.stuckReason`: the decision model's reading of the failed run whose
 //! note is pinned on a blocked task, as the Inbox row shows it (plan D9).
 
-use super::build_schema;
 use crate::db::Db;
 use crate::decision;
 use crate::engine::{Engine, RunCompletion};
+use crate::gql::testing::schema_as_owner;
 use crate::services::IssueService;
 use chrono::Utc;
 use hulahoop_core::AuthorType;
@@ -82,7 +82,7 @@ impl Blocked {
     }
 
     async fn stuck_reason(&self) -> Value {
-        let schema = build_schema(self.engine.clone());
+        let schema = schema_as_owner(self.engine.clone()).await;
         let query = format!(
             r#"{{ issue(id: "{}") {{ stuckReason {{ text quote quoteFrom action reader probability }} }} }}"#,
             self.issue
