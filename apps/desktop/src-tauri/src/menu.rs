@@ -225,10 +225,11 @@ mod tests {
             "theme:mocha",
             "status.new_task",
             "status.task:x",
+            "whatsnew",
         ] {
             assert!(forwarded(id), "{id}");
         }
-        for id in ["about", "quit", "theme", "settings.extra", ""] {
+        for id in ["about", "quit", "theme", "settings.extra", "whatsnew.x", ""] {
             assert!(!forwarded(id), "{id}");
         }
     }

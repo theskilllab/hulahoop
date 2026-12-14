@@ -34,3 +34,41 @@ describe("MarkdownView task keys", () => {
     expect(keyLinks(container).length).toBe(1);
   });
 });
+
+describe("MarkdownView plain, for text from outside the app", () => {
+  it("paints no mention and links no task key", () => {
+    publishTaskLinks({ keys: ["HUL-3"], open: vi.fn() });
+    const { container } = render(<MarkdownView plain value="Thanks @reza for HUL-3." />);
+    expect(keyLinks(container)).toEqual([]);
+    expect(container.querySelector(".mention, [data-mention], [data-type='mention']")).toBeNull();
+    expect(container.textContent).toContain("Thanks @reza for HUL-3.");
+  });
+
+  it("removes images", () => {
+    const { container } = render(<MarkdownView plain value={"Look:\n\n![a chart](https://example.com/chart.png)"} />);
+    expect(container.querySelector("img")).toBeNull();
+  });
+
+  it("keeps an https link, opened in the browser", () => {
+    const { container } = render(<MarkdownView plain value="See [the docs](https://example.com/docs)." />);
+    const link = container.querySelector("a")!;
+    expect(link.getAttribute("href")).toBe("https://example.com/docs");
+    expect(link.target).toBe("_blank");
+  });
+
+  it.each([
+    ["a javascript: link", "[click](javascript:alert(1))"],
+    ["a relative link", "[settings](/settings)"],
+    ["a file link", "[secret](file:///etc/passwd)"],
+  ])("takes the href off %s", (_name, value) => {
+    const { container } = render(<MarkdownView plain value={value} />);
+    for (const link of container.querySelectorAll("a")) expect(link.hasAttribute("href")).toBe(false);
+  });
+
+  it("changes nothing without plain", () => {
+    publishTaskLinks({ keys: ["HUL-3"], open: vi.fn() });
+    const { container } = render(<MarkdownView value={"See HUL-3.\n\n![a chart](https://example.com/chart.png)"} />);
+    expect(keyLinks(container).length).toBe(1);
+    expect(container.querySelector("img")).not.toBeNull();
+  });
+});
