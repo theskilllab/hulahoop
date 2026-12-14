@@ -13,20 +13,117 @@ permissions:
 env:
   NIX_INSTALLER: v3.24.5
 
-# Three artifacts come out of here.
+# A release is a page on GitHub with these files.
 #
 #   Hulahoop_<version>_aarch64.dmg          the desktop app, Apple silicon only
 #   hulahoop-aarch64-apple-darwin.tar.gz    server + runner + cli, macOS arm64
 #   hulahoop-x86_64-unknown-linux-gnu.tar.gz
 #   hulahoop-aarch64-unknown-linux-gnu.tar.gz
+#   Hulahoop_<version>_aarch64.app.tar.gz   the app's update, when updates are signed
+#   SHA256SUMS                              the checksum of every other file
+#   latest.json                             what the app's updater reads; stable releases only
 #
 # The desktop is a macOS product (Tauri + WKWebView); the host that runs the agents
 # is whatever machine has the agent CLIs, so it gets binaries for both Linux
 # architectures, which carry jj and are installed by scripts/install.sh, and for
-# macOS. SHA256SUMS lists the checksum of every asset.
+# macOS.
+#
+# The page often exists before this starts: a release made in Hulahoop already
+# has its tag, its page and its notes. The notes are a person's and are never
+# rewritten; Downloads is appended to them once. The decisions are made in
+# apps/desktop/scripts/release.mjs, which has tests; the shell here is glue.
+#
+#   start     refuses a commit whose CI is not green, makes the page when a tag
+#             was pushed by hand, and keeps GitHub's "latest" on the last
+#             complete release, since the app and install.sh download from it.
+#   app, headless
+#             build, and add their files to the page as each one finishes. A
+#             file added twice is replaced, so "Re-run failed jobs" after a
+#             cancelled Mac job carries on from where it stopped.
+#   promote   once every build is in: Downloads, SHA256SUMS, latest.json, then
+#             "latest". A release is complete when it has SHA256SUMS.
+#   stable    moves the `stable` branch.
+#   verify    checks what is published, as a user gets it.
+#
+# So what users follow changes last: until promote has run, "latest" is the
+# previous complete release and `stable` has not moved.
+concurrency:
+  # Two runs for one tag would race on the same page; the second one waits.
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  start:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ github.ref_name }}
+      REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: the tag's commit
+        run: echo "SHA=$(gh api "repos/$REPO/commits/$TAG" --jq .sha)" >> "$GITHUB_ENV"
+      - name: the page exists, and is not complete
+        run: |
+          if ASSETS=$(gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name'); then
+            # Rebuilding would replace files under a latest.json people already update from.
+            if grep -qxF SHA256SUMS <<< "$ASSETS"; then
+              echo "::error::$TAG is already complete. To build it again, delete SHA256SUMS from its page first."
+              exit 1
+            fi
+            echo "the page for $TAG exists; its text is left as it is"
+          else
+            # A tag pushed by hand. Not "latest": it has no files yet.
+            PRERELEASE=()
+            if [[ "$TAG" == *-* ]]; then
+              PRERELEASE=(--prerelease)
+            fi
+            NOTES=$(node apps/desktop/scripts/release.mjs built-in --tag "$TAG")
+            gh release create "$TAG" --repo "$REPO" --verify-tag --latest=false --title "$TAG" --notes "$NOTES" "${PRERELEASE[@]}"
+          fi
+      - name: keep "latest" on the last complete release
+        # Before the CI check on purpose: a page Hulahoop published is GitHub's
+        # "latest" at once, with no files, and a refused commit must not leave it so.
+        run: |
+          gh api --paginate "repos/$REPO/releases" \
+            --jq '.[] | {tag_name, draft, prerelease, assets: [.assets[] | {name}]}' > "$RUNNER_TEMP/releases.jsonl"
+          LATEST=$(node apps/desktop/scripts/release.mjs latest --releases "$RUNNER_TEMP/releases.jsonl")
+          if [[ -n "$LATEST" ]]; then
+            gh release edit "$LATEST" --repo "$REPO" --latest
+            echo "\"latest\" is $LATEST"
+          fi
+      - name: CI passed on the tag's commit
+        run: |
+          gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$SHA&event=push" > "$RUNNER_TEMP/runs.json"
+          if URL=$(node apps/desktop/scripts/release.mjs ci --runs "$RUNNER_TEMP/runs.json" 2> "$RUNNER_TEMP/why.txt"); then
+            echo "CI passed: $URL"
+            exit 0
+          fi
+          WHY=$(cat "$RUNNER_TEMP/why.txt")
+          # The page is a person's: it stays, without downloads, until they decide.
+          {
+            echo "## $TAG was not built"
+            echo
+            echo "The tag's commit \`$SHA\` is not green: $WHY."
+            if [[ -n "$URL" ]]; then echo "CI run: $URL"; fi
+            echo
+            echo "Nothing was built and the page was left as it is. \"latest\" is still the previous complete release."
+            echo
+            echo "- When CI on this commit has passed, re-run this run."
+            echo "- Or give up this version: delete its page and its tag."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::$TAG was not built: the tag's commit $SHA is not green ($WHY)"
+          exit 1
+
   app:
+    needs: start
     runs-on: macos-latest
+    # To add its files to the page; the token is given to that one step only.
+    permissions:
+      contents: write
     # Without the signing secrets (a fork, say) the build stays ad-hoc signed.
     # The secrets themselves are only given to the steps that sign: the Tauri
     # build would try to sign on its own if it saw them.
@@ -38,6 +135,7 @@ jobs:
       UPDATES: ${{ secrets.UPDATER_PRIVATE_KEY != '' && vars.UPDATER_PUBLIC_KEY != '' && secrets.APPLE_SIGNING_IDENTITY != '' && secrets.APPLE_API_KEY != '' && !contains(github.ref_name, '-') }}
     outputs:
       signed: ${{ env.SIGNED }}
+      updates: ${{ env.UPDATES }}
     steps:
       - name: the updater's key pair is complete
         # Half a pair builds apps that can never update, or updates no app accepts.
@@ -172,14 +270,34 @@ jobs:
         run: |
           BUNDLE=apps/desktop/src-tauri/target/aarch64-apple-darwin/release/bundle
           nix develop --command scripts/macos-update.sh "$BUNDLE/macos/Hulahoop.app" dist/update
+      - name: checksums of the files, on the machine that built them
+        # promote puts SHA256SUMS together from these, so verify compares the
+        # published bytes with the built ones.
+        run: |
+          mkdir -p release
+          cp apps/desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg dist/*.tar.gz release/
+          if [[ "$UPDATES" == "true" ]]; then
+            cp dist/update/*.app.tar.gz release/
+          fi
+          (cd release && shasum -a 256 -- *) > sums-darwin-aarch64.txt
+          cat sums-darwin-aarch64.txt
+      - name: add the files to the page
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: gh release upload "$TAG" release/* --repo "$GITHUB_REPOSITORY" --clobber
       - uses: actions/upload-artifact@v4
         with:
-          name: darwin-aarch64
-          path: |
-            apps/desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
-            dist/*.tar.gz
-            dist/update/*.app.tar.gz
-            dist/update/latest.json
+          name: sums-darwin-aarch64
+          path: sums-darwin-aarch64.txt
+          overwrite: true
+      - uses: actions/upload-artifact@v4
+        # Published by promote, once every file it points at is on the page.
+        if: env.UPDATES == 'true'
+        with:
+          name: update-manifest
+          path: dist/update/latest.json
+          overwrite: true
 
   headless:
     # Deliberately built with the runner's own toolchain, not the nix shell: the
@@ -194,7 +312,11 @@ jobs:
             target: x86_64-unknown-linux-gnu
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
+    needs: start
     runs-on: ${{ matrix.os }}
+    # To add its file to the page; the token is given to that one step only.
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@v1
@@ -219,62 +341,113 @@ jobs:
           for _ in $(seq 1 50); do curl -sf http://127.0.0.1:5199/health && break; sleep 0.2; done
           kill "$server"
           ! ldd /tmp/pack/hulahoop | grep -q '/nix/store/'
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.target }}
-          path: dist/*.tar.gz
-
-  publish:
-    needs: [app, headless]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-      - name: publish
+      - name: the checksum of the file, on the machine that built it
+        run: (cd dist && sha256sum -- "hulahoop-${{ matrix.target }}.tar.gz") > "sums-${{ matrix.target }}.txt"
+      - name: add the file to the page
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
-          SIGNED: ${{ needs.app.outputs.signed }}
+        run: gh release upload "$TAG" "dist/hulahoop-${{ matrix.target }}.tar.gz" --repo "$GITHUB_REPOSITORY" --clobber
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sums-${{ matrix.target }}
+          path: sums-${{ matrix.target }}.txt
+          overwrite: true
+
+  promote:
+    needs: [start, app, headless]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      stable: ${{ steps.page.outputs.stable }}
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ github.ref_name }}
+      REPO: ${{ github.repository }}
+      SIGNED: ${{ needs.app.outputs.signed }}
+      UPDATES: ${{ needs.app.outputs.updates }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: sums-*
+          merge-multiple: true
+          path: sums
+      - uses: actions/download-artifact@v4
+        if: needs.app.outputs.updates == 'true'
+        with:
+          name: update-manifest
+          path: manifest
+      - name: read the page
+        id: page
         run: |
-          if [[ "$SIGNED" == "true" ]]; then
-            SIGNING="It is signed and notarized by Apple."
+          mkdir -p page
+          gh release view "$TAG" --repo "$REPO" --json body --jq .body > page/body.md
+          gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name' > page/assets.txt
+          PRERELEASE=$(gh release view "$TAG" --repo "$REPO" --json isPrerelease --jq .isPrerelease)
+          STABLE=$(node apps/desktop/scripts/release.mjs stable --tag "$TAG" --prerelease "$PRERELEASE")
+          echo "stable=$STABLE" >> "$GITHUB_OUTPUT"
+          echo "STABLE=$STABLE" >> "$GITHUB_ENV"
+      - name: add Downloads to the page's text, once
+        run: |
+          node apps/desktop/scripts/release.mjs downloads --body page/body.md --signed "$SIGNED" > page/new.md
+          if [[ -s page/new.md ]]; then
+            gh release edit "$TAG" --repo "$REPO" --notes-file page/new.md
           else
-            SIGNING="The build is unsigned: right-click the app and choose Open."
+            echo "the page already has Downloads; its text is left as it is"
           fi
-          # upload-artifact keeps the paths it was given, so collect what the jobs
-          # produced into one flat directory before publishing.
+      - name: the update file, with the page's notes
+        if: env.UPDATES == 'true' && env.STABLE == 'true'
+        run: |
           mkdir -p release
-          find artifacts -name '*.dmg' -exec cp {} release/ \;
-          find artifacts -name '*.tar.gz' -exec cp {} release/ \;
-          # The app's updater reads latest.json from the latest release.
-          find artifacts -name 'latest.json' -exec cp {} release/ \;
-          # scripts/install.sh checks the tarball it downloads against this.
-          (cd release && sha256sum -- * > ../SHA256SUMS) && mv SHA256SUMS release/
-          # A pre-release is not "latest", so the updater never sees it.
-          PRERELEASE=()
-          if [[ "$TAG" == *-* ]]; then
-            PRERELEASE=(--prerelease)
+          node apps/desktop/scripts/release.mjs notes --body page/body.md --tag "$TAG" \
+            --manifest manifest/latest.json > release/latest.json
+          cat release/latest.json
+      - name: SHA256SUMS from what the builds made
+        run: |
+          mkdir -p release
+          cat sums/*.txt > release/SHA256SUMS
+          # Every built file must be on the page before the release is called complete.
+          MISSING=0
+          while read -r _ name; do
+            if ! grep -qxF "$name" page/assets.txt; then
+              echo "::error::$name was built but is not on the page"
+              MISSING=1
+            fi
+          done < release/SHA256SUMS
+          if [[ "$MISSING" == 1 ]]; then exit 1; fi
+          if [[ -f release/latest.json ]]; then
+            (cd release && sha256sum -- latest.json) >> release/SHA256SUMS
           fi
-          ls -l release
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" "${PRERELEASE[@]}" \
-            --notes "Hulahoop $TAG.
-
-          **The desktop app** (\`Hulahoop_<version>_aarch64.dmg\`) needs macOS 14 on Apple silicon. $SIGNING
-
-          **The host that runs the agents** takes one of the \`hulahoop-*.tar.gz\` assets — one \`hulahoop\` binary that runs the server, the runner, and the CLI; the Linux ones carry \`jj\` too. On Linux, install it as a service with \`curl -fsSL https://raw.githubusercontent.com/theskilllab/hulahoop/stable/scripts/install.sh | bash\` (docs/UBUNTU.md); it needs no nix unless a repository uses a flake, and then nix and direnv. On macOS, unpack the asset, put \`jj\` on the PATH and run \`./hulahoop up --listen 0.0.0.0 --port 9000\`. The host needs the agent CLIs; the Mac only needs the app." \
-            release/*
+          cat release/SHA256SUMS
+      - name: publish SHA256SUMS, then latest.json
+        run: |
+          gh release upload "$TAG" release/SHA256SUMS --repo "$REPO" --clobber
+          if [[ -f release/latest.json ]]; then
+            gh release upload "$TAG" release/latest.json --repo "$REPO" --clobber
+          fi
+      - name: make the release "latest"
+        if: env.STABLE == 'true'
+        # The same rule as in start, which now finds this release complete. A
+        # patch to an older line leaves "latest" on the higher version.
+        run: |
+          gh api --paginate "repos/$REPO/releases" \
+            --jq '.[] | {tag_name, draft, prerelease, assets: [.assets[] | {name}]}' > "$RUNNER_TEMP/releases.jsonl"
+          LATEST=$(node apps/desktop/scripts/release.mjs latest --releases "$RUNNER_TEMP/releases.jsonl")
+          if [[ -n "$LATEST" ]]; then
+            gh release edit "$LATEST" --repo "$REPO" --latest
+            echo "\"latest\" is $LATEST"
+          fi
 
   stable:
     # Users who follow releases take `github:theskilllab/hulahoop/stable`; this
     # moves that branch to each new tag.
-    # Prerelease tags (v0.2.0-rc1) must not move the channel. The push is forced,
-    # so `stable` must not have branch protection. After the first tag, check that
-    # `git ls-remote origin refs/heads/stable` shows the tag's commit.
-    needs: publish
-    if: ${{ !contains(github.ref_name, '-') }}
+    # A pre-release (v0.2.0-rc1, or a page ticked pre-release) must not move the
+    # channel; promote says which this is. The push is forced, so `stable` must
+    # not have branch protection; verify checks where it ends up.
+    needs: promote
+    if: needs.promote.outputs.stable == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -284,3 +457,57 @@ jobs:
           fetch-depth: 0
       - name: move stable to the tag
         run: git push --force origin "HEAD:refs/heads/stable"
+
+  verify:
+    # Runs once promote has, whether `stable` moved or was skipped for a pre-release.
+    needs: [start, app, promote, stable]
+    if: always() && needs.promote.result == 'success' && (needs.stable.result == 'success' || needs.stable.result == 'skipped')
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ github.ref_name }}
+      REPO: ${{ github.repository }}
+      UPDATES: ${{ needs.app.outputs.updates }}
+      STABLE: ${{ needs.promote.outputs.stable }}
+      PUBKEY: ${{ vars.UPDATER_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: every published file matches its checksum
+        run: |
+          mkdir -p published
+          gh release download "$TAG" --repo "$REPO" --dir published
+          (cd published && sha256sum -c SHA256SUMS)
+      - name: what the app and the stable channel see
+        run: |
+          mkdir -p seen
+          gh release view "$TAG" --repo "$REPO" --json body --jq .body > seen/body.md
+          gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name' > seen/assets.txt
+          echo "TAG_SHA=$(gh api "repos/$REPO/commits/$TAG" --jq .sha)" >> "$GITHUB_ENV"
+          if [[ "$STABLE" == "true" ]]; then
+            echo "STABLE_SHA=$(git ls-remote origin refs/heads/stable | cut -f1)" >> "$GITHUB_ENV"
+          fi
+          if [[ "$UPDATES" == "true" && "$STABLE" == "true" ]]; then
+            # The address the app reads; GitHub can take a moment to serve the new file there.
+            for _ in 1 2 3 4 5; do
+              if curl -fsSL "https://github.com/$REPO/releases/latest/download/latest.json" -o seen/latest.json \
+                && [[ "$(jq -r .version seen/latest.json)" == "${TAG#v}" ]]; then
+                break
+              fi
+              sleep 10
+            done
+          fi
+      - name: the release is right
+        run: |
+          MANIFEST=()
+          if [[ -f seen/latest.json ]]; then
+            MANIFEST=(--manifest seen/latest.json --pubkey "$PUBKEY")
+          fi
+          if ! node apps/desktop/scripts/release.mjs problems --tag "$TAG" --updates "$UPDATES" --stable "$STABLE" \
+            --assets seen/assets.txt --sums published/SHA256SUMS --body seen/body.md \
+            --tag-sha "$TAG_SHA" --stable-sha "${STABLE_SHA:-}" "${MANIFEST[@]}" > problems.txt; then
+            while read -r problem; do
+              echo "::error::$problem"
+            done < problems.txt
+            exit 1
+          fi
+          echo "$TAG is complete"

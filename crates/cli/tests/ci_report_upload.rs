@@ -153,7 +153,7 @@ fn release_uploads_still_fail_loudly() {
     let release = repo_file(".github/workflows/release.yml");
     assert_eq!(
         release.matches("actions/upload-artifact@v4").count(),
-        2,
-        "release.yml keeps its two asset uploads"
+        3,
+        "release.yml keeps its three artifact uploads: each build's checksums and the update file"
     );
 }
