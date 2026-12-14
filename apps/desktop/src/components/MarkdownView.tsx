@@ -7,12 +7,15 @@ import { paintMentions, paintTaskKeys, renderMarkdown } from "./markdown";
  * so a comment or a description looks the same shown as it did written. `@Name`
  * mentions are painted as chips; pass `mentions` to paint only known names.
  * The keys of loaded tasks, such as `HUL-3`, are links that open the task.
+ * `plain` is for text from outside the app, such as release notes: no chips,
+ * no task links, no images, and only web links.
  */
 export default function MarkdownView({
   value,
   mentions,
   className,
   empty,
+  plain = false,
 }: {
   /** Markdown in. */
   value: string;
@@ -21,6 +24,8 @@ export default function MarkdownView({
   className?: string;
   /** Shown instead when the markdown is blank. */
   empty?: ReactNode;
+  /** Text from outside the app: nothing in it is painted or loaded. */
+  plain?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const html = useMemo(() => renderMarkdown(value), [value]);
@@ -32,7 +37,8 @@ export default function MarkdownView({
     const root = ref.current;
     if (!root) return;
     root.innerHTML = html;
-    paintMentions(root, mentions);
+    if (plain) keepToWebLinks(root);
+    else paintMentions(root, mentions);
     // Task checkboxes show their state; ticking them is the editor's job.
     root.querySelectorAll<HTMLInputElement>('input[type="checkbox"]').forEach((box) => {
       box.disabled = true;
@@ -42,9 +48,9 @@ export default function MarkdownView({
       link.rel = "noopener noreferrer";
     });
     // After the loop above: a key link opens the task here, not in a browser.
-    paintTaskKeys(root, links.keys);
+    if (!plain) paintTaskKeys(root, links.keys);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [html, mentionKey, taskKeysKey]);
+  }, [html, mentionKey, taskKeysKey, plain]);
 
   function openTaskKey(event: MouseEvent<HTMLDivElement>) {
     const link = (event.target as HTMLElement).closest<HTMLElement>("[data-task-key]");
@@ -57,4 +63,12 @@ export default function MarkdownView({
   return (
     <div ref={ref} className={`md richtext-prose ${className ?? ""}`.trim()} onClick={openTaskKey} />
   );
+}
+
+/** Removes images, which would load from anywhere, and every link that does not go to the web. */
+function keepToWebLinks(root: HTMLElement): void {
+  root.querySelectorAll("img").forEach((image) => image.remove());
+  root.querySelectorAll<HTMLAnchorElement>("a[href]").forEach((link) => {
+    if (!/^https?:\/\//i.test(link.getAttribute("href") ?? "")) link.removeAttribute("href");
+  });
 }

@@ -2,6 +2,7 @@ import React from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
 import { preloadProse } from "./components/prose";
+import { WhatsNew } from "./components/WhatsNew";
 import { installDrag } from "./drag";
 import { installExternalLinks } from "./links";
 import { installPageZoomGuard } from "./pageZoom";
@@ -77,6 +78,7 @@ void loadShell().finally(() => {
     <React.StrictMode>
       <Boundary>
         <App />
+        <WhatsNew />
       </Boundary>
     </React.StrictMode>,
   );

@@ -191,6 +191,12 @@ When the app's own server does not answer, the line says so, since the app
 could not check for an active run, and offers "Install anyway". Pre-releases
 are never offered.
 
+When the release has notes, the line also offers "What's new", which shows
+them in a dialog with the same restart button. The first time the app starts
+on the new version, the line says "Updated to x." once, with "What's new" and
+"Dismiss". Later, "What's New" in the app's menu, under About, shows the
+installed version's notes, or opens its release page when none were saved.
+
 The first version with the updater is installed by hand once; it updates itself
 from then on. A build without the updater's public key (`just bundle`,
 `tauri dev`, a fork) never looks for updates.

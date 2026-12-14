@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import { invoke, savedRemote } from "./api";
 import { localRuns, type LocalRuns } from "./localRuns";
 import { hasShell } from "./menu";
+import { asNotes, saveNotes } from "./releaseNotes";
 import { loadSchema, missingFrom, whenServerLacks, type Needs, type Schema } from "./serverCheck";
 
 /**
@@ -35,10 +36,11 @@ export type UpdateState =
  */
 export type UpdateAnswer = "unasked" | "pending" | "none" | "offered" | "failed";
 
-/** What `update_check` offers: a version and what it needs of the server. */
+/** What `update_check` offers: a version, what it needs of the server and its release notes. */
 interface Offer {
   version: string;
   needs: unknown;
+  notes: unknown;
 }
 
 /** How often the app asks for a newer release. */
@@ -60,8 +62,8 @@ let rounds = 0;
 let retrySoon: (() => void) | null = null;
 /** Set by Dismiss; lasts until the page is loaded again, which is the next launch. */
 let dismissed = false;
-/** The last version offered and whether the connected server lacks what it needs. */
-let offered: { version: string; serverLacks: boolean } | null = null;
+/** The last version offered, whether the connected server lacks what it needs, and its notes. */
+let offered: { version: string; serverLacks: boolean; notes: string | null } | null = null;
 const listeners = new Set<() => void>();
 /** The pending ask of an offer blocked by a local run. */
 let runWatch: ReturnType<typeof setTimeout> | undefined;
@@ -91,6 +93,11 @@ export function useUpdateState(): UpdateState {
 /** What the last round to ask for a newer app learned. */
 export function useUpdateAnswer(): UpdateAnswer {
   return useSyncExternalStore(subscribe, () => answer);
+}
+
+/** The offered release's notes, or null when nothing is offered or it has none. */
+export function useOfferedNotes(): string | null {
+  return useSyncExternalStore(subscribe, () => offered?.notes ?? null);
 }
 
 /** A release with a pre-release part (`0.3.0-rc1`) is never offered: GitHub should not list one, but a mistake must not install it. */
@@ -139,8 +146,8 @@ export async function checkForUpdate(schema?: Schema): Promise<boolean> {
     if (lacks === null) return couldNotFinish();
     if (dismissed) return true;
     const blocked = state.kind === "available" && state.version === offer.version ? state.blocked : null;
-    offered = { version: offer.version, serverLacks: lacks };
-    settle("offered", { kind: "available", ...offered, blocked });
+    offered = { version: offer.version, serverLacks: lacks, notes: asNotes(offer.notes) };
+    settle("offered", { kind: "available", ...offerShown(offered), blocked });
     return true;
   } catch {
     return round !== rounds || couldNotFinish();
@@ -166,9 +173,14 @@ async function checkOnMismatch(schema: Schema): Promise<void> {
 
 whenServerLacks((schema) => void checkOnMismatch(schema));
 
+/** What the banner's state carries of an offer: its notes travel apart, through `useOfferedNotes`. */
+function offerShown(offer: NonNullable<typeof offered>): { version: string; serverLacks: boolean } {
+  return { version: offer.version, serverLacks: offer.serverLacks };
+}
+
 /** Back to the offer, saying what stands in the way. */
 function offerAgain(blocked: Blocked): void {
-  if (offered) publish({ kind: "available", ...offered, blocked });
+  if (offered) publish({ kind: "available", ...offerShown(offered), blocked });
 }
 
 function blockedByRun(): boolean {
@@ -228,13 +240,15 @@ function failureKind(error: unknown): string | null {
 export async function installUpdate(): Promise<void> {
   if (!offered || !canInstall(state)) return;
   const anyway = state.kind === "available" && state.blocked === "unreachable";
-  const { version } = offered;
+  const { version, notes } = offered;
   publish({ kind: "checking", version });
   if (stops(await localRuns(), anyway)) return;
   publish({ kind: "installing", version });
   let step: UpdateFailureReason = "download";
   try {
     await invoke("update_download");
+    // Saved now, as after the restart the update file may already offer a newer release.
+    saveNotes(version, notes);
     if (stops(await localRuns(), anyway)) return;
     step = "install";
     await invoke("update_install");
