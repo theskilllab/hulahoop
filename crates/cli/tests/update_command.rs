@@ -302,7 +302,6 @@ fn a_release_candidate_version_is_refused() {
     world.assert_nothing_installed(&out);
 }
 
-/// A newer release without `--check` is not installed by this command yet:
 /// A newer release on a binary that is not the service's: the update of an
 /// unpacked binary comes with a later release, so it is refused, having
 /// installed nothing and made no backup.

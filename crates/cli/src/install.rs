@@ -259,7 +259,8 @@ fn wait_for_server(data_dir: &Path) -> Result<String> {
     )
 }
 
-fn output_of(program: &str, args: &[&str]) -> Option<String> {
+/// The trimmed stdout of `program args`, or none when it could not run or failed.
+pub(crate) fn output_of(program: &str, args: &[&str]) -> Option<String> {
     let output = Command::new(program).args(args).output().ok()?;
     if !output.status.success() {
         return None;
@@ -267,7 +268,8 @@ fn output_of(program: &str, args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-fn on_path(program: &str) -> bool {
+/// Whether `program` is a file in a directory of PATH.
+pub(crate) fn on_path(program: &str) -> bool {
     env::split_paths(&env::var_os("PATH").unwrap_or_default())
         .any(|dir| dir.join(program).is_file())
 }

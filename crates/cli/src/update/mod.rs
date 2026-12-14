@@ -1,21 +1,27 @@
 //! `hulahoop update`: reads the latest release and brings this install to it.
-//! `--check` only reads. This half of the command reads and never installs:
-//! every answer it can give without replacing anything.
+//! `--check` only reads; the installing half is in `apply`.
 
+mod apply;
 mod host;
 mod kind;
 mod release;
 mod say;
+mod server;
+mod service;
 mod verify;
 
 #[cfg(test)]
 mod tests;
 
+use crate::install::Layout;
+use crate::platform_data_dir;
 use anyhow::{bail, Result};
 use host::{Host, Latest, ThisHost};
 use hulahoop_core::release as built;
 use kind::{Facts, Kind};
 use release::Release;
+use server::Server;
+use service::Service;
 
 /// The arguments of `hulahoop update`.
 #[derive(Debug, Clone, Copy, Default)]
@@ -47,18 +53,21 @@ impl Flags {
 pub async fn run(args: &[String]) -> Result<()> {
     let flags = Flags::parse(args)?;
     let facts = kind::look()?;
+    if !flags.check && kind::kind(&facts) == Kind::Service {
+        if let Some(reason) = service::refusal(service::is_root()) {
+            bail!(reason);
+        }
+    }
     let key = built::update_key();
     let has_key = key.is_some();
-    let mut host = ThisHost::new(Release::open()?, key);
+    let data_dir = platform_data_dir()?;
+    let service = Service::new(Layout::system(), &data_dir);
+    let mut host = ThisHost::new(Release::open()?, key, Server::new(data_dir)?, service);
     flow(&mut host, &facts, has_key, flags).await
 }
 
 /// What `hulahoop update` answers for the install `facts` describe, `key`
 /// saying whether this build can verify a release.
-#[allow(
-    clippy::unused_async,
-    reason = "the installing half of hulahoop update waits in here"
-)]
 async fn flow(host: &mut impl Host, facts: &Facts, key: bool, flags: Flags) -> Result<()> {
     let kind = kind::kind(facts);
     if kind == Kind::App {
@@ -83,7 +92,7 @@ async fn flow(host: &mut impl Host, facts: &Facts, key: bool, flags: Flags) -> R
     };
     host.say(&say::installed(installed));
     host.say(&say::latest(&latest.version, latest.verified));
-    compare(host, &latest, installed, flags)
+    compare(host, kind, &latest, installed, flags).await
 }
 
 /// A nix build says where its updates come from, reading the latest release
@@ -103,7 +112,13 @@ fn nix(host: &mut impl Host, flags: Flags) -> Result<()> {
 }
 
 /// The answer once both releases are known.
-fn compare(host: &mut impl Host, latest: &Latest, installed: &str, flags: Flags) -> Result<()> {
+async fn compare(
+    host: &mut impl Host,
+    kind: Kind,
+    latest: &Latest,
+    installed: &str,
+    flags: Flags,
+) -> Result<()> {
     let version = latest.version.as_str();
     let Some(newer) = built::newer(version, installed) else {
         bail!(say::not_numbers(version, installed));
@@ -116,9 +131,9 @@ fn compare(host: &mut impl Host, latest: &Latest, installed: &str, flags: Flags)
         }
         return Ok(());
     }
-    if !flags.check {
-        bail!(say::cannot_install(version));
+    if flags.check {
+        host.say(&say::available(version));
+        return Ok(());
     }
-    host.say(&say::available(version));
-    Ok(())
+    apply::apply(host, kind, version, installed, flags).await
 }

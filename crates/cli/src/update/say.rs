@@ -1,6 +1,8 @@
 //! Every line and refusal of `hulahoop update`, so the flow and its tests
 //! name the same text.
 
+use crate::update::server::Active;
+
 /// Why the app's server is refused.
 pub const APP: &str = "this is the server inside the Hulahoop app; the app updates it";
 
@@ -81,12 +83,79 @@ pub fn available(version: &str) -> String {
     format!("Hulahoop {version} is available. Run hulahoop update to install it.")
 }
 
-/// A newer release this build cannot install yet.
-pub fn cannot_install(version: &str) -> String {
-    format!("Hulahoop {version} is available, but this build cannot install it yet; use the install script (docs/UBUNTU.md)")
-}
-
 /// An argument `hulahoop update` does not take.
 pub fn unknown_argument(argument: &str) -> String {
     format!("unknown argument {argument}")
+}
+
+/// The refusal while something is active and `--wait` was not given.
+pub const NOTHING_INSTALLED: &str =
+    "Nothing was installed. Run hulahoop update --wait to update when it ends.";
+
+/// Why an unpacked binary is not replaced yet.
+pub const UNPACKED: &str = "updating a binary run from an unpacked release comes with a later release of this command; download the new asset and replace this one by hand";
+
+/// The wait when the server refuses the hold and names nothing active.
+pub const WAITING_FOR_HOLD: &str = "Waiting for the server to give the hold.";
+
+/// Why the fetched release is not the one that was checked.
+pub const RELEASE_CHANGED: &str = "the release changed while updating; run hulahoop update again";
+
+/// The refusal when the new version runs but its install reported unmet needs.
+pub const UNMET: &str = "the update is in place, with unmet needs";
+
+/// The journal a person reads when the new version does not answer.
+const JOURNAL: &str = "See journalctl -u hulahoop.service.";
+
+/// What an active entry is called in a sentence.
+pub fn name(active: &Active) -> String {
+    match active {
+        Active::Run { task, .. } if task.is_empty() => "a run of a deleted task".to_string(),
+        Active::Run { task, title, .. } => format!("{task} \"{title}\""),
+        Active::Job {
+            job,
+            task: Some(task),
+        } => format!("a {job} job for {task}"),
+        Active::Job { job, task: None } => format!("a {job} job"),
+    }
+}
+
+/// The line that says an entry is running.
+pub fn running_line(active: &Active) -> String {
+    match active {
+        Active::Run { task, agent, .. } if !task.is_empty() => {
+            format!("{} is running ({agent}).", name(active))
+        }
+        _ => format!("{} is running.", name(active)),
+    }
+}
+
+/// The wait for the entry named `name`.
+pub fn waiting(name: &str) -> String {
+    format!("Waiting for {name} to end.")
+}
+
+/// Said just before the swap.
+pub fn installing(version: &str) -> String {
+    format!("Installing Hulahoop {version}.")
+}
+
+/// The update is done and confirmed.
+pub fn running(version: &str) -> String {
+    format!("Hulahoop {version} is running.")
+}
+
+/// The new version answers, but its install reported unmet needs.
+pub fn unmet_needs(version: &str) -> String {
+    format!("Hulahoop {version} is installed and running, but hulahoop install reported needs of a run that are not met; see above.")
+}
+
+/// The new version did not answer and the old one is back.
+pub fn put_back(latest: &str, installed: &str) -> String {
+    format!("Hulahoop {latest} did not answer within 60s. {installed} is back in place. {JOURNAL}")
+}
+
+/// The new version did not answer and putting the old one back failed too.
+pub fn put_back_failed(latest: &str, installed: &str, previous: &str) -> String {
+    format!("Hulahoop {latest} did not answer within 60s, and putting {installed} back failed: run {previous}/hulahoop install. {JOURNAL}")
 }

@@ -102,7 +102,7 @@ jobs:
   # up and the narrow way would go untested.
   without-nix:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@v1
@@ -127,8 +127,19 @@ jobs:
           ! ldd /tmp/pack/hulahoop | grep -q '/nix/store/'
           /tmp/pack/tools/jj --version
           (cd dist && sha256sum *.tar.gz > SHA256SUMS)
-      - name: install as a service, finish a task, install again, remove
-        run: bash tests/e2e/installed.sh "$PWD/dist"
+      # A newer release for `hulahoop update` to install: stamped 9.9.9 and
+      # signed with a fresh key. The signer is built with the same profile and
+      # HULAHOOP_VERSION, so nothing is built a third time.
+      - name: a newer release, signed
+        run: |
+          mv dist dist-first
+          HULAHOOP_VERSION=v9.9.9 bash scripts/headless.sh
+          (cd dist && echo 9.9.9 > VERSION && sha256sum *.tar.gz VERSION > SHA256SUMS)
+          HULAHOOP_VERSION=v9.9.9 cargo run --release -q -p hulahoop-cli --example sign_release -- dist/SHA256SUMS > dist/update.key
+          mv dist dist-newer
+          mv dist-first dist
+      - name: install as a service, finish a task, install again, update, remove
+        run: bash tests/e2e/installed.sh "$PWD/dist" "$PWD/dist-newer"
       # Under /usr: the sandbox shows /usr to a run and hides /tmp and the home
       # directory, so the loop's jj has to be there.
       - name: the loop on a repository with no flake, then doctor
