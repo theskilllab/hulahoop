@@ -96,7 +96,8 @@ impl<'a> ReleaseService<'a> {
         })
     }
 
-    /// What a release at `commit` (the newest line commit when `None`) would
+    /// What a release at `commit` (the newest line commit when `None` or the
+    /// base branch's name) would
     /// hold, counted from the last full release, or from the last release of
     /// either kind when `prerelease` is true.
     pub async fn preview(
@@ -170,8 +171,11 @@ impl<'a> ReleaseService<'a> {
 
     /// The line commit `commit` names, in full, and its position: a full
     /// revision or a prefix of at least 7 hex characters matching exactly
-    /// one commit. `None` is the newest.
+    /// one commit. `None`, or the base branch's name, is the newest: the
+    /// base is the one branch whose line Hulahoop records.
     async fn resolve(&self, repo_id: Uuid, commit: Option<&str>) -> Result<(String, i64)> {
+        let base = RepoService::new(self.db).get(repo_id).await?.base_bookmark;
+        let commit = commit.filter(|commit| *commit != base);
         let found: Vec<(String, i64)> = match commit {
             None => ReleaseHistoryService::new(self.db)
                 .head(repo_id)
@@ -194,7 +198,6 @@ impl<'a> ReleaseService<'a> {
         if let [one] = found.as_slice() {
             return Ok(one.clone());
         }
-        let base = RepoService::new(self.db).get(repo_id).await?.base_bookmark;
         match (commit, found.len()) {
             (None, _) => bail!("nothing is recorded of {base} yet, as of the last fetch"),
             (Some(commit), 0) => {

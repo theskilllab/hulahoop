@@ -1,13 +1,13 @@
 //! A repository's releases as GraphQL shows them: `Repo.releases` and
 //! `Repo.releasePreview`. The names leave `Release` free for a stored draft.
 
-use super::engine;
+use super::{engine, release_drafts};
 use crate::model::Issue;
+use crate::release_drafts::preview_notes;
 use crate::services::releases::{
-    ReleasePreview as Preview, ReleaseService, ReleaseTag as Tag, ReleaseTask as Task,
-    RepoReleases as Releases,
+    ReleaseService, ReleaseTag as Tag, ReleaseTask as Task, RepoReleases as Releases,
 };
-use async_graphql::{Context, SimpleObject};
+use async_graphql::{Context, SimpleObject, ID};
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
@@ -53,6 +53,8 @@ pub struct ReleasePreview {
     pub previous_tag: Option<String>,
     pub suggested_version: Option<String>,
     pub tasks: Vec<ReleaseTask>,
+    /// The notes a draft of it would start with.
+    pub notes: String,
 }
 
 /// The resolver behind `Repo.releases`.
@@ -70,11 +72,19 @@ pub(super) async fn preview(
     repo_id: Uuid,
     commit: Option<String>,
     prerelease: bool,
+    left_out: &[ID],
 ) -> async_graphql::Result<ReleasePreview> {
+    let left_out = release_drafts::tasks(left_out)?;
     let preview = ReleaseService::new(&engine(ctx).db)
         .preview(repo_id, commit.as_deref(), prerelease)
         .await?;
-    Ok(ReleasePreview::from(preview))
+    Ok(ReleasePreview {
+        notes: preview_notes(&preview.tasks, &left_out),
+        revision: preview.revision,
+        previous_tag: preview.previous_tag,
+        suggested_version: preview.suggested_version,
+        tasks: tasks(preview.tasks),
+    })
 }
 
 impl From<Releases> for RepoReleases {
@@ -97,17 +107,6 @@ impl From<Tag> for ReleaseTag {
             prerelease: tag.prerelease,
             previous_tag: tag.previous_tag,
             tasks: tasks(tag.tasks),
-        }
-    }
-}
-
-impl From<Preview> for ReleasePreview {
-    fn from(preview: Preview) -> Self {
-        ReleasePreview {
-            revision: preview.revision,
-            previous_tag: preview.previous_tag,
-            suggested_version: preview.suggested_version,
-            tasks: tasks(preview.tasks),
         }
     }
 }

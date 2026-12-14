@@ -106,6 +106,32 @@ async fn releases_and_a_preview_are_read_from_the_fetched_history() {
 }
 
 #[tokio::test]
+async fn a_preview_at_the_base_branch_writes_notes_without_the_left_out_tasks() {
+    let w = world(None).await;
+    let repo = w.link("app", "/srv/app", None).await;
+    w.finish_fetch(repo, fetched(4, &[("v0.1.0", 1)]), None)
+        .await;
+    w.done(repo, 1, &commit(2)).await;
+    w.done(repo, 2, &commit(3)).await;
+    let left_out: Uuid = sqlx::query_scalar("select id from issues where issue_key = 'REL-2'")
+        .fetch_one(&w.engine.db.pool)
+        .await
+        .unwrap();
+
+    let read = w
+        .gql(format!(
+            r#"{{ repo(id: "{repo}") {{ releasePreview(commit: "main", leftOut: ["{left_out}"]) {{ revision notes tasks {{ issue {{ key }} }} }} }} }}"#
+        ))
+        .await
+        .unwrap_or_else(|error| panic!("repo was refused: {error}"));
+
+    let preview = &read["repo"]["releasePreview"];
+    assert_eq!(preview["revision"], commit(4));
+    assert_eq!(keys(&preview["tasks"]), ["REL-1", "REL-2"]);
+    assert_eq!(preview["notes"], "- Task");
+}
+
+#[tokio::test]
 async fn the_stored_fetch_result_leaves_the_line_out() {
     let w = world(None).await;
     let repo = w.link("app", "/srv/app", None).await;

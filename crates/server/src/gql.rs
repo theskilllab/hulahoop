@@ -399,6 +399,11 @@ impl Query {
             .await?)
     }
 
+    /// One repository; null for an unknown id.
+    async fn repo(&self, ctx: &Context<'_>, id: Uuid) -> async_graphql::Result<Option<Repo>> {
+        Ok(RepoService::new(&engine(ctx).db).find(id).await?)
+    }
+
     async fn agents(
         &self,
         ctx: &Context<'_>,

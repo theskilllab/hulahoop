@@ -21,6 +21,7 @@ import PartOf from "../components/PartOf";
 import ProposedFrom from "../components/ProposedFrom";
 import PriorityField from "../components/PriorityField";
 import ReadyMarker from "../components/ReadyMarker";
+import ReleasedIn from "../components/ReleasedIn";
 import { MarkdownView, RichText } from "../components/prose";
 import Select, { type SelectOption } from "../components/Select";
 import SubTasksSection from "../components/SubTasksSection";
@@ -39,6 +40,8 @@ import {
 import { milestoneChoices } from "../milestoneChoices";
 import { useRunnerOnline } from "../runnerCapacity";
 import { parentMoved } from "../subTaskPanel";
+import { requestRelease } from "../releaseOpen";
+import { useIssueRelease } from "../useReleases";
 import { concerns, touches, useReloadOnChange } from "../changes";
 
 /** The tables behind what one open task draws. */
@@ -149,6 +152,7 @@ type Props = {
   issues: IssueSummary[];
   /** Opens another task in the panel: a sub-task, or a sub-task's parent. */
   onOpen: (id: string) => void;
+  onOpenRelease?: () => void;
 };
 
 /** The task itself: what it asks, its files, its activity and its properties. */
@@ -170,6 +174,7 @@ export default function IssueDetail({
   onError,
   issues,
   onOpen,
+  onOpenRelease,
 }: Props) {
   const [busy, setBusy] = useState<string | null>(null);
   const drag = useFileDragOver();
@@ -255,6 +260,7 @@ export default function IssueDetail({
           run={run}
           save={save}
           onOpen={onOpen}
+          onOpenRelease={onOpenRelease}
         />
         <AgentBox
           issue={issue}
@@ -451,6 +457,7 @@ function Properties({
   run,
   save,
   onOpen,
+  onOpenRelease,
 }: {
   issue: Issue;
   agents: Agent[];
@@ -461,7 +468,9 @@ function Properties({
   run: RunAction;
   save: (patch: Parameters<typeof updateIssue>[1], saved?: string) => Promise<boolean>;
   onOpen: (id: string) => void;
+  onOpenRelease?: () => void;
 }) {
+  const release = useIssueRelease(issue);
   const title = (status: string) => columns.find((column) => column.status === status)?.title ?? status.replace(/_/g, " ");
   // A parent's move moves its sub-tasks, and the toast says where that left the parent.
   const move = (status: string) => {
@@ -571,6 +580,7 @@ function Properties({
         )}
         <TaskPullRequest pullRequest={issue.pullRequest} onDone={(said) => void run("pull request", async () => undefined, said)} />
       </dd>
+      <ReleasedIn release={release} onOpen={(target) => { requestRelease(target); onOpenRelease?.(); }} />
 
       {issue.currentRun ? (
         <>

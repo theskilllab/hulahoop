@@ -620,6 +620,50 @@
         "UUID"
       ]
     },
+    "createRelease": {
+      "args": {
+        "input": {}
+      },
+      "fields": {
+        "githubUrl": {},
+        "id": {},
+        "milestoneId": {},
+        "name": {},
+        "notes": {},
+        "notesEdited": {},
+        "prerelease": {},
+        "publishedAt": {},
+        "repo": {
+          "fields": {
+            "id": {},
+            "name": {}
+          }
+        },
+        "status": {},
+        "target": {},
+        "targetCommit": {},
+        "tasks": {
+          "fields": {
+            "issue": {
+              "fields": {
+                "id": {},
+                "key": {},
+                "title": {}
+              }
+            },
+            "leftOut": {}
+          }
+        },
+        "updatedAt": {},
+        "version": {}
+      },
+      "screens": [
+        "Milestones"
+      ],
+      "types": [
+        "NewRelease"
+      ]
+    },
     "createSkill": {
       "args": {
         "description": {},
@@ -853,6 +897,17 @@
       "screens": [
         "Inbox",
         "Pull requests"
+      ],
+      "types": [
+        "ID"
+      ]
+    },
+    "deleteRelease": {
+      "args": {
+        "id": {}
+      },
+      "screens": [
+        "Milestones"
       ],
       "types": [
         "ID"
@@ -2142,6 +2197,52 @@
         "UUID"
       ]
     },
+    "updateRelease": {
+      "args": {
+        "id": {},
+        "input": {}
+      },
+      "fields": {
+        "githubUrl": {},
+        "id": {},
+        "milestoneId": {},
+        "name": {},
+        "notes": {},
+        "notesEdited": {},
+        "prerelease": {},
+        "publishedAt": {},
+        "repo": {
+          "fields": {
+            "id": {},
+            "name": {}
+          }
+        },
+        "status": {},
+        "target": {},
+        "targetCommit": {},
+        "tasks": {
+          "fields": {
+            "issue": {
+              "fields": {
+                "id": {},
+                "key": {},
+                "title": {}
+              }
+            },
+            "leftOut": {}
+          }
+        },
+        "updatedAt": {},
+        "version": {}
+      },
+      "screens": [
+        "Milestones"
+      ],
+      "types": [
+        "ID",
+        "ReleaseChange"
+      ]
+    },
     "updateRepo": {
       "args": {
         "baseBookmark": {},
@@ -3388,6 +3489,165 @@
         "Settings"
       ],
       "types": []
+    },
+    "release": {
+      "args": {
+        "id": {}
+      },
+      "fields": {
+        "githubUrl": {},
+        "id": {},
+        "milestoneId": {},
+        "name": {},
+        "notes": {},
+        "notesEdited": {},
+        "prerelease": {},
+        "publishedAt": {},
+        "repo": {
+          "fields": {
+            "id": {},
+            "name": {}
+          }
+        },
+        "status": {},
+        "target": {},
+        "targetCommit": {},
+        "tasks": {
+          "fields": {
+            "issue": {
+              "fields": {
+                "id": {},
+                "key": {},
+                "title": {}
+              }
+            },
+            "leftOut": {}
+          }
+        },
+        "updatedAt": {},
+        "version": {}
+      },
+      "screens": [
+        "Issue detail",
+        "Milestones",
+        "Tasks"
+      ],
+      "types": [
+        "ID"
+      ]
+    },
+    "releases": {
+      "args": {
+        "milestoneId": {}
+      },
+      "fields": {
+        "id": {},
+        "milestoneId": {},
+        "name": {},
+        "prerelease": {},
+        "publishedAt": {},
+        "repo": {
+          "fields": {
+            "id": {},
+            "name": {}
+          }
+        },
+        "status": {},
+        "tasks": {
+          "fields": {
+            "leftOut": {}
+          }
+        },
+        "updatedAt": {},
+        "version": {}
+      },
+      "screens": [
+        "Issue detail",
+        "Milestones",
+        "Tasks"
+      ],
+      "types": [
+        "ID"
+      ]
+    },
+    "repo": {
+      "args": {
+        "id": {}
+      },
+      "fields": {
+        "baseBookmark": {},
+        "releasePreview": {
+          "args": {
+            "commit": {},
+            "leftOut": {}
+          },
+          "fields": {
+            "notes": {},
+            "suggestedVersion": {},
+            "tasks": {
+              "fields": {
+                "issue": {
+                  "fields": {
+                    "id": {},
+                    "key": {},
+                    "title": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "screens": [
+        "Milestones"
+      ],
+      "types": [
+        "ID",
+        "String",
+        "UUID"
+      ]
+    },
+    "repos": {
+      "args": {
+        "projectId": {}
+      },
+      "fields": {
+        "id": {},
+        "releases": {
+          "fields": {
+            "releases": {
+              "fields": {
+                "tag": {},
+                "tasks": {
+                  "fields": {
+                    "issue": {
+                      "fields": {
+                        "id": {}
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "unreleased": {
+              "fields": {
+                "issue": {
+                  "fields": {
+                    "id": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "screens": [
+        "Issue detail",
+        "Tasks"
+      ],
+      "types": [
+        "UUID"
+      ]
     },
     "routines": {
       "args": {
