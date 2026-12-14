@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::env;
 
 mod turn;
@@ -399,6 +399,23 @@ pub fn split_answer_questions() -> Value {
             }
         }
     })
+}
+
+/// One yes-or-no question per note, keyed `n1`, `n2`, … in the order given:
+/// would the note change or inform an answer to the question in the state.
+/// Each item is a note's kind, title and first line.
+pub fn note_questions(candidates: &[(String, String, String)]) -> Value {
+    let mut questions = Map::new();
+    for (at, (kind, title, first_line)) in candidates.iter().enumerate() {
+        let instructions = format!(
+            "A person asked an assistant the question in the text. Would this saved note change or inform a good answer? Note ({kind}): {title}. {first_line}"
+        );
+        questions.insert(
+            format!("n{}", at + 1),
+            json!({ "type": "noul", "instructions": instructions }),
+        );
+    }
+    Value::Object(questions)
 }
 
 #[cfg(test)]

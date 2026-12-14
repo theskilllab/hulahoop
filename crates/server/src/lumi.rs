@@ -21,6 +21,7 @@ use crate::services::{
 pub(crate) mod actions;
 pub(crate) mod answer;
 mod named_tasks;
+mod notes;
 mod snapshot;
 pub(crate) mod task_files;
 
@@ -112,10 +113,14 @@ impl Engine {
             .await?;
 
         let snapshot = self.lumi_snapshot(workspace_id, asked_by).await?;
-        let system_prompt = format!(
+        let mut system_prompt = format!(
             "{LUMI_PROMPT}\n\n## Workspace snapshot\n\n```json\n{}\n```\n",
             serde_json::to_string_pretty(&snapshot)?
         );
+        let (section, notes) = self
+            .lumi_notes_or_none(workspace_id, asked_by, text, context)
+            .await;
+        system_prompt.push_str(&section);
         let conversation: Vec<Value> = history
             .iter()
             .map(|m| json!({ "role": m.role, "text": m.body }))
@@ -146,6 +151,7 @@ impl Engine {
                     "history": conversation,
                     "issue_id": issue_id,
                     "asked_by": asked_by,
+                    "notes": notes,
                 }),
             )
             .await;

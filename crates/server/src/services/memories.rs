@@ -437,10 +437,12 @@ fn clip(text: &str, max: usize) -> String {
 }
 
 mod index;
+mod lumi;
 mod private;
 mod repository;
 
 pub use index::MemoryIndex;
+pub use lumi::LumiNote;
 pub use private::{Outcome, Remembered};
 
 #[cfg(test)]
