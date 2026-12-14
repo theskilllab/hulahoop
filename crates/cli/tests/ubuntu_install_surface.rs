@@ -151,7 +151,10 @@ fn the_without_nix_job_installs_finishes_a_task_and_removes() {
         !without.contains("JJ_VERSION"),
         "jj comes from the tarball now"
     );
-    assert!(without.contains("timeout-minutes: 30"));
+    assert!(
+        without.contains("timeout-minutes: 45"),
+        "the stamped second build fits in the job's time:\n{without}"
+    );
     assert!(
         without.contains("environments.sh host"),
         "the host loop still runs"
@@ -233,5 +236,117 @@ fn the_installed_e2e_checks_each_done_when_point() {
         !script.contains("source tests/e2e/environments.sh")
             && !script.contains(". tests/e2e/environments.sh"),
         "installed.sh carries its own helpers"
+    );
+}
+
+/// The section of the page under `heading`, up to the next `## ` heading.
+fn section<'a>(page: &'a str, heading: &str) -> &'a str {
+    let start = page
+        .find(&format!("\n## {heading}\n"))
+        .unwrap_or_else(|| panic!("docs/UBUNTU.md has a section \"{heading}\""));
+    let body = &page[start + 1..];
+    let end = body[3..].find("\n## ").map_or(body.len(), |at| at + 3);
+    &body[..end]
+}
+
+/// "Updating" comes right after "Running it again" and says what
+/// `hulahoop update` does before it replaces anything.
+#[test]
+fn the_ubuntu_page_says_how_to_update() {
+    let page = repo_file("docs/UBUNTU.md");
+    let updating = section(&page, "Updating");
+    for needle in [
+        "hulahoop update",
+        "--check",
+        "--wait",
+        "signature",
+        "checksum",
+        "sudo",
+        "install/previous",
+    ] {
+        assert!(
+            updating.contains(needle),
+            "\"Updating\" mentions {needle}:\n{updating}"
+        );
+    }
+    let again = page
+        .find("\n## Running it again\n")
+        .expect("the page has \"Running it again\"");
+    let next = page[again + 1..]
+        .find("\n## ")
+        .map(|at| again + 1 + at)
+        .expect("a section follows \"Running it again\"");
+    assert_eq!(
+        page[next + 1..].lines().next(),
+        Some("## Updating"),
+        "\"Updating\" follows \"Running it again\""
+    );
+    assert!(
+        section(&page, "Running it again").contains("Updating"),
+        "\"Running it again\" points to \"Updating\""
+    );
+}
+
+/// `without-nix` builds a second release, stamped 9.9.9 and signed, before the
+/// install, and hands both to `installed.sh`.
+#[test]
+fn the_without_nix_job_builds_and_signs_a_newer_release() {
+    let ci = repo_file(".github/workflows/ci.yml");
+    let without = &job(&ci, "without-nix");
+    for needle in [
+        "mv dist dist-first",
+        "HULAHOOP_VERSION=v9.9.9 bash scripts/headless.sh",
+        "echo 9.9.9 > VERSION",
+        "sha256sum *.tar.gz VERSION > SHA256SUMS",
+        "--example sign_release",
+        "dist/update.key",
+        "mv dist dist-newer",
+        "mv dist-first dist",
+        "bash tests/e2e/installed.sh \"$PWD/dist\" \"$PWD/dist-newer\"",
+    ] {
+        assert!(
+            without.contains(needle),
+            "without-nix has {needle}:\n{without}"
+        );
+    }
+    let shipped = without
+        .find("the binary a release ships")
+        .expect("the first build");
+    let newer = without.find("HULAHOOP_VERSION=v9.9.9").unwrap();
+    let install = without.find("bash tests/e2e/installed.sh").unwrap();
+    assert!(
+        shipped < newer && newer < install,
+        "the newer release is built after the first and before the install"
+    );
+}
+
+/// The e2e updates the installed service to the newer release between
+/// installing it again and removing it.
+#[test]
+fn the_installed_e2e_updates_to_the_newer_release() {
+    let script = repo_file("tests/e2e/installed.sh");
+    for needle in [
+        "<newer dist dir>",
+        "hulahoop update --check",
+        "hulahoop update --wait",
+        "HULAHOOP_DEV_VERSION=0.0.1",
+        "HULAHOOP_DEV_UPDATE_KEY",
+        "update.key",
+        "9.9.9",
+        "/internal/update",
+        "install/previous/hulahoop",
+        "Hulahoop 9.9.9 is the latest release.",
+    ] {
+        assert!(script.contains(needle), "installed.sh has {needle}");
+    }
+    let main = script
+        .rfind("install_again")
+        .expect("installed.sh calls install_again");
+    let after = &script[main..];
+    let update = after.find("\n  update").or_else(|| after.find("\nupdate"));
+    let remove = after.find("remove");
+    assert!(
+        matches!((update, remove), (Some(u), Some(r)) if u < r),
+        "main calls update between install_again and remove:\n{after}"
     );
 }

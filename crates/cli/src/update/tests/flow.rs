@@ -3,9 +3,13 @@
 
 use crate::update::host::{Host, Latest};
 use crate::update::kind::Facts;
+use crate::update::server::Status;
 use crate::update::{flow, Flags};
 use anyhow::{anyhow, Result};
 use std::path::PathBuf;
+use std::time::Duration;
+
+const READS_ONLY: &str = "the reading flow never installs";
 
 /// A host whose latest release is given, counting the reads and keeping
 /// every line said.
@@ -51,6 +55,50 @@ impl Host for Fake {
 
     fn say(&mut self, line: &str) {
         self.said.push(line.to_string());
+    }
+
+    async fn active(&mut self) -> Result<Option<Status>> {
+        Ok(None)
+    }
+
+    async fn hold(&mut self) -> Result<Option<Status>> {
+        unreachable!("{READS_ONLY}")
+    }
+
+    async fn release_hold(&mut self) -> Result<()> {
+        unreachable!("{READS_ONLY}")
+    }
+
+    fn fetch(&mut self) -> Result<()> {
+        unreachable!("{READS_ONLY}")
+    }
+
+    fn authorize(&mut self) -> Result<()> {
+        unreachable!("{READS_ONLY}")
+    }
+
+    fn keep_authorized(&mut self) {
+        unreachable!("{READS_ONLY}")
+    }
+
+    fn back_up(&mut self) -> Result<()> {
+        unreachable!("{READS_ONLY}")
+    }
+
+    fn swap(&mut self) -> bool {
+        unreachable!("{READS_ONLY}")
+    }
+
+    fn put_back(&mut self) -> bool {
+        unreachable!("{READS_ONLY}")
+    }
+
+    async fn pause(&mut self, _length: Duration) {
+        unreachable!("{READS_ONLY}")
+    }
+
+    fn previous(&self) -> String {
+        unreachable!("{READS_ONLY}")
     }
 }
 
