@@ -440,6 +440,21 @@ and `needs_person` are recorded since every succeeded turn is read
 - **A wrong answer costs:** nothing: it is a button.
 - **Ruling:** Keep: a person's action.
 
+### C7. Which shared notes Lumi is given
+
+- **Place:** `crates/server/src/lumi/notes/pick.rs`, `pick`; the search in
+  `crates/server/src/services/memories/lumi.rs`, `shared_matching`.
+- **Today:** with a decision model, one `noul` question per candidate (at
+  most 30: the search's matches, then the notes changed last); the yes-answers
+  at 0.8 are given, 8 at most. With no model, or when it errors, times out
+  after 4 seconds or answers nothing, the notes search's first 8 matches.
+- **Wrong how often:** not recorded beyond `notes.pick` on the Lumi job's
+  payload.
+- **A wrong answer costs:** a note missing from one answer, which
+  `list_notes` still finds, or an unneeded note in the prompt.
+- **Ruling:** Keep: it is the decision model, with the search as its
+  fallback.
+
 ## D. Which agent goes next
 
 ### D1. Who reworks after a change request

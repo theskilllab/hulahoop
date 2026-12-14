@@ -179,3 +179,47 @@ a real model:
 ```sh
 HULAHOOP_DECISION_LIVE_KEY=… cargo test -p hulahoop-server --test turn_wording_live -- --ignored --nocapture
 ```
+
+## Which notes Lumi is given (`n1` … `n30`)
+
+Asked once for each question to Lumi and each routine firing, when a decision
+model is connected (code: `crates/server/src/lumi/notes/pick.rs`). The asker's
+own private notes are always given (at most 12, newest change first); the
+model picks only among the workspace's shared notes.
+
+The candidates are at most 30 shared notes (`PICK_CANDIDATES`): live, not
+private, scope `workspace`, `project`, `repository` or `person`, kind not
+`onboarding`. The notes search's matches for the question come first, best
+rank first, then the notes changed last. Each is one `noul` question, keyed
+`n1`, `n2`, … in that order:
+
+> A person asked an assistant the question in the text. Would this saved note
+> change or inform a good answer? Note (`<kind>`): `<title>`. `<first line>`
+
+where the first line is the body on one line, cut to 160 characters. The state
+is the question, followed by `Looking at: …` when the person was looking at
+something, cut to its first 4,000 characters; for an `@Lumi` mention it is the
+comment's text, not the task's brief, and for a firing the routine's prompt.
+
+A note is given when it reads `yes` at 0.8 or more (`decision::THRESHOLD`),
+most probable first, 8 at most; the yes-answers past 8 are counted in
+`left_out.shared`. A model that answers at least one question and says yes to
+none gives no shared notes. The model has 4 seconds (`PICK_TIMEOUT`, or the
+model's own timeout when that is shorter). An error, a timeout or no reading
+for any question falls back to the search: its first 8 matches are given and
+the rest counted. With no model connected, or no candidate, no request is made
+and the search decides.
+
+Giving a note writes nothing: no `use_count`, no `last_used_at`. The request
+costs one call per question, about 3,500 input tokens at most. It is recorded
+on the Lumi job's payload under `notes.pick` (`model`, `latency_ms`,
+`cost_usd`, `error`), not in `decisions`, which needs a run.
+
+Whether a real model answers 30 questions in one request is tried by an
+ignored test:
+
+```sh
+HULAHOOP_DECISION_LIVE_KEY=… cargo test -p hulahoop-server --test lumi_notes_live -- --ignored --nocapture
+```
+
+If it does not hold, lower `PICK_CANDIDATES` in `crates/server/src/lumi/notes.rs`.

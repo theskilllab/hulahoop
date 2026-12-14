@@ -234,10 +234,14 @@ impl Engine {
             earlier: &earlier,
         });
         let snapshot = self.lumi_snapshot(workspace_id, person).await?;
-        let system_prompt = format!(
+        let mut system_prompt = format!(
             "{LUMI_PROMPT}\n\n## Workspace snapshot\n\n```json\n{}\n```\n",
             serde_json::to_string_pretty(&snapshot)?
         );
+        let (section, notes) = self
+            .lumi_notes_or_none(workspace_id, person, &routine.prompt, None)
+            .await;
+        system_prompt.push_str(&section);
         let payload = json!({
             "workspace_id": workspace_id,
             "adapter": harness,
@@ -248,6 +252,7 @@ impl Engine {
             "issue_id": null,
             "asked_by": person,
             "routine": {"id": routine.id, "firing_id": firing, "title": title},
+            "notes": notes,
         });
         Ok(Ok(FiringJob { repo, payload }))
     }
