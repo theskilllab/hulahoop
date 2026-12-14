@@ -1002,6 +1002,17 @@
         "UUID"
       ]
     },
+    "forgetMemory": {
+      "args": {
+        "id": {}
+      },
+      "screens": [
+        "Settings"
+      ],
+      "types": [
+        "UUID"
+      ]
+    },
     "linkSubTask": {
       "args": {
         "issueId": {},
@@ -3163,6 +3174,27 @@
         "Settings"
       ],
       "types": []
+    },
+    "memories": {
+      "args": {
+        "scope": {},
+        "workspaceId": {}
+      },
+      "fields": {
+        "author": {},
+        "body": {},
+        "id": {},
+        "kind": {},
+        "privateTo": {},
+        "title": {},
+        "updatedAt": {}
+      },
+      "screens": [
+        "Settings"
+      ],
+      "types": [
+        "UUID"
+      ]
     },
     "milestones": {
       "args": {

@@ -1,0 +1,35 @@
+.lumi-note {
+  display: grid;
+  gap: var(--s1);
+  padding: var(--s2) var(--s3);
+  border-bottom: 0.5px solid var(--line);
+}
+
+.lumi-note:last-child {
+  border-bottom: none;
+}
+
+.lumi-note-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.lumi-note-title {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-md);
+  overflow-wrap: anywhere;
+}
+
+.lumi-note-body {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.lumi-note-meta {
+  font-size: var(--fs-xs);
+}

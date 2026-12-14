@@ -11,6 +11,7 @@ import {
   type Workspace,
 } from "../api";
 import { Avatar, fmtWhen } from "../components/TaskBits";
+import LumiNotes from "../components/LumiNotes";
 import TimeZoneField from "../components/TimeZoneField";
 import { setWorkspaceTimeZone } from "../routineApi";
 import ApiTokens from "./ApiTokens";
@@ -311,9 +312,10 @@ export default function Settings({ workspace, initialTab, workspaceTab: offersWo
         aria-labelledby={offersWorkspace ? `settings-${tab}-tab` : undefined}>
         {tab === "personal" ? (
           <>
-            {/* A phone keeps the look and the sounds; a token is added on the Mac. */}
+            {/* A phone keeps Lumi's notes, the look and the sounds; a token is added on the Mac. */}
             {phone ? null : <GithubAccountBlock />}
             {phone ? null : <ApiTokens />}
+            <LumiNotes workspaceId={workspace.id} />
             <Themes />
             <SoundSetting />
           </>
