@@ -2,8 +2,8 @@
 //! mutations a person makes them with. The rules are the engine's
 //! (`sub_tasks.rs`); a refusal reaches the caller in its words.
 
-use super::engine;
 use super::link_loader::{LinkLoader, ParentOf, SubTasksOf};
+use super::{access, engine};
 use crate::model::Issue;
 use crate::services::IssueLinkService;
 use crate::sub_tasks::Linked;
@@ -58,6 +58,7 @@ pub async fn direct(
 
 /// The new sub-task.
 pub async fn create(ctx: &Context<'_>, parent: Uuid, title: &str) -> async_graphql::Result<Issue> {
+    access::task(ctx, parent).await?;
     Ok(engine(ctx).create_sub_task(parent, title).await?)
 }
 
@@ -67,11 +68,14 @@ pub async fn link(
     parent: Uuid,
     child: Uuid,
 ) -> async_graphql::Result<SubTaskLinked> {
+    access::task(ctx, parent).await?;
+    access::task(ctx, child).await?;
     Ok(engine(ctx).link_sub_task(child, parent).await?.into())
 }
 
 /// The task that was detached.
 pub async fn detach(ctx: &Context<'_>, child: Uuid) -> async_graphql::Result<Issue> {
+    access::task(ctx, child).await?;
     Ok(engine(ctx).detach_sub_task(child).await?.issue)
 }
 
@@ -81,5 +85,6 @@ pub async fn reorder(
     parent: Uuid,
     order: &[Uuid],
 ) -> async_graphql::Result<Issue> {
+    access::task(ctx, parent).await?;
     Ok(engine(ctx).reorder_sub_tasks(parent, order).await?)
 }

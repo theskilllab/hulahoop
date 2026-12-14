@@ -13,8 +13,8 @@ pub(super) fn as_owner(owner: Uuid, query: String) -> async_graphql::Request {
     async_graphql::Request::new(query).data(CurrentUser { id: owner })
 }
 
-async fn run(schema: &super::HulahoopSchema, query: String) -> serde_json::Value {
-    let response = schema.execute(query).await;
+async fn run(schema: &super::HulahoopSchema, owner: Uuid, query: String) -> serde_json::Value {
+    let response = schema.execute(as_owner(owner, query)).await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
     response.data.into_json().unwrap()
 }
@@ -38,10 +38,12 @@ async fn the_repository_follows_the_project() {
         .unwrap();
     sqlx::query("insert into repos (id, project_id, name, remote_url, contract_version, created_at) values (?,?, 'repo','/tmp/repo','1',?)")
             .bind(repo).bind(project).bind(now).execute(&db.pool).await.unwrap();
+    let owner = db.local_user_id().await.unwrap();
     let schema = build_schema(Arc::new(Engine::new(db)));
 
     let loose = run(
             &schema,
+            owner,
             format!(r#"mutation {{ createIssue(workspaceId: "{workspace}", title: "Research", body: "") {{ id repoId projectId }} }}"#),
         )
         .await;
@@ -50,6 +52,7 @@ async fn the_repository_follows_the_project() {
 
     let filed = run(
             &schema,
+            owner,
             format!(r#"mutation {{ createIssue(projectId: "{project}", title: "Button", body: "") {{ id repoId }} }}"#),
         )
         .await;
@@ -58,6 +61,7 @@ async fn the_repository_follows_the_project() {
     let id = loose["createIssue"]["id"].as_str().unwrap().to_string();
     let moved = run(
             &schema,
+            owner,
             format!(r#"mutation {{ updateIssue(id: "{id}", projectId: "{project}") {{ repoId projectId }} }}"#),
         )
         .await;
@@ -66,6 +70,7 @@ async fn the_repository_follows_the_project() {
 
     let cleared = run(
         &schema,
+        owner,
         format!(
             r#"mutation {{ updateIssue(id: "{id}", projectId: null) {{ repoId projectId }} }}"#
         ),
@@ -76,6 +81,7 @@ async fn the_repository_follows_the_project() {
 
     let untouched = run(
         &schema,
+        owner,
         format!(
             r#"mutation {{ updateIssue(id: "{id}", title: "Research, again") {{ repoId title }} }}"#
         ),
@@ -93,13 +99,14 @@ async fn a_new_task_can_start_in_a_milestone_of_its_workspace() {
     let directory = env::temp_dir().join(format!("hulahoop-gql-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
+    let owner = db.local_user_id().await.unwrap();
     let engine = Arc::new(Engine::new(db));
     let ours = MilestoneService::new(&engine.db)
         .create(workspace, None, "Beta".into(), String::new(), None)
         .await
         .unwrap();
     let other = engine
-        .create_workspace("Elsewhere", Some("ELS"))
+        .create_workspace("Elsewhere", Some("ELS"), None)
         .await
         .unwrap();
     let theirs = MilestoneService::new(&engine.db)
@@ -110,6 +117,7 @@ async fn a_new_task_can_start_in_a_milestone_of_its_workspace() {
 
     let filed = run(
             &schema,
+            owner,
             format!(
                 r#"mutation {{ createIssue(workspaceId: "{workspace}", title: "Docs", body: "", milestoneId: "{}") {{ milestoneId }} }}"#,
                 ours.id
@@ -120,16 +128,17 @@ async fn a_new_task_can_start_in_a_milestone_of_its_workspace() {
 
     let loose = run(
             &schema,
+            owner,
             format!(r#"mutation {{ createIssue(workspaceId: "{workspace}", title: "Notes", body: "") {{ milestoneId }} }}"#),
         )
         .await;
     assert!(loose["createIssue"]["milestoneId"].is_null());
 
     let refused = schema
-            .execute(format!(
+            .execute(as_owner(owner, format!(
                 r#"mutation {{ createIssue(workspaceId: "{workspace}", title: "Leak", body: "", milestoneId: "{}") {{ id }} }}"#,
                 theirs.id
-            ))
+            )))
             .await;
     assert_eq!(refused.errors.len(), 1);
     assert!(refused.errors[0].message.contains("another workspace"));

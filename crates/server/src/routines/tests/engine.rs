@@ -342,7 +342,7 @@ async fn a_name_is_unique_in_its_workspace_until_deleted() {
 
     let elsewhere = world
         .engine
-        .create_workspace("Garden club", Some("GC"))
+        .create_workspace("Garden club", Some("GC"), None)
         .await
         .unwrap();
     let new = daily("Evening digest", "18:00");
@@ -572,7 +572,7 @@ async fn routine_for_finds_by_id_or_by_name_in_any_case() {
     let routine = world.create(daily("Evening digest", "18:00")).await;
     let elsewhere = world
         .engine
-        .create_workspace("Garden club", Some("GC"))
+        .create_workspace("Garden club", Some("GC"), None)
         .await
         .unwrap();
 

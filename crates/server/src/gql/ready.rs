@@ -2,7 +2,7 @@
 //! whether a workspace has used the marker at all. The rule is the engine's
 //! (`engine/ready.rs`); the toggle calls what `mark_task` calls.
 
-use super::engine;
+use super::{access, engine};
 use crate::model::Issue;
 use crate::services::IssueService;
 use async_graphql::Context;
@@ -14,6 +14,7 @@ pub(super) async fn set(
     issue_id: Uuid,
     ready: bool,
 ) -> async_graphql::Result<Issue> {
+    access::task(ctx, issue_id).await?;
     Ok(engine(ctx).set_ready(issue_id, ready).await?)
 }
 

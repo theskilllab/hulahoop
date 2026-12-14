@@ -987,7 +987,7 @@ impl Mutation {
     ) -> async_graphql::Result<Workspace> {
         owner_only(ctx).await?;
         engine(ctx)
-            .create_workspace(&name, prefix.as_deref())
+            .create_workspace(&name, prefix.as_deref(), actor(ctx))
             .await
             .map_err(|e| async_graphql::Error::new(e.to_string()))
     }
@@ -1865,6 +1865,16 @@ impl Mutation {
         // Optional; it has to be a milestone of the same workspace.
         milestone_id: Option<Uuid>,
     ) -> async_graphql::Result<Issue> {
+        signed_in(ctx)?;
+        if let Some(id) = workspace_id {
+            access::member(ctx, id).await?;
+        }
+        if let Some(id) = project_id {
+            access::project(ctx, id).await?;
+        }
+        if let Some(id) = repo_id {
+            access::repo(ctx, id).await?;
+        }
         engine(ctx)
             .create_issue(NewIssue {
                 workspace_id,
@@ -1930,6 +1940,8 @@ impl Mutation {
         issue_id: Uuid,
         after_id: Uuid,
     ) -> async_graphql::Result<Issue> {
+        access::task(ctx, issue_id).await?;
+        access::task(ctx, after_id).await?;
         Ok(engine(ctx).add_after(issue_id, after_id).await?)
     }
 
@@ -1940,6 +1952,8 @@ impl Mutation {
         issue_id: Uuid,
         after_id: Uuid,
     ) -> async_graphql::Result<Issue> {
+        access::task(ctx, issue_id).await?;
+        access::task(ctx, after_id).await?;
         Ok(engine(ctx).remove_after(issue_id, after_id).await?)
     }
 
@@ -1962,7 +1976,10 @@ impl Mutation {
         project_id: MaybeUndefined<Uuid>,
     ) -> async_graphql::Result<Issue> {
         let engine = engine(ctx);
-        let issue = IssueService::new(&engine.db).get(id).await?;
+        let issue = access::task(ctx, id).await?;
+        if let MaybeUndefined::Value(project) = project_id {
+            access::project(ctx, project).await?;
+        }
         let project = match project_id {
             MaybeUndefined::Undefined => None,
             MaybeUndefined::Null => Some(None),
@@ -2016,6 +2033,7 @@ impl Mutation {
     /// Reads the merge from GitHub and records it: the revision a merge produced
     /// is GitHub's fact, so pressing the button asks GitHub rather than a person.
     async fn merge_issue(&self, ctx: &Context<'_>, issue_id: Uuid) -> async_graphql::Result<Issue> {
+        access::task(ctx, issue_id).await?;
         Ok(engine(ctx).merge_issue_as(issue_id, actor(ctx)).await?)
     }
 
@@ -2088,6 +2106,7 @@ impl Mutation {
         ctx: &Context<'_>,
         issue_id: Uuid,
     ) -> async_graphql::Result<Issue> {
+        access::task(ctx, issue_id).await?;
         Ok(engine(ctx).reopen_as(issue_id, actor(ctx)).await?)
     }
 
@@ -2099,6 +2118,7 @@ impl Mutation {
         issue_id: Uuid,
         status: String,
     ) -> async_graphql::Result<Issue> {
+        access::task(ctx, issue_id).await?;
         let target = hulahoop_core::IssueStatus::parse(&status)
             .ok_or_else(|| async_graphql::Error::new(format!("`{status}` names no status")))?;
         Ok(engine(ctx)
@@ -2113,6 +2133,7 @@ impl Mutation {
         issue_id: Uuid,
         planned: bool,
     ) -> async_graphql::Result<Issue> {
+        access::task(ctx, issue_id).await?;
         Ok(engine(ctx).plan_as(issue_id, planned, actor(ctx)).await?)
     }
 
@@ -2122,6 +2143,7 @@ impl Mutation {
         issue_id: Uuid,
         body: String,
     ) -> async_graphql::Result<Comment> {
+        access::task(ctx, issue_id).await?;
         let engine = engine(ctx);
         // Mentions are acted on after the comment is stored, and each one adds
         // a note of its own, so the comment is fetched by id, not as the newest.
@@ -2139,12 +2161,14 @@ impl Mutation {
         agent_id: Option<Uuid>,
         parent_run_id: Option<Uuid>,
     ) -> async_graphql::Result<Run> {
+        access::task(ctx, issue_id).await?;
         Ok(engine(ctx)
             .start_run(issue_id, agent_id, parent_run_id)
             .await?)
     }
 
     async fn cancel_run(&self, ctx: &Context<'_>, run_id: Uuid) -> async_graphql::Result<Run> {
+        access::run(ctx, run_id).await?;
         Ok(engine(ctx).cancel_run(run_id).await?)
     }
 
@@ -2154,6 +2178,7 @@ impl Mutation {
         issue_id: Uuid,
         reason: String,
     ) -> async_graphql::Result<Issue> {
+        access::task(ctx, issue_id).await?;
         Ok(engine(ctx)
             .abandon_issue_as(issue_id, &reason, actor(ctx))
             .await?)
@@ -2165,6 +2190,7 @@ impl Mutation {
         issue_id: Uuid,
         answer: String,
     ) -> async_graphql::Result<Issue> {
+        access::task(ctx, issue_id).await?;
         Ok(engine(ctx)
             .resume_issue_as(issue_id, &answer, actor(ctx))
             .await?)
@@ -2324,6 +2350,7 @@ impl Mutation {
         issue_id: Uuid,
         body: String,
     ) -> async_graphql::Result<Issue> {
+        access::task(ctx, issue_id).await?;
         Ok(engine(ctx)
             .request_changes_as(issue_id, &body, actor(ctx))
             .await?)
@@ -2336,8 +2363,8 @@ impl Mutation {
         ctx: &Context<'_>,
         issue_id: Uuid,
     ) -> async_graphql::Result<Issue> {
+        let issue = access::task(ctx, issue_id).await?;
         let engine = engine(ctx);
-        let issue = IssueService::new(&engine.db).get(issue_id).await?;
         let number = issue
             .pr_number
             .ok_or_else(|| async_graphql::Error::new("this issue has no pull request yet"))?;
@@ -2369,6 +2396,7 @@ impl Mutation {
         ctx: &Context<'_>,
         issue_id: Uuid,
     ) -> async_graphql::Result<Issue> {
+        access::task(ctx, issue_id).await?;
         Ok(engine(ctx).clear_run_cap(issue_id).await?)
     }
 }
@@ -2929,6 +2957,7 @@ async fn set_issue_project(
     Ok(())
 }
 
+mod access;
 mod agent_activity;
 mod link_loader;
 mod links;
