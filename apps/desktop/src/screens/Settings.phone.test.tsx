@@ -1,4 +1,4 @@
-/** Settings at a phone's width are the theme and sounds only; the Mac keeps all four Personal blocks. */
+/** Settings at a phone's width are Lumi's notes, the theme and sounds; the Mac keeps all five Personal blocks. */
 import { render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -24,6 +24,8 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock("../api", () => api);
 vi.mock("../routineApi", () => ({ setWorkspaceTimeZone: vi.fn() }));
+const notesApi = vi.hoisted(() => ({ loadMyNotes: vi.fn(), forgetNote: vi.fn() }));
+vi.mock("../notesApi", () => notesApi);
 
 import { atPhoneWidth, resetWidth } from "../test/device";
 import Settings from "./Settings";
@@ -48,14 +50,16 @@ beforeEach(() => {
   api.loadModels.mockResolvedValue([]);
   api.loadApiTokens.mockResolvedValue([]);
   api.savedRemote.mockReturnValue(null);
+  notesApi.loadMyNotes.mockResolvedValue([]);
 });
 afterEach(() => resetWidth());
 
 describe("Settings on a phone", () => {
   beforeEach(() => atPhoneWidth());
 
-  it("shows the themes and Play sounds", () => {
+  it("shows what Lumi remembers, the themes and Play sounds", async () => {
     renderSettings();
+    expect(await screen.findByText("What Lumi remembers about you")).toBeTruthy();
     expect(screen.getByRole("radiogroup", { name: "Theme" })).toBeTruthy();
     expect(screen.getByLabelText("Play sounds")).toBeTruthy();
   });
@@ -71,9 +75,10 @@ describe("Settings on a phone", () => {
 });
 
 describe("Settings at the Mac width", () => {
-  it("shows the GitHub account, API tokens, the themes and Play sounds", async () => {
+  it("shows the GitHub account, API tokens, what Lumi remembers, the themes and Play sounds", async () => {
     renderSettings();
     expect(await screen.findByText("GitHub account")).toBeTruthy();
+    expect(await screen.findByText("What Lumi remembers about you")).toBeTruthy();
     expect(screen.getByText("API tokens")).toBeTruthy();
     expect(screen.getByRole("radiogroup", { name: "Theme" })).toBeTruthy();
     expect(screen.getByLabelText("Play sounds")).toBeTruthy();
