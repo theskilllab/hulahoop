@@ -1,13 +1,18 @@
 //! The tools that read a repository's releases, for a person and for a run:
 //! the same answer `Repo.releases` and `Repo.releasePreview` give the app.
+//! A person also reads, drafts, changes and deletes a release stored in
+//! Hulahoop, through the engine methods GraphQL calls. No tool publishes.
 
+use super::marker_tools::given_flag;
 use super::person_tools::member;
 use super::tools::{optional, required, Args, Kind, Param, Tool, Type, When};
 use super::Touched;
 use crate::engine::Engine;
 use crate::model::{Issue, Repo};
+use crate::release_drafts::{NewRelease, ReleaseChange, ReleaseRead};
+use crate::services::release_drafts::{Release, ReleaseDraftService};
 use crate::services::releases::{ReleasePreview, ReleaseService, ReleaseTask, RepoReleases};
-use crate::services::{ProjectService, RepoService};
+use crate::services::{IssueService, ProjectService, RepoService};
 use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -29,6 +34,28 @@ const PERSON_REPOSITORY: Param = required(
     Type::Text,
     "A repository id, from list_projects.",
 );
+const DRAFTS: Param = optional(
+    "drafts",
+    Type::Flag,
+    "Also list the releases stored in Hulahoop for the repository, drafts and published, newest first, under drafts. false by default.",
+);
+const RELEASE: Param = required(
+    "release",
+    Type::Text,
+    "A release id, from list_releases with drafts.",
+);
+const NAME: Param = optional(
+    "name",
+    Type::Text,
+    "The release's title; blank clears it, and GitHub then shows the version.",
+);
+const NOTES: Param = optional("notes", Type::Text, "The notes as written. Blank brings back the notes worked out from the tasks, which follow the tasks until someone writes their own.");
+const DRAFT_PRERELEASE: Param = optional("prerelease", Type::Flag, "Whether it is a pre-release. A new draft is one by default when the version has a suffix, such as v0.2.0-rc1.");
+const LEFT_OUT: Param = optional(
+    "left_out",
+    Type::Objects(&[required("task", Type::Text, "A task id or key.")]),
+    "The tasks the notes leave out; replaces the whole list.",
+);
 const RUN_REPOSITORY: Param = optional(
     "repository",
     Type::Text,
@@ -41,7 +68,52 @@ pub(super) static TOOLS: &[Tool] = &[
         kind: Kind::Person,
         when: When::Always,
         about: LIST_ABOUT,
-        params: &[PERSON_REPOSITORY],
+        params: &[PERSON_REPOSITORY, DRAFTS],
+    },
+    Tool {
+        name: "read_release",
+        kind: Kind::Person,
+        when: When::Always,
+        about: "Read a release stored in Hulahoop: its version, target and the commit it meant when saved, notes, status, and the finished tasks at that commit with whether the notes leave each out.",
+        params: &[RELEASE],
+    },
+    Tool {
+        name: "draft_release",
+        kind: Kind::Person,
+        when: When::Always,
+        about: "Save a release draft in Hulahoop for a milestone and one repository of its project. The target is asked of GitHub and stored with its commit; nothing is written to GitHub.",
+        params: &[
+            required("milestone", Type::Text, "A milestone id, from list_milestones."),
+            PERSON_REPOSITORY,
+            required("version", Type::Text, "The tag name, such as v0.2.0; not a tag the repository has already."),
+            required("target", Type::Text, "A branch or a commit."),
+            NAME,
+            NOTES,
+            DRAFT_PRERELEASE,
+            LEFT_OUT,
+        ],
+    },
+    Tool {
+        name: "update_release",
+        kind: Kind::Person,
+        when: When::Always,
+        about: "Change a release draft; an argument left out keeps its value. Only a given target is asked of GitHub again.",
+        params: &[
+            RELEASE,
+            optional("version", Type::Text, "The tag name."),
+            optional("target", Type::Text, "A branch or a commit; resolved again even when unchanged."),
+            NAME,
+            NOTES,
+            optional("prerelease", Type::Flag, "Whether it is a pre-release."),
+            LEFT_OUT,
+        ],
+    },
+    Tool {
+        name: "delete_release",
+        kind: Kind::Person,
+        when: When::Always,
+        about: "Delete a release draft. A published release cannot be deleted.",
+        params: &[RELEASE],
     },
     Tool {
         name: "preview_release",
@@ -66,8 +138,53 @@ pub(super) static TOOLS: &[Tool] = &[
     },
 ];
 
-/// A person's call: the repository must be in one of their workspaces.
+/// Whether `tool` is one of this module's person tools.
+pub(super) fn offers(tool: &str) -> bool {
+    TOOLS
+        .iter()
+        .any(|offered| offered.name == tool && offered.kind == Kind::Person)
+}
+
+/// A person's call.
 pub(super) async fn person(
+    engine: &Engine,
+    user: Uuid,
+    tool: &str,
+    args: &Args,
+    touched: &mut Touched,
+) -> Result<Value> {
+    match tool {
+        "read_release" => {
+            let read = engine.release(user, release_id(args)?).await?;
+            let read = read.ok_or_else(|| anyhow!("no such release"))?;
+            touched.workspace = Some(read.release.workspace_id);
+            Ok(release_json(&read))
+        }
+        "draft_release" => {
+            let new = new_release(engine, user, args).await?;
+            let read = engine.create_release(user, new).await?;
+            touched.workspace = Some(read.release.workspace_id);
+            Ok(release_json(&read))
+        }
+        "update_release" => {
+            let change = release_change(engine, user, args).await?;
+            let read = engine
+                .update_release(user, release_id(args)?, change)
+                .await?;
+            touched.workspace = Some(read.release.workspace_id);
+            Ok(release_json(&read))
+        }
+        "delete_release" => {
+            engine.delete_release(user, release_id(args)?).await?;
+            Ok(json!({ "deleted": true }))
+        }
+        _ => repository_call(engine, user, tool, args, touched).await,
+    }
+}
+
+/// A call about one repository, which must be in one of the person's
+/// workspaces.
+async fn repository_call(
     engine: &Engine,
     user: Uuid,
     tool: &str,
@@ -86,7 +203,14 @@ pub(super) async fn person(
         .await
         .map_err(|_| refusal())?;
     touched.workspace = Some(project.workspace_id);
-    answer(engine, &repo, tool, args).await
+    let mut answer = answer(engine, &repo, tool, args).await?;
+    if tool == "list_releases" && args.flag("drafts", false) {
+        let drafts = ReleaseDraftService::new(&engine.db)
+            .of_repo(repo.id)
+            .await?;
+        answer["drafts"] = drafts.iter().map(draft_json).collect();
+    }
+    Ok(answer)
 }
 
 /// A run's call: a repository of its task's project, its own by default.
@@ -172,4 +296,112 @@ fn tasks_json(tasks: &[ReleaseTask]) -> Vec<Value> {
             })
         })
         .collect()
+}
+
+/// The `release` argument; an id that is no id names no release.
+fn release_id(args: &Args) -> Result<Uuid> {
+    Uuid::try_parse(args.given("release").trim()).map_err(|_| anyhow!("no such release"))
+}
+
+async fn new_release(engine: &Engine, user: Uuid, args: &Args) -> Result<NewRelease> {
+    let made_from = || anyhow!("a release is made from a milestone of the repository's project");
+    let id = |name| Uuid::try_parse(args.given(name).trim()).map_err(|_| made_from());
+    Ok(NewRelease {
+        milestone_id: id("milestone")?,
+        repo_id: id("repository")?,
+        version: args.given("version").to_string(),
+        name: args.text("name").map(str::to_string),
+        target: args.given("target").to_string(),
+        notes: args.text("notes").map(str::to_string),
+        prerelease: given_flag(args, "prerelease"),
+        left_out: left_out(engine, user, args).await?,
+    })
+}
+
+async fn release_change(engine: &Engine, user: Uuid, args: &Args) -> Result<ReleaseChange> {
+    let text = |name| args.text(name).map(str::to_string);
+    Ok(ReleaseChange {
+        version: text("version"),
+        name: text("name"),
+        target: text("target"),
+        notes: text("notes"),
+        prerelease: given_flag(args, "prerelease"),
+        left_out: left_out(engine, user, args).await?,
+    })
+}
+
+/// The `left_out` tasks by id, when the argument was given.
+async fn left_out(engine: &Engine, user: Uuid, args: &Args) -> Result<Option<Vec<Uuid>>> {
+    if !args.has("left_out") {
+        return Ok(None);
+    }
+    let issues = IssueService::new(&engine.db);
+    let mut ids = Vec::new();
+    for item in args.items("left_out") {
+        let named = item.given("task").trim();
+        match issues.named_for(user, named).await?.as_slice() {
+            [id] => ids.push(*id),
+            [] => bail!("no such task: {named}"),
+            _ => bail!("{named} names a task in more than one of your workspaces; pass its id"),
+        }
+    }
+    Ok(Some(ids))
+}
+
+fn release_json(read: &ReleaseRead) -> Value {
+    let release = &read.release;
+    let tasks: Vec<Value> = read
+        .tasks
+        .iter()
+        .map(|task| {
+            json!({
+                "key": task.issue.issue_key,
+                "title": task.issue.title,
+                "pr": task.issue.pr_number,
+                "left_out": task.left_out,
+            })
+        })
+        .collect();
+    json!({
+        "id": release.id,
+        "milestone_id": release.milestone_id,
+        "repository": { "id": read.repo.id, "name": read.repo.name },
+        "version": release.version,
+        "name": release.name,
+        "target": release.target,
+        "target_commit": release.target_commit,
+        "notes": read.notes,
+        "notes_edited": read.notes_edited,
+        "prerelease": release.prerelease,
+        "status": status(release),
+        "tasks": tasks,
+        "tasks_problem": read.tasks_problem,
+        "publish_error": release.publish_error,
+        "publish_unanswered": release.publish_started_at.is_some(),
+        "published_at": release.published_at,
+        "github_url": release.github_url,
+        "created_at": release.created_at,
+        "updated_at": release.updated_at,
+    })
+}
+
+fn draft_json(release: &Release) -> Value {
+    json!({
+        "id": release.id,
+        "version": release.version,
+        "name": release.name,
+        "milestone": release.milestone_id,
+        "status": status(release),
+        "prerelease": release.prerelease,
+        "target": release.target,
+        "target_commit": release.target_commit,
+    })
+}
+
+fn status(release: &Release) -> &'static str {
+    if release.is_draft() {
+        "draft"
+    } else {
+        "published"
+    }
 }

@@ -24,6 +24,7 @@ use crate::pulls::{
     DiffSide, GithubAccount, MergeMethod, PullRequest, PullRequestComment, PullRequestDetail,
     PullRequestFilter, ReviewEvent, RunDiff,
 };
+use crate::release_drafts::ReleaseRead;
 use crate::repo_choice::RepoChoice;
 use crate::routines::routine::{Routine, RoutineEdit, RoutineFiring};
 use crate::run_log;
@@ -61,6 +62,7 @@ use link_loader::LinkLoader;
 use links::SubTaskLinked;
 use lumi::LumiAction;
 use proposals::{ProposalOrigin, ProposalOutcome, TaskProposal};
+use release_drafts::{NewReleaseInput, ReleaseChangeInput};
 use repository::EnvironmentChoice;
 use splits::SplitCard;
 use std::path::Path;
@@ -451,6 +453,24 @@ impl Query {
         workspace_id: Uuid,
     ) -> async_graphql::Result<Vec<Routine>> {
         routines::list(ctx, workspace_id).await
+    }
+
+    /// The releases made from a milestone, newest first; members only.
+    async fn releases(
+        &self,
+        ctx: &Context<'_>,
+        milestone_id: ID,
+    ) -> async_graphql::Result<Vec<ReleaseRead>> {
+        release_drafts::list(ctx, milestone_id).await
+    }
+
+    /// One release; null for an unknown id.
+    async fn release(
+        &self,
+        ctx: &Context<'_>,
+        id: ID,
+    ) -> async_graphql::Result<Option<ReleaseRead>> {
+        release_drafts::one(ctx, id).await
     }
 
     async fn issues(
@@ -2222,6 +2242,30 @@ impl Mutation {
         routines::delete(ctx, id).await
     }
 
+    /// Save a release draft; its target is resolved to a commit on GitHub.
+    async fn create_release(
+        &self,
+        ctx: &Context<'_>,
+        input: NewReleaseInput,
+    ) -> async_graphql::Result<ReleaseRead> {
+        release_drafts::create(ctx, input).await
+    }
+
+    /// Change a draft; a field left out keeps its value.
+    async fn update_release(
+        &self,
+        ctx: &Context<'_>,
+        id: ID,
+        input: ReleaseChangeInput,
+    ) -> async_graphql::Result<ReleaseRead> {
+        release_drafts::update(ctx, id, input).await
+    }
+
+    /// Delete a draft.
+    async fn delete_release(&self, ctx: &Context<'_>, id: ID) -> async_graphql::Result<bool> {
+        release_drafts::delete(ctx, id).await
+    }
+
     /// Set the IANA time zone the workspace's routines keep time in; owner only.
     async fn set_workspace_time_zone(
         &self,
@@ -2889,6 +2933,7 @@ mod memories;
 mod proposals;
 mod pull_upkeep;
 mod ready;
+mod release_drafts;
 mod releases;
 mod repository;
 mod routines;

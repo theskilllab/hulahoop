@@ -58,6 +58,11 @@ pub(super) static TOOLS: &[Tool] = &[
     },
 ];
 
+/// Whether `tool` is one of this module's tools or a release tool.
+pub(super) fn offers(tool: &str) -> bool {
+    matches!(tool, "read_costs" | "read_run" | "read_effort") || release_tools::offers(tool)
+}
+
 /// Runs one of this module's tools.
 pub(super) async fn call(
     engine: &Engine,
@@ -78,8 +83,8 @@ pub(super) async fn call(
                 &engine.effort_of(&issue).await?,
             ))
         }
-        "list_releases" | "preview_release" => {
-            release_tools::person(engine, user, tool, args, touched).await
+        other if release_tools::offers(other) => {
+            release_tools::person(engine, user, other, args, touched).await
         }
         other => bail!("no report tool {other}"),
     }

@@ -24,6 +24,7 @@ use std::fmt::{Display, Formatter};
 use std::time::Duration;
 
 mod commits;
+mod releases;
 mod upkeep;
 
 pub const PROVIDER: &str = "github";

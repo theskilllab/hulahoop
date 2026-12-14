@@ -37,6 +37,27 @@ impl<'a> ReleaseHistoryService<'a> {
         .await?)
     }
 
+    /// Whether the stored line holds `revision`.
+    pub async fn holds(&self, repo_id: Uuid, revision: &str) -> Result<bool> {
+        self.exists("repo_commits", "revision", repo_id, revision)
+            .await
+    }
+
+    /// Whether the repository has a tag named `name`, a release or not.
+    pub async fn has_tag(&self, repo_id: Uuid, name: &str) -> Result<bool> {
+        self.exists("repo_tags", "name", repo_id, name).await
+    }
+
+    async fn exists(&self, table: &str, column: &str, repo_id: Uuid, value: &str) -> Result<bool> {
+        let query =
+            format!("select exists(select 1 from {table} where repo_id = ? and {column} = ?)");
+        Ok(sqlx::query_scalar(&query)
+            .bind(repo_id)
+            .bind(value)
+            .fetch_one(&self.db.pool)
+            .await?)
+    }
+
     /// Store the line from position `from` on (1 replaces the whole line)
     /// and replace the tags. An append that does not follow the stored head
     /// came from a fetch that started before another one finished; its

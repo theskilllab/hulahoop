@@ -78,7 +78,8 @@ person taken out of a workspace mid-question is refused on the next call.
   recorded as a failed call. The `asked_only` tools are `mark_task`,
   `rerun_failed_checks`, `update_branch`, `create_routine`,
   `update_routine`, `stop_routine`, `start_routine`, `delete_routine`,
-  `set_time_zone`, `save_note` and `forget_note`.
+  `set_time_zone`, `save_note`, `forget_note`, `draft_release`,
+  `update_release` and `delete_release`.
 - The token opens nothing but `/mcp`: `/graphql`, `/internal/*` and
   `/artifacts/*` answer `401`. Before its job is claimed and once it has
   finished, it is unknown (`401`).
@@ -727,7 +728,11 @@ with a request for the id.
 | `read_costs` | **`period`** (`today`, `3d`, `7d`, `30d` or `mtd`), `workspace` | below |
 | `read_run` | **`run`** (id) | below; a run in a workspace the caller is not a member of is "no such run", as an unknown id |
 | `read_effort` | **`task`** | below; a task elsewhere is refused as `list_runs` refuses it |
-| `list_releases` | **`repository`** (id) | as the run tool; a repository outside the caller's workspaces is "no such repository", as an unknown id |
+| `list_releases` | **`repository`** (id), `drafts` (bool, default false) | as the run tool; a repository outside the caller's workspaces is "no such repository", as an unknown id. With `drafts`, also the stored releases below |
+| `read_release` | **`release`** | the release; below |
+| `draft_release` | **`milestone`**, **`repository`** (ids), **`version`**, **`target`**, `name`, `notes`, `prerelease`, `left_out` | the release; below |
+| `update_release` | **`release`**, `version`, `target`, `name`, `notes`, `prerelease`, `left_out` | the release; below |
+| `delete_release` | **`release`** | `{"deleted": true}`; below |
 | `preview_release` | **`repository`** (id), `commit`, `prerelease` (bool, default false) | as the run tool, refused as `list_releases` |
 
 ### `updates`
@@ -876,6 +881,46 @@ The refusals (`<...>` is the value as written):
   Asia/Jakarta"
 - "no such routine: <as named>"
 - "<name> is still running; wait for it to finish"
+
+### Releases
+
+A release stored in Hulahoop: one milestone, one repository with a GitHub
+remote, and the commit its target meant when it was last saved. The tools
+call the engine methods the app's GraphQL calls (`createRelease`,
+`updateRelease`, `deleteRelease`, `release`), with the same refusals. No tool
+publishes, and none of these writes to GitHub; a save with a `target` reads
+the commit from GitHub.
+
+- `draft_release`, `update_release` and `delete_release` are `asked_only`
+  and offer no Undo.
+- `left_out` is `[{"task": <id or key>}]` and replaces the whole set. A
+  field of `update_release` left out keeps its value; `name: ""` clears the
+  name, and blank `notes` bring back the notes worked out from the tasks.
+  Notes equal to those are not stored, so they keep following the tasks.
+- A release is answered as `{"id", "milestone_id", "repository": {"id",
+  "name"}, "version", "name", "target", "target_commit", "notes",
+  "notes_edited", "prerelease", "status" (draft or published), "tasks":
+  [{"key", "title", "pr", "left_out"}], "tasks_problem", "publish_error",
+  "publish_unanswered", "published_at", "github_url", "created_at",
+  "updated_at"}`.
+- `list_releases` with `drafts: true` adds `"drafts": [{"id", "version",
+  "name", "milestone", "status", "prerelease", "target", "target_commit"}]`,
+  newest first, beside `releases`. Without it there is no `drafts` key.
+
+Refusals, as sentences:
+
+- "a release is made from a milestone of the repository's project"
+- "<repository> has no GitHub remote, so a release cannot be published from it"
+- `` `<version>` cannot be a tag name ``
+- `` `<version>` is already a tag on <owner>/<name> ``
+- "<owner>/<name> already has a release <version>"
+- "a release needs a target: a branch or a commit"
+- `` GitHub knows no branch or commit `<target>` in <owner>/<name> ``
+- "<id> is not a task of this workspace"
+- "a published release cannot be changed"
+- "the last publish got no answer from GitHub; publish again to find out
+  whether it was made"
+- "no such release"
 
 ### `read_costs`
 

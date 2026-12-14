@@ -1028,14 +1028,14 @@ impl CachedPull {
 
 /// A repository linked to a project that lives on GitHub.
 #[derive(Debug, Clone)]
-struct LinkedRepo {
-    id: Uuid,
-    owner: String,
-    name: String,
+pub(crate) struct LinkedRepo {
+    pub(crate) id: Uuid,
+    pub(crate) owner: String,
+    pub(crate) name: String,
 }
 
 impl LinkedRepo {
-    fn full_name(&self) -> String {
+    pub(crate) fn full_name(&self) -> String {
         format!("{}/{}", self.owner, self.name)
     }
 }
@@ -1208,7 +1208,7 @@ impl Engine {
 
     /// Runs `read` with the person's token, falling back to the App when there
     /// is no token or GitHub would not show the repository to it.
-    async fn read_github<T, F, Fut>(&self, repo: &LinkedRepo, read: F) -> Result<T>
+    pub(crate) async fn read_github<T, F, Fut>(&self, repo: &LinkedRepo, read: F) -> Result<T>
     where
         F: Fn(Github) -> Fut,
         Fut: Future<Output = Result<T>>,
