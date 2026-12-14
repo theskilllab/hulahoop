@@ -675,4 +675,6 @@ pub struct Memory {
     pub use_count: i64,
     pub replaced_by: Option<Uuid>,
     pub archived_at: Option<DateTime<Utc>>,
+    /// The one person who can see this note; none for a shared one.
+    pub private_to: Option<Uuid>,
 }

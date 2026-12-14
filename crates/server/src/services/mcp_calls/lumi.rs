@@ -30,6 +30,17 @@ impl McpCallService<'_> {
         .await?)
     }
 
+    /// How many calls of `tool` by the Lumi job `job` worked.
+    pub async fn worked_in_job(&self, job: Uuid, tool: &str) -> Result<i64> {
+        Ok(sqlx::query_scalar(
+            "select count(*) from mcp_calls where lumi_job_id = ? and tool = ? and ok = 1",
+        )
+        .bind(job)
+        .bind(tool)
+        .fetch_one(&self.db.pool)
+        .await?)
+    }
+
     /// The task of the newest call of the Lumi job `job` that named one, while
     /// the job runs. A later call that names no task leaves this one showing.
     pub async fn reading_of_job(&self, job: Uuid) -> Result<Option<Touch>> {

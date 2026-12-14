@@ -298,6 +298,26 @@ two tables a fetch fills, and the tasks' merge records.
 GraphQL reads it as `Repo.releases` and `Repo.releasePreview`, MCP as
 `list_releases` and `preview_release`; both call `ReleaseService`.
 
+## Notes
+
+`memories` holds the short notes agents and people save. `scope` says whose a
+note is and `scope_ref` names it: a project id, a repository id, an agent's
+name, empty for the workspace.
+
+- **`scope = 'person'` has two forms.** A note an agent saves as
+  `person:<name>` keeps the name in `scope_ref` and is shared like any other.
+  A note a person saves about themselves (`save_note` with scope `person`)
+  has their user id in `scope_ref` and in `private_to`.
+- **`memories.private_to`** is the one user who may see the note; null for a
+  shared one. It is deleted with the user. Every read is closed by default:
+  the workspace's list, a run's index and its search leave private notes out,
+  and only `list_for` adds the reader's own. Archiving, editing and forgetting
+  another person's private note are answered as for a note that does not
+  exist.
+- **A replaced note** points at its replacement through `replaced_by`, which
+  is set null when the replacement is deleted, so forgetting a new note brings
+  the old one back.
+
 ## Workspaces
 
 A workspace is the root of the tree: projects, milestones, artifacts and issues all

@@ -29,6 +29,8 @@ pub struct NewMemory {
     pub source_run_id: Option<Uuid>,
     pub source_comment_id: Option<Uuid>,
     pub author: String,
+    /// The one person who may see the note; `None` for a shared note.
+    pub private_to: Option<Uuid>,
 }
 
 /// What saving did, so a caller can tell an added note from an updated one.
@@ -49,7 +51,8 @@ type Existing = (Uuid, String, String, String);
 
 const SELECT: &str = "select m.id, m.workspace_id, m.scope, m.scope_ref, m.kind, m.title, m.body,
         m.source_issue_id, i.issue_key as source_issue_key, m.source_run_id, m.author,
-        m.created_at, m.updated_at, m.last_used_at, m.use_count, m.replaced_by, m.archived_at
+        m.created_at, m.updated_at, m.last_used_at, m.use_count, m.replaced_by, m.archived_at,
+        m.private_to
     from memories m left join issues i on i.id = m.source_issue_id";
 
 /// A title or body a person typed, held to the same limits as an agent's.
@@ -85,9 +88,11 @@ impl<'a> MemoryService<'a> {
     pub async fn workspace_for_member(&self, id: Uuid, user_id: Uuid) -> Result<Option<Uuid>> {
         Ok(sqlx::query_scalar(
             "select workspace_id from memories where id = ?
-                and workspace_id in (select workspace_id from workspace_members where user_id = ?)",
+                and workspace_id in (select workspace_id from workspace_members where user_id = ?)
+                and (private_to is null or private_to = ?)",
         )
         .bind(id)
+        .bind(user_id)
         .bind(user_id)
         .fetch_optional(&self.db.pool)
         .await?)
@@ -95,7 +100,8 @@ impl<'a> MemoryService<'a> {
 
     /// The workspace's live memories, newest change first. `scope` narrows to one
     /// scope and `query` to notes matching those words. Replaced and archived
-    /// notes are left out unless `include_archived` is set.
+    /// notes are left out unless `include_archived` is set. Private notes are
+    /// never listed here; `list_for` adds the reader's own.
     pub async fn list(
         &self,
         workspace_id: Uuid,
@@ -107,7 +113,7 @@ impl<'a> MemoryService<'a> {
         if query.is_some_and(|q| !q.trim().is_empty()) && words.is_none() {
             return Ok(Vec::new());
         }
-        let mut sql = format!("{SELECT} where m.workspace_id = ?");
+        let mut sql = format!("{SELECT} where m.workspace_id = ? and m.private_to is null");
         if scope.is_some() {
             sql.push_str(" and m.scope = ?");
         }
@@ -187,6 +193,7 @@ impl<'a> MemoryService<'a> {
                 source_run_id: None,
                 source_comment_id: None,
                 author: "human".into(),
+                private_to: None,
             })
             .await?;
         match saved {
@@ -274,6 +281,7 @@ impl<'a> MemoryService<'a> {
             source_run_id: None,
             source_comment_id: Some(comment_id),
             author: "human".into(),
+            private_to: None,
         })
         .await?;
         Ok(())
@@ -310,6 +318,7 @@ impl<'a> MemoryService<'a> {
             source_run_id: Some(run.id),
             source_comment_id: None,
             author: agent,
+            private_to: None,
         })
     }
 
@@ -327,7 +336,7 @@ impl<'a> MemoryService<'a> {
         let live: Vec<Existing> = sqlx::query_as(
             "select id, kind, title, body from memories
              where workspace_id = ? and scope = ? and scope_ref = ? and kind <> 'onboarding'
-               and replaced_by is null and archived_at is null
+               and replaced_by is null and archived_at is null and private_to is null
              order by updated_at desc",
         )
         .bind(new.workspace_id)
@@ -378,8 +387,9 @@ impl<'a> MemoryService<'a> {
         let now = now_rfc3339();
         sqlx::query(
             "insert into memories (id, workspace_id, scope, scope_ref, kind, title, body,
-                source_issue_id, source_run_id, source_comment_id, author, created_at, updated_at)
-             values (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                source_issue_id, source_run_id, source_comment_id, author, created_at, updated_at,
+                private_to)
+             values (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         )
         .bind(id)
         .bind(new.workspace_id)
@@ -394,6 +404,7 @@ impl<'a> MemoryService<'a> {
         .bind(&new.author)
         .bind(&now)
         .bind(&now)
+        .bind(new.private_to)
         .execute(&mut *connection)
         .await?;
         Ok(id)
@@ -426,9 +437,11 @@ fn clip(text: &str, max: usize) -> String {
 }
 
 mod index;
+mod private;
 mod repository;
 
 pub use index::MemoryIndex;
+pub use private::{Outcome, Remembered};
 
 #[cfg(test)]
 mod tests;

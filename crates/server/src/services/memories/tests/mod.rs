@@ -5,5 +5,6 @@ use hulahoop_core::memory::{MEMORY_ARCHIVE_RUNS, MEMORY_STALE_RUNS};
 
 mod migration;
 mod notes;
+mod private;
 mod repository;
 mod saving;

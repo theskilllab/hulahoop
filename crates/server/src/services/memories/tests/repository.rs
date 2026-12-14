@@ -81,6 +81,7 @@ impl World {
             source_run_id: None,
             source_comment_id: None,
             author: "Developer".into(),
+            private_to: None,
         }
     }
 

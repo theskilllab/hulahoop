@@ -113,3 +113,31 @@ fn the_break_down_rule_points_at_work_that_belongs_together() {
         "How you act points at the section: {text}"
     );
 }
+
+/// `## What you remember` sits after "Work that belongs together" and before
+/// "Routines", and names the tools for saving, replacing and forgetting a
+/// note and the `chips` it offers when the scope is unclear; "Your tools"
+/// lists both tools under "To act".
+#[test]
+fn the_prompt_says_what_lumi_remembers() {
+    let at = |heading: &str| {
+        LUMI_PROMPT
+            .find(heading)
+            .unwrap_or_else(|| panic!("the prompt has {heading:?}"))
+    };
+    let remember = at("\n## What you remember\n");
+    assert!(
+        at("\n## Work that belongs together\n") < remember,
+        "after Work that belongs together"
+    );
+    assert!(remember < at("\n## Routines\n"), "before Routines");
+    let text = section("\n## What you remember\n");
+    for named in ["`save_note`", "`replaces`", "`forget_note`", "`chips`"] {
+        assert!(text.contains(named), "the section names {named}: {text}");
+    }
+    let tools = section("## Your tools");
+    let to_act = &tools[tools.find("To act:").expect("Your tools has To act")..];
+    for named in ["`save_note`", "`forget_note`"] {
+        assert!(to_act.contains(named), "To act names {named}: {to_act}");
+    }
+}

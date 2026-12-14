@@ -590,9 +590,11 @@ impl Query {
         query: Option<String>,
         include_archived: Option<bool>,
     ) -> async_graphql::Result<Vec<Memory>> {
+        let user = signed_in(ctx)?;
         Ok(MemoryService::new(&engine(ctx).db)
-            .list(
+            .list_for(
                 workspace_id,
+                user,
                 scope.as_deref(),
                 query.as_deref(),
                 include_archived.unwrap_or(false),
@@ -1262,6 +1264,7 @@ impl Mutation {
         title: Option<String>,
         body: Option<String>,
     ) -> async_graphql::Result<Memory> {
+        memories::visible(ctx, id).await?;
         Ok(MemoryService::new(&engine(ctx).db)
             .edit(id, kind.as_deref(), title.as_deref(), body.as_deref())
             .await?)
@@ -1274,12 +1277,14 @@ impl Mutation {
         id: Uuid,
         archived: bool,
     ) -> async_graphql::Result<Memory> {
+        memories::visible(ctx, id).await?;
         Ok(MemoryService::new(&engine(ctx).db)
             .archive(id, archived)
             .await?)
     }
 
     async fn forget_memory(&self, ctx: &Context<'_>, id: Uuid) -> async_graphql::Result<bool> {
+        memories::visible(ctx, id).await?;
         Ok(MemoryService::new(&engine(ctx).db).forget(id).await?)
     }
 
@@ -2880,6 +2885,7 @@ mod link_loader;
 mod links;
 mod lumi;
 mod lumi_questions;
+mod memories;
 mod proposals;
 mod pull_upkeep;
 mod ready;

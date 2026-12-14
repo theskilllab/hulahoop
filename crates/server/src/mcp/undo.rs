@@ -134,6 +134,14 @@ pub(super) fn note(id: Uuid, archived: bool, was_archived: bool) -> Option<UndoC
     })
 }
 
+/// `forget_note` of a note a save wrote. A note it replaced comes back with it.
+pub(super) fn remembered(id: Uuid) -> UndoCall {
+    UndoCall {
+        tool: "forget_note",
+        arguments: json!({ "id": id.to_string() }),
+    }
+}
+
 /// Runs the person tool `tool` as `user`, the way an MCP person call does:
 /// validated, held to the person's access and recorded as a `person` call.
 /// Returns the tool's result, or its refusal as the error.
