@@ -103,3 +103,9 @@ export function navOf(device: Device): ScreenName[] {
   const hidden: readonly ScreenName[] = device === "phone" ? OFF_NAV : [...OFF_NAV, "settings"];
   return DEVICE_SCREENS[device].filter((name) => !hidden.includes(name));
 }
+
+/** The name of the screen a view is drawn under, for a Back that returns to it: a task is under Tasks, and so is a view with no screen of its own. */
+export function screenLabelOf(view: string): string {
+  const screen = view === "issue" ? "tasks" : view;
+  return (SCREEN_INFO as Record<string, { label: string } | undefined>)[screen]?.label ?? SCREEN_INFO.tasks.label;
+}

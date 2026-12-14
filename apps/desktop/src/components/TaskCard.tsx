@@ -44,7 +44,7 @@ export function TaskMeta({ issue, withKey = true, onSubTasks }: { issue: IssueSu
     <span className="task-meta">
       {withKey ? <span className="task-key">{issue.key}</span> : null}
       {issue.status === "cancelled" ? <span className="task-cancelled">Cancelled</span> : null}
-      {issue.prNumber ? <span className="task-pr">· PR #{issue.prNumber}</span> : null}
+      {issue.prNumber ? <span className="task-pr" title={`Pull request #${issue.prNumber}`}>· PR #{issue.prNumber}</span> : null}
       <MergeOrder issue={issue} />
       {onSubTasks ? <SubTaskMarker issue={issue} onOpen={onSubTasks} /> : null}
       <SubTaskBlocked issue={issue} />

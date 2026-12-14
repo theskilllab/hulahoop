@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { askLumi, loadLumiMessages, type LumiMessage, type Workspace } from "../api";
+import { useBackControl } from "../backControl";
 import Icon from "../Icon";
 import LumiChips from "../components/LumiChips";
 import LumiPill from "../components/LumiPill";
@@ -32,6 +33,7 @@ export default function Lumi({
   onOpenRoutine,
   focusMessage = null,
   onFocused,
+  back,
 }: {
   workspace: Workspace;
   /** What the person is looking at: "Task HUL-3", "the board", a screen name. */
@@ -51,6 +53,8 @@ export default function Lumi({
   focusMessage?: string | null;
   /** The message was shown, so the same one can be asked for again. */
   onFocused?: () => void;
+  /** The screen Back returns to, on a phone, where Lumi is a full screen; without it Lumi is a panel that grows and collapses. */
+  back?: string;
 }) {
   // Kept with the workspace it was loaded for, so a switch never shows or marks seen the other's.
   const [loaded, setLoaded] = useState<{ workspaceId: string; messages: LumiMessage[] } | null>(null);
@@ -145,6 +149,8 @@ export default function Lumi({
     onActed();
   }
 
+  useBackControl(() => onToggle(false), open && back !== undefined);
+
   if (!open) return <LumiPill unread={unread} onOpen={() => onToggle(true)} />;
 
   return (
@@ -156,6 +162,12 @@ export default function Lumi({
       }}
     >
       <div className="as-h">
+        {back !== undefined ? (
+          <button type="button" className="as-back" aria-label={`Back to ${back}`} onClick={() => onToggle(false)}>
+            <Icon name="back" size={16} />
+            {back}
+          </button>
+        ) : null}
         <span className="av bot">
           <Icon name="spark" size={14} />
         </span>
@@ -169,22 +181,26 @@ export default function Lumi({
             Looking at: {context}
           </div>
         </div>
-        <button
-          className="icon-btn"
-          onClick={() => setWide(!wide)}
-          aria-label={wide ? "Make Lumi smaller" : "Make Lumi larger"}
-          title={wide ? "Smaller" : "Larger"}
-        >
-          <Icon name={wide ? "shrink" : "expand"} size={15} />
-        </button>
-        <button
-          className="icon-btn"
-          onClick={() => onToggle(false)}
-          aria-label="Collapse Lumi"
-          title="Collapse (Esc)"
-        >
-          <Icon name="chevdown" size={15} />
-        </button>
+        {back === undefined ? (
+          <>
+            <button
+              className="icon-btn"
+              onClick={() => setWide(!wide)}
+              aria-label={wide ? "Make Lumi smaller" : "Make Lumi larger"}
+              title={wide ? "Smaller" : "Larger"}
+            >
+              <Icon name={wide ? "shrink" : "expand"} size={15} />
+            </button>
+            <button
+              className="icon-btn"
+              onClick={() => onToggle(false)}
+              aria-label="Collapse Lumi"
+              title="Collapse (Esc)"
+            >
+              <Icon name="chevdown" size={15} />
+            </button>
+          </>
+        ) : null}
       </div>
 
       <div className="as-body" ref={bodyRef} role="log" aria-live="polite">

@@ -1,0 +1,31 @@
+/* Pull requests on a phone. Scoped to `data-device`, as in `phone.css`. */
+
+/* The six filters stay on one row, which scrolls sideways. */
+[data-device="phone"] .pr-filters {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+[data-device="phone"] .pr-filters::-webkit-scrollbar { display: none; }
+[data-device="phone"] .pr-filters button { flex: none; }
+
+/* A row puts its chips under its meta line. */
+[data-device="phone"] .prrow { grid-template-columns: 22px minmax(0, 1fr); }
+[data-device="phone"] .prrow .pr-chips {
+  grid-column: 2;
+  display: flex;
+  flex-wrap: wrap;
+  justify-items: start;
+}
+
+/* The one being read covers the screen, the tab bar included, as a task does. */
+[data-device="phone"] .prsplit.showdetail .prdetail {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  background: var(--bg);
+  padding: var(--safe-top) 0 var(--safe-bottom);
+  overflow-y: auto;
+}
+[data-device="phone"] .pr-actions { flex-wrap: wrap; }
+[data-device="phone"] .pr-actions > .prback { order: -1; }

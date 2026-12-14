@@ -2,6 +2,7 @@ import type { KeyboardEvent, MouseEvent } from "react";
 import type { IssueSummary } from "../api";
 import Icon from "../Icon";
 import { rollUp } from "../subTasks";
+import { useDevice } from "../useDevice";
 import "./SubTaskMarker.css";
 
 const subTasks = (count: number) => `${count} sub-task${count === 1 ? "" : "s"}`;
@@ -11,7 +12,7 @@ const subTasks = (count: number) => `${count} sub-task${count === 1 ? "" : "s"}`
  * per sub-task in their order coloured by status, and an icon of its own for a
  * blocked one, one in review and one an agent is working on. It sits inside the
  * card's button, so a click or Enter on it opens the list of sub-tasks and never
- * the parent.
+ * the parent. On a phone that list is a sheet, a dialog; elsewhere a menu.
  */
 export default function SubTaskMarker({
   issue,
@@ -20,6 +21,7 @@ export default function SubTaskMarker({
   issue: IssueSummary;
   onOpen: (issue: IssueSummary, anchor: HTMLElement) => void;
 }) {
+  const phone = useDevice() === "phone";
   const subs = issue.subTasks ?? [];
   if (subs.length === 0) return null;
   const roll = rollUp(subs);
@@ -36,7 +38,7 @@ export default function SubTaskMarker({
       className="submark"
       role="button"
       tabIndex={0}
-      aria-haspopup="menu"
+      aria-haspopup={phone ? "dialog" : "menu"}
       aria-label={`${summary}. Show the list`}
       title={summary}
       onClick={open}

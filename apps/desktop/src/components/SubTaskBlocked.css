@@ -1,3 +1,9 @@
+/* The chip gives way first when a narrow card cannot hold its meta row; every
+   key stays in its title. */
 .sub-blocked {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

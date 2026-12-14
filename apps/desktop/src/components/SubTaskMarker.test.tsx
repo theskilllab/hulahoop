@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { IssueSummary, SubTaskSummary } from "../api";
+import { atPhoneWidth, resetWidth } from "../test/device";
 import SubTaskMarker from "./SubTaskMarker";
 
 // Contract (plan HUL-121, Done when 3): the marker shows done/total, one tick
@@ -39,6 +40,16 @@ describe("SubTaskMarker", () => {
     expect(marker().getAttribute("aria-label")).toBe("1 of 4 sub-tasks done. Show the list");
     expect(marker().getAttribute("aria-haspopup")).toBe("menu");
     expect(marker().tabIndex).toBe(0);
+  });
+
+  it("announces a dialog on a phone, where the list opens as a sheet", () => {
+    atPhoneWidth();
+    try {
+      render(<SubTaskMarker issue={parent(mixed)} onOpen={() => {}} />);
+      expect(marker().getAttribute("aria-haspopup")).toBe("dialog");
+    } finally {
+      resetWidth();
+    }
   });
 
   it("says sub-task in the singular", () => {

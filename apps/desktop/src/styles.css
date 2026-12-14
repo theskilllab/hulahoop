@@ -3618,7 +3618,7 @@ button.link.danger-link { color: var(--bad); }
   color: var(--text);
 }
 .task-col-head .n { color: var(--muted); font-weight: 500; font-variant-numeric: tabular-nums; }
-.task-col-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; border-radius: 0 0 var(--r-sm) var(--r-sm); }
+.task-col-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; border-radius: 0 0 var(--r-sm) var(--r-sm); }
 .task-col-empty { padding: var(--s3); font-size: var(--fs-sm); color: var(--muted); text-align: center; }
 .task-col-empty button.link { font-size: inherit; }
 
@@ -3663,8 +3663,10 @@ button.link.danger-link { color: var(--bad); }
 }
 .task-key { color: var(--muted); white-space: nowrap; }
 .task-cancelled { white-space: nowrap; }
-.task-pr { white-space: nowrap; }
-.task-order { white-space: nowrap; }
+/* The texts that give way when a narrow column cannot hold the whole meta row;
+   each keeps its full wording in its title. */
+.task-pr { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-order { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-files { display: inline-flex; align-items: center; gap: var(--s0); }
 .task-due { white-space: nowrap; }
 .task-due.overdue { color: var(--bad); }
