@@ -20,7 +20,7 @@ use hulahoop_server::api::ApiState;
 use hulahoop_server::auth::CurrentUser;
 use hulahoop_server::db::Db;
 use hulahoop_server::engine::Engine;
-use hulahoop_server::services::MilestoneService;
+use hulahoop_server::services::{MemberService, MilestoneService};
 use hulahoop_server::tasks::NewIssue;
 use hulahoop_server::{auth, gql};
 use serde_json::{json, Value};
@@ -71,6 +71,13 @@ async fn fixture() -> Fixture {
     sqlx::query("insert into workspaces (id, name, slug, default_prefix, created_at) values (?, 'Elsewhere', 'elsewhere', 'ELS', ?)")
         .bind(other).bind(now)
         .execute(&db.pool).await.unwrap();
+    // The machine account is a member of both workspaces, so the cross-workspace
+    // refusals below are the engine's, not the membership guard's.
+    let machine = db.local_user_id().await.unwrap();
+    MemberService::new(&db)
+        .add_owner(other, machine)
+        .await
+        .unwrap();
     let elsewhere = Uuid::now_v7();
     sqlx::query("insert into issues (id, workspace_id, issue_key, number, title, status, created_at, updated_at) values (?,?,'ELS-1',1,'Far away','backlog',?,?)")
         .bind(elsewhere).bind(other).bind(now).bind(now)

@@ -121,7 +121,9 @@ async fn fixture() -> Fixture {
     let rename = "update users set name = 'Rosa Park' where id = ?";
     exec(&db, rename, &[owner]).await;
     let engine = Arc::new(Engine::new(db));
-    let garden = engine.create_workspace("Garden club", Some("GC")).await;
+    let garden = engine
+        .create_workspace("Garden club", Some("GC"), None)
+        .await;
     let garden = garden.unwrap().id;
     let (member, outsider) = seed(&engine.db, workspace, garden).await;
     engine.set_agent_key("opencode-go", "k").await.unwrap();

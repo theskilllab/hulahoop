@@ -55,7 +55,15 @@ impl Engine {
 
     /// A workspace is the top of the tree: projects live in it, and an issue that
     /// belongs to no project is still filed here, keyed by the workspace prefix.
-    pub async fn create_workspace(&self, name: &str, prefix: Option<&str>) -> Result<Workspace> {
+    /// The person who makes it (`by`) becomes an owner, or they could not open
+    /// what they made; the machine account does too, because the runner and
+    /// the agents act as it.
+    pub async fn create_workspace(
+        &self,
+        name: &str,
+        prefix: Option<&str>,
+        by: Option<Uuid>,
+    ) -> Result<Workspace> {
         let name = name.trim().to_string();
         if name.len() < 2 {
             bail!("a workspace needs a name");
@@ -68,8 +76,12 @@ impl Engine {
             .create(&name, &prefix)
             .await?;
         let id = workspace.id;
+        let members = MemberService::new(&self.db);
+        if let Some(person) = by {
+            members.add_owner(id, person).await?;
+        }
         if let Ok(user) = self.db.local_user_id().await {
-            MemberService::new(&self.db).add_owner(id, user).await?;
+            members.add_owner(id, user).await?;
         }
         Ok(workspace)
     }

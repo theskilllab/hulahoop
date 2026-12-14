@@ -2,7 +2,7 @@
 //! shows while the task waits on it, and its "Continue" button,
 //! which calls what the `pass_turn` person tool calls.
 
-use super::{actor, engine};
+use super::{access, actor, engine};
 use crate::engine::StoppedTurn;
 use crate::model::Issue;
 use async_graphql::Context;
@@ -18,5 +18,6 @@ pub(super) async fn stopped(
 
 /// The card's "Continue" button: the task goes on to the next agent.
 pub(super) async fn pass(ctx: &Context<'_>, issue_id: Uuid) -> async_graphql::Result<Issue> {
+    access::task(ctx, issue_id).await?;
     Ok(engine(ctx).pass_turn_as(issue_id, actor(ctx)).await?)
 }

@@ -1,6 +1,6 @@
 //! Lumi's question on a task, as the Inbox shows it, and the Answer box.
 
-use super::{actor, engine};
+use super::{access, actor, engine};
 use crate::model::{Comment, Issue};
 use crate::services::{CommentService, IssueService};
 use async_graphql::Context;
@@ -24,6 +24,7 @@ pub(super) async fn answer(
     issue_id: Uuid,
     answer: &str,
 ) -> async_graphql::Result<Issue> {
+    access::task(ctx, issue_id).await?;
     let engine = engine(ctx);
     engine
         .answer_lumi_question(issue_id, answer, actor(ctx))
