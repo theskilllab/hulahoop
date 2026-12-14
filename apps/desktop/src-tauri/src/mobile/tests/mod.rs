@@ -9,7 +9,7 @@ use tauri::{WebviewWindow, WebviewWindowBuilder};
 use super::builder;
 
 /// Every command the desktop shell registers. None of them may answer on a phone.
-const DESKTOP_COMMANDS: [&str; 11] = [
+const DESKTOP_COMMANDS: [&str; 12] = [
     "connection",
     "start_drag",
     "set_traffic_lights",
@@ -21,6 +21,7 @@ const DESKTOP_COMMANDS: [&str; 11] = [
     "update_check",
     "update_download",
     "update_install",
+    "app_version",
 ];
 
 /// A window of the mobile shell, built with the mock runtime so it runs on any host.

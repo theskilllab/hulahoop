@@ -27,12 +27,14 @@ struct Slot {
     bytes: Option<Vec<u8>>,
 }
 
-/// A newer version, and what it needs of the server (`needs` in `latest.json`).
+/// A newer version, what it needs of the server (`needs` in `latest.json`) and
+/// its release notes (`notes`, which the updater hands over as the body).
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Offer {
     version: String,
     needs: Value,
+    notes: Option<String>,
 }
 
 /// Why an update was not downloaded or installed; the page words it.
@@ -107,6 +109,13 @@ async fn find_update(app: &AppHandle) -> Result<Option<Update>, String> {
     updater.check().await.map_err(|error| error.to_string())
 }
 
+/// The running version, the one the updater compares an offer against, so the
+/// page can tell when an update has been installed.
+#[tauri::command]
+pub fn app_version(app: AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
 /// Asks the release for a newer version; `None` when there is none, or when
 /// this build does not update itself.
 #[tauri::command]
@@ -121,6 +130,7 @@ pub async fn update_check(
     let offer = found.as_ref().map(|update| Offer {
         version: update.version.clone(),
         needs: update.raw_json.get("needs").cloned().unwrap_or(Value::Null),
+        notes: update.body.clone(),
     });
     let mut slot = pending.0.lock().unwrap();
     slot.update = found;

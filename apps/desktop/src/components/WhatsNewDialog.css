@@ -1,0 +1,9 @@
+/* The link to the full notes sits at the left of the dialog's foot, the buttons at its right. */
+.settings-actions .whatsnew-full { margin-right: auto; }
+
+/* Why the update waits, between the notes and the buttons. */
+.whatsnew-note {
+  padding: var(--s2) var(--s4);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}

@@ -183,6 +183,7 @@ pub fn run() {
             update::update_check,
             update::update_download,
             update::update_install,
+            update::app_version,
             info::shell_info,
         ])
         .menu(menu::build)

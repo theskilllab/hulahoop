@@ -11,6 +11,7 @@ import { clearOutdated, reportOutdated } from "../serverAge";
 
 const store = vi.hoisted(() => ({
   useUpdateState: vi.fn(),
+  useOfferedNotes: vi.fn(),
   installUpdate: vi.fn(),
   dismissUpdate: vi.fn(),
   startUpdateChecks: vi.fn(),
@@ -26,6 +27,7 @@ const stop = vi.fn();
 beforeEach(() => {
   store.startUpdateChecks.mockReturnValue(stop);
   store.installUpdate.mockResolvedValue(undefined);
+  store.useOfferedNotes.mockReturnValue(null);
 });
 
 afterEach(() => {

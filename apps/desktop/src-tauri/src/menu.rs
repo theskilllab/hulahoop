@@ -65,6 +65,7 @@ pub(crate) fn command(
 pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     let app_menu = SubmenuBuilder::new(app, "Hulahoop")
         .about(None)
+        .item(&command(app, "whatsnew", "What's New", None)?)
         .separator()
         .item(&command(app, "settings", "Settings…", Some("CmdOrCtrl+,"))?)
         .separator()
@@ -141,6 +142,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
 
 fn forwarded(id: &str) -> bool {
     id == "settings"
+        || id == "whatsnew"
         || FORWARDED_PREFIXES
             .iter()
             .any(|prefix| id.starts_with(prefix))
@@ -225,10 +227,11 @@ mod tests {
             "theme:mocha",
             "status.new_task",
             "status.task:x",
+            "whatsnew",
         ] {
             assert!(forwarded(id), "{id}");
         }
-        for id in ["about", "quit", "theme", "settings.extra", ""] {
+        for id in ["about", "quit", "theme", "settings.extra", "whatsnew.x", ""] {
             assert!(!forwarded(id), "{id}");
         }
     }
