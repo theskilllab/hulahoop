@@ -64,6 +64,7 @@ impl MemoryService<'_> {
                     and r.created_at > coalesce(m.last_used_at, m.created_at)) as idle
              from memories m
              where m.workspace_id = ? and m.replaced_by is null and m.archived_at is null
+               and m.private_to is null
                and (m.scope in ('workspace', 'person')
                     or (m.scope = 'project' and m.scope_ref = ?)
                     or (m.scope = 'repository' and m.scope_ref = ? and m.kind <> 'onboarding')
@@ -161,7 +162,7 @@ impl MemoryService<'_> {
             "select memories_fts.rowid from memories_fts
              join memories m on m.rowid = memories_fts.rowid
              where memories_fts match ? and m.workspace_id = ?
-               and m.replaced_by is null and m.archived_at is null
+               and m.replaced_by is null and m.archived_at is null and m.private_to is null
              order by memories_fts.rank limit ?",
         )
         .bind(query)

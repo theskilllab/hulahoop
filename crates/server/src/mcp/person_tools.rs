@@ -8,8 +8,8 @@ use super::run_tools::{comments_json, task_json};
 use super::tools::Args;
 use super::{
     activity_tools, artifact_tools, ask_tools, change_tools, checklist_tools, link_tools,
-    marker_tools, proposal_tools, pull_action_tools, report_tools, routine_tools, split_tools,
-    turn_tools, updates_tools,
+    marker_tools, note_tools, proposal_tools, pull_action_tools, report_tools, routine_tools,
+    split_tools, turn_tools, updates_tools,
 };
 use super::{undo, Touched};
 use crate::auth;
@@ -19,8 +19,7 @@ use crate::model::Issue;
 use crate::parents::ParentMove;
 use crate::services::issues::TextField;
 use crate::services::{
-    AgentService, CommentService, IssueService, MemberService, MemoryService, ProjectService,
-    RunService,
+    AgentService, CommentService, IssueService, MemberService, ProjectService, RunService,
 };
 use crate::tasks::NewIssue;
 use anyhow::{bail, Result};
@@ -58,10 +57,6 @@ pub(super) async fn call(
         "create_task" => create_task(engine, user, args, touched).await,
         "comment" => comment(engine, actor, args, touched).await,
         "answer_question" => answer_question(engine, user, args, touched).await,
-        "list_notes" => {
-            list_notes(engine, workspace(engine, user, args, touched).await?, args).await
-        }
-        "archive_note" => archive_note(engine, user, args, touched).await,
         "move_task" => move_task(engine, user, args, touched).await,
         "cancel_run" => cancel_run(engine, user, args, touched).await,
         "retry_run" => retry_run(engine, user, args, touched).await,
@@ -105,6 +100,9 @@ pub(super) async fn call(
         }
         other if activity_tools::offers(other) => {
             activity_tools::call(engine, user, other, args, touched).await
+        }
+        other if note_tools::offers(other) => {
+            note_tools::call(engine, actor, other, args, touched).await
         }
         other if routine_tools::offers(other) => {
             routine_tools::call(engine, actor, other, args, touched).await
@@ -454,47 +452,4 @@ async fn set_priority(
         .await?;
     touched.undo = Some(undo::priority(&issue));
     Ok(json!({ "key": issue.issue_key, "priority": priority }))
-}
-
-async fn list_notes(engine: &Engine, workspace: Uuid, args: &Args) -> Result<Value> {
-    let notes: Vec<Value> = MemoryService::new(&engine.db)
-        .list(
-            workspace,
-            args.text("scope"),
-            args.text("query"),
-            args.flag("include_archived", false),
-        )
-        .await?
-        .into_iter()
-        .map(|n| {
-            json!({ "id": n.id, "scope": n.scope, "scope_ref": n.scope_ref, "kind": n.kind,
-                    "title": n.title, "body": n.body, "archived": n.archived_at.is_some(),
-                    "updated_at": n.updated_at.to_rfc3339() })
-        })
-        .collect();
-    Ok(json!({ "notes": notes }))
-}
-
-async fn archive_note(
-    engine: &Engine,
-    user: Uuid,
-    args: &Args,
-    touched: &mut Touched,
-) -> Result<Value> {
-    let Some(id) = args.id("id")? else {
-        bail!("archive_note needs id");
-    };
-    let workspace = MemoryService::new(&engine.db)
-        .workspace_for_member(id, user)
-        .await?;
-    let Some(workspace) = workspace else {
-        bail!("no such note: {id}");
-    };
-    touched.workspace = Some(workspace);
-    let notes = MemoryService::new(&engine.db);
-    let was_archived = notes.get(id).await?.archived_at.is_some();
-    let archived = args.flag("archived", true);
-    let note = notes.archive(id, archived).await?;
-    touched.undo = undo::note(id, archived, was_archived);
-    Ok(json!({ "id": note.id, "archived": note.archived_at.is_some() }))
 }

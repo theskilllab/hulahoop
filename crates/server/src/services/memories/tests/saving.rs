@@ -618,6 +618,7 @@ async fn matches_ignore_other_workspaces() {
                 source_run_id: None,
                 source_comment_id: None,
                 author: "x".into(),
+                private_to: None,
             })
             .await
             .unwrap();

@@ -77,8 +77,8 @@ person taken out of a workspace mid-question is refused on the next call.
   is checked after the arguments validate and before the tool runs, and is
   recorded as a failed call. The `asked_only` tools are `mark_task`,
   `rerun_failed_checks`, `update_branch`, `create_routine`,
-  `update_routine`, `stop_routine`, `start_routine`, `delete_routine` and
-  `set_time_zone`.
+  `update_routine`, `stop_routine`, `start_routine`, `delete_routine`,
+  `set_time_zone`, `save_note` and `forget_note`.
 - The token opens nothing but `/mcp`: `/graphql`, `/internal/*` and
   `/artifacts/*` answer `401`. Before its job is claimed and once it has
   finished, it is unknown (`401`).
@@ -106,6 +106,7 @@ id, never by key, so it cannot land on a task of another workspace.
 | `move_task` | `move_task` back to the status it had |
 | `add_after` / `remove_after` | the other one, same two tasks |
 | `archive_note` | `archive_note` with the opposite `archived` |
+| `save_note` | `forget_note` of the note it wrote; a note it replaced is live again |
 
 No other tool offers one; a tool whose changes are never undone
 (`cancel_run`, `retry_run`, `answer_question`, `ask_person`, `answer_lumi` and
@@ -118,6 +119,7 @@ An Undo is offered only when the call changed something it can restore:
 - `add_after`: only when the link was not there before.
 - `remove_after`: not when the removal started a run.
 - `archive_note`: only when the note's archived state changed.
+- `save_note`: not when the outcome is `already_saved`, which wrote nothing.
 
 `undoLumiAction(callId: UUID!): LumiAction!` runs the stored call as the
 person who presses Undo, who must be a member of the call's workspace; a call
@@ -351,10 +353,11 @@ never merged into it.
 | `limit` | integer | no | how many, 10 by default, at most 50 |
 
 Result: `{"notes": [{"id", "scope", "kind", "title", "body", "updated_at"}]}`,
-only notes in the run's reach: the workspace's, the people's, its project's,
+only notes in the run's reach: the workspace's, the people's shared ones, its project's,
 its own agent's and, for a run in a repository, the notes of every repository
 of its project. A repository note carries one more key, `"repository"`, the
-repository's name.
+repository's name. A person's private note is never in reach, of a search or
+of a run's index.
 
 ### `read_task`
 
@@ -678,8 +681,10 @@ with a request for the id.
 | `create_task` | **`title`**, `body`, `project` (id), `workspace`, `priority` (`urgent`, `high`, `medium` or `low`; default `medium`) | `{"id", "key", "status": "backlog"}`; without a project, a task with no repository |
 | `comment` | **`task`**, **`body`** | `{"id", "created_at"}`; mentions act as in the desktop |
 | `answer_question` | **`task`**, **`answer`** | `{"key", "status"}`; refused when blank or when the task is not blocked. On a task that waits on a proposed split the result adds `"split": "accepted" \| "rejected" \| "unclear"` and, when the person is told something, `"note"`. The answer is read by the decision model: a sure yes accepts (as `accept_split`); a sure no rejects, and the answer is the reason the next planning turn reads; a yes that asks for a different split rejects with that reason; anything else, or no decision model, or one that does not answer, is `unclear`: nothing changes, the text is kept as a comment and the person is told once per proposal. An answer that is exactly `accept_split` or `reject_split` (backticks and quotes aside, any case) accepts, or rejects with no reason, without being read |
-| `list_notes` | `workspace`, `scope` (`workspace`, `project`, `repository`, `agent` or `person`), `query`, `include_archived` (bool) | `{"notes": [{"id", "scope", "scope_ref", "kind", "title", "body", "archived", "updated_at"}]}` |
-| `archive_note` | **`id`**, `archived` (bool, default true; false brings it back) | `{"id", "archived"}` |
+| `list_notes` | `workspace`, `scope` (`workspace`, `project`, `repository`, `agent` or `person`), `query`, `include_archived` (bool) | `{"notes": [{"id", "scope", "scope_ref", "kind", "title", "body", "archived", "author", "private", "updated_at"}]}`, newest change first. Your own private notes are included (`private` true); nobody else's ever is |
+| `archive_note` | **`id`**, `archived` (bool, default true; false brings it back) | `{"id", "archived"}`; another person's private note is "no such note: <id>" |
+| `save_note` | **`scope`** (`person`, `workspace`, `project` or `repository`), `project` (id; needed for `project`), `repository` (id; needed for `repository`), **`kind`** (`decision`, `convention`, `preference`, `fact` or `gotcha`), **`title`**, **`body`**, `replaces` (a note's id), `workspace` | `{"id", "scope", "outcome": "added" \| "replaced" \| "already_saved", "replaced": <id> \| null}`. A `person` note is private: only the caller sees it (its `scope_ref` is their user id). A note is never rewritten: a live note in the same place that nearly repeats it (the agents' similarity rule) is `already_saved` when its body says the same, and `replaced` otherwise; `replaces` names the note to replace, which must be live, in the same scope and place and visible to the caller ("replaces must name a live note in the same place: <id>"). Author `lumi` for Lumi, `human` otherwise. Refused: "a project note needs project", "a repository note needs repository", "Project not found", "Repository not found" (not in the workspace), "a title has 1 to 120 characters", "a body has 1 to 600 characters". Asked-only; Lumi saves at most 3 notes in one answer ("Lumi saves at most 3 notes in one answer."), a person has no cap |
+| `forget_note` | **`id`** | `{"id", "forgotten": true}`; deletes the note for good, and a note it had replaced is live again. A note the caller cannot see is "no such note: <id>". Asked-only, no Undo |
 | `move_task` | **`task`**, **`status`** (`backlog`, `todo`, `in_progress`, `in_review`, `blocked` or `done`) | `{"key", "status", "started": {"run", "agent"} \| null}`; as dragging the card: only a move the workflow allows from where the task is, with the caller recorded on it. A move to `done` does what Merge does: it reads the pull request from GitHub and records the merge, and is refused while the pull request is open or GitHub cannot be asked. A task whose pull request merged may go to `done` from any status. `started` names the run the move set off, when the new status belongs to an agent. On a parent that has not finished only `todo` and `backlog` are accepted, and they move its sub-tasks: `todo` queues those in Backlog, `backlog` returns those queued that no runner took; the result is `{"key", "status", "started": null, "sub_tasks": [<key>], "note"}`, with the parent's derived status and, when it did not reach the one asked for, a `note` saying why ("<KEY> stays In progress: its sub-tasks that have started were left where they are."). Any other status on such a parent is refused ("<KEY> has sub-tasks, so its status follows from them and it cannot be moved to <Status> by hand. …") |
 | `cancel_run` | **`task`**, `run` (id; the task's live run when left out) | `{"key", "cancelled": <run id>, "agent", "status"}`; refused when the task has no queued or running run, or `run` is not one of them. The task stays where it is |
 | `retry_run` | **`task`** | `{"key", "run", "agent", "status"}`; starts the task's newest run again with the same agent; a person's start, so a task waiting for another to merge starts anyway. Refused on a parent ("<KEY> has sub-tasks, so no run starts on it. Start one of its sub-tasks."), while a run is live, and unless the newest run `failed`, `timed_out` or was `cancelled`. A failed run blocks its task with the reason pinned; for such a task this resumes it, which starts the same agent again and returns `{"key", "run", "status"}` |

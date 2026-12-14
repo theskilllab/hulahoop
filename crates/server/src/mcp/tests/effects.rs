@@ -9,7 +9,7 @@ use crate::mcp::tools::{self, Kind};
 use uuid::Uuid;
 
 /// The person tools Lumi uses only when a person asks in the conversation.
-const ASKED_ONLY_TOOLS: [&str; 10] = [
+const ASKED_ONLY_TOOLS: [&str; 12] = [
     "mark_task",
     "rerun_failed_checks",
     "update_branch",
@@ -20,6 +20,8 @@ const ASKED_ONLY_TOOLS: [&str; 10] = [
     "delete_routine",
     "run_routine",
     "set_time_zone",
+    "save_note",
+    "forget_note",
 ];
 
 /// The person tools that only read (the parent plan's D4).
@@ -53,7 +55,7 @@ const FALLBACK_VERB: &str = "made a change to";
 
 /// Each changing tool's verb, rest and whether it can be undone (the plan's
 /// table P4, placeholders named as the tool's own required arguments).
-const CHANGES: [(&str, &str, &str, bool); 36] = [
+const CHANGES: [(&str, &str, &str, bool); 38] = [
     ("create_task", "created", "", true),
     ("comment", "commented on", "", true),
     ("answer_question", "answered the question on", "", false),
@@ -110,6 +112,8 @@ const CHANGES: [(&str, &str, &str, bool); 36] = [
         " to {time_zone}",
         true,
     ),
+    ("save_note", "remembered", ": {title}", true),
+    ("forget_note", "forgot a note", "", false),
 ];
 
 fn person_tools() -> Vec<String> {

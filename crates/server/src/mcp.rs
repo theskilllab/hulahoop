@@ -17,6 +17,7 @@ mod folder_tools;
 mod link_tools;
 mod lumi_caller;
 mod marker_tools;
+mod note_tools;
 mod person_tools;
 mod project_repositories;
 mod proposal_tools;
