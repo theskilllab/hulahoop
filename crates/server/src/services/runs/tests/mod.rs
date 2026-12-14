@@ -1,6 +1,7 @@
 use super::*;
 use crate::services::testing::TestDb;
 
+mod active;
 mod life;
 mod queue;
 mod reports;

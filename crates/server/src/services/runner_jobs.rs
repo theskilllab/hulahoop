@@ -299,5 +299,9 @@ impl<'a> RunnerJobService<'a> {
     }
 }
 
+mod active;
+
+pub use active::ActiveJob;
+
 #[cfg(test)]
 mod tests;

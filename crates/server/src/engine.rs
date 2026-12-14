@@ -10,7 +10,7 @@ use crate::services::runs::RunMetrics;
 pub use crate::services::runs::TurnResult;
 use crate::services::RunService;
 use anyhow::{anyhow, bail, Result};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use hulahoop_core::{contract, diff};
 use hulahoop_core::{IssueEvent, IssueStatus, RunFlag, RunStatus, StopKind};
 use std::collections::{HashMap, HashSet};
@@ -40,10 +40,12 @@ mod stop_kind;
 mod tool_folders;
 mod turn_line;
 mod turn_reading;
+mod update_hold;
 
 pub use crate::decision::STOP_THRESHOLD;
 use null_default::null_as_default;
 pub use turn_reading::StoppedTurn;
+pub use update_hold::{Active, UpdateStatus};
 
 use crate::capacity::Report;
 #[cfg(test)]
@@ -60,6 +62,7 @@ use crate::signin::Registry;
 pub(crate) use failed_turn::Ended;
 use hulahoop_core::pricing;
 use hulahoop_core::pricing::Peak;
+use hulahoop_core::release;
 use hulahoop_core::usage;
 use hulahoop_core::usage::Metrics;
 pub use login_sync::LoginSync;
@@ -74,6 +77,7 @@ use tokio::fs;
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::Sender;
 use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::RwLock;
 use tokio::{sync, task};
 
 /// The provider's own refusal, when the adapter recorded one. pi reports a rejected
@@ -270,6 +274,13 @@ pub struct Engine {
     /// Runs whose events could not be archived (their folder cannot be
     /// written), skipped for the life of the process so they hold up nobody.
     archive_skips: Mutex<HashSet<Uuid>>,
+    /// The release this server runs as, for an update to compare. A field so
+    /// a test can name one.
+    pub release: Option<String>,
+    /// When the hold an update took on the queue ends. A claim holds the read
+    /// side for its whole length and the hold takes the write side, so no run
+    /// starts between the look at what is active and the hold.
+    pub(crate) update_hold: RwLock<Option<DateTime<Utc>>>,
 }
 
 /// A stored OAuth login closer than this to expiring is refreshed before a run
@@ -314,6 +325,8 @@ impl Engine {
             runner_capacity: Mutex::default(),
             agent_sandbox: true,
             archive_skips: Mutex::default(),
+            release: release::version(),
+            update_hold: RwLock::default(),
         }
     }
 
