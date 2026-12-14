@@ -20,13 +20,16 @@ use hulahoop_server::auth::CurrentUser;
 use hulahoop_server::db::Db;
 use hulahoop_server::engine::Engine;
 use hulahoop_server::gql;
-use hulahoop_server::services::MemberService;
+use hulahoop_server::services::{ArtifactService, MemberService, MilestoneService};
 use hulahoop_server::tasks::NewIssue;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::{env, fs};
 use uuid::Uuid;
+
+#[path = "gql_membership/reads.rs"]
+mod reads;
 
 /// The wording a guard gives; a member's call that fails for another reason
 /// must give none of these.
@@ -59,6 +62,13 @@ struct Fixture {
     run: Uuid,
     /// Workspace two's own task.
     own: Uuid,
+    /// Workspace two, `Elsewhere`.
+    two: Uuid,
+    /// The agent of workspace one.
+    agent: Uuid,
+    /// A milestone and a document artifact of workspace one.
+    milestone: Uuid,
+    artifact: Uuid,
 }
 
 impl Drop for Fixture {
@@ -149,6 +159,7 @@ async fn fixture() -> Fixture {
         .unwrap()
         .id;
     let run = seed_run(&engine.db, target, agent, repo).await;
+    let (milestone, artifact) = seed_documents(&engine.db, one, target).await;
     Fixture {
         engine,
         dir,
@@ -164,7 +175,35 @@ async fn fixture() -> Fixture {
         bare,
         run,
         own,
+        two,
+        agent,
+        milestone,
+        artifact,
     }
+}
+
+/// A milestone of workspace one and a plan on its task `target`.
+async fn seed_documents(db: &Db, one: Uuid, target: Uuid) -> (Uuid, Uuid) {
+    let milestone = MilestoneService::new(db)
+        .create(one, None, "Spring planting".into(), String::new(), None)
+        .await
+        .unwrap()
+        .id;
+    let artifact = ArtifactService::new(db)
+        .create_document(
+            one,
+            "Pruning plan".into(),
+            "plan".into(),
+            "Cut back the old wood.".into(),
+            Some(target),
+            None,
+            "Picker".into(),
+            true,
+        )
+        .await
+        .unwrap()
+        .id;
+    (milestone, artifact)
 }
 
 impl Fixture {

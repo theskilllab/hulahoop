@@ -16,6 +16,16 @@ Sessions and API tokens are stored as SHA-256 hashes; passwords as Argon2id PHC
 strings (`password-auth` 1.0, hashed and verified on `spawn_blocking`). A person who is no longer in the workspace has no access,
 whatever credential they still hold.
 
+GraphQL answers only for workspaces the caller is a member of; a request with
+no user is told `sign in first`. A read that names a workspace the caller is not
+in is refused with `you are not a member of this workspace`. A read that names a
+task, run or project of one answers like an id that does not exist
+(`no such task: …`), and a read of one thing by id (`issue`, `run`, `milestone`,
+`artifact`, `repo`) gives `null`. `workspaces` lists only the caller's own.
+Fields nested under a row are not checked again: the row was reached through a
+checked read. Writes on milestones, notes, artifacts and pull requests are not
+yet covered.
+
 The machine account cannot be removed or demoted: the server token acts as it, so
 an owner who removed it would leave the machine with no one to act as.
 

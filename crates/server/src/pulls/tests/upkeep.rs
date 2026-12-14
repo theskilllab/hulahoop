@@ -4,6 +4,7 @@
 
 use super::fake_upkeep::{updated, workflow_run, Refusal};
 use super::*;
+use crate::gql::testing::schema_as_owner;
 use chrono::Duration as Span;
 
 mod rules;
@@ -51,7 +52,7 @@ async fn linked(ci: &str) -> (World, Uuid) {
 }
 
 async fn execute(world: &World, query: &str) -> Result<Value, String> {
-    let schema = gql::build_schema(world.engine.clone());
+    let schema = schema_as_owner(world.engine.clone()).await;
     let response = schema.execute(query).await;
     if let Some(error) = response.errors.first() {
         return Err(error.message.clone());

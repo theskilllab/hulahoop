@@ -1,7 +1,9 @@
 //! GraphQL surface. Resolvers stay thin: every rule lives in [`crate::engine`],
 //! so a mutation and a runner callback cannot disagree about the gate.
 
-use async_graphql::{ComplexObject, Context, MaybeUndefined, Object, Schema, Subscription, ID};
+use async_graphql::{
+    ComplexObject, Context, MaybeUndefined, Object, Schema, SchemaBuilder, Subscription, ID,
+};
 use hulahoop_core::IssueStatus;
 use uuid::Uuid;
 
@@ -75,14 +77,20 @@ use tokio::time::Instant;
 
 pub type HulahoopSchema = Schema<Query, Mutation, SubscriptionRoot>;
 
+/// The schema the server serves. A request carries its caller; the schema
+/// carries none.
 pub fn build_schema(engine: Arc<Engine>) -> HulahoopSchema {
+    schema_builder(engine).finish()
+}
+
+/// The schema's data, loader and limits, before it is finished.
+fn schema_builder(engine: Arc<Engine>) -> SchemaBuilder<Query, Mutation, SubscriptionRoot> {
     let links = DataLoader::new(LinkLoader::new(engine.clone()), tokio::spawn);
     Schema::build(Query, Mutation, SubscriptionRoot)
         .data(engine)
         .data(links)
         .limit_depth(12)
         .limit_complexity(2000)
-        .finish()
 }
 
 /// What a WebSocket whose `connection_init` carried the wrong token is told.
@@ -341,6 +349,7 @@ impl Query {
         ctx: &Context<'_>,
         workspace_id: Uuid,
     ) -> async_graphql::Result<Vec<WorkspaceMember>> {
+        access::member(ctx, workspace_id).await?;
         MemberService::new(&engine(ctx).db)
             .list(workspace_id)
             .await
@@ -348,7 +357,10 @@ impl Query {
     }
 
     async fn workspaces(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Workspace>> {
-        Ok(WorkspaceService::new(&engine(ctx).db).list().await?)
+        let user = signed_in(ctx)?;
+        Ok(WorkspaceService::new(&engine(ctx).db)
+            .of_member(user)
+            .await?)
     }
 
     /// The Lumi conversation of one workspace, oldest first.
@@ -357,6 +369,7 @@ impl Query {
         ctx: &Context<'_>,
         workspace_id: Uuid,
     ) -> async_graphql::Result<Vec<LumiMessage>> {
+        access::member(ctx, workspace_id).await?;
         Ok(LumiMessageService::new(&engine(ctx).db)
             .list(workspace_id)
             .await?)
@@ -388,20 +401,22 @@ impl Query {
         ctx: &Context<'_>,
         workspace_id: Uuid,
     ) -> async_graphql::Result<Vec<Project>> {
+        access::member(ctx, workspace_id).await?;
         Ok(ProjectService::new(&engine(ctx).db)
             .list(workspace_id)
             .await?)
     }
 
     async fn repos(&self, ctx: &Context<'_>, project_id: Uuid) -> async_graphql::Result<Vec<Repo>> {
+        access::project(ctx, project_id).await?;
         Ok(RepoService::new(&engine(ctx).db)
             .of_project(project_id)
             .await?)
     }
 
-    /// One repository; null for an unknown id.
+    /// One repository; null for an unknown id or one of another workspace.
     async fn repo(&self, ctx: &Context<'_>, id: Uuid) -> async_graphql::Result<Option<Repo>> {
-        Ok(RepoService::new(&engine(ctx).db).find(id).await?)
+        reads::repo(ctx, id).await
     }
 
     async fn agents(
@@ -409,6 +424,7 @@ impl Query {
         ctx: &Context<'_>,
         workspace_id: Uuid,
     ) -> async_graphql::Result<Vec<Agent>> {
+        access::member(ctx, workspace_id).await?;
         Ok(AgentService::new(&engine(ctx).db)
             .list(workspace_id)
             .await?)
@@ -490,6 +506,7 @@ impl Query {
         // Leaves out every sub-task, so a list of parents reads them nested.
         #[graphql(default = false)] top_level: bool,
     ) -> async_graphql::Result<Vec<Issue>> {
+        access::member(ctx, workspace_id).await?;
         let include_done = include_done || status.is_some();
         Ok(IssueService::new(&engine(ctx).db)
             .list(
@@ -511,21 +528,23 @@ impl Query {
         #[graphql(default)] project_ids: Vec<Uuid>,
         #[graphql(default = false)] no_project: bool,
     ) -> async_graphql::Result<i64> {
+        access::member(ctx, workspace_id).await?;
         Ok(IssueService::new(&engine(ctx).db)
             .finished_count(workspace_id, &project_ids, no_project)
             .await?)
     }
 
     async fn issue(&self, ctx: &Context<'_>, id: Uuid) -> async_graphql::Result<Option<Issue>> {
-        Ok(IssueService::new(&engine(ctx).db).find(id).await?)
+        reads::issue(ctx, id).await
     }
 
     async fn runs(&self, ctx: &Context<'_>, issue_id: Uuid) -> async_graphql::Result<Vec<Run>> {
+        access::task(ctx, issue_id).await?;
         Ok(RunService::new(&engine(ctx).db).of_issue(issue_id).await?)
     }
 
     async fn run(&self, ctx: &Context<'_>, id: Uuid) -> async_graphql::Result<Option<Run>> {
-        Ok(RunService::new(&engine(ctx).db).find(id).await?)
+        reads::run(ctx, id).await
     }
 
     async fn reviews(
@@ -533,6 +552,7 @@ impl Query {
         ctx: &Context<'_>,
         issue_id: Uuid,
     ) -> async_graphql::Result<Vec<Review>> {
+        access::task(ctx, issue_id).await?;
         Ok(ReviewService::new(&engine(ctx).db)
             .of_issue(issue_id)
             .await?)
@@ -543,6 +563,7 @@ impl Query {
         ctx: &Context<'_>,
         issue_id: Uuid,
     ) -> async_graphql::Result<Vec<Comment>> {
+        access::task(ctx, issue_id).await?;
         Ok(CommentService::new(&engine(ctx).db)
             .thread(issue_id, false)
             .await?)
@@ -553,6 +574,7 @@ impl Query {
         ctx: &Context<'_>,
         workspace_id: Uuid,
     ) -> async_graphql::Result<Vec<Milestone>> {
+        access::member(ctx, workspace_id).await?;
         Ok(MilestoneService::new(&engine(ctx).db)
             .list(workspace_id)
             .await?)
@@ -563,7 +585,7 @@ impl Query {
         ctx: &Context<'_>,
         id: Uuid,
     ) -> async_graphql::Result<Option<Milestone>> {
-        Ok(MilestoneService::new(&engine(ctx).db).find(id).await?)
+        reads::milestone(ctx, id).await
     }
 
     /// The workspace's reusable knowledge.
@@ -573,6 +595,7 @@ impl Query {
         ctx: &Context<'_>,
         workspace_id: Uuid,
     ) -> async_graphql::Result<Vec<SkillUsage>> {
+        access::member(ctx, workspace_id).await?;
         Ok(SkillService::new(&engine(ctx).db)
             .usage(workspace_id)
             .await?)
@@ -583,6 +606,7 @@ impl Query {
         ctx: &Context<'_>,
         workspace_id: Uuid,
     ) -> async_graphql::Result<Vec<Skill>> {
+        access::member(ctx, workspace_id).await?;
         Ok(SkillService::new(&engine(ctx).db)
             .list(workspace_id)
             .await?)
@@ -600,6 +624,12 @@ impl Query {
         if issue_id.is_none() && run_id.is_none() {
             return Err(async_graphql::Error::new("pass issueId or runId"));
         }
+        if let Some(issue_id) = issue_id {
+            access::task(ctx, issue_id).await?;
+        }
+        if let Some(run_id) = run_id {
+            access::run(ctx, run_id).await?;
+        }
         Ok(McpCallService::new(&engine(ctx).db)
             .list(issue_id, run_id, limit.clamp(1, 1000))
             .await?)
@@ -615,7 +645,7 @@ impl Query {
         query: Option<String>,
         include_archived: Option<bool>,
     ) -> async_graphql::Result<Vec<Memory>> {
-        let user = signed_in(ctx)?;
+        let user = access::member(ctx, workspace_id).await?;
         Ok(MemoryService::new(&engine(ctx).db)
             .list_for(
                 workspace_id,
@@ -633,6 +663,7 @@ impl Query {
         ctx: &Context<'_>,
         workspace_id: Uuid,
     ) -> async_graphql::Result<WorkflowDoc> {
+        access::member(ctx, workspace_id).await?;
         Ok(engine(ctx).workflow(workspace_id).await?)
     }
 
@@ -642,6 +673,7 @@ impl Query {
         workspace_id: Uuid,
         milestone_id: Option<Uuid>,
     ) -> async_graphql::Result<Vec<Artifact>> {
+        access::member(ctx, workspace_id).await?;
         Ok(ArtifactService::new(&engine(ctx).db)
             .list(workspace_id, milestone_id)
             .await?)
@@ -652,7 +684,7 @@ impl Query {
         ctx: &Context<'_>,
         id: Uuid,
     ) -> async_graphql::Result<Option<Artifact>> {
-        Ok(ArtifactService::new(&engine(ctx).db).find(id).await?)
+        reads::artifact(ctx, id).await
     }
 
     async fn preflight(
@@ -660,6 +692,7 @@ impl Query {
         ctx: &Context<'_>,
         project_id: Uuid,
     ) -> async_graphql::Result<Vec<AgentPreflight>> {
+        access::project(ctx, project_id).await?;
         Ok(AgentService::new(&engine(ctx).db)
             .preflights_in_project(project_id)
             .await?)
@@ -673,6 +706,7 @@ impl Query {
         workspace_id: Uuid,
         limit: Option<i32>,
     ) -> async_graphql::Result<Vec<Run>> {
+        access::member(ctx, workspace_id).await?;
         let limit = limit.unwrap_or(60).clamp(1, 500);
         Ok(RunService::new(&engine(ctx).db)
             .recent_in_workspace(workspace_id, limit)
@@ -711,6 +745,7 @@ impl Query {
         agent_id: Option<Uuid>,
         model: Option<String>,
     ) -> async_graphql::Result<async_graphql::Json<serde_json::Value>> {
+        access::member(ctx, workspace_id).await?;
         cost::report(
             &engine(ctx).db,
             workspace_id,
@@ -729,6 +764,7 @@ impl Query {
         run_id: Uuid,
         after_seq: Option<i64>,
     ) -> async_graphql::Result<Vec<RunEvent>> {
+        access::run(ctx, run_id).await?;
         Ok(RunService::new(&engine(ctx).db)
             .events_after(run_id, after_seq.unwrap_or(0))
             .await?)
@@ -795,6 +831,7 @@ impl SubscriptionRoot {
         ctx: &Context<'_>,
         run_id: Uuid,
     ) -> async_graphql::Result<impl futures::Stream<Item = RunDiff>> {
+        access::run(ctx, run_id).await?;
         let engine = ctx.data_unchecked::<Arc<Engine>>();
         Ok(engine.watch_diff(run_id).await?)
     }
@@ -2966,6 +3003,7 @@ mod lumi_questions;
 mod memories;
 mod proposals;
 mod pull_upkeep;
+mod reads;
 mod ready;
 mod release_drafts;
 mod releases;
@@ -2973,6 +3011,8 @@ mod repository;
 mod routines;
 mod splits;
 mod stuck;
+#[cfg(test)]
+pub(crate) mod testing;
 mod tool_folders;
 mod turn_readings;
 

@@ -174,7 +174,7 @@ mod tests {
     use super::*;
     use crate::auth::CurrentUser;
     use crate::engine::Engine;
-    use crate::gql;
+    use crate::gql::testing::schema_as_owner;
     use std::sync::Arc;
     use std::{env, fs};
 
@@ -353,7 +353,7 @@ mod tests {
             data_dir: db.data_dir.clone(),
             changes: db.changes.clone(),
         };
-        let schema = gql::build_schema(Arc::new(Engine::new(gql_db)));
+        let schema = schema_as_owner(Arc::new(Engine::new(gql_db))).await;
         let result = schema
             .execute(format!(
                 "query {{ costReport(workspaceId: \"{workspace}\", period: \"7d\") }}"

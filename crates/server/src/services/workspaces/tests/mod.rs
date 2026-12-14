@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::testing::TestDb;
+use crate::services::MemberService;
 
 /// An empty database, which starts with its one local workspace.
 async fn server() -> (TestDb, Uuid) {
@@ -77,4 +78,46 @@ async fn lumis_harnesses_are_listed_once_and_only_when_chosen() {
         .unwrap();
     let after = workspaces.lumi_harnesses_in_use().await.unwrap().unwrap();
     assert_eq!(after, ["claude_code"]);
+}
+
+/// A person with no workspace yet, by SQL: the users table is all it needs.
+async fn person(db: &TestDb, name: &str) -> Uuid {
+    let id = Uuid::now_v7();
+    sqlx::query("insert into users (id, name, email, created_at) values (?, ?, ?, ?)")
+        .bind(id)
+        .bind(name)
+        .bind(format!("{name}@example.test"))
+        .bind(now_rfc3339())
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    id
+}
+
+#[tokio::test]
+async fn a_person_gets_only_the_workspaces_they_are_a_member_of() {
+    let (db, _local) = server().await;
+    let workspaces = WorkspaceService::new(&db);
+    let bali = workspaces.create("Bali", "BAL").await.unwrap();
+    let joined = person(&db, "Tamsin").await;
+    MemberService::new(&db)
+        .add_owner(bali.id, joined)
+        .await
+        .unwrap();
+    let ids: Vec<Uuid> = workspaces
+        .of_member(joined)
+        .await
+        .unwrap()
+        .iter()
+        .map(|w| w.id)
+        .collect();
+    assert_eq!(ids, [bali.id]);
+}
+
+#[tokio::test]
+async fn a_person_in_no_workspace_gets_an_empty_list() {
+    let (db, _local) = server().await;
+    let nobody = person(&db, "Orrin").await;
+    let found = WorkspaceService::new(&db).of_member(nobody).await.unwrap();
+    assert!(found.is_empty());
 }
