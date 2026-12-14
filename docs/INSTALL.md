@@ -38,7 +38,9 @@ Where the binaries come from:
 - **A release asset.** Each release publishes three tarballs, each holding one
   `hulahoop` binary: `hulahoop-aarch64-apple-darwin.tar.gz`,
   `hulahoop-x86_64-unknown-linux-gnu.tar.gz`, and
-  `hulahoop-aarch64-unknown-linux-gnu.tar.gz`, and their checksums in `SHA256SUMS`.
+  `hulahoop-aarch64-unknown-linux-gnu.tar.gz`, and their checksums in `SHA256SUMS`,
+  which also lists `VERSION` (the release's version, one line) and is signed with
+  the updater's key in `SHA256SUMS.sig`.
   The two Linux tarballs also carry `jj` in `tools/jj`, which the binary puts first
   on its own PATH. Unpack the one that matches the host and
   run `./hulahoop up`; no checkout, no nix. The Linux builds come from plain `cargo`

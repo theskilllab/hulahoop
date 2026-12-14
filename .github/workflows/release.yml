@@ -20,7 +20,9 @@ env:
 #   hulahoop-x86_64-unknown-linux-gnu.tar.gz
 #   hulahoop-aarch64-unknown-linux-gnu.tar.gz
 #   Hulahoop_<version>_aarch64.app.tar.gz   the app's update, when updates are signed
-#   SHA256SUMS                              the checksum of every other file
+#   VERSION                                 the tag without its v, one line
+#   SHA256SUMS                              the checksum of every other file but its signature
+#   SHA256SUMS.sig                          SHA256SUMS signed with the updater's key, when it is set
 #   latest.json                             what the app's updater reads; stable releases only
 #
 # The desktop is a macOS product (Tauri + WKWebView); the host that runs the agents
@@ -40,8 +42,9 @@ env:
 #             build, and add their files to the page as each one finishes. A
 #             file added twice is replaced, so "Re-run failed jobs" after a
 #             cancelled Mac job carries on from where it stopped.
-#   promote   once every build is in: Downloads, SHA256SUMS, latest.json, then
-#             "latest". A release is complete when it has SHA256SUMS.
+#   promote   once every build is in: Downloads, VERSION, the signature,
+#             SHA256SUMS, latest.json, then "latest". A release is complete
+#             when it has SHA256SUMS.
 #   stable    moves the `stable` branch.
 #   verify    checks what is published, as a user gets it.
 #
@@ -172,6 +175,11 @@ jobs:
           HULAHOOP_UPDATER_PUBKEY: ${{ vars.UPDATER_PUBLIC_KEY }}
         run: nix develop --command just bundle aarch64-apple-darwin
       - name: pack the server, the runner, and the cli
+        # The host binary says its version and holds the key `hulahoop update`
+        # checks SHA256SUMS.sig with.
+        env:
+          HULAHOOP_VERSION: ${{ github.ref_name }}
+          HULAHOOP_UPDATER_PUBKEY: ${{ vars.UPDATER_PUBLIC_KEY }}
         run: nix develop --command just headless aarch64-apple-darwin
       - name: verify the app needs nothing but macOS
         run: |
@@ -328,6 +336,11 @@ jobs:
           workspaces: |
             . -> target
       - name: pack the server, the runner, and the cli
+        # The host binary says its version and holds the key `hulahoop update`
+        # checks SHA256SUMS.sig with.
+        env:
+          HULAHOOP_VERSION: ${{ github.ref_name }}
+          HULAHOOP_UPDATER_PUBKEY: ${{ vars.UPDATER_PUBLIC_KEY }}
         run: bash scripts/headless.sh ${{ matrix.target }}
       - name: the binaries run without nix
         run: |
@@ -361,12 +374,16 @@ jobs:
       contents: write
     outputs:
       stable: ${{ steps.page.outputs.stable }}
+      signs: ${{ env.SIGNS }}
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       TAG: ${{ github.ref_name }}
       REPO: ${{ github.repository }}
       SIGNED: ${{ needs.app.outputs.signed }}
       UPDATES: ${{ needs.app.outputs.updates }}
+      # Not UPDATES: a pre-release and a build without Apple's certificate are
+      # signed too, so a host on an rc can update to the final version.
+      SIGNS: ${{ secrets.UPDATER_PRIVATE_KEY != '' && vars.UPDATER_PUBLIC_KEY != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -417,12 +434,39 @@ jobs:
             fi
           done < release/SHA256SUMS
           if [[ "$MISSING" == 1 ]]; then exit 1; fi
+          # What `hulahoop update` reads first; listed, so it is checked like the rest.
+          printf '%s\n' "${TAG#v}" > release/VERSION
+          (cd release && sha256sum -- VERSION) >> release/SHA256SUMS
           if [[ -f release/latest.json ]]; then
             (cd release && sha256sum -- latest.json) >> release/SHA256SUMS
           fi
           cat release/SHA256SUMS
-      - name: publish SHA256SUMS, then latest.json
+      - uses: pnpm/action-setup@v4
+        if: env.SIGNS == 'true'
+        with:
+          version: 12.9.0
+      - name: the signer
+        if: env.SIGNS == 'true'
+        run: pnpm --prefix apps/desktop install --frozen-lockfile
+      - name: sign SHA256SUMS
+        if: env.SIGNS == 'true'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATER_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.UPDATER_PRIVATE_KEY_PASSWORD }}
+        run: pnpm --prefix apps/desktop tauri signer sign release/SHA256SUMS
+      - name: the signature is the updater key's
+        # A signature from another key would make every host refuse the release.
+        if: env.SIGNS == 'true'
+        env:
+          PUBKEY: ${{ vars.UPDATER_PUBLIC_KEY }}
+        run: node apps/desktop/scripts/release.mjs same-key --sig release/SHA256SUMS.sig --pubkey "$PUBKEY"
+      - name: publish VERSION and the signature, then SHA256SUMS, then latest.json
+        # SHA256SUMS makes the release complete, so what it vouches for is there first.
         run: |
+          gh release upload "$TAG" release/VERSION --repo "$REPO" --clobber
+          if [[ -f release/SHA256SUMS.sig ]]; then
+            gh release upload "$TAG" release/SHA256SUMS.sig --repo "$REPO" --clobber
+          fi
           gh release upload "$TAG" release/SHA256SUMS --repo "$REPO" --clobber
           if [[ -f release/latest.json ]]; then
             gh release upload "$TAG" release/latest.json --repo "$REPO" --clobber
@@ -469,6 +513,7 @@ jobs:
       REPO: ${{ github.repository }}
       UPDATES: ${{ needs.app.outputs.updates }}
       STABLE: ${{ needs.promote.outputs.stable }}
+      SIGNS: ${{ needs.promote.outputs.signs }}
       PUBKEY: ${{ vars.UPDATER_PUBLIC_KEY }}
     steps:
       - uses: actions/checkout@v4
@@ -498,13 +543,17 @@ jobs:
           fi
       - name: the release is right
         run: |
-          MANIFEST=()
+          OPTIONAL=()
           if [[ -f seen/latest.json ]]; then
-            MANIFEST=(--manifest seen/latest.json --pubkey "$PUBKEY")
+            OPTIONAL+=(--manifest seen/latest.json)
+          fi
+          if [[ -f published/SHA256SUMS.sig ]]; then
+            OPTIONAL+=(--sig published/SHA256SUMS.sig)
           fi
           if ! node apps/desktop/scripts/release.mjs problems --tag "$TAG" --updates "$UPDATES" --stable "$STABLE" \
+            --signs "$SIGNS" --version published/VERSION --pubkey "$PUBKEY" \
             --assets seen/assets.txt --sums published/SHA256SUMS --body seen/body.md \
-            --tag-sha "$TAG_SHA" --stable-sha "${STABLE_SHA:-}" "${MANIFEST[@]}" > problems.txt; then
+            --tag-sha "$TAG_SHA" --stable-sha "${STABLE_SHA:-}" "${OPTIONAL[@]}" > problems.txt; then
             while read -r problem; do
               echo "::error::$problem"
             done < problems.txt

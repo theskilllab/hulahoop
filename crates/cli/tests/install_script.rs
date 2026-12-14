@@ -8,7 +8,7 @@
 //! too, so nothing here needs root, a network or a particular machine.
 
 use std::fs::Permissions;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -356,4 +356,425 @@ fn the_release_address_follows_hulahoop_version_then_latest() {
         );
         assert!(calls.contains("-fsSL"), "curl -fsSL:\n{calls}");
     }
+}
+
+// The steps `hulahoop update` calls: `HULAHOOP_INSTALL_STEP=check|fetch|unpack`
+// in `HULAHOOP_INSTALL_DIR`. A step leaves its files in the directory, runs no
+// `hulahoop install`, prints nothing when it succeeds and one
+// `hulahoop update: …` line when it fails.
+
+const MAC: &str = "hulahoop-aarch64-apple-darwin.tar.gz";
+
+/// The first match for `tool` on the real `PATH`, so a stand-in can call the
+/// real program by its absolute path.
+fn real(tool: &str) -> Option<PathBuf> {
+    env::var("PATH")
+        .unwrap_or_default()
+        .split(':')
+        .map(|dir| Path::new(dir).join(tool))
+        .find(|path| path.is_file())
+}
+
+/// The names in a directory, sorted.
+fn names(dir: &Path) -> Vec<String> {
+    let mut found: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    found.sort();
+    found
+}
+
+/// `SHA256SUMS` with the first digit of `name`'s line changed.
+fn flip_line(sums: &str, name: &str) -> String {
+    sums.lines()
+        .map(|line| {
+            if line.ends_with(name) {
+                let flipped = if line.starts_with('0') { "1" } else { "0" };
+                format!("{flipped}{}\n", &line[1..])
+            } else {
+                format!("{line}\n")
+            }
+        })
+        .collect()
+}
+
+impl World {
+    /// Writes the release's `VERSION` and lists it in `SHA256SUMS`.
+    fn version(&self, text: &str) {
+        fs::write(self.dist.join("VERSION"), text).unwrap();
+        let sums = Command::new("sha256sum")
+            .arg("VERSION")
+            .current_dir(&self.dist)
+            .output()
+            .expect("run sha256sum");
+        let mut listed = fs::read_to_string(self.dist.join("SHA256SUMS")).unwrap_or_default();
+        listed.push_str(&String::from_utf8_lossy(&sums.stdout));
+        fs::write(self.dist.join("SHA256SUMS"), listed).unwrap();
+    }
+
+    /// Puts a placeholder `SHA256SUMS.sig` on the release; nothing in the
+    /// script reads its content.
+    fn sign(&self) {
+        fs::write(
+            self.dist.join("SHA256SUMS.sig"),
+            "untrusted comment: placeholder\n",
+        )
+        .unwrap();
+    }
+
+    /// A release for `asset` with `VERSION` and a signature: what `check`
+    /// and `fetch` expect.
+    fn signed_release(&self, asset: &str) {
+        self.release(asset);
+        self.version("0.5.0\n");
+        self.sign();
+    }
+
+    /// The directory a step works in, created empty.
+    fn work(&self) -> PathBuf {
+        let dir = self.root.join("work");
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn step_command(&self, step: &str, dir: &Path, args: &[&str]) -> Command {
+        let mut command = self.command(args);
+        command
+            .env("HULAHOOP_INSTALL_STEP", step)
+            .env("HULAHOOP_INSTALL_DIR", dir)
+            .env(
+                "HULAHOOP_RELEASE_URL",
+                format!("file://{}", self.dist.display()),
+            );
+        command
+    }
+
+    fn step(&self, step: &str, dir: &Path) -> Output {
+        self.step_command(step, dir, &[])
+            .output()
+            .expect("run scripts/install.sh")
+    }
+
+    /// Puts a `curl` in front of the real one that logs its argv first.
+    fn log_curl(&self) {
+        let curl = real("curl").expect("curl on PATH");
+        executable(
+            &self.bin.join("curl"),
+            &format!(
+                "#!/bin/sh\necho \"curl argv: $*\" >> '{}'\nexec '{}' \"$@\"\n",
+                self.log.display(),
+                curl.display()
+            ),
+        );
+    }
+}
+
+/// What every step promises about what it did not do.
+fn assert_ran_nothing(world: &World, out: &str) {
+    let calls = world.calls();
+    assert!(
+        !calls.contains("hulahoop argv"),
+        "no install ran:\n{calls}\n{out}"
+    );
+    assert!(!calls.contains("sudo argv"), "no sudo ran:\n{calls}\n{out}");
+    assert!(!out.contains("sudo"), "no sudo line:\n{out}");
+    assert_eq!(
+        fs::read_dir(&world.tmp).unwrap().count(),
+        0,
+        "a step makes no temporary directory"
+    );
+}
+
+#[test]
+fn check_leaves_version_sums_and_signature_and_no_asset() {
+    let world = World::new("check", "Linux", "x86_64");
+    world.signed_release(X86);
+    world.log_curl();
+    let dir = world.work();
+
+    let output = world.step("check", &dir);
+    let out = text(&output);
+    assert_eq!(output.status.code(), Some(0), "{out}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "",
+        "a step prints nothing on success"
+    );
+    assert_eq!(names(&dir), ["SHA256SUMS", "SHA256SUMS.sig", "VERSION"]);
+    assert_eq!(fs::read_to_string(dir.join("VERSION")).unwrap(), "0.5.0\n");
+    assert!(
+        !world.calls().contains(X86),
+        "check downloads no asset:\n{}",
+        world.calls()
+    );
+    assert_ran_nothing(&world, &out);
+}
+
+/// `check` needs no release for the machine, so it works on any of them.
+#[test]
+fn check_works_on_a_machine_no_release_is_built_for() {
+    let world = World::new("checkany", "Darwin", "x86_64");
+    world.signed_release(X86);
+    let dir = world.work();
+
+    let output = world.step("check", &dir);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output));
+}
+
+#[test]
+fn check_fails_on_a_version_that_does_not_match_its_checksum() {
+    let world = World::new("badversion", "Linux", "x86_64");
+    world.signed_release(X86);
+    fs::write(world.dist.join("VERSION"), "0.5.1\n").unwrap();
+    let dir = world.work();
+
+    let output = world.step("check", &dir);
+    let out = String::from_utf8_lossy(&output.stderr).to_string();
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output));
+    assert!(out.contains("hulahoop update: "), "{out}");
+    assert!(out.contains("VERSION"), "the error names VERSION:\n{out}");
+    assert_ran_nothing(&world, &out);
+}
+
+#[test]
+fn check_on_a_release_without_a_signature_says_it_is_not_signed() {
+    let world = World::new("unsigned", "Linux", "x86_64");
+    world.release(X86);
+    world.version("0.5.0\n");
+    let dir = world.work();
+
+    let output = world.step("check", &dir);
+    let out = String::from_utf8_lossy(&output.stderr).to_string();
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output));
+    assert!(
+        out.contains("hulahoop update: this release is not signed"),
+        "{out}"
+    );
+    assert!(out.contains("SHA256SUMS.sig"), "{out}");
+}
+
+#[test]
+fn check_on_a_release_without_version_names_version() {
+    let world = World::new("noversion", "Linux", "x86_64");
+    world.release(X86);
+    world.sign();
+    let dir = world.work();
+
+    let output = world.step("check", &dir);
+    let out = String::from_utf8_lossy(&output.stderr).to_string();
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output));
+    assert!(out.contains("hulahoop update: "), "{out}");
+    assert!(out.contains("has no VERSION"), "{out}");
+}
+
+#[test]
+fn fetch_leaves_the_asset_too() {
+    let world = World::new("fetch", "Linux", "x86_64");
+    world.signed_release(X86);
+    let dir = world.work();
+
+    let output = world.step("fetch", &dir);
+    let out = text(&output);
+    assert_eq!(output.status.code(), Some(0), "{out}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    assert_eq!(
+        names(&dir),
+        ["SHA256SUMS", "SHA256SUMS.sig", "VERSION", X86]
+    );
+    assert!(!dir.join("release").exists(), "fetch unpacks nothing");
+    assert_ran_nothing(&world, &out);
+}
+
+#[test]
+fn fetch_fails_on_a_wrong_checksum_for_the_asset_and_unpacks_nothing() {
+    let world = World::new("fetchbad", "Linux", "x86_64");
+    world.signed_release(X86);
+    let sums = fs::read_to_string(world.dist.join("SHA256SUMS")).unwrap();
+    fs::write(world.dist.join("SHA256SUMS"), flip_line(&sums, X86)).unwrap();
+    let dir = world.work();
+
+    let output = world.step("fetch", &dir);
+    let out = String::from_utf8_lossy(&output.stderr).to_string();
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output));
+    assert!(out.contains("hulahoop update: "), "{out}");
+    assert!(out.contains(X86), "the error names the asset:\n{out}");
+    assert!(!dir.join("release").exists());
+    assert_ran_nothing(&world, &out);
+}
+
+#[test]
+fn unpack_after_fetch_gives_the_release_and_runs_nothing() {
+    let world = World::new("unpack", "Linux", "x86_64");
+    world.signed_release(X86);
+    let dir = world.work();
+    let fetched = world.step("fetch", &dir);
+    assert_eq!(fetched.status.code(), Some(0), "{}", text(&fetched));
+
+    let output = world.step("unpack", &dir);
+    let out = text(&output);
+    assert_eq!(output.status.code(), Some(0), "{out}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    assert!(dir.join("release/hulahoop").is_file(), "{out}");
+    assert!(dir.join("release/tools/jj").is_file(), "{out}");
+    assert_ran_nothing(&world, &out);
+}
+
+#[test]
+fn unpack_in_an_empty_directory_says_to_fetch_first() {
+    let world = World::new("unpackempty", "Linux", "x86_64");
+    world.signed_release(X86);
+    let dir = world.work();
+
+    let output = world.step("unpack", &dir);
+    let out = String::from_utf8_lossy(&output.stderr).to_string();
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output));
+    assert!(out.contains("hulahoop update: "), "{out}");
+    assert!(out.contains(X86), "{out}");
+    assert!(out.contains("fetch step"), "{out}");
+    assert!(!dir.join("release").exists());
+}
+
+/// In a step a Mac on Apple silicon is a machine a release is built for;
+/// without a step the script still refuses it (tested above).
+#[test]
+fn a_step_on_a_mac_on_arm64_fetches_the_mac_asset() {
+    let world = World::new("macstep", "Darwin", "arm64");
+    world.signed_release(MAC);
+    let dir = world.work();
+
+    let output = world.step("fetch", &dir);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output));
+    assert!(dir.join(MAC).is_file(), "{:?}", names(&dir));
+}
+
+#[test]
+fn a_step_on_an_intel_mac_is_refused() {
+    let world = World::new("intelmac", "Darwin", "x86_64");
+    world.signed_release(MAC);
+    let dir = world.work();
+
+    let output = world.step("fetch", &dir);
+    let out = String::from_utf8_lossy(&output.stderr).to_string();
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output));
+    assert!(
+        out.contains("hulahoop update: no release is built for a Mac on x86_64"),
+        "{out}"
+    );
+    assert!(!dir.join(MAC).exists());
+}
+
+/// Each refusal of how a step was called comes before any download.
+#[test]
+fn a_bad_directory_an_unknown_step_or_an_argument_is_refused_before_any_download() {
+    let world = World::new("refusals", "Linux", "x86_64");
+    world.signed_release(X86);
+    world.log_curl();
+    let dir = world.work();
+    let file = world.root.join("a-file");
+    fs::write(&file, "").unwrap();
+    let missing = world.root.join("missing");
+
+    let cases: [(&str, &Path, &[&str], &str); 4] = [
+        (
+            "check",
+            &missing,
+            &[],
+            "HULAHOOP_INSTALL_DIR is not a directory: ",
+        ),
+        (
+            "check",
+            &file,
+            &[],
+            "HULAHOOP_INSTALL_DIR is not a directory: ",
+        ),
+        (
+            "install",
+            &dir,
+            &[],
+            "unknown step install; one of check, fetch, unpack",
+        ),
+        (
+            "check",
+            &dir,
+            &["--port", "9100"],
+            "a step takes no arguments",
+        ),
+    ];
+    for (step, at, args, refusal) in cases {
+        let output = world
+            .step_command(step, at, args)
+            .output()
+            .expect("run scripts/install.sh");
+        let out = String::from_utf8_lossy(&output.stderr).to_string();
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{step} {at:?} {args:?}:\n{out}"
+        );
+        assert!(
+            out.contains(&format!("hulahoop update: {refusal}")),
+            "{step} {at:?} {args:?}:\n{out}"
+        );
+    }
+    assert!(
+        !world.calls().contains("curl argv"),
+        "nothing was downloaded:\n{}",
+        world.calls()
+    );
+    assert!(!missing.exists(), "the missing directory is not made");
+    assert_eq!(names(&dir), Vec::<String>::new());
+}
+
+/// A Mac has `shasum` and no `sha256sum`. The `PATH` here holds only the
+/// tools the script uses, with a `shasum` stand-in that logs its argv and
+/// hands the rest to the real `sha256sum`.
+#[test]
+fn a_machine_without_sha256sum_checks_with_shasum() {
+    let world = World::new("shasum", "Linux", "x86_64");
+    world.signed_release(X86);
+    let dir = world.work();
+    let tools = world.root.join("tools");
+    fs::create_dir_all(&tools).unwrap();
+    for tool in [
+        "bash", "curl", "awk", "tar", "gzip", "mkdir", "cat", "rm", "mktemp", "env", "dirname",
+        "basename", "grep", "sed", "head", "tr", "cut", "ls", "printf", "test",
+    ] {
+        if let Some(path) = real(tool) {
+            symlink(path, tools.join(tool)).unwrap();
+        }
+    }
+    symlink(world.bin.join("uname"), tools.join("uname")).unwrap();
+    let bash = real("bash").expect("bash on PATH");
+    let sha256sum = real("sha256sum").expect("sha256sum on PATH");
+    executable(
+        &tools.join("shasum"),
+        &format!(
+            "#!{}\necho \"shasum argv: $*\" >> '{}'\n[ \"$1\" = -a ] && [ \"$2\" = 256 ] || exit 64\nshift 2\nexec '{}' \"$@\"\n",
+            bash.display(),
+            world.log.display(),
+            sha256sum.display()
+        ),
+    );
+
+    let output = Command::new(&bash)
+        .arg(repo_root().join("scripts/install.sh"))
+        .env_clear()
+        .env("PATH", &tools)
+        .env("TMPDIR", &world.tmp)
+        .env("HOME", world.root.join("home"))
+        .env("HULAHOOP_INSTALL_STEP", "check")
+        .env("HULAHOOP_INSTALL_DIR", &dir)
+        .env(
+            "HULAHOOP_RELEASE_URL",
+            format!("file://{}", world.dist.display()),
+        )
+        .output()
+        .expect("run scripts/install.sh");
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output));
+    assert!(
+        world.calls().contains("shasum argv: -a 256"),
+        "shasum was called with -a 256:\n{}",
+        world.calls()
+    );
 }

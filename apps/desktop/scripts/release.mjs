@@ -13,12 +13,14 @@
  *   downloads --body FILE --signed B   the page's text with Downloads, or nothing when it has it
  *   notes --body FILE --tag TAG --manifest FILE   latest.json with the page's notes
  *   stable --tag TAG --prerelease B    whether the release moves "latest" and `stable`
- *   expected --tag TAG --updates B --stable B     the asset names, one per line
+ *   expected --tag TAG --updates B --stable B [--signs B]   the asset names, one per line
  *   problems --tag TAG --updates B --stable B --assets FILE --sums FILE --body FILE
- *            --tag-sha SHA [--stable-sha SHA] [--manifest FILE --pubkey KEY]
+ *            --tag-sha SHA [--stable-sha SHA] [--signs B --version FILE --pubkey KEY]
+ *            [--manifest FILE] [--sig FILE]
  *                                      what is wrong with the published release, one per line
+ *   same-key --sig FILE --pubkey KEY   refuses a signature made with a key other than KEY's
  */
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { sameKey } from "./update-manifest.mjs";
@@ -28,9 +30,14 @@ const UNSIGNED = "The build is unsigned: right-click the app and choose Open.";
 const DOWNLOADS = /^## Downloads[ \t\r]*$/gm;
 const HEADING = /^## (.*?)\s*$/;
 const SUMS = "SHA256SUMS";
+const SIG = "SHA256SUMS.sig";
+const VERSION = "VERSION";
 const MANIFEST = "latest.json";
 /** The server archives: the Mac one comes from the `app` job, the Linux ones from `headless`. */
 const TRIPLES = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"];
+const BEFORE_YOU_UPDATE =
+  "**Before you update** a host, check that no run is active. `hulahoop update` does that for you: it stops when a run is active, and `hulahoop update --wait` waits for it to end instead. A host that answers that `update` is not a command is older than the command; run the install command above again.";
+const FOREIGN_SIG = `${SUMS} was signed with a key other than UPDATER_PUBLIC_KEY; no installed hulahoop would accept it`;
 
 /** The one line a page gets when nobody wrote its notes (a tag pushed by hand). */
 export function builtIn(tag) {
@@ -43,6 +50,7 @@ export function downloads(signed) {
   return [
     `**The desktop app** (\`Hulahoop_<version>_aarch64.dmg\`) needs macOS 14 on Apple silicon. ${signing}`,
     "**The host that runs the agents** takes one of the `hulahoop-*.tar.gz` assets — one `hulahoop` binary that runs the server, the runner, and the CLI; the Linux ones carry `jj` too. On Linux, install it as a service with `curl -fsSL https://raw.githubusercontent.com/theskilllab/hulahoop/stable/scripts/install.sh | bash` (docs/UBUNTU.md); it needs no nix unless a repository uses a flake, and then nix and direnv. On macOS, unpack the asset, put `jj` on the PATH and run `./hulahoop up --listen 0.0.0.0 --port 9000`. The host needs the agent CLIs; the Mac only needs the app.",
+    BEFORE_YOU_UPDATE,
   ].join("\n\n");
 }
 
@@ -145,9 +153,10 @@ export function stableRelease(tag, prerelease) {
 }
 
 /** The asset names a complete release has. */
-export function expected(tag, { updates, stable }) {
+export function expected(tag, { updates, stable, signs }) {
   const version = tag.replace(/^v/, "");
-  const names = [`Hulahoop_${version}_aarch64.dmg`, ...TRIPLES.map((triple) => `hulahoop-${triple}.tar.gz`), SUMS];
+  const names = [`Hulahoop_${version}_aarch64.dmg`, ...TRIPLES.map((triple) => `hulahoop-${triple}.tar.gz`), VERSION, SUMS];
+  if (signs) names.push(SIG);
   if (updates) names.push(`Hulahoop_${version}_aarch64.app.tar.gz`);
   if (updates && stable) names.push(MANIFEST);
   return names;
@@ -162,12 +171,14 @@ function listed(sums) {
     .map((match) => match[1]);
 }
 
-function assetProblems({ tag, updates, stable, assets, sums }) {
-  const found = expected(tag, { updates, stable })
+function assetProblems({ tag, updates, stable, signs, assets, sums }) {
+  const found = expected(tag, { updates, stable, signs })
     .filter((name) => !assets.includes(name))
     .map((name) => `${name} is not on the page`);
   const names = listed(sums);
-  for (const name of assets.filter((asset) => asset !== SUMS && !names.includes(asset))) {
+  // The signature is made from SHA256SUMS, so it can never be listed in it.
+  if (names.includes(SIG)) found.push(`${SUMS} lists its own signature`);
+  for (const name of assets.filter((asset) => asset !== SUMS && asset !== SIG && !names.includes(asset))) {
     found.push(`${SUMS} does not list ${name}`);
   }
   for (const name of names.filter((listedName) => !assets.includes(listedName))) {
@@ -191,9 +202,23 @@ function manifestProblems({ tag, assets, manifest, pubkey }) {
   return found;
 }
 
+/**
+ * What `hulahoop update` reads before the archive: `VERSION` and the
+ * signature. A missing file is already reported as not on the page.
+ */
+function updateProblems({ tag, signs, version, sig, pubkey }) {
+  const found = [];
+  const wanted = tag.replace(/^v/, "");
+  if (typeof version === "string" && version.trim() !== wanted) {
+    found.push(`${VERSION} says ${version.trim()}, not ${wanted}`);
+  }
+  if (signs && sig && !sameKey(pubkey, sig)) found.push(`${SIG} is signed with a key other than UPDATER_PUBLIC_KEY`);
+  return found;
+}
+
 /** What is wrong with a published release, one sentence each; empty when it is right. */
 export function problems(release) {
-  const found = assetProblems(release);
+  const found = [...assetProblems(release), ...updateProblems(release)];
   const headings = release.body.match(DOWNLOADS)?.length ?? 0;
   if (headings !== 1) found.push(`the page has ${headings} Downloads headings, not one`);
   if (release.stable && release.stableSha !== release.tagSha) {
@@ -216,6 +241,7 @@ const read = (file) => readFileSync(file, "utf8");
 const json = (file) => JSON.parse(read(file));
 const yes = (value) => value === "true";
 const lines = (text) => text.split("\n").filter((line) => line.trim() !== "");
+const readIfThere = (file) => (file && existsSync(file) ? read(file) : null);
 
 const COMMANDS = {
   ci: ({ runs }) => {
@@ -228,12 +254,17 @@ const COMMANDS = {
   downloads: ({ body, signed }) => ({ out: withDownloads(read(body), yes(signed)) ?? "", raw: true }),
   notes: ({ body, tag, manifest }) => ({ out: JSON.stringify(withNotes(json(manifest), notes(read(body), tag)), null, 2) }),
   stable: ({ tag, prerelease }) => ({ out: String(stableRelease(tag, yes(prerelease))) }),
-  expected: ({ tag, updates, stable }) => ({ out: expected(tag, { updates: yes(updates), stable: yes(stable) }).join("\n") }),
+  expected: ({ tag, updates, stable, signs }) => ({
+    out: expected(tag, { updates: yes(updates), stable: yes(stable), signs: yes(signs) }).join("\n"),
+  }),
   problems: (o) => {
     const found = problems({
       tag: o.tag,
       updates: yes(o.updates),
       stable: yes(o.stable),
+      signs: yes(o.signs),
+      version: readIfThere(o.version),
+      sig: readIfThere(o.sig),
       assets: lines(read(o.assets)).map((name) => name.trim()),
       sums: read(o.sums),
       body: read(o.body),
@@ -244,6 +275,7 @@ const COMMANDS = {
     });
     return { out: found.join("\n"), refusal: found.length ? `${found.length} problem(s) with the release` : null };
   },
+  "same-key": ({ sig, pubkey }) => ({ out: "", refusal: sameKey(pubkey, read(sig)) ? null : FOREIGN_SIG }),
 };
 
 function main([command, ...argv]) {
