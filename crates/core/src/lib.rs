@@ -12,6 +12,7 @@ pub mod lumi_reply;
 pub mod memory;
 pub mod pricing;
 pub mod redact;
+pub mod release;
 pub mod runspec;
 pub mod stop;
 pub mod transcript;

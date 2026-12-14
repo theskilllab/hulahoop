@@ -12,3 +12,4 @@ mod onboarding_run;
 mod project_repos;
 mod repository;
 mod task_files;
+mod update;

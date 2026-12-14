@@ -56,6 +56,7 @@ mod part_of;
 mod refused_report;
 mod repository;
 mod sub_tasks_input;
+mod update;
 
 pub struct ApiState {
     pub engine: Arc<Engine>,
@@ -174,6 +175,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         // The desktop fetches artifact bytes with its bearer token, so a download is
         // an authenticated read rather than a public URL.
         .route("/artifacts/{id}", routing::get(artifact_bytes))
+        .merge(update::routes())
         .with_state(state)
 }
 
@@ -264,6 +266,9 @@ async fn claim_run(
     Json(body): Json<ClaimRequest>,
 ) -> ApiResult<Option<RunEnvelope>> {
     authorize(&state, &headers).map_err(|s| fail(s, "bad token"))?;
+    let Some(_claiming) = state.engine.claiming().await else {
+        return Ok(Json(None));
+    };
     let runner_id = body
         .runner_id
         .unwrap_or_else(|| state.runner_id_default.clone());
@@ -529,6 +534,9 @@ async fn claim_job(
     Json(request): Json<ClaimJobRequest>,
 ) -> ApiResult<Option<JobEnvelope>> {
     authorize(&state, &headers).map_err(|s| fail(s, "bad token"))?;
+    let Some(_claiming) = state.engine.claiming().await else {
+        return Ok(Json(None));
+    };
     let job = RunnerJobService::new(&state.engine.db)
         .claim(request.lumi)
         .await

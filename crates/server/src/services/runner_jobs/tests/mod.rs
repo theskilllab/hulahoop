@@ -6,6 +6,8 @@ use crate::services::{ProjectService, RepoService};
 use crate::tenancy::PROJECT_COLORS;
 use serde_json::json;
 
+mod active;
+
 /// An empty database with one repository to queue jobs for.
 async fn repository() -> (TestDb, Uuid) {
     let (db, workspace_id) = TestDb::new("jobs").await;
