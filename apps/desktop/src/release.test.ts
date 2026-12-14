@@ -5,6 +5,10 @@
  * commit is green, which release GitHub calls "latest", which files a release
  * must have, and what the last check finds wrong with a published release.
  */
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   builtIn,
@@ -23,6 +27,9 @@ import { manifest } from "../scripts/update-manifest.mjs";
 const SIGNED = "It is signed and notarized by Apple.";
 const UNSIGNED = "The build is unsigned: right-click the app and choose Open.";
 
+const BEFORE_YOU_UPDATE =
+  "**Before you update** a host, check that no run is active. `hulahoop update` does that for you: it stops when a run is active, and `hulahoop update --wait` waits for it to end instead. A host that answers that `update` is not a command is older than the command; run the install command above again.";
+
 const SUMMARY =
   "Sub-tasks now behave like one piece of work, several agents can share a sign-in without cutting each other off, and installing on Linux is one command.";
 
@@ -38,7 +45,7 @@ const V013 = `${SUMMARY}
 ## Before you update
 
 - **Update the server first, then the app.** The app tells you if the server is too old and waits.
-- **NixOS:** update the \`hulahoop\` input and rebuild. **Other Linux:** run the install command again.
+- **NixOS:** update the \`hulahoop\` input and rebuild. **Other Linux:** run \`hulahoop update\`.
 
 ## Highlights
 
@@ -77,9 +84,27 @@ describe("downloads", () => {
     expect(text).not.toContain("## Downloads");
   });
 
+  it("ends with the Before you update paragraph, which names hulahoop update and --wait", () => {
+    for (const signed of [true, false]) {
+      const paragraphs = downloads(signed).split("\n\n");
+      expect(paragraphs).toHaveLength(3);
+      const last = paragraphs[2];
+      expect(last.startsWith("**Before you update**")).toBe(true);
+      expect(last).toContain("`hulahoop update`");
+      expect(last).toContain("--wait");
+      expect(last).toBe(BEFORE_YOU_UPDATE);
+    }
+  });
+
   it("says how to open an unsigned build", () => {
     expect(downloads(false)).toContain(UNSIGNED);
     expect(downloads(false)).not.toContain(SIGNED);
+  });
+});
+
+describe("V013", () => {
+  it("tells other Linux hosts to run hulahoop update", () => {
+    expect(V013).toContain("**Other Linux:** run `hulahoop update`.");
   });
 });
 
@@ -268,14 +293,20 @@ const BUILDS = [
 ];
 const UPDATE = "Hulahoop_0.3.0_aarch64.app.tar.gz";
 
+const SIG = "SHA256SUMS.sig";
+
 describe("expected", () => {
   it.each([
-    [false, false, [...BUILDS, "SHA256SUMS"]],
-    [false, true, [...BUILDS, "SHA256SUMS"]],
-    [true, false, [...BUILDS, UPDATE, "SHA256SUMS"]],
-    [true, true, [...BUILDS, UPDATE, "SHA256SUMS", "latest.json"]],
-  ])("with updates %s and stable %s", (updates, stable, names) => {
-    expect([...expected("v0.3.0", { updates, stable })].sort()).toEqual([...names].sort());
+    [false, false, false, [...BUILDS, "VERSION", "SHA256SUMS"]],
+    [false, true, false, [...BUILDS, "VERSION", "SHA256SUMS"]],
+    [true, false, false, [...BUILDS, UPDATE, "VERSION", "SHA256SUMS"]],
+    [true, true, false, [...BUILDS, UPDATE, "VERSION", "SHA256SUMS", "latest.json"]],
+    [false, false, true, [...BUILDS, "VERSION", "SHA256SUMS", SIG]],
+    [false, true, true, [...BUILDS, "VERSION", "SHA256SUMS", SIG]],
+    [true, false, true, [...BUILDS, UPDATE, "VERSION", "SHA256SUMS", SIG]],
+    [true, true, true, [...BUILDS, UPDATE, "VERSION", "SHA256SUMS", SIG, "latest.json"]],
+  ])("with updates %s, stable %s and signs %s", (updates, stable, signs, names) => {
+    expect([...expected("v0.3.0", { updates, stable, signs })].sort()).toEqual([...names].sort());
   });
 });
 
@@ -291,15 +322,18 @@ const TAG_SHA = "a".repeat(40);
 
 /** Everything `verify` gathers about a release that is right. */
 function right() {
-  const assets = [...BUILDS, UPDATE, "SHA256SUMS", "latest.json"];
+  const assets = [...BUILDS, UPDATE, "VERSION", "SHA256SUMS", SIG, "latest.json"];
   const sums = assets
-    .filter((name) => name !== "SHA256SUMS")
+    .filter((name) => name !== "SHA256SUMS" && name !== SIG)
     .map((name, i) => `${String(i).repeat(64).slice(0, 64)}  ${name}`)
     .join("\n");
   return {
     tag: "v0.3.0",
     updates: true,
     stable: true,
+    signs: true,
+    version: "0.3.0\n",
+    sig: key("signature", 1),
     assets,
     sums: `${sums}\n`,
     body: withDownloads(V013, true),
@@ -379,8 +413,60 @@ describe("problems", () => {
     expect(problems({ ...right(), stableSha: "b".repeat(40) }).length).toBeGreaterThan(0);
   });
 
+  it("finds VERSION saying another version", () => {
+    const found = problems({ ...right(), version: "0.2.9\n" });
+    expect(found).toContain("VERSION says 0.2.9, not 0.3.0");
+  });
+
+  it("finds SHA256SUMS.sig signed with another key", () => {
+    const found = problems({ ...right(), sig: key("signature", 2) });
+    expect(found).toContain("SHA256SUMS.sig is signed with a key other than UPDATER_PUBLIC_KEY");
+  });
+
+  it("finds a signing release without SHA256SUMS.sig", () => {
+    const given = right();
+    const found = problems({ ...given, assets: given.assets.filter((name) => name !== SIG), sig: null });
+    expect(found).toContain(`${SIG} is not on the page`);
+  });
+
+  it("finds SHA256SUMS listing its own signature", () => {
+    const given = right();
+    const found = problems({ ...given, sums: `${given.sums}${"e".repeat(64)}  ${SIG}\n` });
+    expect(found).toContain("SHA256SUMS lists its own signature");
+  });
+
+  it("finds nothing wrong with a release that does not sign and has no signature", () => {
+    const given = right();
+    expect(problems({ ...given, signs: false, sig: null, assets: given.assets.filter((name) => name !== SIG) })).toEqual([]);
+  });
+
   it("finds latest.json on a pre-release", () => {
     const given = right();
     expect(problems({ ...given, stable: false, manifest: null, stableSha: "b".repeat(40) }).length).toBeGreaterThan(0);
+  });
+});
+
+describe("the same-key command", () => {
+  function sameKeyCommand(signature: string, pubkey: string) {
+    const dir = mkdtempSync(join(tmpdir(), "release-same-key-"));
+    const sig = join(dir, "SHA256SUMS.sig");
+    writeFileSync(sig, signature);
+    return spawnSync(process.execPath, ["scripts/release.mjs", "same-key", "--sig", sig, "--pubkey", pubkey], {
+      cwd: join(__dirname, ".."),
+      encoding: "utf8",
+    });
+  }
+
+  it("accepts a signature made with the public key's pair", () => {
+    const result = sameKeyCommand(key("signature", 1), key("public", 1));
+    expect(result.status, result.stderr).toBe(0);
+  });
+
+  it("refuses a signature made with another key", () => {
+    const result = sameKeyCommand(key("signature", 2), key("public", 1));
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      "SHA256SUMS was signed with a key other than UPDATER_PUBLIC_KEY; no installed hulahoop would accept it",
+    );
   });
 });
