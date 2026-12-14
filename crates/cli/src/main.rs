@@ -52,6 +52,7 @@ async fn main() -> Result<()> {
         Some("doctor") => doctor().await,
         Some("seed") => seed(&args[1..]).await,
         Some("install") => install::run(&args[1..]),
+        Some("update") => update::run(&args[1..]).await,
         Some("help") | Some("--help") | Some("-h") | None => {
             println!(
                 "hulahoop — the acceptance loop that keeps coding agents honest\n\
@@ -69,7 +70,10 @@ async fn main() -> Result<()> {
                  hulahoop doctor                                           check this machine\n  \
                  hulahoop install [--listen ADDR] [--port N] [--refresh-path]  a service (Linux)\n  \
                  \x20                [--install-packages] [--sandbox narrow|wide]  answer ahead\n  \
-                 \x20                [--prerequisites-by-hand]                change nothing it needs"
+                 \x20                [--prerequisites-by-hand]                change nothing it needs\n  \
+                 hulahoop update                                           install the latest release\n  \
+                 hulahoop update --check                                   show the installed and the latest\n  \
+                 hulahoop update --wait                                    wait for the work in flight first"
             );
             Ok(())
         }
