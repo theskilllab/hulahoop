@@ -9,7 +9,7 @@ use crate::mcp::tools::{self, Kind};
 use uuid::Uuid;
 
 /// The person tools Lumi uses only when a person asks in the conversation.
-const ASKED_ONLY_TOOLS: [&str; 12] = [
+const ASKED_ONLY_TOOLS: [&str; 15] = [
     "mark_task",
     "rerun_failed_checks",
     "update_branch",
@@ -22,10 +22,13 @@ const ASKED_ONLY_TOOLS: [&str; 12] = [
     "set_time_zone",
     "save_note",
     "forget_note",
+    "draft_release",
+    "update_release",
+    "delete_release",
 ];
 
 /// The person tools that only read (the parent plan's D4).
-const READS: [&str; 22] = [
+const READS: [&str; 23] = [
     "list_agents",
     "list_artifacts",
     "list_milestones",
@@ -43,6 +46,7 @@ const READS: [&str; 22] = [
     "read_comments",
     "read_costs",
     "read_effort",
+    "read_release",
     "read_routine",
     "read_run",
     "read_split",
@@ -55,7 +59,7 @@ const FALLBACK_VERB: &str = "made a change to";
 
 /// Each changing tool's verb, rest and whether it can be undone (the plan's
 /// table P4, placeholders named as the tool's own required arguments).
-const CHANGES: [(&str, &str, &str, bool); 38] = [
+const CHANGES: [(&str, &str, &str, bool); 41] = [
     ("create_task", "created", "", true),
     ("comment", "commented on", "", true),
     ("answer_question", "answered the question on", "", false),
@@ -106,6 +110,9 @@ const CHANGES: [(&str, &str, &str, bool); 38] = [
     ("start_routine", "started the routine", " {routine}", true),
     ("delete_routine", "deleted the routine", " {routine}", false),
     ("run_routine", "ran the routine", " {routine}", false),
+    ("draft_release", "drafted the release", " {version}", false),
+    ("update_release", "changed the release", " {release}", false),
+    ("delete_release", "deleted the release", " {release}", false),
     (
         "set_time_zone",
         "set the time zone",

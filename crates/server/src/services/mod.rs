@@ -21,6 +21,7 @@ pub mod milestones;
 pub mod personal_tokens;
 pub mod projects;
 pub mod pull_requests;
+pub mod release_drafts;
 pub mod releases;
 pub mod remedies;
 pub mod repos;

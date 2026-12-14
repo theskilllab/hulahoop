@@ -502,6 +502,11 @@ impl Args {
         self.text(name).unwrap_or_default()
     }
 
+    /// Whether the argument was given at all, an empty list included.
+    pub fn has(&self, name: &str) -> bool {
+        self.0.contains_key(name)
+    }
+
     pub fn flag(&self, name: &str, default: bool) -> bool {
         self.0.get(name).and_then(Value::as_bool).unwrap_or(default)
     }

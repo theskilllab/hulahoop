@@ -43,7 +43,7 @@ pub(crate) enum Undo {
 
 /// Every tool with an entry below, reading or changing.
 #[cfg(test)]
-const DECLARED: [&str; 60] = [
+const DECLARED: [&str; 64] = [
     "list_artifacts",
     "list_releases",
     "preview_release",
@@ -104,6 +104,10 @@ const DECLARED: [&str; 60] = [
     "read_agent_activity",
     "save_note",
     "forget_note",
+    "read_release",
+    "draft_release",
+    "update_release",
+    "delete_release",
 ];
 
 const fn change(verb: &'static str, rest: &'static str, undo: Undo) -> Effect {
@@ -148,7 +152,9 @@ pub(crate) fn effect(tool: &str) -> Effect {
         | "list_notes" | "updates" | "read_checklist" | "list_proposals" | "read_split"
         | "list_milestones" | "list_agents" | "read_costs" | "read_run" | "read_effort"
         | "list_routines" | "read_routine" | "list_releases" | "preview_release" => Effect::Reads,
-        "read_agent_activity" | "list_artifacts" | "read_artifact" => Effect::Reads,
+        "read_agent_activity" | "list_artifacts" | "read_artifact" | "read_release" => {
+            Effect::Reads
+        }
         "create_task" => change("created", "", Undo::WhenOffered),
         "comment" => change("commented on", "", Undo::WhenOffered),
         "answer_question" => change("answered the question on", "", Undo::Never),
@@ -200,6 +206,9 @@ pub(crate) fn effect(tool: &str) -> Effect {
         "start_routine" => asked_and_undone("started the routine", " {routine}"),
         "run_routine" => asked_only("ran the routine", " {routine}"),
         "delete_routine" => asked_only("deleted the routine", " {routine}"),
+        "draft_release" => asked_only("drafted the release", " {version}"),
+        "update_release" => asked_only("changed the release", " {release}"),
+        "delete_release" => asked_only("deleted the release", " {release}"),
         "set_time_zone" => asked_and_undone("set the time zone", " to {time_zone}"),
         "save_note" => asked_and_undone("remembered", ": {title}"),
         "forget_note" => asked_only("forgot a note", ""),

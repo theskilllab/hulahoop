@@ -318,6 +318,38 @@ name, empty for the workspace.
   is set null when the replacement is deleted, so forgetting a new note brings
   the old one back.
 
+## Releases
+
+A release made in Hulahoop is stored: a person drafts it from a milestone for
+one repository of that milestone's project, edits it, and publishes it.
+What it holds is still derived, as above.
+
+- **`releases`** is one row per release: the milestone, the repository, the
+  `version` (the tag name, unique per repository), an optional `name`, the
+  `target` as typed (a branch or a commit) and `target_commit`, the commit
+  GitHub said the target meant when it was last saved. A save without a
+  target never moves the commit. `notes` is null until a person edits them,
+  and a stored text is never regenerated. `prerelease` defaults to on for a
+  version with a suffix (a `-` directly after a digit). The publish columns
+  (`publish_started_at`, `publish_error`, `published_at`, `published_by`,
+  `github_release_id`, `github_url`) are written only by publishing; a row
+  is a draft while `published_at` is null, and only a draft that no publish
+  is waiting on can be changed or deleted.
+- **`release_left_out (release_id, issue_id)`** is the tasks a person left
+  out of the notes. Nothing else about a release's tasks is stored.
+- **Derived on read:** the tasks are the repository's release preview at
+  `target_commit` (counted as a pre-release when the row is one), each with
+  its mark; while the stored line does not hold the commit the list is empty
+  and says why, and the save that resolved it queued a fetch. Unedited notes
+  are one line per task not left out, `- {title} (#{pr})`.
+
+GraphQL reads and writes it as `releases(milestoneId)`, `release(id)`,
+`createRelease`, `updateRelease` and `deleteRelease`; MCP as
+`read_release`, `draft_release`, `update_release`, `delete_release` and
+`list_releases` with `drafts`. Both call the engine in
+`crates/server/src/release_drafts/`, which stores through
+`ReleaseDraftService`.
+
 ## Workspaces
 
 A workspace is the root of the tree: projects, milestones, artifacts and issues all

@@ -28,6 +28,7 @@ pub mod parents;
 pub mod proposals;
 pub mod pulls;
 pub mod rank;
+pub mod release_drafts;
 pub mod repo_choice;
 pub mod resume;
 pub mod routines;
