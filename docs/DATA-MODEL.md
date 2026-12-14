@@ -195,7 +195,10 @@ the work became.
   revision. A parent's status follows its sub-tasks: a move to Done or Merge
   on a parent that has not finished is refused, and its `merged_at` is
   written only when its last sub-task finishes. A task with a repository and no pull request lands the
-  reviewed head and records it as the revision.
+  reviewed head and records it as the revision. When no run published a
+  head, there is nothing to land: the task gets `merged_at` and no revision,
+  and a server comment says there was nothing to merge. That close is
+  refused while a run is queued or running on the task.
 - `issues.merge_checked_at`: when the repair at start got GitHub's answer
   about a Done task that had a pull request and no `merged_at`. The repair
   records a merged pull request's time and revision (not the repository's

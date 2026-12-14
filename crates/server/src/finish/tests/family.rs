@@ -4,7 +4,7 @@
 //! sub-tasks decide.
 
 use super::*;
-use crate::services::IssueLinkService;
+use crate::services::{AgentService, IssueLinkService, RepoService};
 
 #[tokio::test]
 async fn sub_tasks_moved_to_done_release_the_next_and_finish_the_parent() {
@@ -102,4 +102,66 @@ async fn merge_on_a_parent_that_has_not_finished_is_refused_and_releases_nothing
     let waiting = get(&world, waiting).await;
     assert!(world.engine.held_by(&waiting).await.unwrap().is_some());
     assert!(world.fake.lock().unwrap().pull_reads.is_empty());
+}
+
+#[tokio::test]
+async fn a_sub_task_closed_this_way_releases_what_waited() {
+    let world = signed_in().await;
+    implementer(&world).await;
+    let parent = repo_less_task(&world, "in_progress").await;
+    let first = task(&world, "in_review", None).await;
+    let second = task(&world, "todo", None).await;
+    let third = task(&world, "todo", None).await;
+    let links = IssueLinkService::new(&world.engine.db);
+    let now = Utc::now().to_rfc3339();
+    links.place_under(first, parent, &now).await.unwrap();
+    links.place_under(second, parent, &now).await.unwrap();
+    links.add_after(second, first, &now).await.unwrap();
+    links.add_after(third, first, &now).await.unwrap();
+    let first_key = get(&world, first).await.issue_key;
+    for waiting in [second, third] {
+        let waiting = get(&world, waiting).await;
+        assert!(world.engine.held_by(&waiting).await.unwrap().is_some());
+    }
+
+    move_to_done(&world, first, None).await.unwrap();
+    let closed = get(&world, first).await;
+    assert_eq!(closed.status, "done");
+    assert!(closed.merged_at.is_some());
+    for waiting in [second, third] {
+        let waiting = get(&world, waiting).await;
+        assert_eq!(world.engine.held_by(&waiting).await.unwrap(), None);
+    }
+    assert!(
+        !links
+            .unsettled_keys(second, true)
+            .await
+            .unwrap()
+            .contains(&first_key),
+        "{first_key} still shows unsettled"
+    );
+    let queued: i64 =
+        sqlx::query_scalar("select count(*) from runs where issue_id = ? and status = 'queued'")
+            .bind(third)
+            .fetch_one(&world.engine.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(queued, 1, "the task after the closed one started");
+}
+
+/// The agent the default document names for To do, past its preflight on
+/// an onboarded repository, so a released task there is dispatched.
+async fn implementer(world: &World) {
+    RepoService::new(&world.engine.db)
+        .mark_onboarded(world.repo)
+        .await
+        .unwrap();
+    let (agent, now) = (Uuid::now_v7(), Utc::now());
+    sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?,'Implementer','pi','model-x',?,?)")
+        .bind(agent).bind(world.workspace).bind(now).bind(now)
+        .execute(&world.engine.db.pool).await.unwrap();
+    AgentService::new(&world.engine.db)
+        .record_preflight(agent, world.repo, true, "probed")
+        .await
+        .unwrap();
 }

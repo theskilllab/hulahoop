@@ -118,24 +118,6 @@ async fn a_task_without_a_repository_moved_to_done_is_closed_with_its_time() {
 }
 
 #[tokio::test]
-async fn a_task_with_nothing_published_cannot_be_moved_to_done() {
-    let world = signed_in().await;
-    let issue = task(&world, "in_review", None).await;
-
-    let refused = move_to_done(&world, issue, None)
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(
-        refused.contains("nothing was published on this task, so there is nothing to merge yet"),
-        "{refused}"
-    );
-    let task = get(&world, issue).await;
-    assert_eq!(task.status, "in_review");
-    assert_eq!(task.merged_at, None);
-}
-
-#[tokio::test]
 async fn moving_a_done_task_to_done_again_is_not_an_error() {
     let world = signed_in().await;
     put_pull(&world, merged_pull(4));
