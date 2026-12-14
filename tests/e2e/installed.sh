@@ -2,14 +2,17 @@
 # Hulahoop installed as a service on a machine without nix, as a person on
 # Ubuntu installs it: the download script takes the build under test from
 # <dist dir>, the service finishes a task with the fake agent in a repository
-# with no flake, a second install changes nothing, and the removal steps of
-# docs/UBUNTU.md, run as written, leave nothing behind.
+# with no flake, a second install changes nothing, `hulahoop update` brings
+# it to a newer release, and the removal steps of docs/UBUNTU.md, run as
+# written, leave nothing behind.
 #
-#   bash tests/e2e/installed.sh <dist dir>
+#   bash tests/e2e/installed.sh <dist dir> <newer dist dir>
 #
-# <dist dir> holds the Linux tarballs and their SHA256SUMS. This installs a
-# system service with sudo, so it runs only where CI=true or
-# HULAHOOP_E2E_INSTALL=1 says it may: CI's `without-nix` job.
+# <dist dir> holds the Linux tarballs and their SHA256SUMS. <newer dist dir>
+# holds a release stamped 9.9.9: its tarballs, VERSION, a SHA256SUMS signed
+# into SHA256SUMS.sig, and update.key, the public key it was signed with. Both
+# are required. This installs a system service with sudo, so it runs only
+# where CI=true or HULAHOOP_E2E_INSTALL=1 says it may: CI's `without-nix` job.
 set -euo pipefail
 
 if [ "${CI:-}" != true ] && [ "${HULAHOOP_E2E_INSTALL:-}" != 1 ]; then
@@ -17,8 +20,9 @@ if [ "${CI:-}" != true ] && [ "${HULAHOOP_E2E_INSTALL:-}" != 1 ]; then
   echo "Run it on a throwaway machine with HULAHOOP_E2E_INSTALL=1 (CI sets CI=true)." >&2
   exit 2
 fi
-[ "$#" -eq 1 ] || { echo "usage: $0 <dist dir>" >&2; exit 2; }
+[ "$#" -eq 2 ] || { echo "usage: $0 <dist dir> <newer dist dir>" >&2; exit 2; }
 DIST="$(cd "$1" && pwd)"
+NEWER="$(cd "$2" && pwd)"
 
 cd "$(dirname "$0")/../.."
 ROOT="$PWD"
@@ -268,6 +272,37 @@ install_again() {
   assert_unchanged install-3 "$before"
 }
 
+# Runs `command...` as an install of the first build stamped 0.0.1 that reads
+# the newer release, signed with its own key.
+updating() {
+  HULAHOOP_RELEASE_URL="file://$NEWER" HULAHOOP_DEV_VERSION=0.0.1 \
+    HULAHOOP_DEV_UPDATE_KEY="$(cat "$NEWER/update.key")" "$@"
+}
+
+server_version() {
+  curl -sf "$(url)/internal/update" -H "authorization: Bearer $(token)" | jq -r .version
+}
+runs_newer() { [ "$(server_version)" = 9.9.9 ]; }
+
+# `hulahoop update`: --check names both releases and changes nothing; --wait
+# (a runner job may still be ending) installs the newer one, which the server
+# then reports, with the replaced version kept to put back.
+update() {
+  local before
+  before="$(footprint)"
+  logged update-check updating hulahoop update --check
+  grep -q '0\.0\.1' "$LOGS/update-check.log" || fail "update --check did not name the installed 0.0.1"
+  grep -q '9\.9\.9' "$LOGS/update-check.log" || fail "update --check did not name the latest 9.9.9"
+  [ "$(footprint)" = "$before" ] || fail "update --check changed the install: $before then $(footprint)"
+  logged update updating hulahoop update --wait
+  wait_for 30 runs_newer || fail "GET /internal/update does not say 9.9.9: $(server_version)"
+  [ "$(systemctl is-active "$UNIT")" = active ] || fail "$UNIT is not active after the update"
+  [ -x "$DATA/install/previous/hulahoop" ] || fail "no executable $DATA/install/previous/hulahoop"
+  logged update-check-2 updating hulahoop update --check
+  grep -q 'Hulahoop 9.9.9 is the latest release.' "$LOGS/update-check-2.log" \
+    || fail "after the update, --check does not say 9.9.9 is the latest"
+}
+
 # The commands between the removal markers of docs/UBUNTU.md, without the fence.
 removal_block() {
   sed -n '/<!-- removal:start -->/,/<!-- removal:end -->/p' "$ROOT/docs/UBUNTU.md" \
@@ -312,8 +347,9 @@ main() {
   finish_a_task
   assert_doctor doctor-2
   install_again
+  update
   remove
-  echo "installed: install, a task, a second install and removal all green"
+  echo "installed: install, a task, a second install, an update and removal all green"
 }
 
 main

@@ -23,10 +23,8 @@ pub enum Step {
     /// Downloads `SHA256SUMS`, `VERSION` and `SHA256SUMS.sig`, and checks `VERSION`.
     Check,
     /// Does what `Check` does, then downloads this machine's asset and checks it.
-    #[allow(dead_code, reason = "the installing half of hulahoop update uses it")]
     Fetch,
     /// Unpacks the fetched asset into `unpacked()`.
-    #[allow(dead_code, reason = "the installing half of hulahoop update uses it")]
     Unpack,
 }
 
@@ -99,7 +97,6 @@ impl Release {
     }
 
     /// Where `Step::Unpack` puts the release.
-    #[allow(dead_code, reason = "the installing half of hulahoop update uses it")]
     pub fn unpacked(&self) -> PathBuf {
         self.dir.path().join("release")
     }

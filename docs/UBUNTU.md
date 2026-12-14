@@ -175,6 +175,29 @@ port unless you name them:
 
 The download script passes these on: `curl -fsSL <address> | bash -s -- --port 9100`.
 
+To move to a newer release, use `hulahoop update` (see [Updating](#updating)).
+
+## Updating
+
+`hulahoop update --check` prints the installed release and the latest one,
+and changes nothing.
+
+`hulahoop update` installs the latest release:
+
+- it checks the release's signature against the key built into this binary,
+  and the downloaded asset's checksum against the signed `SHA256SUMS`; a
+  download that does not verify is never installed;
+- it never starts while a run is active: it names the task and stops. With
+  `hulahoop update --wait` it waits until nothing is active instead, and holds
+  the queue only while it swaps;
+- it asks for `sudo` once, before it holds the queue, and runs the new
+  release's `hulahoop install`, which restarts the service;
+- it keeps the version it replaced in `~/.local/share/hulahoop/install/previous`
+  and, when the new version does not answer within a minute, puts that one
+  back and fails, pointing to `journalctl -u hulahoop.service`.
+
+Run it as yourself, not as root.
+
 ## Adding a flake repository later
 
 None of this needs nix. A repository that uses a nix flake for its tools does:
