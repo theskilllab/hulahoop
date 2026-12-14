@@ -10,6 +10,8 @@ use crate::services::{MemberService, MilestoneService, RepoService};
 use anyhow::{bail, Result};
 use uuid::Uuid;
 
+mod access;
+mod ci;
 mod notes;
 mod save;
 mod tag_name;
@@ -17,6 +19,9 @@ mod target;
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+pub use access::ReleaseAccess;
+pub use ci::ReleaseCi;
 
 /// A new draft as a person writes it.
 #[derive(Debug, Clone, Default)]

@@ -905,6 +905,18 @@ the commit from GitHub.
   [{"key", "title", "pr", "left_out"}], "tasks_problem", "publish_error",
   "publish_unanswered", "published_at", "github_url", "created_at",
   "updated_at"}`.
+- `read_release` also asks GitHub two things now, never stored:
+  `"ci": {"state": "passing|failing|running|none", "failed_check",
+  "problem"}`, the checks on `target_commit` (`failed_check` names the first
+  failing check while the state is failing; when GitHub will not show the
+  checks the state is `none` and `problem` says why), and
+  `"access": {"can_publish", "missing", "problem"}`, whether the GitHub App
+  may publish to the repository. `missing` is the first of `GitHub remote`,
+  `GitHub connection`, `Installation on <owner>/<name>` and `Contents write`
+  the connection lacks; when GitHub cannot be asked, `can_publish` is false
+  and `problem` holds the error. Only `read_release` asks for them:
+  `draft_release`, `update_release` and `list_releases` answer without `ci`
+  and `access`.
 - `list_releases` with `drafts: true` adds `"drafts": [{"id", "version",
   "name", "milestone", "status", "prerelease", "target", "target_commit"}]`,
   newest first, beside `releases`. Without it there is no `drafts` key.

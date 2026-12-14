@@ -372,3 +372,63 @@ async fn the_changing_tools_are_asked_only_and_no_tool_publishes() {
         }
     }
 }
+
+#[tokio::test]
+async fn read_release_carries_the_ci_line_and_access_and_the_changing_tools_do_not() {
+    let w = world().await;
+    let me = person(&w);
+    w.fake.lock().unwrap().check_runs = vec![
+        json!({ "name": "lint", "status": "completed", "conclusion": "success" }),
+        json!({ "name": "unit tests", "status": "completed", "conclusion": "failure" }),
+    ];
+    let drafted = call(&w, &me, "draft_release", drafted(&w, "v0.2.0", json!({})))
+        .await
+        .unwrap();
+    let id = drafted["id"].clone();
+    let updated = call(
+        &w,
+        &me,
+        "update_release",
+        json!({ "release": id, "name": "Spring" }),
+    )
+    .await
+    .unwrap();
+    for answer in [&drafted, &updated] {
+        assert!(answer.get("ci").is_none(), "{answer}");
+        assert!(answer.get("access").is_none(), "{answer}");
+    }
+    assert_eq!(w.check_run_reads(), 0);
+
+    let read = call(&w, &me, "read_release", json!({ "release": id }))
+        .await
+        .unwrap();
+    assert_eq!(
+        read["ci"],
+        json!({ "state": "failing", "failed_check": "unit tests", "problem": null })
+    );
+    assert_eq!(
+        read["access"],
+        json!({ "can_publish": false, "missing": "GitHub connection", "problem": null })
+    );
+
+    w.connect_app().await;
+    w.fake.lock().unwrap().installation = Some(json!({ "contents": "write" }));
+    let read = call(&w, &me, "read_release", json!({ "release": id }))
+        .await
+        .unwrap();
+    assert_eq!(
+        read["access"],
+        json!({ "can_publish": true, "missing": null, "problem": null })
+    );
+
+    w.fake.lock().unwrap().installation_down = true;
+    let read = call(&w, &me, "read_release", json!({ "release": id }))
+        .await
+        .unwrap();
+    assert_eq!(read["access"]["can_publish"], false);
+    assert_eq!(read["access"]["missing"], Value::Null);
+    assert!(read["access"]["problem"]
+        .as_str()
+        .is_some_and(|p| !p.is_empty()));
+    assert_eq!(read["version"], "v0.2.0");
+}

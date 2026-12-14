@@ -26,7 +26,7 @@ use crate::pulls::{
     DiffSide, GithubAccount, MergeMethod, PullRequest, PullRequestComment, PullRequestDetail,
     PullRequestFilter, ReviewEvent, RunDiff,
 };
-use crate::release_drafts::ReleaseRead;
+use crate::release_drafts::{ReleaseAccess, ReleaseRead};
 use crate::repo_choice::RepoChoice;
 use crate::routines::routine::{Routine, RoutineEdit, RoutineFiring};
 use crate::run_log;
@@ -492,6 +492,15 @@ impl Query {
         id: ID,
     ) -> async_graphql::Result<Option<ReleaseRead>> {
         release_drafts::one(ctx, id).await
+    }
+
+    /// Whether the GitHub App may publish a release to the repository.
+    async fn release_access(
+        &self,
+        ctx: &Context<'_>,
+        repo_id: ID,
+    ) -> async_graphql::Result<ReleaseAccess> {
+        release_drafts::access(ctx, repo_id).await
     }
 
     async fn issues(

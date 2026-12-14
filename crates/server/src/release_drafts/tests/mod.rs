@@ -6,14 +6,17 @@
 //! (acme/web) and `local` (no GitHub remote); `app`'s base line `c1..c8` is
 //! recorded with the tags `v0.1.0` at c3 and `nightly` at c5; finished tasks
 //! `Old work` (c2), `Add search` (#11, c4) and `Fix login` (no pull request,
-//! c6). GitHub's `main` is at c8.
+//! c6). GitHub's `main` is at c8. No GitHub App is stored until a test calls
+//! `connect_app`, and GitHub reports no checks on any commit.
 
 use crate::auth::CurrentUser;
+use crate::connectors::KIND_GITHUB_APP;
 use crate::db::{now_rfc3339, Db};
 use crate::engine::Engine;
+use crate::github::PROVIDER;
 use crate::gql::build_schema;
 use crate::services::releases::{RecordedTag, ReleaseHistoryService};
-use crate::services::MilestoneService;
+use crate::services::{ConnectorService, MilestoneService};
 use async_graphql::{Request, Variables};
 use axum::extract::State;
 use axum::http::{Method, StatusCode, Uri};
@@ -26,10 +29,14 @@ use std::{env, fs};
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
+mod access;
+mod ci;
 mod notes;
 mod save;
 
 pub(crate) const TOKEN: &str = "github_pat_releasedrafts1234";
+
+const APP_KEY: &str = include_str!("../../../tests/fixtures/github_app_key.pem");
 
 /// Every field of a `Release`, as the app asks for it.
 pub(crate) const FIELDS: &str = "id milestoneId repo { id name } version name target targetCommit notes notesEdited prerelease status tasks { issue { id key title } prNumber leftOut } tasksProblem publishError publishUnanswered publishedAt githubUrl createdAt updatedAt";
@@ -49,6 +56,18 @@ pub(crate) struct Fake {
     pub(crate) unprocessable: Vec<String>,
     /// GitHub answers every commit read with a server error.
     pub(crate) down: bool,
+    /// The check runs GitHub reports on any commit.
+    pub(crate) check_runs: Vec<Value>,
+    /// The combined commit status GitHub reports on any commit; null answers
+    /// `pending` with no statuses, as GitHub does for a commit nobody reported on.
+    pub(crate) combined: Value,
+    /// GitHub answers the check runs and the commit status with a server error.
+    pub(crate) checks_down: bool,
+    /// The App installation's `permissions` on any repository; `None` is
+    /// GitHub's 404, the App not installed there.
+    pub(crate) installation: Option<Value>,
+    /// GitHub answers the installation read with a server error.
+    pub(crate) installation_down: bool,
     /// Every request: method and path.
     pub(crate) seen: Vec<(String, String)>,
 }
@@ -76,6 +95,10 @@ async fn answer(State(fake): State<Shared>, method: Method, uri: Uri) -> (Status
             Json(json!({ "permissions": { "push": true } })),
         ),
         ["repos", _, _, "pulls"] => (StatusCode::OK, Json(json!([]))),
+        ["repos", _, _, "installation"] => installation(&fake),
+        ["repos", _, _, "commits", reference] if reference.contains('/') => {
+            checks(&fake, reference)
+        }
         ["repos", _, _, "commits", reference] => {
             if fake.down {
                 return (StatusCode::BAD_GATEWAY, Json(json!({ "message": "down" })));
@@ -100,6 +123,45 @@ async fn answer(State(fake): State<Shared>, method: Method, uri: Uri) -> (Status
                 ),
             }
         }
+        _ => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "message": "Not Found" })),
+        ),
+    }
+}
+
+fn installation(fake: &Fake) -> (StatusCode, Json<Value>) {
+    if fake.installation_down {
+        return (StatusCode::BAD_GATEWAY, Json(json!({ "message": "down" })));
+    }
+    match &fake.installation {
+        Some(permissions) => (
+            StatusCode::OK,
+            Json(json!({ "id": 77, "permissions": permissions })),
+        ),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "message": "Not Found" })),
+        ),
+    }
+}
+
+/// `{sha}/check-runs` and `{sha}/status`, which the five-part split leaves
+/// in the place of a reference.
+fn checks(fake: &Fake, reference: &str) -> (StatusCode, Json<Value>) {
+    if fake.checks_down {
+        return (StatusCode::BAD_GATEWAY, Json(json!({ "message": "down" })));
+    }
+    match reference.rsplit_once('/').map(|(_, what)| what) {
+        Some("check-runs") => (
+            StatusCode::OK,
+            Json(json!({ "total_count": fake.check_runs.len(), "check_runs": fake.check_runs })),
+        ),
+        Some("status") if fake.combined.is_null() => (
+            StatusCode::OK,
+            Json(json!({ "state": "pending", "statuses": [] })),
+        ),
+        Some("status") => (StatusCode::OK, Json(fake.combined.clone())),
         _ => (
             StatusCode::NOT_FOUND,
             Json(json!({ "message": "Not Found" })),
@@ -244,9 +306,19 @@ impl World {
     }
 
     pub(crate) async fn gql(&self, query: &str, variables: Value) -> Result<Value, String> {
+        self.gql_as(self.user, query, variables).await
+    }
+
+    /// A GraphQL request signed in as `user`.
+    pub(crate) async fn gql_as(
+        &self,
+        user: Uuid,
+        query: &str,
+        variables: Value,
+    ) -> Result<Value, String> {
         let request = Request::new(query)
             .variables(Variables::from_json(variables))
-            .data(CurrentUser { id: self.user });
+            .data(CurrentUser { id: user });
         let response = build_schema(self.engine.clone()).execute(request).await;
         match response.errors.first() {
             Some(error) => Err(error.message.clone()),
@@ -313,6 +385,41 @@ impl World {
             .iter()
             .filter(|(_, path)| path.contains("/commits/"))
             .count()
+    }
+
+    /// How many check-run reads GitHub has been sent so far.
+    pub(crate) fn check_run_reads(&self) -> usize {
+        let fake = self.fake.lock().unwrap();
+        fake.seen
+            .iter()
+            .filter(|(_, path)| path.ends_with("/check-runs"))
+            .count()
+    }
+
+    /// Stores a GitHub App whose key can sign, so the connection has a JWT.
+    pub(crate) async fn connect_app(&self) {
+        let vault = self.engine.vault().unwrap();
+        let payload = json!({
+            "app_id": vault.seal_string("123").unwrap(),
+            "private_key": vault.seal_string(APP_KEY).unwrap(),
+        })
+        .to_string();
+        ConnectorService::new(&self.engine.db)
+            .store(PROVIDER, KIND_GITHUB_APP, &payload, None)
+            .await
+            .unwrap();
+    }
+
+    /// A user of no workspace.
+    pub(crate) async fn stranger(&self) -> Uuid {
+        let id = Uuid::now_v7();
+        sqlx::query("insert into users (id, name, email, created_at) values (?, 'Wren', 'wren@example.test', ?)")
+            .bind(id)
+            .bind(now_rfc3339())
+            .execute(&self.engine.db.pool)
+            .await
+            .unwrap();
+        id
     }
 
     pub(crate) fn move_main(&self, to: String) {

@@ -24,7 +24,7 @@ use std::fmt::{Display, Formatter};
 use std::time::Duration;
 
 mod commits;
-mod releases;
+pub(crate) mod releases;
 mod upkeep;
 
 pub const PROVIDER: &str = "github";
@@ -364,7 +364,7 @@ pub struct GithubInstallation {
 }
 
 /// How much a permission level allows: none < read < write < admin.
-fn level_rank(level: &str) -> u8 {
+pub(crate) fn level_rank(level: &str) -> u8 {
     match level {
         "read" => 1,
         "write" => 2,
