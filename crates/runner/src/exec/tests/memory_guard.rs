@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::shares::MemoryGuard;
+use hulahoop_core::StopKind;
 use std::io;
 use std::sync::Mutex as StdMutex;
 use tracing::subscriber;
@@ -55,21 +56,17 @@ fn every_pause_and_stop_line_carries_the_stall_figure() {
     assert!(logged(MemoryGuard::StopLone(0), None).contains("which goes to a person"));
 }
 
-/// Done when 5, the runner's side: a run stopped beside others opens with
-/// the words the server queues again on; a lone one does not, so the server
-/// hands its task to a person. Both say what the host had.
+/// The two stop messages say what became of the run and what the host had.
+/// Their wording is for people: the server decides from the kind.
 #[test]
 fn the_two_stop_messages_say_what_became_of_the_run() {
     let queued = memory_stop_queued(498, Some(31.4));
-    assert!(queued.starts_with("the host ran out of memory"), "{queued}");
     assert!(queued.contains("queued again"), "{queued}");
     assert!(queued.contains("498 MB available"), "{queued}");
     assert!(queued.contains("stalled 31% of the time"), "{queued}");
     assert!(!queued.contains('\n'), "{queued}");
 
     let lone = memory_stop_lone(498, 15934, Some(31.4), 8120, Some(("rustc", 5210)));
-    assert!(!lone.starts_with("the host ran out of memory"), "{lone}");
-    assert!(lone.contains("host ran out of memory"), "{lone}");
     assert!(lone.contains("not started again by itself"), "{lone}");
     assert!(lone.contains("498 MB available of 15934 MB"), "{lone}");
     assert!(lone.contains("stalled 31% of the time"), "{lone}");
@@ -86,15 +83,27 @@ fn the_two_stop_messages_say_what_became_of_the_run() {
     assert!(memory_stop_queued(498, None).contains("stall figure unknown"));
 }
 
-/// The run carries the message it was stopped with, for its turn to report.
+/// The run carries the kind and the message it was stopped with, for its
+/// turn to report.
 #[test]
-fn a_run_stopped_for_memory_keeps_its_message() {
+fn a_run_stopped_for_memory_keeps_its_kind_and_message() {
     let watch = RunWatch::new(Meter::new(Need::DEFAULT));
     assert!(!watch.is_out_of_memory());
-    assert_eq!(watch.memory_stop(), None);
-    watch.stop_for_memory(memory_stop_queued(498, Some(31.0)));
+    assert!(watch.memory_stop().is_none());
+    watch.stop_for_memory(StopKind::MemoryQueued, memory_stop_queued(498, Some(31.0)));
     assert!(watch.is_out_of_memory());
-    assert!(watch
-        .memory_stop()
-        .is_some_and(|message| message.starts_with("the host ran out of memory")));
+    assert!(matches!(
+        watch.memory_stop(),
+        Some((StopKind::MemoryQueued, message)) if message.contains("queued again")
+    ));
+
+    let lone = RunWatch::new(Meter::new(Need::DEFAULT));
+    lone.stop_for_memory(
+        StopKind::MemoryLone,
+        memory_stop_lone(498, 15934, None, 8120, None),
+    );
+    assert!(matches!(
+        lone.memory_stop(),
+        Some((StopKind::MemoryLone, _))
+    ));
 }

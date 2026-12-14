@@ -59,6 +59,7 @@ fn report<'a>(status: &'a str, head: Option<&'a str>) -> Finished<'a> {
         tokens_out: 20,
         summary: Some("done"),
         finished_at: "2026-12-01T11:00:00+00:00",
+        stop_kind: None,
     }
 }
 
@@ -167,7 +168,7 @@ async fn a_run_ended_without_a_report_keeps_its_tokens_unless_given_new_ones() {
     let runs = RunService::new(&db);
     let id = queue(&db, issue, agent).await;
 
-    runs.end_without_report(id, "cancelled", "cancelled by a human", Some((7, 3)))
+    runs.end_without_report(id, "cancelled", "cancelled by a human", None, Some((7, 3)))
         .await
         .unwrap();
     let cancelled = runs.get(id).await.unwrap();
@@ -180,11 +181,19 @@ async fn a_run_ended_without_a_report_keeps_its_tokens_unless_given_new_ones() {
         ("cancelled", 7, 3)
     );
 
-    runs.end_without_report(id, "failed", "the server could not finish this run", None)
-        .await
-        .unwrap();
+    runs.end_without_report(
+        id,
+        "failed",
+        "the server could not finish this run",
+        Some("server_error"),
+        None,
+    )
+    .await
+    .unwrap();
     let failed = runs.get(id).await.unwrap();
     assert_eq!((failed.status.as_str(), failed.tokens_in), ("failed", 7));
+    assert_eq!(failed.stop_kind.as_deref(), Some("server_error"));
+    assert_eq!(cancelled.stop_kind, None);
     assert_eq!(
         failed.error.as_deref(),
         Some("the server could not finish this run")

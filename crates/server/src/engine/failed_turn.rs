@@ -9,7 +9,7 @@ use super::*;
 use crate::failures::FailureReading;
 use crate::services::{IssueService, RunService};
 use crate::stuck;
-use hulahoop_core::SETUP_FAILURE_OPENING;
+use hulahoop_core::StopKind;
 
 /// How the runner says a failed turn ended, beyond its error.
 #[derive(Debug, Clone, Copy, Default)]
@@ -84,7 +84,7 @@ pub(super) fn failure_note(
         ""
     };
     let mut note = format!("{agent}'s run failed{again}:\n\n> {reason}\n\n");
-    if let Some(output) = run.error.as_deref().and_then(setup_output) {
+    if let Some(output) = setup_output(run) {
         note.push_str(&format!(
             "```\n{output}\n```\n\nFix the repository's setup command in its settings, or what it needs, then resume. "
         ));
@@ -121,12 +121,13 @@ pub(super) fn failure_note(
 /// the runner sends.
 const SETUP_OUTPUT_LINES: usize = 20;
 
-/// The output a failed setup command left, when `error` is the reason the
-/// runner gives for one and there is output after its first line.
-fn setup_output(error: &str) -> Option<String> {
-    if !error.starts_with(SETUP_FAILURE_OPENING) {
+/// The output a failed setup command left, when `run` stopped because its
+/// setup failed and there is output after the error's first line.
+fn setup_output(run: &Run) -> Option<String> {
+    if run.stop() != Some(StopKind::Setup) {
         return None;
     }
+    let error = run.error.as_deref()?;
     let lines: Vec<&str> = error.lines().skip(1).collect();
     let output = lines[lines.len().saturating_sub(SETUP_OUTPUT_LINES)..].join("\n");
     // A fence inside the output would end the code block early.

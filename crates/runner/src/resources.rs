@@ -32,7 +32,7 @@ use std::{thread, time};
 
 mod run_memory;
 
-pub use run_memory::{is_memory_stop, LONE_STOP_OPENS, QUEUED_STOP_OPENS};
+use run_memory::is_memory_stop;
 
 const GIB: u64 = 1 << 30;
 
@@ -762,8 +762,8 @@ impl Meter {
     /// A failed run whose processes the kernel killed at the run's memory
     /// limit says so first: that is why it failed, whatever the agent made
     /// of a build that died under it. A run the memory guard stopped keeps
-    /// that reason first instead, since the server reads the first line to
-    /// tell whether to queue the run again.
+    /// that reason first instead (told by its `stop_kind`), since the server
+    /// pins the first line as the note people read.
     pub fn attach(&self, mut body: Value) -> Value {
         let killed = self.oom_kills();
         if let (Some(body), Value::Object(report)) = (body.as_object_mut(), self.report()) {
@@ -774,7 +774,7 @@ impl Meter {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_string();
-                let error = if is_memory_stop(&was) {
+                let error = if is_memory_stop(body.get("stop_kind")) {
                     format!("{was}\n{}", out_of_memory(killed))
                 } else {
                     format!("{}\n{was}", out_of_memory(killed))

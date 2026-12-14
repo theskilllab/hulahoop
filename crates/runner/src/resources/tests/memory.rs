@@ -137,8 +137,10 @@ fn the_largest_process_is_named_and_sized() {
 }
 
 /// A run the memory guard stopped keeps that reason as the first line, the
-/// line the server pins and reads; the kernel's kills come second. Any other
-/// failure still opens with the kernel's kills.
+/// line the server pins; the kernel's kills come second. Which run that is
+/// comes from the body's `stop_kind`, not from its words: any other
+/// failure, the old wording without a kind included, opens with the
+/// kernel's kills.
 #[test]
 fn a_memory_stop_stays_the_first_line_beside_the_kernels_kills() {
     let (base, group) = plain_group("attach", "attach");
@@ -149,22 +151,28 @@ fn a_memory_stop_stays_the_first_line_beside_the_kernels_kills() {
     .unwrap();
     let meter = Meter::new(Need::DEFAULT);
     meter.join(group);
-    for stop in [
-        "the host ran out of memory, so this run was stopped: it was the lowest-ranked one running. It is queued again and starts by itself when there is room. The host had 498 MB available (stalled 31% of the time).",
-        "this run was stopped because the host ran out of memory and it was the only run, so it is not started again by itself. The host had 498 MB available of 15934 MB (stall figure unknown); the run held 8120 MB. Free memory on the host or give the build fewer jobs, then resume.",
-    ] {
-        let body = meter.attach(json!({ "status": "failed", "error": stop }));
+    const STOP: &str = "Reworded: the guard stopped this run for memory.";
+    for kind in ["memory_queued", "memory_lone"] {
+        let body = meter.attach(json!({ "status": "failed", "error": STOP, "stop_kind": kind }));
         let lines = error_lines(&body);
-        assert_eq!(lines[0], stop);
-        assert!(lines[1].starts_with("out of memory: the kernel stopped 2"), "{body}");
+        assert_eq!(lines[0], STOP, "{kind}");
+        assert!(
+            lines[1].starts_with("out of memory: the kernel stopped 2"),
+            "{body}"
+        );
     }
-    let body = meter.attach(json!({ "status": "failed", "error": "exit 1" }));
-    let lines = error_lines(&body);
-    assert!(
-        lines[0].starts_with("out of memory: the kernel stopped 2"),
-        "{body}"
-    );
-    assert_eq!(lines[1], "exit 1");
+    for error in [
+        "exit 1",
+        "the host ran out of memory, so this run was stopped: it was the lowest-ranked one running.",
+    ] {
+        let body = meter.attach(json!({ "status": "failed", "error": error, "stop_kind": "quit" }));
+        let lines = error_lines(&body);
+        assert!(
+            lines[0].starts_with("out of memory: the kernel stopped 2"),
+            "{body}"
+        );
+        assert_eq!(lines[1], error);
+    }
     let _ = fs::remove_dir_all(Path::new(&base));
 }
 

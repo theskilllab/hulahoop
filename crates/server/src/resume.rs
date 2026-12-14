@@ -9,10 +9,12 @@
 
 use anyhow::Result;
 use chrono::{Duration, Utc};
+use hulahoop_core::StopKind;
 use std::time::Duration as StdDuration;
 use uuid::Uuid;
 
 use crate::engine::{Ended, Engine};
+use crate::failures::kind::HOST_LOST;
 use crate::services::{IssueService, RunService};
 use std::sync::Arc;
 use tokio::time;
@@ -25,27 +27,6 @@ pub const RESUME_EVERY: StdDuration = StdDuration::from_secs(60);
 /// there first would start the agent that has just been served a second time.
 const SETTLE_SECS: i64 = 60;
 
-/// What the reaper writes on a run whose runner went quiet. A run that ended
-/// this way was cut short by the host, not judged by its agent.
-const LOST_RUN: &str = "the runner stopped heartbeating%";
-/// What a run reports when the runner stopped it because the host was nearly
-/// out of memory. The host cut that one short too. A lone run's stop opens
-/// differently on purpose: restarting it would meet the same wall, so it
-/// goes to a person.
-const OUT_OF_MEMORY: &str = "the host ran out of memory%";
-/// What a run reports when the runner could not reach Hulahoop's tools: the
-/// opening of `hulahoop_runner::tools::unreachable_error`. A failure of the
-/// host, not of the agent.
-const TOOLS_UNREACHABLE: &str = "the run could not reach Hulahoop's tools%";
-
-/// Whether `error` is how a run the host cut short ended: the kind the sweep
-/// tries once more by itself.
-pub(crate) fn host_lost(error: &str) -> bool {
-    [LOST_RUN, OUT_OF_MEMORY, TOOLS_UNREACHABLE]
-        .iter()
-        .any(|pattern| error.starts_with(pattern.trim_end_matches('%')))
-}
-
 impl Engine {
     /// Start every turn the workflows owe and nothing is serving. Returns the
     /// tasks it started a turn for.
@@ -53,10 +34,13 @@ impl Engine {
     /// A task whose newest run failed, timed out or was cancelled waits for a
     /// person, as it does everywhere else: starting another attempt by itself
     /// is how a broken task burns its turns. The one exception is a run the
-    /// host lost (the runner stopped heartbeating, which is what a restart
-    /// looks like, the runner stopped it because the host was nearly out of
-    /// memory, or the run could not reach Hulahoop's tools). That run is tried once more, with its turn given back; a
-    /// second loss in a row goes to a person like any other failure.
+    /// host lost: one whose stop kind is in [`HOST_LOST`] (the runner stopped
+    /// heartbeating, which is what a restart looks like, the runner stopped
+    /// it among others because the host was nearly out of memory, or the run
+    /// could not reach Hulahoop's tools). That run is tried once more, with
+    /// its turn given back; a second loss in a row goes to a person like any
+    /// other failure. A lone run stopped for memory is not among them:
+    /// restarting it would meet the same wall.
     pub async fn resume_owed_turns(&self) -> Result<Vec<Uuid>> {
         let settled = (Utc::now() - Duration::seconds(SETTLE_SECS)).to_rfc3339();
         // Statuses a person owns are filtered by `dispatch_if_agent_owns`; the
@@ -88,7 +72,7 @@ impl Engine {
         }
 
         let newest = RunService::new(&self.db)
-            .newest_two_with_loss(issue_id, [LOST_RUN, OUT_OF_MEMORY, TOOLS_UNREACHABLE])
+            .newest_two_with_loss(issue_id, HOST_LOST.map(StopKind::as_str))
             .await?;
         let lost = match newest.first() {
             None => false,
@@ -228,6 +212,14 @@ mod tests {
                 .execute(&self.engine.db.pool).await.unwrap();
         }
 
+        /// A failed run the runner or the server ended with `kind`.
+        async fn stopped_run(&self, at: DateTime<Utc>, kind: &str, error: &str) {
+            sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, error, stop_kind, model, created_at, finished_at) values (?,?,?,?,1,'main','prompt','/tmp','failed',?,?,'model-x',?,?)")
+                .bind(Uuid::now_v7()).bind(self.issue).bind(self.repo).bind(self.developer)
+                .bind(error).bind(kind).bind(at).bind(at)
+                .execute(&self.engine.db.pool).await.unwrap();
+        }
+
         /// A turn the Developer finished, with the head it published if any.
         async fn worked(&self, at: DateTime<Utc>, head: Option<&str>) -> Uuid {
             let id = Uuid::now_v7();
@@ -277,7 +269,9 @@ mod tests {
         }
     }
 
-    const LOST: &str = "the runner stopped heartbeating, so the run was declared dead";
+    /// Wording no matcher knows: the kind alone has to decide.
+    const LOST: &str = "Reworded: the runner went quiet.";
+    const SHORT: &str = "Reworded: the runner made room on the host by stopping this run.";
 
     /// The HUL-5 case: a task owed a turn that nothing started.
     #[tokio::test]
@@ -316,12 +310,54 @@ mod tests {
         assert_eq!(task.live_runs().await, 0);
     }
 
+    /// No sentence fallback: the old openings, on a run that carries no
+    /// kind (an older runner), are ordinary failures for a person.
+    #[tokio::test]
+    async fn the_old_openings_without_a_kind_wait_for_a_person() {
+        for error in [
+            "the runner stopped heartbeating, so the run was declared dead",
+            "the host ran out of memory, so this run was stopped: it was the newest one running.",
+            "the run could not reach Hulahoop's tools: the endpoint answered 503.",
+        ] {
+            let task = fixture(Duration::minutes(10)).await;
+            task.finished_run(Utc::now() - Duration::minutes(5), "failed", Some(error))
+                .await;
+            assert!(
+                task.engine.resume_owed_turns().await.unwrap().is_empty(),
+                "{error}"
+            );
+            assert_eq!(task.live_runs().await, 0, "{error}");
+        }
+    }
+
+    /// A lone memory stop, a refused report and a server error are not the
+    /// host's passing loss: the sweep leaves them to a person.
+    #[tokio::test]
+    async fn only_the_host_lost_kinds_are_tried_once_more() {
+        for kind in [
+            "memory_lone",
+            "report_refused",
+            "server_error",
+            "setup",
+            "signal",
+        ] {
+            let task = fixture(Duration::minutes(10)).await;
+            task.stopped_run(Utc::now() - Duration::minutes(5), kind, SHORT)
+                .await;
+            assert!(
+                task.engine.resume_owed_turns().await.unwrap().is_empty(),
+                "{kind}"
+            );
+            assert_eq!(task.live_runs().await, 0, "{kind}");
+        }
+    }
+
     /// A run the host lost (a restart) is tried once more with its turn given
     /// back; a second loss in a row waits for a person.
     #[tokio::test]
     async fn a_run_lost_to_a_restart_is_tried_once_more() {
         let task = fixture(Duration::minutes(10)).await;
-        task.finished_run(Utc::now() - Duration::minutes(5), "failed", Some(LOST))
+        task.stopped_run(Utc::now() - Duration::minutes(5), "host_lost", LOST)
             .await;
         assert_eq!(
             task.engine.resume_owed_turns().await.unwrap(),
@@ -340,10 +376,10 @@ mod tests {
 
         let again = fixture(Duration::minutes(10)).await;
         again
-            .finished_run(Utc::now() - Duration::minutes(6), "failed", Some(LOST))
+            .stopped_run(Utc::now() - Duration::minutes(6), "host_lost", LOST)
             .await;
         again
-            .finished_run(Utc::now() - Duration::minutes(5), "failed", Some(LOST))
+            .stopped_run(Utc::now() - Duration::minutes(5), "host_lost", LOST)
             .await;
         assert!(again.engine.resume_owed_turns().await.unwrap().is_empty());
         assert_eq!(again.live_runs().await, 0);
@@ -353,10 +389,8 @@ mod tests {
     /// was cut short by the host too: it starts again with its turn back.
     #[tokio::test]
     async fn a_run_stopped_for_memory_is_queued_again() {
-        const SHORT: &str =
-            "the host ran out of memory, so this run was stopped: it was the newest one running.";
         let task = fixture(Duration::minutes(10)).await;
-        task.finished_run(Utc::now() - Duration::minutes(5), "failed", Some(SHORT))
+        task.stopped_run(Utc::now() - Duration::minutes(5), "memory_queued", SHORT)
             .await;
         assert_eq!(
             task.engine.resume_owed_turns().await.unwrap(),
@@ -378,14 +412,12 @@ mod tests {
     /// back, and a second such failure in a row waits for a person.
     #[tokio::test]
     async fn a_run_that_could_not_reach_its_tools_is_retried_once() {
-        const UNREACHABLE: &str = "the run could not reach Hulahoop's tools: the endpoint \
-                                   answered 503. The agent was not started, so nothing was spent \
-                                   and the task stays where it is.";
+        const UNREACHABLE: &str = "Reworded: the tools endpoint answered 503.";
         let task = fixture(Duration::minutes(10)).await;
-        task.finished_run(
+        task.stopped_run(
             Utc::now() - Duration::minutes(5),
-            "failed",
-            Some(UNREACHABLE),
+            "tools_unreachable",
+            UNREACHABLE,
         )
         .await;
         assert_eq!(
@@ -405,10 +437,10 @@ mod tests {
         let again = fixture(Duration::minutes(10)).await;
         for minutes in [6, 5] {
             again
-                .finished_run(
+                .stopped_run(
                     Utc::now() - Duration::minutes(minutes),
-                    "failed",
-                    Some(UNREACHABLE),
+                    "tools_unreachable",
+                    UNREACHABLE,
                 )
                 .await;
         }
@@ -421,11 +453,9 @@ mod tests {
     /// review. With nothing to answer it changed nothing, and the task blocked.
     #[tokio::test]
     async fn a_run_that_replaces_a_lost_one_answers_the_same_turn() {
-        const SHORT: &str =
-            "the host ran out of memory, so this run was stopped: it was the newest one running.";
         let task = fixture(Duration::minutes(10)).await;
         let review = task.reviewed(Utc::now() - Duration::minutes(8)).await;
-        task.finished_run(Utc::now() - Duration::minutes(5), "failed", Some(SHORT))
+        task.stopped_run(Utc::now() - Duration::minutes(5), "memory_queued", SHORT)
             .await;
         assert_eq!(
             task.engine.resume_owed_turns().await.unwrap(),

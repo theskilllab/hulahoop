@@ -9,6 +9,7 @@ use crate::environment;
 #[cfg(target_os = "linux")]
 use crate::sandbox::{Confinement, Profile};
 use crate::tools::UNREACHABLE;
+use hulahoop_core::StopKind;
 use serde_json::{json, Value};
 use std::env;
 use std::fs;
@@ -496,6 +497,7 @@ async fn tools_that_vanish_before_the_reminder_fail_the_run_as_unreachable() {
     let error = body["error"].as_str().unwrap_or_default();
     assert!(error.contains(UNREACHABLE), "{error}");
     assert!(error.contains("503"), "{error}");
+    assert_eq!(body["stop_kind"], "tools_unreachable", "{body}");
 }
 
 /// A reminder pass that itself fails does not fail the run: the first
@@ -669,6 +671,7 @@ fn assert_stopped_before_the_agent(
     assert_eq!(completed.len(), 1, "exactly one completion: {completed:?}");
     let body = &completed[0];
     assert_eq!(body["status"], "failed", "{body}");
+    assert_eq!(body["stop_kind"], "tools_unreachable", "{body}");
     let error = body["error"].as_str().unwrap_or_default();
     assert!(
         error.starts_with("the run could not reach Hulahoop's tools: "),
@@ -1232,8 +1235,50 @@ async fn a_run_stopped_for_disk_reports_why() {
     assert_eq!(completions[0]["status"], "failed", "{}", completions[0]);
     let error = completions[0]["error"].as_str().unwrap_or_default();
     assert!(error.starts_with("the disk is nearly full"), "got {error}");
+    assert_eq!(completions[0]["stop_kind"], "disk", "{}", completions[0]);
     drop(test_env);
     let _ = fs::remove_dir_all(root);
+}
+
+/// A run the memory guard stopped is killed and reports the kind it was
+/// stopped with, which the server decides from: queued again beside other
+/// runs, or the only run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_stopped_for_memory_reports_its_kind() {
+    for (tag, kind) in [
+        ("memory-queued", StopKind::MemoryQueued),
+        ("memory-lone", StopKind::MemoryLone),
+    ] {
+        let mut test_env = TestEnv::new().await;
+        let root = temp_root(tag);
+        let script = root.join("fake-agent.sh");
+        executable(&script, "#!/bin/sh\nsleep 60\necho 'never stopped'\n");
+        test_env.set("HULAHOOP_FAKE_SCRIPT", &script);
+        let run = uuid::Uuid::now_v7().to_string();
+        let (base, seen) = serve(vec![envelope(&root, &run)], json!({})).await;
+        let client = Client::new(&Connection::remote(&base, "token", root.clone())).unwrap();
+        let executor = Executor::new(client, root.clone());
+
+        let mut live: Vec<LiveRun> = Vec::new();
+        assert!(executor.tick("runner", &mut live, 4).await.unwrap());
+        live[0]
+            .watch
+            .stop_for_memory(kind, "Reworded: stopped for memory.".to_string());
+        until_finished(&live, 30).await;
+        let completions = posted_to(&seen, &format!("/internal/runs/{run}/complete"));
+        assert_eq!(completions.len(), 1, "the run reports how it ended");
+        let body = &completions[0];
+        assert_eq!(body["status"], "failed", "{body}");
+        assert_eq!(body["stop_kind"], kind.as_str(), "{body}");
+        assert!(
+            body["error"]
+                .as_str()
+                .is_some_and(|error| error.starts_with("Reworded: stopped for memory.")),
+            "{body}"
+        );
+        drop(test_env);
+        let _ = fs::remove_dir_all(root);
+    }
 }
 
 /// A run the server has cancelled (or declared dead) stops on the runner

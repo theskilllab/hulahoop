@@ -9,7 +9,7 @@ use crate::vcs::{output_within, Vcs, NETWORK_TIMEOUT};
 use anyhow::{anyhow, bail, Context, Result};
 use hulahoop_core::credential::{Refresh, CLAUDE_CREDENTIALS_FILE, PI_AUTH_FILE};
 use hulahoop_core::redact::Redactor;
-use hulahoop_core::{contract, github_api, slugify, Adapter};
+use hulahoop_core::{contract, github_api, slugify, Adapter, StopKind};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -98,9 +98,9 @@ pub struct RunWatch {
     /// Unlike `stopped`, the server does not know yet: the run reports it.
     disk_full: AtomicBool,
     /// The runner chose this run to stop because the host is nearly out of
-    /// memory, and why, in the words the run reports: they tell the server
-    /// whether to queue it again or hand it to a person.
-    memory_stop: OnceLock<String>,
+    /// memory: the kind the run reports, which tells the server whether to
+    /// queue it again or hand it to a person, and the words for people.
+    memory_stop: OnceLock<(StopKind, String)>,
 }
 
 impl RunWatch {
@@ -125,10 +125,10 @@ impl RunWatch {
     }
 
     /// Asks the run to end because the host is nearly out of memory, with
-    /// the `message` it ends with. A paused run is let go first, or it would
-    /// never hear it.
-    fn stop_for_memory(&self, message: String) {
-        let _ = self.memory_stop.set(message);
+    /// the `kind` and `message` it ends with. A paused run is let go first,
+    /// or it would never hear it.
+    fn stop_for_memory(&self, kind: StopKind, message: String) {
+        let _ = self.memory_stop.set((kind, message));
         self.meter.resume();
     }
 
@@ -137,8 +137,10 @@ impl RunWatch {
     }
 
     /// Why the memory guard stopped the run, when it did.
-    fn memory_stop(&self) -> Option<&str> {
-        self.memory_stop.get().map(String::as_str)
+    fn memory_stop(&self) -> Option<(StopKind, &str)> {
+        self.memory_stop
+            .get()
+            .map(|(kind, message)| (*kind, message.as_str()))
     }
 
     /// `pgid` now works for the run. A run already stopped stops it too.
@@ -207,6 +209,17 @@ struct Outcome {
     session_expired: bool,
     lines: Vec<String>,
     error: Option<String>,
+    /// Why the run stopped, sent beside `error` as `stop_kind`.
+    stop: Option<StopKind>,
+}
+
+impl Outcome {
+    /// Ends the turn with `error`, for people, and `kind`, for the server.
+    /// The only writer of `error`, so no failure goes out without a kind.
+    fn stopped(&mut self, kind: StopKind, error: String) {
+        self.stop = Some(kind);
+        self.error = Some(error);
+    }
 }
 
 impl Executor {

@@ -21,6 +21,7 @@ mod ending;
 mod setup;
 mod start;
 
+use ending::harness_ending;
 use setup::SetupTurn;
 
 /// The turn's plan: `plan.md` in the artifact directory, when it is there, not
@@ -107,7 +108,12 @@ impl Executor {
             tracing::error!(%error, run_id, "run failed to execute");
             let reason = format!("the runner could not execute the run: {error}");
             if let Err(error) = self
-                .post_completion(&run_id, watch.meter.attach(ended_before_agent(&reason)))
+                .post_completion(
+                    &run_id,
+                    watch
+                        .meter
+                        .attach(ended_before_agent(StopKind::RunnerError, &reason)),
+                )
                 .await
             {
                 tracing::error!(%error, run_id, "the run's last report was not taken");
@@ -311,6 +317,7 @@ impl Executor {
                 "status": run_status(&outcome),
                 "exit_code": outcome.exit_code,
                 "error": outcome.error,
+                "stop_kind": outcome.stop.map(StopKind::as_str),
                 "diff": "",
                 "changed_paths": Vec::<String>::new(),
                 "commit": Value::Null,
@@ -771,8 +778,8 @@ impl Executor {
         // A turn that left the checkout alone publishes no head: the next turn
         // in line still starts from the last head that carried a change.
         let left = ending::left(&vcs, &checkout, &base);
-        if let Some(error) = left.error() {
-            outcome.error = Some(error);
+        if let Some((kind, error)) = left.error() {
+            outcome.stopped(kind, error);
         }
         let touched = left.touched();
         let mut changed = left.publishable();
@@ -822,7 +829,7 @@ impl Executor {
             Ok(paths) => paths,
             Err(error) => {
                 if changed {
-                    outcome.error = Some(ending::unread(&format!("{error:#}")));
+                    outcome.stopped(StopKind::RunnerError, ending::unread(&format!("{error:#}")));
                     changed = false;
                 }
                 Vec::new()
@@ -871,6 +878,7 @@ impl Executor {
                 "status": status,
                 "exit_code": outcome.exit_code,
                 "error": outcome.error,
+                "stop_kind": outcome.stop.map(StopKind::as_str),
                 "diff": diff,
                 "changed_paths": changed_paths,
                 "commit": if changed { Some(commit.clone()) } else { None },
@@ -1073,31 +1081,37 @@ impl Executor {
                 kill_run(pid, meter);
                 break;
             }
-            if let Some(stop) = watch.memory_stop() {
+            if let Some((kind, stop)) = watch.memory_stop() {
                 kill_run(pid, meter);
-                outcome.error = Some(stop.to_string());
+                outcome.stopped(kind, stop.to_string());
                 break;
             }
             if watch.is_out_of_disk() {
                 kill_run(pid, meter);
-                outcome.error = Some(DISK_NEARLY_FULL.to_string());
+                outcome.stopped(StopKind::Disk, DISK_NEARLY_FULL.to_string());
                 break;
             }
             if log_bytes as u64 > hulahoop_core::ARTIFACT_LIMIT_BYTES {
                 artifact_limit_hit = true;
                 kill_run(pid, meter);
-                outcome.error = Some(format!(
-                    "the run wrote more than {} MB of output and was stopped",
-                    hulahoop_core::ARTIFACT_LIMIT_BYTES / (1024 * 1024)
-                ));
+                outcome.stopped(
+                    StopKind::OutputLimit,
+                    format!(
+                        "the run wrote more than {} MB of output and was stopped",
+                        hulahoop_core::ARTIFACT_LIMIT_BYTES / (1024 * 1024)
+                    ),
+                );
                 break;
             }
         }
 
         if outcome.timed_out {
-            outcome.error = Some(format!(
-                "the agent did not finish within {wall_clock_minutes} minutes and was stopped"
-            ));
+            outcome.stopped(
+                StopKind::Timeout,
+                format!(
+                    "the agent did not finish within {wall_clock_minutes} minutes and was stopped"
+                ),
+            );
         }
 
         // One last sample before the agent is reaped: until then it is still in
@@ -1130,11 +1144,9 @@ impl Executor {
                 .collect();
             outcome.quit = true;
             outcome.session_expired = tail.iter().any(|line| credential::session_expired(line));
-            outcome.error = Some(format!(
-                "the agent exited with {:?}.\n{}",
-                outcome.exit_code,
-                tail.into_iter().rev().collect::<Vec<_>>().join("\n")
-            ));
+            let tail: Vec<&str> = tail.into_iter().rev().collect();
+            let (kind, error) = harness_ending(status, &tail);
+            outcome.stopped(kind, error);
         }
         // The body is the handover, shown to people. Nothing is read out of
         // it: the turn's result comes from its tool calls.
@@ -1142,7 +1154,9 @@ impl Executor {
         if artifact_limit_hit {
             // Complete_run rejects an over-limit artifact dir on its own, but the
             // runner is the one that saw the size grow.
-            outcome.error = outcome.error.or(Some("artifact limit reached".into()));
+            if outcome.error.is_none() {
+                outcome.stopped(StopKind::OutputLimit, "artifact limit reached".into());
+            }
         }
         Ok(outcome)
     }
@@ -1186,7 +1200,10 @@ impl Executor {
         )
         .await
         {
-            outcome.error = Some(tools::unreachable_error(&reason));
+            outcome.stopped(
+                StopKind::ToolsUnreachable,
+                tools::unreachable_error(&reason),
+            );
             return;
         }
         let message = adapter::reminder_message(owes_result, owes_title);

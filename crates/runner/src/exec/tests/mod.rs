@@ -27,6 +27,8 @@ mod second_try;
 mod setup_failure;
 #[cfg(unix)]
 mod stop;
+#[cfg(unix)]
+mod stop_kinds;
 mod tool_folders;
 mod unread_ending;
 mod watch_checks;

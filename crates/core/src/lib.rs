@@ -13,9 +13,12 @@ pub mod memory;
 pub mod pricing;
 pub mod redact;
 pub mod runspec;
+pub mod stop;
 pub mod transcript;
 pub mod usage;
 pub mod workflow;
+
+pub use stop::StopKind;
 
 pub use lumi_reply::{
     lumi_chips, lumi_skipped, read_lumi_answer, LumiAnswer, LumiFormat, LumiSkipped,

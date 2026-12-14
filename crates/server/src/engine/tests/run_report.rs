@@ -6,7 +6,6 @@
 use super::repo_less::{fixture, task};
 use super::Engine;
 use crate::api::{router, ApiState};
-use crate::resume::host_lost;
 use crate::services::{IssueService, RunService};
 use chrono::{Duration, Utc};
 use serde_json::{json, Value};
@@ -98,6 +97,15 @@ async fn report_refused(engine: &Engine, run: Uuid) -> Option<String> {
         .expect("runs has a report_refused column")
 }
 
+/// `runs.stop_kind` for `run`.
+async fn stop_kind(engine: &Engine, run: Uuid) -> Option<String> {
+    sqlx::query_scalar("select stop_kind from runs where id = ?")
+        .bind(run)
+        .fetch_one(&engine.db.pool)
+        .await
+        .expect("runs has a stop_kind column")
+}
+
 /// Puts the run's last heartbeat past the limit, so the reaper takes it.
 async fn silence(engine: &Engine, run: Uuid) {
     sqlx::query("update runs set last_heartbeat_at = ? where id = ?")
@@ -119,7 +127,7 @@ async fn a_setup_failure_reported_with_null_changed_paths_is_taken_and_explained
     let served = served("report-null").await;
     let (status, text) = complete(
         &served,
-        json!({ "status": "failed", "error": SETUP_FAILED, "changed_paths": null }),
+        json!({ "status": "failed", "error": SETUP_FAILED, "changed_paths": null, "stop_kind": "setup" }),
     )
     .await;
     assert_eq!(status, 200, "{text}");
@@ -242,7 +250,11 @@ async fn the_reaper_names_a_refused_report_instead_of_a_silent_runner() {
         "{error}"
     );
     assert!(!error.contains("heartbeating"), "{error}");
-    assert!(!host_lost(&error), "not tried again by the sweep: {error}");
+    assert_eq!(
+        stop_kind(&served.engine, served.run).await.as_deref(),
+        Some("report_refused"),
+        "not tried again by the sweep: {error}"
+    );
     assert_eq!(run.failure_category.as_deref(), Some("runner"));
     let issue = IssueService::new(&served.engine.db)
         .get(served.issue)
@@ -271,6 +283,10 @@ async fn a_silent_run_without_a_refused_report_keeps_the_heartbeat_reason() {
     assert_eq!(
         run.error.as_deref(),
         Some("the runner stopped heartbeating, so the run was declared dead")
+    );
+    assert_eq!(
+        stop_kind(&served.engine, served.run).await.as_deref(),
+        Some("host_lost")
     );
     let _ = fs::remove_dir_all(&served.directory);
 }

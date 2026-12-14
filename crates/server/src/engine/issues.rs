@@ -545,9 +545,22 @@ impl Engine {
         let run = RunService::new(&self.db).get(run_id).await?;
         let usage = self.run_usage(&run, None).await;
         RunService::new(&self.db)
-            .end_without_report(run_id, "failed", &message, None)
+            .end_without_report(
+                run_id,
+                "failed",
+                &message,
+                Some(StopKind::ServerError.as_str()),
+                None,
+            )
             .await?;
-        persist_run_metrics(&self.db, &run, &usage, Some(&message)).await?;
+        persist_run_metrics(
+            &self.db,
+            &run,
+            &usage,
+            Some(StopKind::ServerError),
+            Some(&message),
+        )
+        .await?;
         // Read so the failure is on record beside the others; what follows a
         // server error does not change with the reading.
         self.read_failed_run(&run, Ended::default()).await;

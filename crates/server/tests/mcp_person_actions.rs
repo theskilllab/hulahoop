@@ -956,8 +956,11 @@ async fn read_run_gives_the_reason_a_run_failed() {
         .await
         .unwrap()
         .id;
-    f.complete(run, json!({"status": "failed", "error": HOST_FAILURE}))
-        .await;
+    f.complete(
+        run,
+        json!({"status": "failed", "error": HOST_FAILURE, "stop_kind": "tools_unreachable"}),
+    )
+    .await;
     let read = f
         .ok(&token, "read_run", json!({"run": run.to_string()}))
         .await;

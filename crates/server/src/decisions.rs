@@ -1163,7 +1163,8 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(decisions.len(), 1);
         assert_eq!(decisions[0].kind, "failure");
-        assert_eq!(decisions[0].marker.as_deref(), Some("artifact_limit"));
+        // Without a kind, only the provider keyword is read from the words.
+        assert_eq!(decisions[0].marker.as_deref(), Some("other"));
         assert!(decisions[0].used);
     }
 
@@ -1176,7 +1177,8 @@ pub(crate) mod tests {
         let run = stage
             .finish(json!({
                 "status": "failed",
-                "error": "the host ran out of memory, so this run was stopped: 9 GB",
+                "error": "Reworded: the runner made room on the host by stopping this run.",
+                "stop_kind": "memory_queued",
             }))
             .await;
 

@@ -2077,8 +2077,11 @@ async fn a_run_that_could_not_reach_the_tools_is_a_host_failure() {
     let error = "the run could not reach Hulahoop's tools: the endpoint answered 401. The agent \
                  was not started, so nothing was spent and the task stays where it is. Check that \
                  the server is up (`hulahoop doctor`) and retry.";
-    f.complete(f.run, json!({"status": "failed", "error": error}))
-        .await;
+    f.complete(
+        f.run,
+        json!({"status": "failed", "error": error, "stop_kind": "tools_unreachable"}),
+    )
+    .await;
 
     let run = RunService::new(&f.engine.db).get(f.run).await.unwrap();
     assert_eq!(run.status, "failed");

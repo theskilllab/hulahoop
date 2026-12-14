@@ -12,7 +12,7 @@ use crate::services::RunService;
 use anyhow::{anyhow, bail, Result};
 use chrono::Utc;
 use hulahoop_core::{contract, diff};
-use hulahoop_core::{IssueEvent, IssueStatus, RunFlag, RunStatus};
+use hulahoop_core::{IssueEvent, IssueStatus, RunFlag, RunStatus, StopKind};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -35,6 +35,7 @@ mod pi_key;
 mod ready;
 mod runner_api;
 mod runs;
+mod stop_kind;
 mod tool_folders;
 mod turn_line;
 mod turn_reading;
@@ -49,6 +50,7 @@ use crate::db;
 use crate::decision;
 use crate::decision::{Listed, TIMEOUT};
 use crate::decisions::TurnReading;
+use crate::failures::kind;
 use crate::github;
 use crate::models;
 use crate::models::ListPrice;
@@ -543,6 +545,7 @@ async fn persist_run_metrics(
     db: &Db,
     run: &Run,
     usage: &Metrics,
+    stop: Option<StopKind>,
     error: Option<&str>,
 ) -> Result<()> {
     let actual_model = usage
@@ -592,34 +595,7 @@ async fn persist_run_metrics(
             _ => None,
         }
     };
-    let failure = error.map(|error| {
-        // Only the reason itself: the agent's last output follows it, and a word
-        // like "artifact" or "model" in there says nothing about why it stopped.
-        let reason = error.lines().next().unwrap_or_default();
-        // First: the runner's reason may itself say the endpoint timed out,
-        // and a run stopped before its agent started is the host's failure.
-        // The phrase is `hulahoop_runner::tools::UNREACHABLE`.
-        if reason.contains("could not reach Hulahoop's tools")
-            || reason.contains("refused the runner's report")
-        {
-            "runner"
-        } else if reason.contains("timed out") {
-            "timeout"
-        } else if reason.contains("heartbeating")
-            || reason.contains("host ran out of memory")
-            || reason.contains("the server could not finish this run")
-        {
-            "runner"
-        } else if reason.contains("frozen test") {
-            "frozen_tests"
-        } else if reason.contains("provider") || reason.contains("model") {
-            "provider"
-        } else if reason.contains("artifact") {
-            "artifact_limit"
-        } else {
-            "other"
-        }
-    });
+    let failure = kind::category(stop, error);
     RunService::new(db)
         .record_metrics(
             run.id,
@@ -649,6 +625,10 @@ pub struct RunCompletion {
     pub exit_code: Option<i64>,
     #[serde(default)]
     pub error: Option<String>,
+    /// Why the run stopped, a `StopKind` name. Kept as text so a name from a
+    /// newer runner reads as none instead of refusing the whole report.
+    #[serde(default)]
+    pub stop_kind: Option<String>,
     #[serde(default, deserialize_with = "null_as_default")]
     pub diff: String,
     #[serde(default, deserialize_with = "null_as_default")]

@@ -225,6 +225,18 @@ impl Stage {
             .unwrap()
     }
 
+    /// Fails the run as the runner reports a failed setup: with its kind.
+    async fn fail_setup(&self) -> Run {
+        let completion: RunCompletion = serde_json::from_value(
+            json!({ "status": "failed", "error": setup_error(), "stop_kind": "setup" }),
+        )
+        .unwrap();
+        self.engine
+            .complete_run(self.run.id, completion)
+            .await
+            .unwrap()
+    }
+
     /// The pinned note's body and the run it is tied to.
     async fn pinned(&self) -> (String, Option<Uuid>) {
         let issue = IssueService::new(&self.engine.db)
@@ -345,7 +357,7 @@ async fn a_failed_setup_note_begins_with_the_reason_and_the_conflict_line() {
     stage.sure("conflict", "Merge conflict in Cargo.lock");
     stage.write_setup_log(SETUP_LOG);
 
-    stage.fail(&setup_error()).await;
+    stage.fail_setup().await;
 
     let (note, tied) = stage.pinned().await;
     assert_eq!(tied, Some(stage.run.id));
@@ -412,7 +424,7 @@ async fn the_reading_is_kept_and_nothing_acts_on_it() {
     stage.sure("conflict", "Merge conflict in Cargo.lock");
     stage.write_setup_log(SETUP_LOG);
 
-    stage.fail(&setup_error()).await;
+    stage.fail_setup().await;
 
     let decisions = stage.decisions().await;
     let mut kinds: Vec<&str> = decisions
@@ -455,7 +467,7 @@ async fn the_reading_is_kept_and_nothing_acts_on_it() {
 /// note byte for byte, with no reading stored.
 async fn assert_note_as_today(stage: &Stage) {
     stage.write_setup_log(SETUP_LOG);
-    stage.fail(&setup_error()).await;
+    stage.fail_setup().await;
     let (note, tied) = stage.pinned().await;
     assert_eq!(tied, Some(stage.run.id));
     assert_eq!(note, stage.todays_note().await);
@@ -546,7 +558,7 @@ async fn an_unsure_action_is_left_out_of_the_reading() {
     stage.fake.lock().unwrap().action = Some(("resume".to_string(), 0.5));
     stage.write_setup_log(SETUP_LOG);
 
-    stage.fail(&setup_error()).await;
+    stage.fail_setup().await;
 
     let (note, _) = stage.pinned().await;
     assert!(note.starts_with("**Why, as "), "{note}");

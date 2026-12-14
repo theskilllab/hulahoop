@@ -21,7 +21,9 @@ enum Way {
 
 async fn fail(stage: &Stage, way: Way) {
     let completion = match way {
-        Way::Reported => json!({ "status": "failed", "error": "the agent exited with Some(1)" }),
+        Way::Reported => {
+            json!({ "status": "failed", "error": "the agent exited with status 1", "stop_kind": "quit" })
+        }
         Way::Setup => setup_failed(),
         Way::TimedOut => json!({ "status": "timed_out" }),
         Way::Owed => json!({ "status": "succeeded" }),
@@ -284,7 +286,7 @@ async fn when_the_stored_secrets_cannot_be_read_the_model_is_not_asked() {
         .unwrap();
 
     stage
-        .finish(json!({ "status": "failed", "error": "the agent exited with Some(1)" }))
+        .finish(json!({ "status": "failed", "error": "the agent exited with status 1", "stop_kind": "quit" }))
         .await;
 
     assert!(
