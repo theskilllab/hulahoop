@@ -195,7 +195,8 @@ fn uuid(id: &ID) -> Option<Uuid> {
     Uuid::try_parse(id.trim()).ok()
 }
 
-fn tasks(ids: &[ID]) -> Result<Vec<Uuid>> {
+/// Task ids as a release's `leftOut` takes them.
+pub(super) fn tasks(ids: &[ID]) -> Result<Vec<Uuid>> {
     ids.iter()
         .map(|id| {
             uuid(id)

@@ -1,0 +1,3 @@
+.rel-sheet { width: min(640px, calc(100vw - 2 * var(--s4))); }
+.rel-sheet-fixed { font-size: var(--fs-xs); }
+.rel-sheet-check { display: flex; align-items: center; gap: var(--s2); font-size: var(--fs-sm); }

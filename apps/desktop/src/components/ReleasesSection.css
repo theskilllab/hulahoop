@@ -1,0 +1,6 @@
+/* A milestone's Releases section: its heading row and the parts of a release's row. */
+.rel-head { display: flex; align-items: center; gap: var(--s2); margin: var(--s5) 0 var(--s2); }
+.rel-fixed { flex: none; white-space: nowrap; }
+.rel-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rel-repo { display: flex; align-items: center; gap: var(--s1); min-width: 0; }
+.rel-meta { font-size: var(--fs-xs); }

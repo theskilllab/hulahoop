@@ -5,7 +5,7 @@
 use crate::engine::Engine;
 use crate::model::{Issue, Repo};
 use crate::services::release_drafts::{Release, ReleaseDraftService};
-use crate::services::releases::{ReleaseHistoryService, ReleaseService};
+use crate::services::releases::{ReleaseHistoryService, ReleaseService, ReleaseTask};
 use crate::services::{MemberService, MilestoneService, RepoService};
 use anyhow::{bail, Result};
 use uuid::Uuid;
@@ -67,6 +67,19 @@ pub struct DraftTask {
 pub(crate) struct Derived {
     pub tasks: Vec<DraftTask>,
     pub problem: Option<String>,
+}
+
+/// The notes a new release holding `tasks` starts with, `left_out` aside:
+/// the same text a saved draft is prefilled with.
+pub fn preview_notes(tasks: &[ReleaseTask], left_out: &[Uuid]) -> String {
+    let tasks: Vec<DraftTask> = tasks
+        .iter()
+        .map(|task| DraftTask {
+            issue: task.issue.clone(),
+            left_out: left_out.contains(&task.issue.id),
+        })
+        .collect();
+    notes::prefill(&tasks)
 }
 
 impl Engine {

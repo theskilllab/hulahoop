@@ -9,7 +9,7 @@ use super::tools::{optional, required, Args, Kind, Param, Tool, Type, When};
 use super::Touched;
 use crate::engine::Engine;
 use crate::model::{Issue, Repo};
-use crate::release_drafts::{NewRelease, ReleaseChange, ReleaseRead};
+use crate::release_drafts::{preview_notes, NewRelease, ReleaseChange, ReleaseRead};
 use crate::services::release_drafts::{Release, ReleaseDraftService};
 use crate::services::releases::{ReleasePreview, ReleaseService, ReleaseTask, RepoReleases};
 use crate::services::{IssueService, ProjectService, RepoService};
@@ -22,7 +22,7 @@ const PREVIEW_ABOUT: &str = "What a release made at a commit would hold: the fin
 const COMMIT: Param = optional(
     "commit",
     Type::Text,
-    "A commit on the base branch, in full or its first 7 or more characters; the newest one by default.",
+    "A commit on the base branch, in full or its first 7 or more characters, or the base branch's name; the newest one by default.",
 );
 const PRERELEASE: Param = optional(
     "prerelease",
@@ -281,6 +281,7 @@ fn preview_json(preview: &ReleasePreview) -> Value {
         "previous_tag": preview.previous_tag,
         "suggested_version": preview.suggested_version,
         "tasks": tasks_json(&preview.tasks),
+        "notes": preview_notes(&preview.tasks, &[]),
     })
 }
 

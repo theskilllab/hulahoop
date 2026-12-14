@@ -1,0 +1,131 @@
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { initialForm, releaseForm, type FormAction, type FormState } from "./releaseForm";
+// Imported through the module so a test that stands in for the requests reaches the hook too.
+import { deleteReleaseDraft, previewRelease, release as readRelease, saveReleaseDraft, type Release } from "./releaseApi";
+
+/** How long the target must stay unchanged before the prefill is asked again. */
+const TARGET_PAUSE_MS = 400;
+
+const message = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
+
+/**
+ * What to preview at: a saved draft's fixed commit while its target is as
+ * saved, the typed target, or the repository's base when nothing was typed.
+ */
+function previewTarget(state: FormState, saved: Release | null): string | null {
+  if (saved?.targetCommit && state.target === saved.target) return saved.targetCommit;
+  return state.targetTyped ? state.target : null;
+}
+
+/**
+ * Runs the New release sheet: opens it from a saved release or from the first
+ * repository's preview, asks the prefill again when a choice changes, and
+ * keeps only the answer to the latest question.
+ */
+export function useReleaseSheet({
+  milestoneId,
+  firstRepoId,
+  releaseId,
+  onClose,
+}: {
+  milestoneId: string;
+  firstRepoId: string;
+  releaseId: string | null;
+  onClose: () => void;
+}) {
+  const [state, dispatch] = useReducer(releaseForm, initialForm);
+  const [saved, setSaved] = useState<Release | null>(null);
+  const [changed, setChanged] = useState(false);
+  const [targetEdits, setTargetEdits] = useState(0);
+  const ticket = useRef(0);
+
+  const ask = useCallback(async (repoId: string, target: string | null, leftOut: string[], open = false) => {
+    const mine = ++ticket.current;
+    try {
+      const preview = await previewRelease(repoId, target, leftOut);
+      if (mine !== ticket.current) return;
+      dispatch(open ? { type: "opened", repoId, preview } : { type: "preview", preview });
+    } catch (cause) {
+      if (mine === ticket.current) dispatch({ type: "refused", message: message(cause) });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!releaseId) {
+      void ask(firstRepoId, null, [], true);
+      return;
+    }
+    const mine = ++ticket.current;
+    readRelease(releaseId).then(
+      (found) => {
+        if (mine !== ticket.current) return;
+        setSaved(found);
+        dispatch({ type: "opened", release: found });
+      },
+      (cause) => dispatch({ type: "refused", message: message(cause) }),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- opened once; another release remounts the sheet
+  }, []);
+
+  const target = previewTarget(state, saved);
+  useEffect(() => {
+    if (targetEdits === 0) return;
+    const timer = setTimeout(() => void ask(state.repoId, target, state.leftOut), TARGET_PAUSE_MS);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only a typed target waits for a pause
+  }, [targetEdits]);
+
+  /** A change the person made in a field; only these make a close ask first. */
+  function edit(action: FormAction) {
+    setChanged(true);
+    dispatch(action);
+  }
+
+  const actions = {
+    edit,
+    repository(repoId: string) {
+      edit({ type: "repository", repoId });
+      void ask(repoId, state.targetTyped ? state.target : null, []);
+    },
+    tick(issueId: string) {
+      edit({ type: "tick", issueId });
+      const leftOut = state.leftOut.includes(issueId) ? state.leftOut.filter((id) => id !== issueId) : [...state.leftOut, issueId];
+      void ask(state.repoId, target, leftOut);
+    },
+    target(text: string) {
+      edit({ type: "target", text });
+      setTargetEdits((count) => count + 1);
+    },
+    async save() {
+      dispatch({ type: "saving" });
+      try {
+        await saveReleaseDraft({
+          id: saved?.id,
+          milestoneId: saved?.milestoneId ?? milestoneId,
+          repoId: state.repoId,
+          version: state.version.trim(),
+          name: state.name.trim() || null,
+          target: state.target,
+          prerelease: state.prerelease,
+          leftOut: state.leftOut,
+          notes: state.notes,
+        });
+        onClose();
+      } catch (cause) {
+        dispatch({ type: "refused", message: message(cause) });
+      }
+    },
+    async remove() {
+      if (!saved || !window.confirm(`Delete the draft release ${saved.version}?`)) return;
+      dispatch({ type: "saving" });
+      try {
+        await deleteReleaseDraft(saved.id);
+        onClose();
+      } catch (cause) {
+        dispatch({ type: "refused", message: message(cause) });
+      }
+    },
+  };
+
+  return { state, saved, changed, actions };
+}

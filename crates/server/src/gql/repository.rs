@@ -13,7 +13,7 @@ use crate::services::repos::settings::{Edit, Recording};
 use crate::services::repos::tool_folders::ToolFolder;
 use crate::services::{IssueService, RepoService, RunnerJobService};
 use anyhow::{anyhow, Result};
-use async_graphql::{ComplexObject, Context, SimpleObject};
+use async_graphql::{ComplexObject, Context, SimpleObject, ID};
 use hulahoop_core::environment;
 use uuid::Uuid;
 
@@ -71,14 +71,16 @@ impl Repo {
     }
 
     /// What a release made at `commit` (the newest commit of the base when
-    /// omitted) would hold.
+    /// omitted or the base's name) would hold, with notes leaving `leftOut`
+    /// aside.
     async fn release_preview(
         &self,
         ctx: &Context<'_>,
         commit: Option<String>,
         #[graphql(default = false)] prerelease: bool,
+        #[graphql(default)] left_out: Vec<ID>,
     ) -> async_graphql::Result<ReleasePreview> {
-        releases::preview(ctx, self.id, commit, prerelease).await
+        releases::preview(ctx, self.id, commit, prerelease, &left_out).await
     }
 
     /// `owner/name` when it is on GitHub.

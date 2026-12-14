@@ -650,14 +650,16 @@ is the repository's base branch and tags as of the last fetch
 ### `preview_release`
 
 Arguments: `repository` (optional, as `list_releases`), `commit` (optional; a
-commit on the base branch in full or its first 7 or more characters, the
-newest when left out) and `prerelease` (optional, default false).
+commit on the base branch in full or its first 7 or more characters, or the
+base branch's name; the newest when left out or named) and `prerelease`
+(optional, default false).
 
-`{"revision", "previous_tag", "suggested_version", "tasks": [{task}]}`: what a
+`{"revision", "previous_tag", "suggested_version", "tasks": [{task}], "notes"}`: what a
 release made at that commit would hold. `revision` is the commit in full;
 `previous_tag` is the last release at or before it, a full one unless
 `prerelease` is true; `tasks` are the finished tasks merged after it and up to
-the commit. A commit that is not on the base branch, a prefix that names several, and a
+the commit; `notes` are the release notes a draft of it would start with. A
+commit that is not on the base branch, a prefix that names several, and a
 repository no fetch has recorded are refused, naming the base branch and
 saying "as of the last fetch".
 

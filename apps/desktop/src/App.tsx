@@ -768,6 +768,7 @@ export default function App() {
               setAgentFocus({ id, tab: "diff" });
               setView({ name: "agents" });
             }}
+            onOpenRelease={() => setView({ name: "milestones" })}
             onChanged={refresh}
             onDetail={setOpenDetail}
             load={taskLoad(listFor, workspace.id, error)}

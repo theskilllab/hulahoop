@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import Icon from "../Icon";
 import { gql, type Artifact, type IssueSummary as Issue, type Milestone, type Project } from "../api";
 import PageHeader from "../PageHeader";
@@ -6,9 +6,11 @@ import { FALLBACK_COLUMNS, isDoneStatus, type Column } from "../components/TaskB
 import LinkTasksDialog from "../components/LinkTasksDialog";
 import ActiveAllSeg from "../components/ActiveAllSeg";
 import NewMilestoneDialog from "../components/NewMilestoneDialog";
+import MilestoneReleases from "../components/MilestoneReleases";
 import { MarkdownView } from "../components/prose";
 import { daysUntilDue, parseDate } from "../milestoneDue";
 import { useShowAllMilestones } from "../milestoneScope";
+import { useMilestoneReleases } from "../useReleases";
 import { StatusIcon, plural } from "../components/TaskBits";
 
 interface Props {
@@ -161,6 +163,11 @@ export default function Milestones({ workspaceId, projects, milestones, issues, 
     setActionError(null);
   }, [selectedHidden, firstVisible]);
   const current = visible.find((entry) => entry.id === selected) ?? visible[0] ?? null;
+  const releases = useMilestoneReleases(current?.id ?? null);
+  const showMilestone = (id: string) => {
+    if (!visible.some((entry) => entry.id === id)) setShowAll(true);
+    setSelected(id);
+  };
   const members = current
     ? issues.filter((issue) => issue.milestoneId === current.id).sort((a, b) => statusRank(order, a.status) - statusRank(order, b.status))
     : [];
@@ -288,6 +295,7 @@ export default function Milestones({ workspaceId, projects, milestones, issues, 
               onOpenIssue={onOpenIssue}
               onOpenArtifacts={onOpenArtifacts}
               onNewArtifact={() => onNewArtifact(current.id)}
+              releases={<MilestoneReleases milestone={current} projects={projects} releases={releases} onSelect={showMilestone} />}
             />
           ) : null}
         </div>
@@ -315,6 +323,7 @@ interface DetailProps {
   onOpenIssue: (id: string) => void;
   onOpenArtifacts: () => void;
   onNewArtifact: () => void;
+  releases: ReactNode;
 }
 
 function Detail({
@@ -336,6 +345,7 @@ function Detail({
   onOpenIssue,
   onOpenArtifacts,
   onNewArtifact,
+  releases,
 }: DetailProps) {
   const { done, pct } = progressOf(members);
   const state = standing(milestone, pct);
@@ -415,6 +425,7 @@ function Detail({
       )}
       {error && <p className="error">{error}</p>}
 
+      {releases}
       <div className="field-label ms-heading">
         Artifacts · {files.length}
       </div>
