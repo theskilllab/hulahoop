@@ -22,6 +22,7 @@ mod project_repositories;
 mod proposal_tools;
 mod pull_action_tools;
 mod pull_request_tools;
+mod release_tools;
 mod report_tools;
 mod repository_tools;
 mod routine_tools;

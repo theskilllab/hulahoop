@@ -2,6 +2,7 @@
 //! control's report and one run's record.
 
 use super::person_tools::{member, task, workspace};
+use super::release_tools;
 use super::tools::{required, Args, Kind, Tool, Type, When, TASK, WORKSPACE};
 use super::Touched;
 use crate::cost;
@@ -76,6 +77,9 @@ pub(super) async fn call(
                 &issue.issue_key,
                 &engine.effort_of(&issue).await?,
             ))
+        }
+        "list_releases" | "preview_release" => {
+            release_tools::person(engine, user, tool, args, touched).await
         }
         other => bail!("no report tool {other}"),
     }

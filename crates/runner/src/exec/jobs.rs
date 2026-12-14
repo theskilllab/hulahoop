@@ -4,6 +4,7 @@
 use super::first_commit::create_base;
 use super::*;
 use crate::environment::{self, Machine, Tools};
+use crate::vcs::history::HistoryHead;
 use std::{env, fs};
 use tokio::runtime::Handle;
 use tokio::task;
@@ -298,13 +299,21 @@ impl Executor {
             .find(|text| !text.trim().is_empty())
             .and_then(|text| contract::readme_summary(&text));
         let empty = !vcs.has_files(&revision)?;
-        Ok(json!({
+        let mut result = json!({
             "base_revision": revision,
             "empty": empty,
             "behind": behind,
             "compared_with": recorded,
             "readme_line": readme_line,
-        }))
+        });
+        // A base behind the recorded one is not what the server keeps, so its
+        // line would be the wrong one to store.
+        if !behind {
+            if let Some(history) = fetched_history(&vcs, span, &revision) {
+                result["history"] = history;
+            }
+        }
+        Ok(result)
     }
 
     /// Refreshes the fetched repository's reference copy when its project
@@ -426,6 +435,16 @@ fn fetched_base(vcs: &Vcs, base: &str) -> Result<String> {
         .base_revision(&remote)?
         .or(vcs.base_revision(base)?)
         .unwrap_or_default())
+}
+
+/// The fetched base's line and the mirror's tags, for the server to tell
+/// releases by; nothing when they cannot be read. Releases are a view on the
+/// repository, so their failing never fails the fetch that keeps it current.
+fn fetched_history(vcs: &Vcs, span: &Value, revision: &str) -> Option<Value> {
+    let head = HistoryHead::from_spec(&span["history_head"]);
+    vcs.history(revision, head.as_ref())
+        .inspect_err(|error| tracing::warn!(revision, "no history in the fetch: {error:#}"))
+        .ok()
 }
 
 /// The PATH a job that runs a repository's CLI uses: the one the

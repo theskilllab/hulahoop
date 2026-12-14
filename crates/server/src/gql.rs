@@ -31,6 +31,7 @@ use crate::services::agents::{AgentChanges, NewAgent};
 use crate::services::artifacts::TaskFile;
 use crate::services::issues::TextField;
 use crate::services::projects::{check_color, NewProject};
+use crate::services::releases::ReleaseHistoryService;
 use crate::services::repos::settings::Edit;
 use crate::services::repos::NewRepo;
 use crate::services::runs::RunEvent;
@@ -1649,6 +1650,7 @@ impl Mutation {
             let current = repos.get(id).await?.remote_url;
             if current.as_deref() != Some(remote_url.as_str()) {
                 repos.set_remote(id, &remote_url).await?;
+                ReleaseHistoryService::new(&engine.db).clear(id).await?;
                 RunnerJobService::new(&engine.db)
                     .queue(id, None, "forget_mirror", serde_json::json!({}))
                     .await?;
@@ -2881,6 +2883,7 @@ mod lumi_questions;
 mod proposals;
 mod pull_upkeep;
 mod ready;
+mod releases;
 mod repository;
 mod routines;
 mod splits;

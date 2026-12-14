@@ -31,6 +31,7 @@ impl Engine {
         repos.set_base_empty(repo_id, empty).await?;
         self.seed_description(repo_id, payload["readme_line"].as_str())
             .await?;
+        self.record_history(repo_id, payload).await?;
         if empty {
             return Ok(());
         }

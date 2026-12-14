@@ -5,6 +5,7 @@ use super::*;
 mod agent_activity;
 mod empty_repo;
 mod lumi_sources;
+mod releases;
 mod repo_less;
 mod repo_settings;
 mod repo_url;

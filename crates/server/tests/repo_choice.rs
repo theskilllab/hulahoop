@@ -1150,7 +1150,7 @@ async fn propose_split_accepts_the_full_name() {
 }
 
 /// `list_projects` gives a person (and Lumi) each project's repositories with
-/// what the app shows: GitHub name, base, whether it is empty, and why its
+/// their id and what the app shows: GitHub name, base, whether it is empty, and why its
 /// last fetch failed.
 #[tokio::test]
 async fn list_projects_lists_each_projects_repositories() {
@@ -1184,10 +1184,10 @@ async fn list_projects_lists_each_projects_repositories() {
     };
     assert_eq!(
         named("web"),
-        json!({"name": "web", "full_name": "theskilllab/hulahoop-web", "base": "trunk", "empty": true, "problem": null})
+        json!({"id": f.web, "name": "web", "full_name": "theskilllab/hulahoop-web", "base": "trunk", "empty": true, "problem": null})
     );
     assert_eq!(
         named("api"),
-        json!({"name": "api", "full_name": null, "base": "main", "empty": false, "problem": null})
+        json!({"id": f.api, "name": "api", "full_name": null, "base": "main", "empty": false, "problem": null})
     );
 }

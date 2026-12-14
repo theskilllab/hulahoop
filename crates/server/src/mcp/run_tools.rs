@@ -6,7 +6,7 @@ use super::marker_tools::add_ready;
 use super::tools::{Args, VERDICTS};
 use super::{
     ask_tools, branch_tools, checklist_tools, folder_tools, link_tools, proposal_tools,
-    pull_request_tools, repository_tools, split_tools,
+    pull_request_tools, release_tools, repository_tools, split_tools,
 };
 use crate::api;
 use crate::engine::Engine;
@@ -69,6 +69,7 @@ pub(super) async fn call(
         "propose_split" => split_tools::propose(engine, run, issue, args).await,
         "read_checklist" => checklist_tools::read(engine, issue, args).await,
         "check_item" => checklist_tools::check(engine, run, issue, args).await,
+        "list_releases" | "preview_release" => release_tools::run(engine, issue, tool, args).await,
         other => bail!("no run tool {other}"),
     }
 }

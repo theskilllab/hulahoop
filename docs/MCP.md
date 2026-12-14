@@ -606,6 +606,57 @@ On a parent sent back to planning (`plan_again`), the run's input lists its
 split there cancels the sub-tasks that never started, after creating the new
 ones, and leaves the others alone.
 
+### `list_releases`
+
+Arguments: `repository` (optional), the name of one of the task's project's
+repositories; the task's own when left out. A task with no repository is told
+to name one.
+
+```json
+{
+  "known": true,
+  "releases": [{"tag": "v0.1.3", "revision": "<sha>", "prerelease": false,
+                "tagged_at": "<RFC 3339>" | null, "previous_tag": "v0.1.2" | null,
+                "tasks": [{task}]}],
+  "unreleased": [{task}],
+  "suggested_version": "v0.1.4" | null
+}
+```
+
+A `{task}` is `{"key", "title", "merge_revision", "on_base"}`. What it reads
+is the repository's base branch and tags as of the last fetch
+(`docs/DATA-MODEL.md`, "A repository's releases"):
+
+- A release is a tag whose commit is on the base branch and whose name is a
+  version: any prefix not ending in a digit or `.`, 2 to 4 number groups, an
+  optional `-pre` (a pre-release) and `+build`, such as `v0.1.3`,
+  `release-1.2.0` or `mypkg@2.0.0-beta.1`. `releases` is newest first.
+- A release's `tasks` are the finished tasks (status Done with a merge
+  recorded) whose merge is after `previous_tag` and up to the tag, oldest
+  merge first, whatever their milestone. A full release counts from the
+  previous full release, so it lists what its pre-releases had; a
+  pre-release counts from the previous release of either kind.
+- `unreleased` holds the finished tasks merged after the last release, and
+  last those whose merge is not on the base branch (`on_base` false).
+- `suggested_version` is the last full release with its last number raised
+  by one; null without a full release.
+- `known` is false until a fetch has recorded the base branch: then there
+  are no releases and every finished task is unreleased.
+
+### `preview_release`
+
+Arguments: `repository` (optional, as `list_releases`), `commit` (optional; a
+commit on the base branch in full or its first 7 or more characters, the
+newest when left out) and `prerelease` (optional, default false).
+
+`{"revision", "previous_tag", "suggested_version", "tasks": [{task}]}`: what a
+release made at that commit would hold. `revision` is the commit in full;
+`previous_tag` is the last release at or before it, a full one unless
+`prerelease` is true; `tasks` are the finished tasks merged after it and up to
+the commit. A commit that is not on the base branch, a prefix that names several, and a
+repository no fetch has recorded are refused, naming the base branch and
+saying "as of the last fetch".
+
 ## Person tools
 
 `workspace` (a workspace id) defaults to the server's primary workspace, and the
@@ -616,7 +667,7 @@ with a request for the id.
 
 | Tool | Arguments (required in **bold**) | Result |
 | --- | --- | --- |
-| `list_projects` | `workspace` | `{"projects": [{"id", "name", "prefix", "repositories": [{"name", "full_name", "base", "empty", "problem"}]}]}`; a repository's `full_name` is `owner/name` on GitHub, else null; `empty` is true while its base has no files; `problem` is why its newest finished fetch failed, else null |
+| `list_projects` | `workspace` | `{"projects": [{"id", "name", "prefix", "repositories": [{"id", "name", "full_name", "base", "empty", "problem"}]}]}`; a repository's `id` is what `list_releases` and `preview_release` take; its `full_name` is `owner/name` on GitHub, else null; `empty` is true while its base has no files; `problem` is why its newest finished fetch failed, else null |
 | `list_tasks` | `workspace`, `project` (id), `status`, `include_done` (bool, default false), `ready` (bool) | `{"tasks": [{"id", "key", "title", "status", "priority", "project", "updated_at", "ready", "lumi_asks"}]}`, newest first; `lumi_asks` is true while Lumi's question waits on the task. `ready` is in a task's object only while it is in `backlog`. Given, `ready` keeps only tasks in `backlog` in that state (`true` Ready, `false` Unplanned); `project`, `status` and `include_done` still apply, so `status: todo` with `ready: true` is empty. Left out, every task is listed |
 | `read_task` | **`task`** | as the run tool |
 | `read_comments` | **`task`**, `since` | as the run tool |
@@ -671,6 +722,8 @@ with a request for the id.
 | `read_costs` | **`period`** (`today`, `3d`, `7d`, `30d` or `mtd`), `workspace` | below |
 | `read_run` | **`run`** (id) | below; a run in a workspace the caller is not a member of is "no such run", as an unknown id |
 | `read_effort` | **`task`** | below; a task elsewhere is refused as `list_runs` refuses it |
+| `list_releases` | **`repository`** (id) | as the run tool; a repository outside the caller's workspaces is "no such repository", as an unknown id |
+| `preview_release` | **`repository`** (id), `commit`, `prerelease` (bool, default false) | as the run tool, refused as `list_releases` |
 
 ### `updates`
 
