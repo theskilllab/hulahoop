@@ -23,7 +23,8 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 use std::{env, fs};
-use steps::{clean_path, Flags, Layout, ServiceState, Step, Wanted, Who};
+pub(crate) use steps::Layout;
+use steps::{clean_path, Flags, ServiceState, Step, Wanted, Who};
 use unit::{Recorded, UNIT_NAME};
 
 /// How long the service gets to write its connection file.

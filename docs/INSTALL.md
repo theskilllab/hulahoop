@@ -97,6 +97,10 @@ Two channels, as two flake inputs:
 - **Follow releases:** `github:theskilllab/hulahoop/stable`; the release workflow moves
   the `stable` branch to each `v*` tag.
 
+A nix build is updated through its flake input: there `hulahoop update --check` prints
+the latest release and says to run `nix flake update hulahoop`, and `hulahoop update`
+replaces nothing.
+
 ```nix
 {
   inputs.hulahoop.url = "github:theskilllab/hulahoop/stable"; # or "github:theskilllab/hulahoop"
