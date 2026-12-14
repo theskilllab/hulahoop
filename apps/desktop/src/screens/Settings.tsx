@@ -17,6 +17,7 @@ import ApiTokens from "./ApiTokens";
 import Members from "./Members";
 import SoundSetting from "./SoundSetting";
 import { applyTheme, resolvedTheme, savedPalette, THEME_GROUPS, THEMES } from "../theme";
+import { useDevice } from "../useDevice";
 import { closeModal } from "../useModal";
 
 type Tab = "personal" | "workspace";
@@ -207,6 +208,7 @@ export default function Settings({ workspace, initialTab, workspaceTab: offersWo
   onChanged: () => Promise<void>;
   onClose: () => void;
 }) {
+  const phone = useDevice() === "phone";
   const dialog = useRef<HTMLDialogElement>(null);
   const firstTab = useRef<HTMLButtonElement>(null);
   const workspaceTab = useRef<HTMLButtonElement>(null);
@@ -309,8 +311,9 @@ export default function Settings({ workspace, initialTab, workspaceTab: offersWo
         aria-labelledby={offersWorkspace ? `settings-${tab}-tab` : undefined}>
         {tab === "personal" ? (
           <>
-            <GithubAccountBlock />
-            <ApiTokens />
+            {/* A phone keeps the look and the sounds; a token is added on the Mac. */}
+            {phone ? null : <GithubAccountBlock />}
+            {phone ? null : <ApiTokens />}
             <Themes />
             <SoundSetting />
           </>

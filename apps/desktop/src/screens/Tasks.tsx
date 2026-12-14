@@ -13,24 +13,26 @@ import {
   type RunnerCapacity,
 } from "../api";
 import ContextMenu, { type MenuItem } from "../components/ContextMenu";
-import { MultiSelect } from "../components/Select";
 import Seg from "../components/Seg";
 import SidePanel from "../components/SidePanel";
+import SubTaskSheet from "../components/SubTaskSheet";
 import TaskBoard, { FALLBACK_COLUMNS, isDoneStatus, type Column } from "../components/TaskBoard";
 import TaskList from "../components/TaskList";
 import TaskLoadState from "../components/TaskLoadState";
+import TaskTools, { LAYOUT_OPTIONS, ProjectPicker, SUB_TASK_OPTIONS, type TaskLayout } from "../components/TaskTools";
 import { Transcript } from "../components/prose";
 import { useToast } from "../components/Toast";
 import Icon from "../Icon";
 import PageHeader from "../PageHeader";
+import { useBackControl } from "../backControl";
 import { useRunnerCapacity } from "../runnerCapacity";
 import { parentMoveLabel, parentMoved } from "../subTaskPanel";
 import { SUBS_KEY, focusSubTaskAdd, hasSubTasks, readMode, topLevelOf, type SubTaskMode } from "../subTasks";
 import { READY, type TaskLoad } from "../taskLoad";
+import { useDevice } from "../useDevice";
 import IssueDetail, { useIssueDetail, type DraftUpdate, type TaskDraft } from "./IssueDetail";
 import { subTaskEntry, subTaskMenuItems } from "./taskMenus";
 
-type Layout = "board" | "list";
 const LAYOUT_KEY = "hulahoop.tasks.layout";
 const PANEL_KEY = "hulahoop.tasks.panel";
 /** `1 of 8 running · 2 queued · 3.1 GB short`: the host at a glance. The
@@ -118,7 +120,8 @@ export default function Tasks({
   load = READY,
   onRetry,
 }: Props) {
-  const [layout, setLayout] = useState<Layout>(() => (localStorage.getItem(LAYOUT_KEY) === "list" ? "list" : "board"));
+  const phone = useDevice() === "phone";
+  const [layout, setLayout] = useState<TaskLayout>(() => (localStorage.getItem(LAYOUT_KEY) === "list" ? "list" : "board"));
   const [docked, setDocked] = useState(() => localStorage.getItem(PANEL_KEY) === "docked");
   const [menu, setMenu] = useState<{ x: number; y: number; issue: IssueSummary } | null>(null);
   const [subMenu, setSubMenu] = useState<{ x: number; y: number; issue: IssueSummary; anchor: HTMLElement } | null>(null);
@@ -162,6 +165,8 @@ export default function Tasks({
   useEffect(() => localStorage.setItem(SUBS_KEY, mode), [mode]);
   useEffect(() => localStorage.setItem(PANEL_KEY, docked ? "docked" : "floating"), [docked]);
   useEffect(() => setTranscript(null), [openId]);
+  // Registered after the panel's own Back, so a swipe leaves the transcript first.
+  useBackControl(() => setTranscript(null), Boolean(transcript));
 
   const columns = declared?.length ? declared : FALLBACK_COLUMNS;
   const title = (status: string) => columns.find((column) => column.status === status)?.title ?? status.replace(/_/g, " ");
@@ -271,61 +276,42 @@ export default function Tasks({
         subtitle={headerLine(load.state === "ready" ? openCount : null, capacity)}
         subtitleHint={capacity && capacity.waiting > 0 ? (capacity.shortReason ?? undefined) : undefined}
         actions={
-          <>
-            <MultiSelect
-              label="Project"
-              allLabel="All projects"
-              noun="projects"
-              values={projectFilter}
-              onChange={onProjectFilter}
-              options={[
-                { value: "none", label: "No project" },
-                ...projects.map((entry) => ({ value: entry.id, label: entry.prefix ? `${entry.prefix} · ${entry.name}` : entry.name })),
-              ]}
-            />
-            <Seg<Layout>
-              label="Layout"
-              value={layout}
-              onChange={setLayout}
-              options={[
-                { value: "board", label: "Board" },
-                { value: "list", label: "List" },
-              ]}
-            />
-            {anySubTasks ? (
-              <Seg<SubTaskMode>
-                label="Sub-tasks"
-                value={mode}
-                onChange={setMode}
+          phone ? undefined : (
+            <>
+              <ProjectPicker projects={projects} values={projectFilter} onChange={onProjectFilter} />
+              <Seg<TaskLayout> label="Layout" value={layout} onChange={setLayout} options={LAYOUT_OPTIONS} />
+              {anySubTasks ? <Seg<SubTaskMode> label="Sub-tasks" value={mode} onChange={setMode} options={SUB_TASK_OPTIONS} /> : null}
+              <Seg<"active" | "all">
+                label="Which tasks"
+                value={showDone ? "all" : "active"}
+                onChange={(value) => onShowDone(value === "all")}
                 options={[
-                  { value: "parents", label: "Parents", title: "Show parent tasks only. Sub-tasks sit behind the marker" },
-                  { value: "flat", label: "Flat", title: "Show every task, sub-tasks included" },
+                  { value: "active", label: "Active", title: "Hide done tasks" },
+                  {
+                    value: "all",
+                    label: (
+                      <>
+                        All{!showDone && doneCount ? <span className="dim"> +{doneCount}</span> : null}
+                      </>
+                    ),
+                    title: doneCount ? `Also load ${doneCount} done tasks` : "Show done tasks too",
+                  },
                 ]}
               />
-            ) : null}
-            <Seg<"active" | "all">
-              label="Which tasks"
-              value={showDone ? "all" : "active"}
-              onChange={(value) => onShowDone(value === "all")}
-              options={[
-                { value: "active", label: "Active", title: "Hide done tasks" },
-                {
-                  value: "all",
-                  label: (
-                    <>
-                      All{!showDone && doneCount ? <span className="dim"> +{doneCount}</span> : null}
-                    </>
-                  ),
-                  title: doneCount ? `Also load ${doneCount} done tasks` : "Show done tasks too",
-                },
-              ]}
-            />
-            <button type="button" className="primary" onClick={onNew} title="New task (⌘N)">
-              <Icon name="plus" size={14} /> New task <kbd>⌘N</kbd>
-            </button>
-          </>
+              <button type="button" className="primary" onClick={onNew} title="New task (⌘N)">
+                <Icon name="plus" size={14} /> New task <kbd>⌘N</kbd>
+              </button>
+            </>
+          )
         }
       />
+      {phone ? (
+        <TaskTools
+          {...{ layout, mode, anySubTasks, showDone, onShowDone, doneCount, projects, projectFilter, onProjectFilter, onNew }}
+          onLayout={setLayout}
+          onMode={setMode}
+        />
+      ) : null}
 
       <div className="tasks-work">
         {load.state !== "ready" ? (
@@ -432,7 +418,9 @@ export default function Tasks({
           returnFocus={() => document.querySelector<HTMLElement>(`[data-issue-id="${menu.issue.id}"]`)}
         />
       ) : null}
-      {subMenu ? (
+      {subMenu && phone ? (
+        <SubTaskSheet parent={subMenu.issue} statusTitle={title} onOpen={onOpen} onClose={() => setSubMenu(null)} />
+      ) : subMenu ? (
         <ContextMenu
           wide
           x={subMenu.x}

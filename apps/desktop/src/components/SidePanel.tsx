@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useBackControl } from "../backControl";
 import Icon from "../Icon";
 import { useDevice } from "../useDevice";
 import "./SidePanel.css";
@@ -70,6 +71,7 @@ export default function SidePanel({
 }) {
   const ref = useRef<HTMLElement>(null);
   const phone = useDevice() === "phone";
+  useBackControl(onClose, phone);
   const [wantsMax, setMaximized] = useState(false);
   const maximized = wantsMax && !phone;
   const opener = useRef<Element | null>(null);

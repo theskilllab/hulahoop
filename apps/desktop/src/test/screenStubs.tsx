@@ -41,11 +41,38 @@ export function SettingsProbe({ initialTab, workspaceTab }: { initialTab: string
   return <div data-testid="screen-settings" data-initial-tab={initialTab} data-workspace-tab={workspaceTab === false ? "no" : "yes"} />;
 }
 
-/** A stand-in Lumi panel whose one button asks for Workspace settings, as Lumi's own settings link does. */
-export function LumiSettingsStub({ onOpenSettings }: { onOpenSettings?: () => void }) {
+/**
+ * A stand-in Lumi panel whose first button asks for Workspace settings, as
+ * Lumi's own settings link does. It shows whether it is open and the screen
+ * its Back names (`data-back`, empty without one), and its other buttons
+ * open and close it and open a task, a routine and an artifact as Lumi's
+ * sources and cards do.
+ */
+export function LumiSettingsStub({
+  open,
+  back,
+  onToggle,
+  onOpenSettings,
+  onOpenIssue,
+  onOpenRoutine,
+  onOpenArtifact,
+}: {
+  open?: boolean;
+  back?: string;
+  onToggle?: (open: boolean) => void;
+  onOpenSettings?: () => void;
+  onOpenIssue?: (id: string) => void;
+  onOpenRoutine?: (id: string) => void;
+  onOpenArtifact?: (id: string) => void;
+}) {
   return (
-    <div data-testid="lumi">
+    <div data-testid="lumi" data-open={open ? "yes" : "no"} data-back={back ?? ""}>
       <button onClick={() => onOpenSettings?.()}>Lumi settings</button>
+      <button onClick={() => onToggle?.(true)}>Lumi open</button>
+      <button onClick={() => onToggle?.(false)}>Lumi back</button>
+      <button onClick={() => onOpenIssue?.("t1")}>Lumi opens task t1</button>
+      <button onClick={() => onOpenRoutine?.("r2")}>Lumi opens routine r2</button>
+      <button onClick={() => onOpenArtifact?.("a1")}>Lumi opens artifact a1</button>
     </div>
   );
 }

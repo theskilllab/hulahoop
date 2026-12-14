@@ -36,7 +36,8 @@ export default function PullRequestPane({
 }: {
   pr: PullRequest;
   onOpenTask: (id: string) => void;
-  onOpenSettings: () => void;
+  /** Settings → Personal; without it (a phone) the reasons are shown with no link. */
+  onOpenSettings?: () => void;
   onChanged: (next?: PullRequest) => void;
   showToast: (text: string, bad?: boolean) => void;
   /** Back to the list, on narrow windows; without it there is no Back button. */
@@ -284,7 +285,7 @@ export default function PullRequestPane({
         {reviewable && reasons.length > 0 ? (
           <p className="pr-why small">
             {reasons.join(" · ")}
-            {reasons.includes(NO_TOKEN) ? (
+            {reasons.includes(NO_TOKEN) && onOpenSettings ? (
               <>
                 {" "}
                 <button type="button" className="link" onClick={onOpenSettings}>

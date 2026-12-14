@@ -6,8 +6,12 @@ import { WhatsNew } from "./components/WhatsNew";
 import { installDrag } from "./drag";
 import { installExternalLinks } from "./links";
 import { installPageZoomGuard } from "./pageZoom";
+import { installSwipeBack } from "./swipeBack";
 import "./styles.css";
 import "./phone.css";
+import "./phone.tasks.css";
+import "./phone.pulls.css";
+import "./phone.cost.css";
 
 import { loadShell, shellKind } from "./shell";
 import { applyTheme, watchSystemTheme } from "./theme";
@@ -46,6 +50,7 @@ class Boundary extends React.Component<{ children: React.ReactNode }, { error: E
 installDrag();
 installExternalLinks();
 installPageZoomGuard();
+installSwipeBack();
 
 // The native drop handler is off (`dragDropEnabled: false`) so the drop zones can
 // read files through HTML5. A file let go anywhere else would make the webview

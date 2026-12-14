@@ -114,3 +114,37 @@ shell. So on iOS there is no local server ("This Mac"), updater, menu, tray,
 dock badge, sounds or traffic lights, and links do not open in the browser yet.
 An address typed without a scheme means `https`, because iOS refuses plain
 `http`.
+
+## Phone layout
+
+On an iPhone the app has five tabs (Inbox, Tasks, Pull requests, Cost control
+and Settings) and Lumi, which opens full screen with Back to the tab it was
+opened from. Agents, Milestones, Artifacts, Routines, Projects, Skills,
+Workflow, Connectors, Activity and Workspace settings are not reachable: a
+command or link to one of them ends on Tasks (`DEVICE_SCREENS` in
+`src/devices.ts`). The phone's rules are CSS scoped to
+`html[data-device="phone"]`, in `src/phone*.css` and in each component's own
+sheet.
+
+Settings on a phone is the theme and sounds only. A GitHub token is added on
+the Mac, so the Pull requests screen says "on your Mac" there and offers no
+Settings link.
+
+### Swipe back
+
+The web view does not give iOS's own edge swipe, so the app recognises it in
+`src/swipeBack.ts`: a touch that starts within 24 px of the left edge
+(`EDGE`), ends at least 70 px to the right (`MIN_RIGHT`) and drifts less than
+60 px up or down (`MAX_DRIFT`) presses the newest back control on screen. A
+back control registers itself with `useBackControl(onBack, shown)` from
+`src/backControl.ts` while it shows (a task's Back, a transcript's Back,
+Lumi's Back, an Inbox item's pushed detail and a pull request's Back), so the
+swipe does what that control does. On a tab screen nothing is registered and
+the swipe does nothing. While a dialog, sheet or dropdown is open the swipe is
+inert, since those close with Done, Cancel or Close.
+
+The listeners are passive and never prevent a default, so the board's
+sideways scroll and a diff's keep working, from the edge too. The screen does
+not follow the finger: two of the back controls swap content in place, and
+following would need a non-passive `touchmove` that takes the touch from the
+web view's own scrolling.

@@ -4,7 +4,7 @@
  * for a screen it does not have; the Mac width keeps the rail as it is today.
  * Screens are stand-ins, as in App.rail.test.tsx.
  */
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -196,6 +196,116 @@ describe("App on a phone", () => {
   });
 });
 
+const lumi = () => screen.getByTestId("lumi");
+const tabBarShown = () => screen.queryByRole("navigation", { name: "Tabs" }) !== null;
+
+describe("Lumi on a phone", () => {
+  beforeEach(() => atPhoneWidth());
+
+  it("opens full screen with Back to the tab it was opened from, and hides the tab bar", async () => {
+    await boot();
+    await userEvent.click(screen.getByRole("button", { name: "Lumi open" }));
+    expect(lumi().dataset.open).toBe("yes");
+    expect(lumi().dataset.back).toBe("Tasks");
+    expect(tabBarShown()).toBe(false);
+  });
+
+  it("names the tab it was opened from", async () => {
+    await boot();
+    await userEvent.click(tab("Cost control"));
+    await userEvent.click(screen.getByRole("button", { name: "Lumi open" }));
+    expect(lumi().dataset.back).toBe("Cost control");
+  });
+
+  it("returns from Back to the same tab, with the tab bar back", async () => {
+    await boot();
+    await userEvent.click(tab("Cost control"));
+    await userEvent.click(screen.getByRole("button", { name: "Lumi open" }));
+    await userEvent.click(screen.getByRole("button", { name: "Lumi back" }));
+    expect(lumi().dataset.open).toBe("no");
+    expect(tabBarShown()).toBe(true);
+    expect(tab("Cost control").getAttribute("aria-current")).toBe("page");
+    expect(screen.getByTestId("screen-cost")).toBeTruthy();
+  });
+
+  it("closes when it opens a task, so the task is not opened underneath it, and names Tasks for an open task", async () => {
+    await boot();
+    await userEvent.click(screen.getByRole("button", { name: "Lumi open" }));
+    await userEvent.click(screen.getByRole("button", { name: "Lumi opens task t1" }));
+    expect(lumi().dataset.open).toBe("no");
+    expect(tabBarShown()).toBe(true);
+    expect(tab("Tasks").getAttribute("aria-current")).toBe("page");
+    await userEvent.click(screen.getByRole("button", { name: "Lumi open" }));
+    expect(lumi().dataset.back).toBe("Tasks");
+  });
+});
+
+describe("screens not on iPhone cannot be reached", () => {
+  beforeEach(() => atPhoneWidth());
+
+  const missing = ["agents", "milestones", "artifacts", "routines", "projects", "skills", "workflow", "connectors", "activity"];
+
+  it.each(missing)("go.%s ends on Tasks, with the Tasks tab current", async (name) => {
+    await boot();
+    await userEvent.click(tab("Cost control"));
+    menu(`go.${name}`);
+    expect(screen.queryByTestId(`screen-${name}`)).toBeNull();
+    await waitFor(() => expect(screen.getByTestId("screen-tasks")).toBeTruthy());
+    expect(screen.queryByTestId(`screen-${name}`)).toBeNull();
+    expect(tab("Tasks").getAttribute("aria-current")).toBe("page");
+  });
+
+  it("a routine opened from Lumi ends on Tasks", async () => {
+    await boot();
+    await userEvent.click(tab("Cost control"));
+    await userEvent.click(screen.getByRole("button", { name: "Lumi opens routine r2" }));
+    await waitFor(() => expect(screen.getByTestId("screen-tasks")).toBeTruthy());
+    expect(screen.queryByTestId("screen-routines")).toBeNull();
+    expect(tab("Tasks").getAttribute("aria-current")).toBe("page");
+  });
+
+  it("an artifact opened from Lumi ends on Tasks", async () => {
+    await boot();
+    await userEvent.click(tab("Cost control"));
+    await userEvent.click(screen.getByRole("button", { name: "Lumi opens artifact a1" }));
+    await waitFor(() => expect(screen.getByTestId("screen-tasks")).toBeTruthy());
+    expect(screen.queryByTestId("screen-artifacts")).toBeNull();
+    expect(tab("Tasks").getAttribute("aria-current")).toBe("page");
+  });
+});
+
+// Read through a glob, so the module's absence fails these tests and not the file.
+const swipeModule = import.meta.glob<{ installSwipeBack: () => () => void }>("./swipeBack.ts", { eager: true })["./swipeBack.ts"];
+
+describe("a swipe from the left edge on a tab screen", () => {
+  beforeEach(() => atPhoneWidth());
+
+  const swipeFromEdge = () => {
+    fireEvent.touchStart(document.body, { touches: [{ clientX: 6, clientY: 400 }] });
+    fireEvent.touchEnd(document.body, { changedTouches: [{ clientX: 180, clientY: 405 }] });
+  };
+
+  it.each([
+    ["Tasks", "tasks"],
+    ["Cost control", "cost"],
+    [/^Pull requests/, "prs"],
+    [/^Inbox/, "inbox"],
+  ] as const)("does nothing on %s: same screen, same tab", async (name, id) => {
+    expect(swipeModule, "src/swipeBack.ts").toBeTruthy();
+    const stop = swipeModule.installSwipeBack();
+    try {
+      await boot();
+      await userEvent.click(tab(name));
+      swipeFromEdge();
+      expect(screen.getByTestId(`screen-${id}`)).toBeTruthy();
+      expect(tab(name).getAttribute("aria-current")).toBe("page");
+      expect(lumi().dataset.open).toBe("no");
+    } finally {
+      stop();
+    }
+  });
+});
+
 describe("App at the Mac width", () => {
   it("draws the rail with its 13 rows and no tab bar", async () => {
     await boot();
@@ -216,6 +326,14 @@ describe("App at the Mac width", () => {
     await userEvent.click(screen.getByRole("button", { name: "Lumi settings" }));
     expect(settings().dataset.initialTab).toBe("workspace");
     expect(settings().dataset.workspaceTab).toBe("yes");
+  });
+
+  it("opens Lumi with no Back and keeps the rail", async () => {
+    await boot();
+    await userEvent.click(screen.getByRole("button", { name: "Lumi open" }));
+    expect(lumi().dataset.open).toBe("yes");
+    expect(lumi().dataset.back).toBe("");
+    expect(document.querySelector(".rail")).toBeTruthy();
   });
 
   it("still goes to Milestones", async () => {

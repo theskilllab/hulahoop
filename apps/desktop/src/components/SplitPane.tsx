@@ -1,4 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
+import { useBackControl } from "../backControl";
 import Icon from "../Icon";
 import { useDevice } from "../useDevice";
 import "./SplitPane.css";
@@ -43,6 +44,7 @@ export default function SplitPane({
 function Pushed({ back, onBack, children }: { back: string; onBack: () => void; children: ReactNode }) {
   const button = useRef<HTMLButtonElement>(null);
   useEffect(() => button.current?.focus(), []);
+  useBackControl(onBack);
   return (
     <div className="split-pane-detail pushed">
       <header className="split-pane-nav">

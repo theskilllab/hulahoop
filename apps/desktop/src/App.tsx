@@ -66,7 +66,7 @@ import { navName } from "./railCount";
 import RailBadge from "./components/RailBadge";
 import { applyTheme, THEMES } from "./theme";
 import { isMobileShell } from "./shell";
-import { navOf, SCREEN_INFO, shows, showsView, type ScreenName } from "./devices";
+import { navOf, SCREEN_INFO, screenLabelOf, shows, showsView, type ScreenName } from "./devices";
 import { useDevice } from "./useDevice";
 import TabBar from "./components/TabBar";
 
@@ -687,8 +687,8 @@ export default function App() {
         {view.name === "prs" && (
           <PullRequests
             onOpenTask={(id) => setView({ name: "issue", id })}
-            onOpenSettings={openPersonalSettings}
-            onOpenConnectors={openConnectors}
+            onOpenSettings={phone ? undefined : openPersonalSettings}
+            onOpenConnectors={phone ? undefined : openConnectors}
             onChanged={refreshQuietly}
           />
         )}
@@ -812,7 +812,7 @@ export default function App() {
 
       </main>
 
-      {phone ? (
+      {phone && !lumi ? (
         <TabBar
           tabs={tabs}
           current={settingsTab ? "settings" : view.name === "issue" ? "tasks" : view.name}
@@ -881,7 +881,10 @@ export default function App() {
         onToggle={setLumi}
         onActed={() => void refresh()}
         onOpenSettings={() => openSettings("workspace")}
-        onOpenIssue={(id) => setView({ name: "issue", id })}
+        onOpenIssue={(id) => {
+          if (phone) setLumi(false);
+          setView({ name: "issue", id });
+        }}
         onOpenArtifact={(id) => {
           setOpenArtifactId(id);
           setView({ name: "artifacts" });
@@ -889,6 +892,7 @@ export default function App() {
         onOpenRoutine={(id) => setView({ name: "routines", selected: id })}
         focusMessage={lumiFocus}
         onFocused={() => setLumiFocus(null)}
+        back={phone ? screenLabelOf(view.name) : undefined}
       />
     </div>
   );

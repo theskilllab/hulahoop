@@ -1,0 +1,36 @@
+/* Tasks on a phone. Scoped to `data-device`, as in `phone.css`. */
+
+/* The board is one column at a time: a native row that snaps to each column. */
+[data-device="phone"] .task-board {
+  display: flex;
+  gap: var(--s3);
+  padding: var(--s2) var(--s4) var(--s4);
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  scroll-padding-inline: var(--s4);
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+[data-device="phone"] .task-board::-webkit-scrollbar { display: none; }
+[data-device="phone"] .task-col {
+  flex: 0 0 min(82%, 320px);
+  scroll-snap-align: start;
+  border-radius: var(--r-lg);
+}
+/* The card area clips to the column's rounder corners. */
+[data-device="phone"] .task-col-body { border-radius: 0 0 var(--r-lg) var(--r-lg); }
+
+/* The list is two lines a row: the title over the key, the status at the right. */
+[data-device="phone"] .task-list-head { display: none; }
+[data-device="phone"] .task-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  row-gap: var(--s0);
+  height: auto;
+  min-height: var(--h-opt);
+  padding: var(--s2) var(--s4);
+}
+[data-device="phone"] .task-row > .task-row-title { grid-area: 1 / 1; }
+[data-device="phone"] .task-row > .task-key { grid-area: 2 / 1; font-size: var(--fs-xs); }
+[data-device="phone"] .task-row > .task-row-status { grid-area: 1 / 2 / 3 / 3; }
+[data-device="phone"] .task-row > :nth-child(n + 4) { display: none; }

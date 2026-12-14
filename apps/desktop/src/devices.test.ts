@@ -77,6 +77,15 @@ describe("showsView", () => {
     expect(showsView("phone", "milestones")).toBe(false);
   });
 
+  it("does not let a phone show any screen that is not on iPhone", () => {
+    const missing = ["agents", "milestones", "artifacts", "routines", "projects", "skills", "workflow", "connectors", "activity", "workspace-settings"];
+    for (const name of missing) expect(showsView("phone", name), name).toBe(false);
+  });
+
+  it("lets a phone show its five tabs and Lumi", () => {
+    for (const name of ["inbox", "tasks", "prs", "cost", "settings", "lumi"]) expect(showsView("phone", name), name).toBe(true);
+  });
+
   it("always allows the sign-in screen", () => {
     for (const device of ["desktop", "tablet", "phone"] as const) expect(showsView(device, "connect"), device).toBe(true);
   });

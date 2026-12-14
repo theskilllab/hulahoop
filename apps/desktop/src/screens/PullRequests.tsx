@@ -10,7 +10,9 @@ import {
   type PullRequestFilter,
   type PullRequestSyncStatus,
 } from "../api";
+import { useBackControl } from "../backControl";
 import Icon from "../Icon";
+import { useOnePane } from "../onePane";
 import PageHeader from "../PageHeader";
 import { CiChip, ConflictChip, ReviewChip, age, checkingConflicts, stateClass } from "../components/PullRequestChips";
 import PullRequestPane from "../components/PullRequestPane";
@@ -32,6 +34,45 @@ export const FILTERS: { value: PullRequestFilter; label: string }[] = [
   { value: "MERGED", label: "Merged" },
 ];
 
+/** Where the GitHub token goes: Settings on the Mac, or the Mac itself where Settings cannot take one. */
+function TokenHint({ onOpenSettings }: { onOpenSettings?: () => void }) {
+  if (!onOpenSettings) return <p className="pr-tokenhint small">Add your GitHub token on your Mac to review and merge from here.</p>;
+  return (
+    <p className="pr-tokenhint small">
+      Add your GitHub token to review and merge from here.{" "}
+      <button type="button" className="link" onClick={onOpenSettings}>
+        Settings → Personal
+      </button>
+    </p>
+  );
+}
+
+/** Nothing can reach GitHub: what to connect, with the way there when this device has one. */
+function NoAccess({ onOpenSettings, onOpenConnectors }: { onOpenSettings?: () => void; onOpenConnectors?: () => void }) {
+  return (
+    <div className="empty pr-noaccess">
+      <strong>GitHub isn’t connected</strong>
+      {onOpenSettings
+        ? "Connect GitHub, or add your own GitHub token, to see your pull requests and the diffs agents are working on."
+        : "Connect GitHub, or add your own GitHub token, on your Mac to see your pull requests and the diffs agents are working on."}
+      {onOpenSettings ? (
+        <span className="od-row pr-noaccess-actions">
+          <button type="button" className="primary" onClick={onOpenSettings}>
+            <Icon name="gear" size={14} />
+            Settings → Personal
+          </button>
+          {onOpenConnectors ? (
+            <button type="button" className="secondary" onClick={onOpenConnectors}>
+              <Icon name="plug" size={14} />
+              Open Connectors
+            </button>
+          ) : null}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
 const reason = (cause: unknown) => String(cause instanceof Error ? cause.message : cause);
 
 /**
@@ -46,9 +87,9 @@ export default function PullRequests({
   onChanged,
 }: {
   onOpenTask: (id: string) => void;
-  /** Settings → Personal, where the GitHub token goes. */
-  onOpenSettings: () => void;
-  onOpenConnectors: () => void;
+  /** Settings → Personal, where the GitHub token goes; without it (a phone) the hints send the person to their Mac. */
+  onOpenSettings?: () => void;
+  onOpenConnectors?: () => void;
   /** A merge or review moved a task: the app should refresh. */
   onChanged?: () => void;
 }) {
@@ -134,6 +175,7 @@ export default function PullRequests({
     [refresh, onChanged],
   );
 
+  const onePane = useOnePane();
   const back = useCallback(() => {
     setShowDetail(false);
     // Back on the list, focus returns to the row that was open.
@@ -144,6 +186,8 @@ export default function PullRequests({
         ?.focus();
     });
   }, []);
+
+  useBackControl(back, showDetail && Boolean(current) && onePane);
 
   // Only when nothing can reach GitHub: no token, and the sync reports problems or the App is not connected.
   // A first sync that has not run yet is no reason.
@@ -179,30 +223,10 @@ export default function PullRequests({
         </div>
       ) : null}
 
-      {account === null && !noAccess ? (
-        <p className="pr-tokenhint small">
-          Add your GitHub token to review and merge from here.{" "}
-          <button type="button" className="link" onClick={onOpenSettings}>
-            Settings → Personal
-          </button>
-        </p>
-      ) : null}
+      {account === null && !noAccess ? <TokenHint onOpenSettings={onOpenSettings} /> : null}
 
       {noAccess ? (
-        <div className="empty pr-noaccess">
-          <strong>GitHub isn’t connected</strong>
-          Connect GitHub, or add your own GitHub token, to see your pull requests and the diffs agents are working on.
-          <span className="od-row pr-noaccess-actions">
-            <button type="button" className="primary" onClick={onOpenSettings}>
-              <Icon name="gear" size={14} />
-              Settings → Personal
-            </button>
-            <button type="button" className="secondary" onClick={onOpenConnectors}>
-              <Icon name="plug" size={14} />
-              Open Connectors
-            </button>
-          </span>
-        </div>
+        <NoAccess onOpenSettings={onOpenSettings} onOpenConnectors={onOpenConnectors} />
       ) : (
         <div className={showDetail && current ? "prsplit showdetail" : "prsplit"}>
           <div className="prlist">

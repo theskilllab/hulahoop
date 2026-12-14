@@ -1,0 +1,41 @@
+/* Docked to the bottom edge, full width, clear of the notch at its tallest and
+   of the home indicator underneath. */
+.bottom-sheet {
+  inset: auto 0 0 0;
+  width: 100%;
+  max-width: none;
+  max-height: calc(100dvh - var(--safe-top) - var(--s3));
+  margin: 0;
+  padding: 0 0 var(--safe-bottom);
+  border: 0;
+  border-radius: var(--r-lg) var(--r-lg) 0 0;
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: var(--shadow);
+  overflow-y: auto;
+}
+.bottom-sheet[open] { display: flex; flex-direction: column; animation: sheet-up 0.2s ease-out; }
+.bottom-sheet::backdrop { background: var(--scrim); }
+
+.bs-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-height: var(--h-tap);
+  padding: var(--s2) var(--s4);
+  border-bottom: 1px solid var(--line);
+}
+/* Centred on the sheet, whatever the width of Done. */
+.bs-title {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--fs-md);
+  font-weight: 600;
+  pointer-events: none;
+}
+.bs-done { position: relative; font-weight: 600; }
+.bs-body { display: flex; flex-direction: column; gap: var(--s4); padding: var(--s4); }
