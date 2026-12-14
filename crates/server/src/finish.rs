@@ -21,6 +21,7 @@ use uuid::Uuid;
 mod repair;
 #[cfg(test)]
 mod tests;
+mod unpublished;
 
 /// The merge a finish records in the same write as the status.
 pub(crate) struct Merged {
@@ -89,9 +90,9 @@ impl Engine {
     /// Finishes a task by what it finds, in this order: a finished task is
     /// left as it is; a parent that has not finished is refused, since its
     /// sub-tasks decide its status; an onboarding task closes; a task with no
-    /// repository closes; a task with nothing published on GitHub lands its
-    /// reviewed head; a task with a pull request finishes only when GitHub
-    /// says it merged. Every check comes before the one write.
+    /// repository closes; a task with no pull request lands its reviewed
+    /// head, or closes when no run published one; a task with a pull request
+    /// finishes only when GitHub says it merged. Every check comes before the one write.
     pub async fn finish_task(&self, issue_id: Uuid, actor: Option<Uuid>) -> Result<Issue> {
         let issue = IssueService::new(&self.db).get(issue_id).await?;
         if issue.status_enum().is_terminal() {
@@ -223,7 +224,8 @@ impl Engine {
     ///
     /// A repository with no GitHub remote still has a loop in it: the head the
     /// review looked at is what the work became, so it becomes the base and the
-    /// merge is recorded against the run's own revision.
+    /// merge is recorded against the run's own revision. With no head there
+    /// is nothing to land, so the task closes instead.
     async fn merge_without_pull_request(
         &self,
         issue: &Issue,
@@ -232,9 +234,9 @@ impl Engine {
         let head = RunService::new(&self.db)
             .newest_head_revision(issue.id)
             .await?;
-        let revision = head.ok_or_else(|| {
-            anyhow!("nothing was published on this task, so there is nothing to merge yet")
-        })?;
+        let Some(revision) = head else {
+            return self.close_with_nothing_published(issue, actor).await;
+        };
         // The base only becomes the merged head once the remote has it: a
         // runner moves the base bookmark forward in the mirror and pushes it,
         // and that landing records the new base. Recording it here first would

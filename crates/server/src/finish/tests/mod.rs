@@ -16,6 +16,7 @@ mod family;
 mod merge;
 mod not_in_review;
 mod repair;
+mod unpublished;
 
 /// The revision the fake GitHub names for a merged pull request.
 const MERGE_SHA: &str = "feedfacecafe0123456789";
