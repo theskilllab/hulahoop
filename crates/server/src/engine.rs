@@ -23,6 +23,7 @@ mod diff_size;
 mod empty_repo;
 mod event_archive;
 mod failed_turn;
+mod fetch_history;
 mod gate;
 mod housekeeping;
 mod issues;

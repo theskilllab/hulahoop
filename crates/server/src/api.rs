@@ -14,6 +14,7 @@ use crate::model::Issue;
 use crate::model::*;
 use crate::services::comments::Said;
 use crate::services::memories::MemoryIndex;
+use crate::services::releases::ReleaseHistoryService;
 use crate::services::runner_jobs::IssuedLogin;
 use crate::services::{
     AgentService, ArtifactService, CommentService, IssueService, MemoryService, ProjectService,
@@ -163,7 +164,11 @@ pub fn router(state: Arc<ApiState>) -> Router {
             post(login_sync::sync_job_login),
         )
         .route("/internal/jobs/claim", post(claim_job))
-        .route("/internal/jobs/{id}/complete", post(complete_job))
+        .route(
+            "/internal/jobs/{id}/complete",
+            // A first fetch reports the base's whole line of commits.
+            post(complete_job).layer(DefaultBodyLimit::max(hulahoop_core::COMPLETION_BODY_LIMIT)),
+        )
         .route("/internal/repos/{id}/lock", post(lock_repo))
         .route("/internal/repos/{id}/unlock", post(unlock_repo))
         // The desktop fetches artifact bytes with its bearer token, so a download is
@@ -1284,11 +1289,25 @@ async fn build_job_spec(engine: &Engine, job: &RunnerJob) -> anyhow::Result<Valu
         // A fetch never moves the base back behind the revision recorded here: a
         // merge without a pull request records its head before the remote has it.
         "base_revision": repo.base_revision,
+        "history_head": history_head(engine, job, repo.id).await?,
         "issue_id": job.issue_id,
         "caller_role": "job",
         "sandbox": engine.sandbox_mode(),
         "pull_request": pull_request,
     }))
+}
+
+/// The newest line commit recorded for a fetch's repository, so the runner
+/// sends only the commits after it; none for any other job.
+async fn history_head(engine: &Engine, job: &RunnerJob, repo_id: Uuid) -> anyhow::Result<Value> {
+    if job.kind != "fetch" {
+        return Ok(Value::Null);
+    }
+    let head = ReleaseHistoryService::new(&engine.db).head(repo_id).await?;
+    Ok(head.map_or(
+        Value::Null,
+        |(revision, position)| json!({ "revision": revision, "position": position }),
+    ))
 }
 
 /// The token a `lumi` job reaches the person tools with; none for any other

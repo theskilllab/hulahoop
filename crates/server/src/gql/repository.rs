@@ -3,7 +3,8 @@
 //! tool folders its runs may read; its GitHub name, why its last fetch failed,
 //! and whether a GitHub repository has any commits.
 
-use super::{engine, owner_only, signed_in};
+use super::releases::{ReleasePreview, RepoReleases};
+use super::{engine, owner_only, releases, signed_in};
 use crate::engine::Engine;
 use crate::github;
 use crate::github::{Github, TokenScope};
@@ -62,6 +63,22 @@ impl Repo {
     /// `null` when it would not be.
     async fn unlink_refusal(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<String>> {
         Ok(engine(ctx).unlink_refusal(self.id).await?)
+    }
+
+    /// Its releases, what each holds, and what is merged and not released.
+    async fn releases(&self, ctx: &Context<'_>) -> async_graphql::Result<RepoReleases> {
+        releases::releases(ctx, self.id).await
+    }
+
+    /// What a release made at `commit` (the newest commit of the base when
+    /// omitted) would hold.
+    async fn release_preview(
+        &self,
+        ctx: &Context<'_>,
+        commit: Option<String>,
+        #[graphql(default = false)] prerelease: bool,
+    ) -> async_graphql::Result<ReleasePreview> {
+        releases::preview(ctx, self.id, commit, prerelease).await
     }
 
     /// `owner/name` when it is on GitHub.

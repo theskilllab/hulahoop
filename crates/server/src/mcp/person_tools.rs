@@ -82,7 +82,7 @@ pub(super) async fn call(
         "dismiss_proposal" => proposal_tools::dismiss(engine, user, args, touched).await,
         "update_task" | "set_milestone" | "set_assignee" | "abandon_task" | "list_milestones"
         | "list_agents" => change_tools::call(engine, user, tool, args, touched).await,
-        "read_costs" | "read_run" | "read_effort" => {
+        "read_costs" | "read_run" | "read_effort" | "list_releases" | "preview_release" => {
             report_tools::call(engine, user, tool, args, touched).await
         }
         other if link_tools::offers(other) => {

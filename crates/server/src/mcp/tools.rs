@@ -5,7 +5,7 @@
 use super::{
     activity_tools, artifact_tools, ask_tools, branch_tools, change_tools, checklist_tools,
     folder_tools, link_tools, marker_tools, proposal_tools, pull_action_tools, pull_request_tools,
-    report_tools, repository_tools, routine_tools, split_tools, turn_tools,
+    release_tools, report_tools, repository_tools, routine_tools, split_tools, turn_tools,
 };
 use anyhow::{anyhow, Result};
 use hulahoop_core::memory::KINDS;
@@ -361,6 +361,7 @@ fn offered(kind: Kind, choosing: bool) -> impl Iterator<Item = &'static Tool> {
         .chain(routine_tools::TOOLS)
         .chain(activity_tools::TOOLS)
         .chain(artifact_tools::TOOLS)
+        .chain(release_tools::TOOLS)
         .filter(move |tool| tool.kind == kind && (tool.when == When::Always || choosing))
 }
 

@@ -251,6 +251,53 @@ refuses it (`EnvironmentKind::records_tools` in `hulahoop-core`).
   `repository.cache_variables`. Like the environment and the two commands,
   who set them is a `repo_recordings` row with `field` `cache_variables`.
 
+## A repository's releases
+
+A release is a tag on a repository's base branch. Nothing about a release is
+stored and nobody assigns a task to one: the server works it out on read from
+two tables a fetch fills, and the tasks' merge records.
+
+- **`repo_commits (repo_id, position, revision)`** is the base branch's
+  first-parent line as the last fetch saw it: position 1 is the root commit,
+  the base revision has the highest. The runner owns the mirror, so the fetch
+  job reports the line (`git rev-list --first-parent`) and the server stores
+  it. The job's spec carries `history_head`, the newest stored commit, and the
+  runner then sends only the commits after it; when that commit is no longer
+  on the line it resends the whole line from position 1. A fetch that does
+  not follow the stored head is a stale one and its commits are skipped.
+- **`repo_tags (repo_id, name, revision, tagged_at)`** is every tag in the
+  mirror, peeled to its commit, replaced whole on every fetch. A changed
+  repository url forgets both tables.
+- **Reachable** means position: a merge is in a tag when both are on the line
+  and the merge's position is not after the tag's. A tag whose commit is not
+  on the line is not a release; a task whose `merge_revision` is not on the
+  line is in no release and shows as not released, off the base.
+- **Which tags are releases.** A name `<prefix><numbers><pre><build>`: 2 to
+  4 groups of digits joined by `.`, after any prefix that does not end in a
+  digit or a `.` (`v`, `release-`, `mypkg@`, or none), with an optional
+  `-pre` and `+build`. `latest`, `nightly` or `v1` are not releases. There is
+  no setting. A tag with a `-pre` part is a pre-release.
+- **Order and previous.** Releases are ordered by position, a pre-release
+  before a full release on the same commit, then by name. A full release
+  counts from the previous full release, so `v0.2.0` lists what `v0.2.0-rc1`
+  had; a pre-release counts from the previous release of either kind.
+- **A release's tasks** are the tasks of the repository in status Done with a
+  `merge_revision`, merged after the previous release and up to this one.
+  Milestone and project play no part; a task without a merge record is
+  nowhere and is no error.
+- **Not released** are the finished tasks merged after the last release of
+  either kind, and those off the line. With no tags, every finished task.
+- **A preview at a commit** (a full revision or a prefix of 7 or more hex
+  characters; the newest line commit by default) lists the tasks merged after
+  the last release at or before it (a full one unless it would be a
+  pre-release) and up to it.
+- **The suggested version** is the last full release with its last number
+  raised by one, same prefix (`v0.1.3` → `v0.1.4`); none without a full
+  release.
+
+GraphQL reads it as `Repo.releases` and `Repo.releasePreview`, MCP as
+`list_releases` and `preview_release`; both call `ReleaseService`.
+
 ## Workspaces
 
 A workspace is the root of the tree: projects, milestones, artifacts and issues all

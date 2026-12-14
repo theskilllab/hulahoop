@@ -2,6 +2,7 @@
 //! completion, and what a completed turn sets off.
 
 use super::diff_size::diff_size;
+use super::fetch_history;
 use super::stop_kind::final_stop;
 use super::turn_reading::turn_marker;
 use super::*;
@@ -849,9 +850,9 @@ impl Engine {
             "succeeded"
         };
         let mut tx = self.db.pool.begin().await?;
+        let stored = fetch_history::stored_result(&job.kind, &payload);
         let finished =
-            RunnerJobService::finish_in(&mut tx, job_id, status, &payload, error.as_deref())
-                .await?;
+            RunnerJobService::finish_in(&mut tx, job_id, status, &stored, error.as_deref()).await?;
         if !finished {
             return Ok(());
         }

@@ -21,9 +21,9 @@ use uuid::Uuid;
 const KEY: &str = include_str!("../../../tests/fixtures/github_app_key.pem");
 
 /// An engine with one project `App` and no repository.
-struct World {
-    engine: Arc<Engine>,
-    project: Uuid,
+pub(super) struct World {
+    pub(super) engine: Arc<Engine>,
+    pub(super) project: Uuid,
     owner: Uuid,
     directory: PathBuf,
 }
@@ -34,7 +34,7 @@ impl Drop for World {
     }
 }
 
-async fn world(engine_api: Option<String>) -> World {
+pub(super) async fn world(engine_api: Option<String>) -> World {
     let directory = env::temp_dir().join(format!("hulahoop-gql-empty-{}", Uuid::now_v7()));
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
@@ -61,7 +61,7 @@ async fn world(engine_api: Option<String>) -> World {
 }
 
 impl World {
-    async fn gql(&self, query: String) -> Result<Value, String> {
+    pub(super) async fn gql(&self, query: String) -> Result<Value, String> {
         let response = build_schema(self.engine.clone())
             .execute(as_owner(self.owner, query))
             .await;
@@ -72,7 +72,7 @@ impl World {
     }
 
     /// Links a repository through `addRepo` and returns its id.
-    async fn link(&self, name: &str, url: &str, base: Option<&str>) -> Uuid {
+    pub(super) async fn link(&self, name: &str, url: &str, base: Option<&str>) -> Uuid {
         let project = self.project;
         let base = base
             .map(|base| format!(r#", baseBookmark: "{base}""#))
@@ -106,7 +106,7 @@ impl World {
 
     /// The runner finishes the repository's queued fetch with `result`, or
     /// with `error`.
-    async fn finish_fetch(&self, repo: Uuid, result: Value, error: Option<&str>) {
+    pub(super) async fn finish_fetch(&self, repo: Uuid, result: Value, error: Option<&str>) {
         let job: Uuid = sqlx::query_scalar(
             "select id from runner_jobs where repo_id = ? and kind = 'fetch' and status = 'queued' order by created_at limit 1",
         )
