@@ -25,6 +25,7 @@ mod install;
 mod parent;
 mod prerequisites;
 mod requirements;
+mod update;
 
 #[tokio::main]
 async fn main() -> Result<()> {
