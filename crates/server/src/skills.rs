@@ -23,6 +23,13 @@ pub(crate) const OLD_CONTRACT_SKILL: &str = "run-contract";
 pub const HOUSE_RULES: &str = include_str!("../skills/house-rules.md");
 pub const HOUSE_RULES_NAME: &str = "house-rules";
 
+/// The rules a release's notes are written by: what goes in, what stays out
+/// and the shape. A workspace gets them once as an ordinary skill attached to
+/// no agent; the writer reads the workspace's copy, or this text when that
+/// copy was deleted.
+pub const RELEASE_NOTES: &str = include_str!("../skills/release-notes.md");
+pub const RELEASE_NOTES_NAME: &str = "release-notes";
+
 /// Hulahoop's guidance for using its MCP tools inside a run: a word-for-word
 /// copy of `skills/hulahoop/SKILL.md` in `theskilllab/hulahoop-extensions`.
 /// The runner hands it to every Pi and Claude Code run; it is not a skill row,

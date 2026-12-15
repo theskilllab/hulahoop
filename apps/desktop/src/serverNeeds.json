@@ -631,6 +631,14 @@
         "name": {},
         "notes": {},
         "notesEdited": {},
+        "notesWriting": {
+          "fields": {
+            "reason": {},
+            "state": {},
+            "taskCount": {},
+            "written": {}
+          }
+        },
         "prerelease": {},
         "publishedAt": {},
         "repo": {
@@ -2209,6 +2217,14 @@
         "name": {},
         "notes": {},
         "notesEdited": {},
+        "notesWriting": {
+          "fields": {
+            "reason": {},
+            "state": {},
+            "taskCount": {},
+            "written": {}
+          }
+        },
         "prerelease": {},
         "publishedAt": {},
         "repo": {
@@ -2322,6 +2338,29 @@
         "Settings"
       ],
       "types": [
+        "String",
+        "UUID"
+      ]
+    },
+    "writeReleaseNotes": {
+      "args": {
+        "again": {},
+        "commit": {},
+        "leftOut": {},
+        "repoId": {}
+      },
+      "fields": {
+        "reason": {},
+        "state": {},
+        "taskCount": {},
+        "written": {}
+      },
+      "screens": [
+        "Milestones"
+      ],
+      "types": [
+        "Boolean",
+        "ID",
         "String",
         "UUID"
       ]
@@ -3501,6 +3540,14 @@
         "name": {},
         "notes": {},
         "notesEdited": {},
+        "notesWriting": {
+          "fields": {
+            "reason": {},
+            "state": {},
+            "taskCount": {},
+            "written": {}
+          }
+        },
         "prerelease": {},
         "publishedAt": {},
         "repo": {
@@ -3583,6 +3630,14 @@
           },
           "fields": {
             "notes": {},
+            "notesWriting": {
+              "fields": {
+                "reason": {},
+                "state": {},
+                "taskCount": {},
+                "written": {}
+              }
+            },
             "suggestedVersion": {},
             "tasks": {
               "fields": {

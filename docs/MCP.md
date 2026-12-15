@@ -79,7 +79,14 @@ person taken out of a workspace mid-question is refused on the next call.
   `rerun_failed_checks`, `update_branch`, `create_routine`,
   `update_routine`, `stop_routine`, `start_routine`, `delete_routine`,
   `set_time_zone`, `save_note`, `forget_note`, `draft_release`,
-  `update_release` and `delete_release`.
+  `update_release`, `delete_release` and `write_release_notes`.
+- A release's notes writer is a Lumi job too (its payload has
+  `release_notes`). Its token lists only `list_releases`, `read_release`,
+  `preview_release`, `read_task` and `read_comments`; any other tool is
+  refused with "the notes writer only reads releases and tasks", a task that
+  is not ticked in the notes with "this task is not in the notes", and every
+  call past the job's `max_calls` (refused calls count) with "you have read
+  enough; write the notes now from what you have read".
 - The token opens nothing but `/mcp`: `/graphql`, `/internal/*` and
   `/artifacts/*` answer `401`. Before its job is claimed and once it has
   finished, it is unknown (`401`).
@@ -658,7 +665,9 @@ base branch's name; the newest when left out or named) and `prerelease`
 release made at that commit would hold. `revision` is the commit in full;
 `previous_tag` is the last release at or before it, a full one unless
 `prerelease` is true; `tasks` are the finished tasks merged after it and up to
-the commit; `notes` are the release notes a draft of it would start with. A
+the commit; `notes` are the release notes a draft of it would start with. The
+person tool's answer also has `notes_state` (none, writing, ready or failed)
+and `notes_written` (true when `notes` is the written text). A
 commit that is not on the base branch, a prefix that names several, and a
 repository no fetch has recorded are refused, naming the base branch and
 saying "as of the last fetch".
@@ -736,6 +745,7 @@ with a request for the id.
 | `update_release` | **`release`**, `version`, `target`, `name`, `notes`, `prerelease`, `left_out` | the release; below |
 | `delete_release` | **`release`** | `{"deleted": true}`; below |
 | `preview_release` | **`repository`** (id), `commit`, `prerelease` (bool, default false) | as the run tool, refused as `list_releases` |
+| `write_release_notes` | **`repository`** (id), `commit`, `prerelease`, `left_out`, `again` (bool, default false) | `{"state", "written", "reason", "task_count"}`; below |
 
 ### `updates`
 
@@ -908,6 +918,17 @@ the commit from GitHub.
 - `list_releases` with `drafts: true` adds `"drafts": [{"id", "version",
   "name", "milestone", "status", "prerelease", "target", "target_commit"}]`,
   newest first, beside `releases`. Without it there is no `drafts` key.
+- A release answer also has `notes_state` and `notes_written`, as
+  `preview_release`'s. `notes_state` is the writing for its ticked tasks even
+  when the notes are edited (`notes_written` is then false), so the edits can
+  be replaced with it: `update_release` with blank `notes` clears them.
+- `write_release_notes` asks the workspace's Lumi harness to write the notes
+  of the release `preview_release` describes, `left_out` aside, as the app's
+  `writeReleaseNotes` does. It is `asked_only`. The text is kept for the
+  repository and that set of tasks and shows as the notes of every unedited
+  release holding them; it never replaces notes a person wrote. Notes for the
+  same tasks are answered as they stand unless `again`. With no harness, or
+  no task ticked, nothing is written and `state` is none.
 
 Refusals, as sentences:
 
@@ -923,6 +944,8 @@ Refusals, as sentences:
 - "the last publish got no answer from GitHub; publish again to find out
   whether it was made"
 - "no such release"
+- "too many notes were written for this repository in the last hour; try
+  again later"
 
 ### `read_costs`
 

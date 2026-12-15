@@ -16,6 +16,7 @@ const preview = (over: Partial<ReleasePreview> = {}): ReleasePreview => ({
   target: "main",
   tasks,
   notes: "Two things changed.",
+  writing: initialForm.writing,
   ...over,
 });
 
@@ -36,6 +37,7 @@ const saved = (over: Partial<Release> = {}): Release => ({
   leftOut: ["i4"],
   notes: "Saved text.",
   notesEdited: false,
+  writing: initialForm.writing,
   url: null,
   ...over,
 });

@@ -65,6 +65,7 @@ use links::SubTaskLinked;
 use lumi::LumiAction;
 use proposals::{ProposalOrigin, ProposalOutcome, TaskProposal};
 use release_drafts::{NewReleaseInput, ReleaseChangeInput};
+use release_notes::{ReleaseNotesWriting, WriteArgs};
 use repository::EnvironmentChoice;
 use splits::SplitCard;
 use std::path::Path;
@@ -2334,6 +2335,28 @@ impl Mutation {
         release_drafts::delete(ctx, id).await
     }
 
+    /// Ask for a release's notes to be written from its ticked tasks, with
+    /// `Repo.releasePreview`'s arguments. Notes written for the same tasks
+    /// are returned as they stand unless `again`.
+    async fn write_release_notes(
+        &self,
+        ctx: &Context<'_>,
+        repo_id: Uuid,
+        commit: Option<String>,
+        #[graphql(default = false)] prerelease: bool,
+        #[graphql(default)] left_out: Vec<ID>,
+        #[graphql(default = false)] again: bool,
+    ) -> async_graphql::Result<ReleaseNotesWriting> {
+        let args = WriteArgs {
+            repo_id,
+            commit,
+            prerelease,
+            left_out,
+            again,
+        };
+        release_notes::write(ctx, args).await
+    }
+
     /// Set the IANA time zone the workspace's routines keep time in; owner only.
     async fn set_workspace_time_zone(
         &self,
@@ -3006,6 +3029,7 @@ mod pull_upkeep;
 mod reads;
 mod ready;
 mod release_drafts;
+mod release_notes;
 mod releases;
 mod repository;
 mod routines;

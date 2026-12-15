@@ -60,7 +60,10 @@ async fn the_prefill_leaves_out_the_marked_tasks_and_follows_the_marks() {
         .update(&id, json!({ "leftOut": [search, login] }))
         .await
         .unwrap();
-    assert_eq!(both["notes"], "", "no line when every task is left out");
+    assert_eq!(
+        both["notes"], "Nothing new in this release.",
+        "every task left out: nothing new, not an empty text"
+    );
 }
 
 #[tokio::test]

@@ -33,6 +33,7 @@ mod tools;
 mod turn_tools;
 pub(crate) mod undo;
 mod updates_tools;
+mod writer_caller;
 
 #[cfg(test)]
 mod tests;
@@ -250,7 +251,11 @@ async fn dispatch(engine: &Engine, caller: &Caller, method: &str, params: &Value
         "ping" => Ok(json!({})),
         "tools/list" => {
             let choosing = choosing(engine, caller).await?;
-            Ok(json!({ "tools": tools::listed(caller.kind(), choosing) }))
+            let mut listed = tools::listed(caller.kind(), choosing);
+            if let Caller::Lumi { ask, .. } = caller {
+                listed.retain(|tool| writer_caller::lists(ask, tool["name"].as_str()));
+            }
+            Ok(json!({ "tools": listed }))
         }
         "tools/call" => call_tool(engine, caller, params).await,
         other => Err((-32601, format!("method not found: {other}"))),
@@ -327,6 +332,11 @@ async fn run_call(
         Caller::Lumi { ask, .. } => Some(ask),
         _ => None,
     };
+    if let Caller::Lumi { user, ask } = caller {
+        if let Some(sentence) = writer_caller::refusal(engine, *user, ask, name, args).await? {
+            return Err(anyhow!(sentence));
+        }
+    }
     if let Some(sentence) = effects::refusal(&effects::effect(name), ask) {
         return Err(anyhow!(sentence));
     }

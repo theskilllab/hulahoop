@@ -30,6 +30,16 @@ impl McpCallService<'_> {
         .await?)
     }
 
+    /// How many calls the Lumi job `job` made, refused ones included.
+    pub async fn calls_of_job(&self, job: Uuid) -> Result<i64> {
+        Ok(
+            sqlx::query_scalar("select count(*) from mcp_calls where lumi_job_id = ?")
+                .bind(job)
+                .fetch_one(&self.db.pool)
+                .await?,
+        )
+    }
+
     /// How many calls of `tool` by the Lumi job `job` worked.
     pub async fn worked_in_job(&self, job: Uuid, tool: &str) -> Result<i64> {
         Ok(sqlx::query_scalar(

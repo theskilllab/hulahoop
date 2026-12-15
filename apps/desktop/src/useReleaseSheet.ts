@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
-import { initialForm, releaseForm, type FormAction, type FormState } from "./releaseForm";
+import { initialForm, notesToSave, releaseForm, type FormAction, type FormState } from "./releaseForm";
+import { useReleaseNotes } from "./useReleaseNotes";
 // Imported through the module so a test that stands in for the requests reaches the hook too.
 import { deleteReleaseDraft, previewRelease, release as readRelease, saveReleaseDraft, type Release } from "./releaseApi";
 
@@ -68,6 +69,13 @@ export function useReleaseSheet({
   }, []);
 
   const target = previewTarget(state, saved);
+  const written = useReleaseNotes({
+    state,
+    dispatch,
+    target,
+    published: saved?.state === "published",
+    reload: () => ask(state.repoId, target, state.leftOut),
+  });
   useEffect(() => {
     if (targetEdits === 0) return;
     const timer = setTimeout(() => void ask(state.repoId, target, state.leftOut), TARGET_PAUSE_MS);
@@ -91,6 +99,12 @@ export function useReleaseSheet({
       edit({ type: "tick", issueId });
       const leftOut = state.leftOut.includes(issueId) ? state.leftOut.filter((id) => id !== issueId) : [...state.leftOut, issueId];
       void ask(state.repoId, target, leftOut);
+      written.ticked();
+    },
+    writeAgain: written.again,
+    replaceNotes() {
+      setChanged(true);
+      written.replace();
     },
     target(text: string) {
       edit({ type: "target", text });
@@ -108,7 +122,7 @@ export function useReleaseSheet({
           target: state.target,
           prerelease: state.prerelease,
           leftOut: state.leftOut,
-          notes: state.notes,
+          notes: notesToSave(state),
         });
         onClose();
       } catch (cause) {

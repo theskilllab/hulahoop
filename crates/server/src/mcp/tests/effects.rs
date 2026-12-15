@@ -9,7 +9,7 @@ use crate::mcp::tools::{self, Kind};
 use uuid::Uuid;
 
 /// The person tools Lumi uses only when a person asks in the conversation.
-const ASKED_ONLY_TOOLS: [&str; 15] = [
+const ASKED_ONLY_TOOLS: [&str; 16] = [
     "mark_task",
     "rerun_failed_checks",
     "update_branch",
@@ -25,6 +25,7 @@ const ASKED_ONLY_TOOLS: [&str; 15] = [
     "draft_release",
     "update_release",
     "delete_release",
+    "write_release_notes",
 ];
 
 /// The person tools that only read (the parent plan's D4).
@@ -59,7 +60,7 @@ const FALLBACK_VERB: &str = "made a change to";
 
 /// Each changing tool's verb, rest and whether it can be undone (the plan's
 /// table P4, placeholders named as the tool's own required arguments).
-const CHANGES: [(&str, &str, &str, bool); 41] = [
+const CHANGES: [(&str, &str, &str, bool); 42] = [
     ("create_task", "created", "", true),
     ("comment", "commented on", "", true),
     ("answer_question", "answered the question on", "", false),
@@ -113,6 +114,12 @@ const CHANGES: [(&str, &str, &str, bool); 41] = [
     ("draft_release", "drafted the release", " {version}", false),
     ("update_release", "changed the release", " {release}", false),
     ("delete_release", "deleted the release", " {release}", false),
+    (
+        "write_release_notes",
+        "asked for the notes of a release to be written",
+        "",
+        false,
+    ),
     (
         "set_time_zone",
         "set the time zone",

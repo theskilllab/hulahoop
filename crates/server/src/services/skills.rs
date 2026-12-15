@@ -7,6 +7,10 @@ use crate::skills::{HOUSE_RULES, HOUSE_RULES_NAME, OLD_CONTRACT_SKILL};
 use anyhow::{anyhow, bail, Result};
 use uuid::Uuid;
 
+mod starter;
+
+pub(crate) use starter::shipped_release_notes;
+
 /// Every read and write of a skill and of which agents carry it. It holds
 /// the database; what it returns is plain data.
 pub struct SkillService<'a> {

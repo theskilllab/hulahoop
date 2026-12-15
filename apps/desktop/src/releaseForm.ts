@@ -1,4 +1,4 @@
-import type { Release, ReleasePreview, ReleaseTask } from "./releaseApi";
+import type { NotesWriting, Release, ReleasePreview, ReleaseTask } from "./releaseApi";
 
 /**
  * The New release sheet's state. The server writes the notes: while `notes` is
@@ -18,6 +18,10 @@ export interface FormState {
   /** The person's own notes; null keeps the server's prefill. */
   notes: string | null;
   prefill: string;
+  /** The saved draft holds the person's notes: a save that drops them must clear them. */
+  notesStored: boolean;
+  /** Where the written notes stand; untouched notes show them through `prefill`. */
+  writing: NotesWriting;
   prerelease: boolean;
   /** The person toggled Pre-release, so the version no longer decides it. */
   prereleaseSet: boolean;
@@ -25,7 +29,10 @@ export interface FormState {
   busy: boolean;
 }
 
-/** What can happen to the sheet. `notes` is only a change made in the notes box. */
+/**
+ * What can happen to the sheet. `notes` is only a change made in the notes box;
+ * `notesReset` gives the notes back to the server.
+ */
 export type FormAction =
   | { type: "opened"; repoId: string; preview: ReleasePreview }
   | { type: "opened"; release: Release }
@@ -36,6 +43,8 @@ export type FormAction =
   | { type: "target"; text: string }
   | { type: "tick"; issueId: string }
   | { type: "notes"; markdown: string }
+  | { type: "notesReset" }
+  | { type: "writing"; writing: NotesWriting }
   | { type: "prerelease"; value: boolean }
   | { type: "saving" }
   | { type: "refused"; message: string };
@@ -51,6 +60,8 @@ export const initialForm: FormState = {
   leftOut: [],
   notes: null,
   prefill: "",
+  notesStored: false,
+  writing: { state: "none", written: false, reason: null, taskCount: 0 },
   prerelease: false,
   prereleaseSet: false,
   error: null,
@@ -81,6 +92,8 @@ function opened(action: Extract<FormAction, { type: "opened" }>): FormState {
     leftOut: release.leftOut,
     notes: release.notesEdited ? release.notes : null,
     prefill: release.notes,
+    notesStored: release.notesEdited,
+    writing: release.writing,
     prerelease: release.prerelease,
     prereleaseSet: true,
   };
@@ -94,9 +107,19 @@ function arrived(state: FormState, preview: ReleasePreview): FormState {
     tasks: preview.tasks,
     leftOut: state.leftOut.filter((id) => ids.has(id)),
     prefill: preview.notes,
+    writing: preview.writing,
     target: state.targetTyped ? state.target : preview.target,
   };
   return state.versionTyped ? next : withVersion(next, preview.version);
+}
+
+/**
+ * The notes a save sends: the person's own, or null to keep the server's. When
+ * the person gave back notes the draft stores, blank text clears them, since
+ * null would keep them.
+ */
+export function notesToSave(state: FormState): string | null {
+  return state.notes ?? (state.notesStored ? "" : null);
 }
 
 /** The sheet's reducer; it never judges a version, the server does on save. */
@@ -120,6 +143,10 @@ export function releaseForm(state: FormState, action: FormAction): FormState {
     }
     case "notes":
       return { ...state, notes: action.markdown };
+    case "notesReset":
+      return { ...state, notes: null };
+    case "writing":
+      return { ...state, writing: action.writing };
     case "prerelease":
       return { ...state, prerelease: action.value, prereleaseSet: true };
     case "saving":

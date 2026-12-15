@@ -1,9 +1,9 @@
 //! A repository's releases as GraphQL shows them: `Repo.releases` and
 //! `Repo.releasePreview`. The names leave `Release` free for a stored draft.
 
+use super::release_notes::ReleaseNotesWriting;
 use super::{engine, release_drafts};
 use crate::model::Issue;
-use crate::release_drafts::preview_notes;
 use crate::services::releases::{
     ReleaseService, ReleaseTag as Tag, ReleaseTask as Task, RepoReleases as Releases,
 };
@@ -53,8 +53,10 @@ pub struct ReleasePreview {
     pub previous_tag: Option<String>,
     pub suggested_version: Option<String>,
     pub tasks: Vec<ReleaseTask>,
-    /// The notes a draft of it would start with.
+    /// The notes a draft of it would start with: the written text for its
+    /// ticked tasks, or one line per task.
     pub notes: String,
+    pub notes_writing: ReleaseNotesWriting,
 }
 
 /// The resolver behind `Repo.releases`.
@@ -75,11 +77,16 @@ pub(super) async fn preview(
     left_out: &[ID],
 ) -> async_graphql::Result<ReleasePreview> {
     let left_out = release_drafts::tasks(left_out)?;
-    let preview = ReleaseService::new(&engine(ctx).db)
+    let engine = engine(ctx);
+    let preview = ReleaseService::new(&engine.db)
         .preview(repo_id, commit.as_deref(), prerelease)
         .await?;
+    let notes = engine
+        .preview_notes(repo_id, &preview.tasks, &left_out)
+        .await?;
     Ok(ReleasePreview {
-        notes: preview_notes(&preview.tasks, &left_out),
+        notes: notes.text,
+        notes_writing: notes.writing.into(),
         revision: preview.revision,
         previous_tag: preview.previous_tag,
         suggested_version: preview.suggested_version,
