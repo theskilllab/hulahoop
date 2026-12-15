@@ -331,7 +331,7 @@ async fn an_unconfirmed_check_gives_the_buttons_back() {
 async fn the_detail_names_the_approve_gate_over_graphql() {
     let world = synced(2).await;
     merge_here(&world, 2, Value::Null).await;
-    let schema = gql::build_schema(world.engine.clone());
+    let schema = schema_as_owner(world.engine.clone()).await;
     let response = schema
         .execute(format!(
             "{{ pullRequest(repoId: \"{}\", number: 1) {{ canApprove approveBlockedReason canReview pullRequest {{ mergeable }} }} }}",
