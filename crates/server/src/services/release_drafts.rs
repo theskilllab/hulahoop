@@ -42,6 +42,16 @@ impl Release {
     }
 }
 
+/// What GitHub made when a release was published, and the notes it was sent.
+#[derive(Debug, Clone)]
+pub struct Published {
+    pub at: DateTime<Utc>,
+    pub by: Uuid,
+    pub github_id: i64,
+    pub url: String,
+    pub notes: String,
+}
+
 /// Why a write was not made.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Saved {
@@ -173,6 +183,59 @@ impl<'a> ReleaseDraftService<'a> {
         }
         tx.commit().await?;
         Ok(Saved::Done)
+    }
+
+    /// The try ended with nothing made, or nothing asked. `clear_started` is
+    /// true only when GitHub refused or the tag is someone else's.
+    pub async fn publish_failed(&self, id: Uuid, error: &str, clear_started: bool) -> Result<()> {
+        sqlx::query(
+            "update releases set publish_error = ?,
+             publish_started_at = case when ? then null else publish_started_at end,
+             updated_at = ?
+             where id = ?",
+        )
+        .bind(error)
+        .bind(clear_started)
+        .bind(Utc::now())
+        .bind(id)
+        .execute(&self.db.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Written before GitHub is asked: sets publish_started_at, clears publish_error.
+    pub async fn publish_started(&self, id: Uuid, at: DateTime<Utc>) -> Result<()> {
+        sqlx::query(
+            "update releases set publish_started_at = ?, publish_error = null, updated_at = ?
+             where id = ?",
+        )
+        .bind(at)
+        .bind(Utc::now())
+        .bind(id)
+        .execute(&self.db.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// GitHub made it. One update: published_at, published_by, github_release_id,
+    /// github_url, notes; clears publish_started_at and publish_error.
+    pub async fn published(&self, id: Uuid, page: &Published) -> Result<()> {
+        sqlx::query(
+            "update releases set published_at = ?, published_by = ?, github_release_id = ?,
+             github_url = ?, notes = ?, publish_started_at = null, publish_error = null,
+             updated_at = ?
+             where id = ?",
+        )
+        .bind(page.at)
+        .bind(page.by)
+        .bind(page.github_id)
+        .bind(&page.url)
+        .bind(&page.notes)
+        .bind(page.at)
+        .bind(id)
+        .execute(&self.db.pool)
+        .await?;
+        Ok(())
     }
 
     /// Remove a release and its marks.

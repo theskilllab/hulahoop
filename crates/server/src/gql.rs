@@ -2387,6 +2387,17 @@ impl Mutation {
         release_drafts::delete(ctx, id).await
     }
 
+    /// Publish a release draft: the tag and the release page on GitHub, made
+    /// as the GitHub App. Answers the release, still a draft with
+    /// `publishError` when GitHub did not make it.
+    async fn publish_release(
+        &self,
+        ctx: &Context<'_>,
+        id: ID,
+    ) -> async_graphql::Result<ReleaseRead> {
+        release_drafts::publish(ctx, id).await
+    }
+
     /// Ask for a release's notes to be written from its ticked tasks, with
     /// `Repo.releasePreview`'s arguments. Notes written for the same tasks
     /// are returned as they stand unless `again`.

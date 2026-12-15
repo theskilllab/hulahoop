@@ -432,3 +432,41 @@ async fn read_release_carries_the_ci_line_and_access_and_the_changing_tools_do_n
         .is_some_and(|p| !p.is_empty()));
     assert_eq!(read["version"], "v0.2.0");
 }
+
+#[tokio::test]
+async fn no_release_tool_mints_a_token_or_posts_a_release_where_publishing_is_possible() {
+    let w = world().await;
+    w.connect_publisher().await;
+    let me = person(&w);
+    let id = call(&w, &me, "draft_release", drafted(&w, "v0.2.0", json!({})))
+        .await
+        .unwrap()["id"]
+        .clone();
+    let repository = json!({ "repository": w.app.to_string() });
+    for (tool, arguments) in [
+        ("read_release", json!({ "release": id })),
+        (
+            "list_releases",
+            json!({ "repository": w.app.to_string(), "drafts": true }),
+        ),
+        ("preview_release", repository.clone()),
+        ("update_release", json!({ "release": id, "name": "Spring" })),
+        ("write_release_notes", repository),
+        ("draft_release", drafted(&w, "v0.3.0", json!({}))),
+    ] {
+        call(&w, &me, tool, arguments)
+            .await
+            .unwrap_or_else(|e| panic!("{tool}: {e}"));
+    }
+    assert_eq!(w.read(&id).await["status"], "DRAFT");
+    {
+        let fake = w.fake.lock().unwrap();
+        assert!(fake.posts.is_empty(), "{:?}", fake.posts);
+        assert!(fake.token_requests.is_empty(), "{:?}", fake.token_requests);
+    }
+
+    call(&w, &me, "delete_release", json!({ "release": id }))
+        .await
+        .unwrap();
+    assert!(w.posts().is_empty());
+}

@@ -1,9 +1,10 @@
-//! What GitHub says about a release's target before anything is published.
+//! What GitHub says about a release's target before anything is published,
+//! and the reads and the one write that publishing makes.
 
-use super::{Github, GithubError};
+use super::{Github, GithubError, TokenScope};
 use anyhow::{bail, Context, Result};
-use reqwest::{Client, StatusCode};
-use serde_json::Value;
+use reqwest::{Client, Method, StatusCode};
+use serde_json::{json, Value};
 
 impl Github {
     /// The commit `reference` (a branch, tag or commit) names in
@@ -30,6 +31,66 @@ impl Github {
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// The commit the tag `tag` points at, through an annotated tag when it
+    /// is one; `None` when there is no such tag.
+    pub async fn tag_commit(&self, owner: &str, repo: &str, tag: &str) -> Result<Option<String>> {
+        let path = format!("/repos/{owner}/{repo}/git/ref/tags/{}", path_safe(tag));
+        let Some(found) = none_on_404(self.get(&path, &[]).await)? else {
+            return Ok(None);
+        };
+        let object = &found["object"];
+        let sha = object["sha"]
+            .as_str()
+            .context("GitHub's answer about the tag carried no sha")?;
+        if object["type"].as_str() != Some("tag") {
+            return Ok(Some(sha.to_string()));
+        }
+        let annotated = self
+            .get(&format!("/repos/{owner}/{repo}/git/tags/{sha}"), &[])
+            .await?;
+        annotated["object"]["sha"]
+            .as_str()
+            .map(|sha| Some(sha.to_string()))
+            .context("GitHub's answer about the annotated tag carried no sha")
+    }
+
+    /// The release page on the tag `tag`; `None` when the tag has none.
+    pub async fn release_by_tag(
+        &self,
+        owner: &str,
+        repo: &str,
+        tag: &str,
+    ) -> Result<Option<Value>> {
+        let path = format!("/repos/{owner}/{repo}/releases/tags/{}", path_safe(tag));
+        none_on_404(self.get(&path, &[]).await)
+    }
+
+    /// Creates a release page, and its tag when the tag is not there yet.
+    pub async fn create_release(&self, owner: &str, repo: &str, body: &Value) -> Result<Value> {
+        let path = format!("/repos/{owner}/{repo}/releases");
+        self.send(Method::POST, &path, &[], Some(body)).await
+    }
+}
+
+impl TokenScope {
+    /// contents write + metadata read, and workflows write when `workflows`.
+    /// Never the installation's full grant: publishing needs no more.
+    pub fn release(workflows: bool) -> Self {
+        let mut permissions = json!({ "contents": "write", "metadata": "read" });
+        if workflows {
+            permissions["workflows"] = json!("write");
+        }
+        Self { permissions }
+    }
+}
+
+fn none_on_404(result: Result<Value>) -> Result<Option<Value>> {
+    match result {
+        Ok(found) => Ok(Some(found)),
+        Err(error) if GithubError::of(&error).and_then(|e| e.status) == Some(404) => Ok(None),
+        Err(error) => Err(error),
     }
 }
 

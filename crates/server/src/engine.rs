@@ -254,6 +254,8 @@ pub struct Engine {
     pub(crate) pull_sync: SyncSignal,
     /// Installation tokens and rate limits, kept between calls to GitHub.
     pub(crate) github_cache: GithubCache,
+    /// Held for the whole of a publish, so two presses make one tag.
+    pub(crate) publishing: AsyncMutex<()>,
     /// The Pi binary a sign-in and the model list run: `HULAHOOP_PI_BIN`, else
     /// `pi` on `PATH`. A field so a test can hand one engine a fake Pi.
     pub pi_bin: PathBuf,
@@ -318,6 +320,7 @@ impl Engine {
             diffs,
             pull_sync: SyncSignal::default(),
             github_cache: GithubCache::default(),
+            publishing: AsyncMutex::default(),
             pi_bin: pi_bin(),
             claude_bin: PathBuf::from("claude"),
             signins: Registry::default(),

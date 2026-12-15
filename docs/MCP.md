@@ -903,6 +903,11 @@ call the engine methods the app's GraphQL calls (`createRelease`,
 publishes, and none of these writes to GitHub; a save with a `target` reads
 the commit from GitHub.
 
+Publishing is a person's action in the app (`publishRelease`), so neither a
+person tool nor a run tool reaches it, and Lumi cannot publish. This is the
+one exception to "a new action comes with its person tool": a release's tag
+and page are public, and a person reviews the notes before they go out.
+
 - `draft_release`, `update_release` and `delete_release` are `asked_only`
   and offer no Undo.
 - `left_out` is `[{"task": <id or key>}]` and replaces the whole set. A
