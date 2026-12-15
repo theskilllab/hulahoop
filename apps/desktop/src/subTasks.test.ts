@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { IssueSummary, SubTaskSummary } from "./api";
-import { SUBS_KEY, blockedSubTasks, focusSubTaskAdd, hasSubTasks, menuLead, menuLine, readMode, rollUp, topLevelOf } from "./subTasks";
+import { SUBS_KEY, TICKS_MAX, barParts, blockedSubTasks, focusSubTaskAdd, hasSubTasks, menuLead, menuLine, readMode, rollUp, topLevelOf } from "./subTasks";
 
 // Contract (plan HUL-121, `subTasks.ts`): the pure parts of the Parents | Flat
 // switch and of the marker on a parent's card and row.
@@ -169,5 +169,43 @@ describe("blockedSubTasks", () => {
   it("is empty without sub-tasks", () => {
     expect(blockedSubTasks({ subTasks: [] })).toEqual([]);
     expect(blockedSubTasks({})).toEqual([]);
+  });
+});
+
+// Contract (plan "a fixed-width sub-task marker", D4): up to TICKS_MAX
+// sub-tasks the bar has one part each; above it, one part per run of
+// neighbouring sub-tasks with the same status, in their order.
+describe("barParts", () => {
+  const of = (statuses: string[]) => statuses.map((status, n) => sub(`S-${n}`, status));
+
+  it("draws ticks up to 12", () => {
+    expect(TICKS_MAX).toBe(12);
+  });
+
+  it("is empty without sub-tasks", () => {
+    expect(barParts([])).toEqual([]);
+  });
+
+  it("gives one part per sub-task at 12, even when neighbours share a status", () => {
+    const parts = barParts(of(Array(12).fill("todo")));
+    expect(parts).toHaveLength(12);
+    expect(parts.every((part) => part.status === "todo" && part.count === 1)).toBe(true);
+  });
+
+  it("gives one part per run at 13", () => {
+    expect(barParts(of([...Array(12).fill("done"), "todo"]))).toEqual([
+      { status: "done", count: 12 },
+      { status: "todo", count: 1 },
+    ]);
+  });
+
+  it("keeps the runs in order and does not merge them across it", () => {
+    expect(barParts(of(["todo", "done", ...Array(3).fill("blocked"), ...Array(8).fill("todo"), "done"]))).toEqual([
+      { status: "todo", count: 1 },
+      { status: "done", count: 1 },
+      { status: "blocked", count: 3 },
+      { status: "todo", count: 8 },
+      { status: "done", count: 1 },
+    ]);
   });
 });

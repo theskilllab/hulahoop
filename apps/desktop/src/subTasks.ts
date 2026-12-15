@@ -39,10 +39,34 @@ export function rollUp(subTasks: SubTaskSummary[]): SubTaskRoll {
   };
 }
 
-/** The blocked sub-tasks, in the parent's order: what the chip and the
- *  "Waiting on its sub-tasks" card name. */
+/** The blocked sub-tasks, in the parent's order: what the marker's tooltip, the
+ *  panel's chip and the "Waiting on its sub-tasks" card name. */
 export function blockedSubTasks(issue: { subTasks?: SubTaskSummary[] }): SubTaskSummary[] {
   return (issue.subTasks ?? []).filter((sub) => sub.status === "blocked");
+}
+
+/** Up to this many sub-tasks the marker's bar draws one tick each; above it the
+ *  ticks would be thinner than they are tall, so the bar is divided by runs. */
+export const TICKS_MAX = 12;
+
+/** One stretch of the marker's bar: a status and how many sub-tasks it stands for. */
+export interface BarPart {
+  status: string;
+  count: number;
+}
+
+/** The parts of the marker's bar, in the sub-tasks' order: one per sub-task up to
+ *  `TICKS_MAX`, and above it one per run of neighbouring sub-tasks with the same
+ *  status, so the bar keeps one width whatever the number. */
+export function barParts(subTasks: SubTaskSummary[]): BarPart[] {
+  if (subTasks.length <= TICKS_MAX) return subTasks.map((sub) => ({ status: sub.status, count: 1 }));
+  const parts: BarPart[] = [];
+  for (const sub of subTasks) {
+    const last = parts[parts.length - 1];
+    if (last?.status === sub.status) last.count += 1;
+    else parts.push({ status: sub.status, count: 1 });
+  }
+  return parts;
 }
 
 /** One line of the marker's menu: `KEY · Status · Assignee · Title`. */

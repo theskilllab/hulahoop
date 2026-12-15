@@ -1,7 +1,9 @@
 .submark {
   display: inline-flex;
-  /* Shrinks in a narrow card; the tick bar is what is cut, the count stays. */
+  /* Shrinks in a narrow card; the bar's ticks thin, the count stays. */
   flex: 0 1 auto;
+  /* The bar's one width whatever the number of sub-tasks; no spacing token is a bar width. */
+  --sm-bar-w: 48px;
   min-width: 0;
   align-items: center;
   gap: var(--s1);
@@ -26,8 +28,10 @@
 .submark:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .submark > :not(.sm-bar) { flex: none; }
-.sm-bar { display: inline-flex; flex: 0 1 auto; min-width: 0; overflow: hidden; gap: 1px; }
-.sm-bar i { display: block; flex: none; width: 6px; height: 3px; border-radius: 1px; background: var(--line); }
+.sm-bar { display: inline-flex; flex: 0 1 auto; width: var(--sm-bar-w); min-width: 0; overflow: hidden; gap: 1px; }
+.sm-bar i { display: block; flex: 1 1 0; min-width: 0; height: 3px; border-radius: 1px; background: var(--line); }
+.sm-bar.divided { gap: 0; border-radius: 1px; }
+.sm-bar.divided i { border-radius: 0; min-width: 1px; }
 .sm-bar i.done { background: var(--ok); }
 .sm-bar i.in_progress { background: var(--warn); }
 .sm-bar i.blocked { background: var(--bad); }
