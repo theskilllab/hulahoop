@@ -17,6 +17,23 @@ Run these before handing work over, and quote their result:
 - `just test`
 - `just lint-ui` and `just test-ui`, when the change touches `apps/desktop`
 
+## A failed check on a pull request
+
+Find out which test failed, and with what message, before changing anything.
+
+- **Read the test report when the failed job stored one.** A job that runs
+  `just test` stores `.hulahoop/junit.xml` as an artifact of its run, named
+  after the job (`junit-ubuntu-latest`, `junit-macos-latest`), on a red run
+  too. Fetch it into a new folder with
+  `gh run download <run id> --name <artifact> --dir <folder>`; each failed
+  test is a `<testcase>` holding a `<failure>`, with its message.
+- **Not every job stores one.** A job that runs no tests has none, and an
+  upload can fail. Then read the job's failed step:
+  `gh run view <run id> --log-failed`.
+- **Say what you found.** Name the failed test and quote its message in the
+  hand-over. A test that failed in the check and passes locally at the same
+  commit is reported as that; do not change code to make it pass by guessing.
+
 ## Changes
 
 - **One purpose per change.** A change that moves or restructures code changes
