@@ -191,6 +191,24 @@ They are still part of the module, so they can reach private functions. The
 source file then holds only the code. Tests that use a crate's public interface
 alone stay in the crate's top-level `tests/` directory.
 
+### A test's database
+
+A test gets its database from `Db::open` on a new folder, or from `TestDb`,
+which does that and removes the folder afterwards. Under the test runner a
+new database starts as a copy of one that already has every migration
+applied (`crates/server/src/db/template.rs`), so opening takes a few
+milliseconds. Running the migrations for each test took most of the suite's
+time, and that cost grew with every migration added.
+
+The copy is kept in `target/test-databases`, named after the migrations it
+holds, so a checkout with a new migration makes its own. Only a debug build
+contains this, and only the test runner switches it on.
+
+Do not run the migrations by hand in a test (`sqlx::migrate!(...).run`), and
+do not build a schema of your own. A test that is about migrating, such as
+one that starts from an old database, is the exception: it says so in its
+doc comment.
+
 ### Imports
 
 Names are imported at the top of the file and used bare in the code. This
