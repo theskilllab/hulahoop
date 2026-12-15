@@ -1,6 +1,7 @@
 //! Releases stored in Hulahoop through GraphQL: a milestone's list, one
-//! release, and saving, changing and deleting a draft. Each call goes through
-//! the engine method its person tool calls, with the same refusals.
+//! release, and saving, changing, deleting and publishing a draft. Each call
+//! goes through the engine method its person tool calls, with the same
+//! refusals; publishing has no person tool.
 
 use super::release_notes::ReleaseNotesWriting;
 use super::{engine, signed_in};
@@ -238,6 +239,11 @@ pub(super) async fn delete(ctx: &Context<'_>, id: ID) -> Result<bool> {
     let id = uuid(&id).ok_or("no such release")?;
     engine(ctx).delete_release(signed_in(ctx)?, id).await?;
     Ok(true)
+}
+
+pub(super) async fn publish(ctx: &Context<'_>, id: ID) -> Result<ReleaseRead> {
+    let id = uuid(&id).ok_or("no such release")?;
+    Ok(engine(ctx).publish_release(signed_in(ctx)?, id).await?)
 }
 
 fn uuid(id: &ID) -> Option<Uuid> {

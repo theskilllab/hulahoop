@@ -7,7 +7,8 @@
 //! recorded with the tags `v0.1.0` at c3 and `nightly` at c5; finished tasks
 //! `Old work` (c2), `Add search` (#11, c4) and `Fix login` (no pull request,
 //! c6). GitHub's `main` is at c8. No GitHub App is stored until a test calls
-//! `connect_app`, and GitHub reports no checks on any commit.
+//! `connect_app`, and GitHub reports no checks on any commit. GitHub holds
+//! no tag and no release page until a test publishes or puts one there.
 
 use crate::auth::CurrentUser;
 use crate::connectors::KIND_GITHUB_APP;
@@ -18,8 +19,10 @@ use crate::gql::build_schema;
 use crate::services::releases::{RecordedTag, ReleaseHistoryService};
 use crate::services::{ConnectorService, MilestoneService};
 use async_graphql::{Request, Variables};
+use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -31,8 +34,13 @@ use uuid::Uuid;
 
 mod access;
 mod ci;
+mod github_writes;
 mod notes;
+mod publish;
+mod publish_retry;
 mod save;
+
+pub(crate) use github_writes::OnPost;
 
 pub(crate) const TOKEN: &str = "github_pat_releasedrafts1234";
 
@@ -70,22 +78,41 @@ pub(crate) struct Fake {
     pub(crate) installation_down: bool,
     /// Every request: method and path.
     pub(crate) seen: Vec<(String, String)>,
+    /// Tag name to the commit it points at.
+    pub(crate) tags: HashMap<String, String>,
+    /// Tag name to its release page: `id`, `html_url` and `tag_name`.
+    pub(crate) pages: HashMap<String, Value>,
+    /// The body of every installation token request.
+    pub(crate) token_requests: Vec<Value>,
+    /// The body of every `POST …/releases`.
+    pub(crate) posts: Vec<Value>,
+    /// What GitHub does with a `POST …/releases`.
+    pub(crate) on_post: OnPost,
 }
 
 type Shared = Arc<Mutex<Fake>>;
 
-async fn answer(State(fake): State<Shared>, method: Method, uri: Uri) -> (StatusCode, Json<Value>) {
+async fn answer(State(fake): State<Shared>, method: Method, uri: Uri, body: Bytes) -> Response {
     let path = uri.path().to_string();
     let mut fake = fake.lock().unwrap();
     fake.seen.push((method.to_string(), path.clone()));
-    if method != Method::GET {
-        return (
-            StatusCode::METHOD_NOT_ALLOWED,
-            Json(json!({ "message": "read only" })),
-        );
-    }
     let parts: Vec<&str> = path.trim_start_matches('/').splitn(5, '/').collect();
+    if method != Method::GET {
+        return github_writes::post(&mut fake, &parts, &body);
+    }
     match parts.as_slice() {
+        ["repos", _, _, "git", rest] if rest.starts_with("ref/tags/") => {
+            github_writes::tag_ref(&fake, &rest["ref/tags/".len()..])
+        }
+        ["repos", _, _, "releases", rest] if rest.starts_with("tags/") => {
+            github_writes::page(&fake, &rest["tags/".len()..])
+        }
+        _ => read(&fake, &parts).into_response(),
+    }
+}
+
+fn read(fake: &Fake, parts: &[&str]) -> (StatusCode, Json<Value>) {
+    match parts {
         ["user"] => (
             StatusCode::OK,
             Json(json!({ "login": "rez", "name": "Rez" })),
@@ -95,10 +122,8 @@ async fn answer(State(fake): State<Shared>, method: Method, uri: Uri) -> (Status
             Json(json!({ "permissions": { "push": true } })),
         ),
         ["repos", _, _, "pulls"] => (StatusCode::OK, Json(json!([]))),
-        ["repos", _, _, "installation"] => installation(&fake),
-        ["repos", _, _, "commits", reference] if reference.contains('/') => {
-            checks(&fake, reference)
-        }
+        ["repos", _, _, "installation"] => installation(fake),
+        ["repos", _, _, "commits", reference] if reference.contains('/') => checks(fake, reference),
         ["repos", _, _, "commits", reference] => {
             if fake.down {
                 return (StatusCode::BAD_GATEWAY, Json(json!({ "message": "down" })));
@@ -420,6 +445,29 @@ impl World {
             .await
             .unwrap();
         id
+    }
+
+    /// `connect_app`, installed on every repository with Contents write.
+    pub(crate) async fn connect_publisher(&self) {
+        self.connect_app().await;
+        self.fake.lock().unwrap().installation =
+            Some(json!({ "contents": "write", "metadata": "read" }));
+    }
+
+    /// `publishRelease(id)`, every field of the release it answers.
+    pub(crate) async fn publish(&self, id: &Value) -> Result<Value, String> {
+        self.publish_as(self.user, id).await
+    }
+
+    /// `publishRelease(id)` signed in as `user`.
+    pub(crate) async fn publish_as(&self, user: Uuid, id: &Value) -> Result<Value, String> {
+        let query = format!("mutation($id: ID!) {{ publishRelease(id: $id) {{ {FIELDS} }} }}");
+        Ok(self.gql_as(user, &query, json!({ "id": id })).await?["publishRelease"].clone())
+    }
+
+    /// The body of every `POST …/releases` GitHub has been sent so far.
+    pub(crate) fn posts(&self) -> Vec<Value> {
+        self.fake.lock().unwrap().posts.clone()
     }
 
     pub(crate) fn move_main(&self, to: String) {

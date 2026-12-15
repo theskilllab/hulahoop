@@ -334,10 +334,23 @@ What it holds is still derived, as above.
   target never moves the commit. `notes` is null until a person edits them,
   and a stored text is never regenerated. `prerelease` defaults to on for a
   version with a suffix (a `-` directly after a digit). The publish columns
-  (`publish_started_at`, `publish_error`, `published_at`, `published_by`,
-  `github_release_id`, `github_url`) are written only by publishing; a row
+  are written only by publishing (`publishRelease`, as the GitHub App); a row
   is a draft while `published_at` is null, and only a draft that no publish
   is waiting on can be changed or deleted.
+  - `publish_started_at` is set before GitHub is asked to create the page. It
+    is kept while the answer is unknown (no answer, a 5xx, a success without
+    the page's id and url), so the next press looks for the tag and adopts
+    the page an earlier try made. It is cleared when GitHub refuses, when the
+    tag turns out to be someone else's, and on success. A failure before
+    GitHub is asked leaves it as it was.
+  - `publish_error` holds why the last try left the row a draft; it is
+    cleared when the next try asks GitHub or succeeds.
+  - `published_at`, `published_by`, `github_release_id` and `github_url` are
+    set once, in one write, when GitHub made the page; the row is read-only
+    from then. There is no unpublish.
+  - `notes` is fixed at publish to the text sent, so a published release no
+    longer follows its tasks' writing. Unedited notes whose tasks are not
+    known yet are not published.
 - **`release_left_out (release_id, issue_id)`** is the tasks a person left
   out of the notes. Nothing else about a release's tasks is stored.
 - **Derived on read:** the tasks are the repository's release preview at
@@ -346,7 +359,9 @@ What it holds is still derived, as above.
   and says why, and the save that resolved it queued a fetch. Unedited notes
   are `Nothing new in this release.` when no task is ticked, the written text
   of a ready `release_writings` row for exactly the ticked tasks, or else
-  one line per task not left out, `- {title} (#{pr})`.
+  one line per task not left out, `- {title} (#{pr})`. A release's tasks
+  never count from its own tag, so a published release keeps its list after
+  the fetch records the tag.
 - **`release_writings`** is notes written by the workspace's Lumi harness,
   one row per repository and set of ticked tasks (`input_key`, the sha256 of
   the repository id and the sorted task ids), whatever the version or commit,
@@ -357,7 +372,8 @@ What it holds is still derived, as above.
   into `releases.notes`.
 
 GraphQL reads and writes it as `releases(milestoneId)`, `release(id)`,
-`createRelease`, `updateRelease` and `deleteRelease`; MCP as
+`createRelease`, `updateRelease`, `deleteRelease` and `publishRelease`; MCP
+(which cannot publish) as
 `read_release`, `draft_release`, `update_release`, `delete_release` and
 `list_releases` with `drafts`. Both call the engine in
 `crates/server/src/release_drafts/`, which stores through

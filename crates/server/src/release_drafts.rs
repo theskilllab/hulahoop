@@ -14,6 +14,7 @@ use uuid::Uuid;
 mod access;
 mod ci;
 mod notes;
+mod publish;
 mod save;
 mod tag_name;
 mod target;
@@ -208,7 +209,12 @@ impl Engine {
             });
         }
         let preview = ReleaseService::new(&self.db)
-            .preview(repo.id, Some(commit), release.prerelease)
+            .preview_before(
+                repo.id,
+                Some(commit),
+                release.prerelease,
+                Some(&release.version),
+            )
             .await?;
         let tasks = preview
             .tasks

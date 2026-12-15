@@ -4,11 +4,23 @@
 
 use crate::engine::Engine;
 use crate::github::releases::installation_grants_at;
-use crate::github::{http_client, level_rank, split_remote};
+use crate::github::{http_client, level_rank};
 use crate::model::Repo;
+use crate::pulls::LinkedRepo;
 use crate::services::{MemberService, ProjectService, RepoService};
 use anyhow::{bail, Result};
+use serde_json::Value;
 use uuid::Uuid;
+
+/// What publishing needs from the connection on one repository.
+pub(super) struct Grant {
+    pub repo: LinkedRepo,
+    /// The App's JWT, to mint the publish token with.
+    pub jwt: String,
+    /// Whether the installation grants Workflows write, for a commit that
+    /// changes a workflow file.
+    pub workflows: bool,
+}
 
 /// Whether a release may be published, and what is lacking when not.
 #[derive(Debug, Clone)]
@@ -31,31 +43,45 @@ impl Engine {
         {
             bail!("no such repository");
         }
-        let missing = self.publish_missing(&repo).await?;
-        Ok(ReleaseAccess {
-            can_publish: missing.is_none(),
-            missing,
+        Ok(match self.publish_grant(&repo).await? {
+            Ok(_) => ReleaseAccess {
+                can_publish: true,
+                missing: None,
+            },
+            Err(label) => ReleaseAccess {
+                can_publish: false,
+                missing: Some(label),
+            },
         })
     }
 
-    /// What the connection lacks on `repo`, in the order a person sets it up:
-    /// the remote, the App, its installation, then its contents permission.
-    pub(super) async fn publish_missing(&self, repo: &Repo) -> Result<Option<String>> {
-        let Some((owner, name)) = repo.remote_url.as_deref().and_then(split_remote) else {
-            return Ok(Some("GitHub remote".to_string()));
+    /// What the connection grants publishing on `repo`, or the first thing it
+    /// lacks, in the order a person sets it up: the remote, the App, its
+    /// installation, then its contents permission.
+    pub(super) async fn publish_grant(&self, repo: &Repo) -> Result<Result<Grant, String>> {
+        let Ok(linked) = Engine::release_repo(repo) else {
+            return Ok(Err("GitHub remote".to_string()));
         };
         let Some(jwt) = self.github_token().await? else {
-            return Ok(Some("GitHub connection".to_string()));
+            return Ok(Err("GitHub connection".to_string()));
         };
+        let (owner, name) = (&linked.owner, &linked.name);
         let grants =
-            installation_grants_at(&http_client(), &self.github_api, &jwt, &owner, &name).await?;
+            installation_grants_at(&http_client(), &self.github_api, &jwt, owner, name).await?;
         let Some(grants) = grants else {
-            return Ok(Some(format!("Installation on {owner}/{name}")));
+            return Ok(Err(format!("Installation on {owner}/{name}")));
         };
-        let contents = grants["contents"].as_str().unwrap_or_default();
-        if level_rank(contents) < level_rank("write") {
-            return Ok(Some("Contents write".to_string()));
+        if !grants_write(&grants, "contents") {
+            return Ok(Err("Contents write".to_string()));
         }
-        Ok(None)
+        Ok(Ok(Grant {
+            workflows: grants_write(&grants, "workflows"),
+            repo: linked,
+            jwt,
+        }))
     }
+}
+
+fn grants_write(grants: &Value, permission: &str) -> bool {
+    level_rank(grants[permission].as_str().unwrap_or_default()) >= level_rank("write")
 }

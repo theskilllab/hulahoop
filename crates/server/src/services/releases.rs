@@ -106,8 +106,22 @@ impl<'a> ReleaseService<'a> {
         commit: Option<&str>,
         prerelease: bool,
     ) -> Result<ReleasePreview> {
+        self.preview_before(repo_id, commit, prerelease, None).await
+    }
+
+    /// [`Self::preview`] with the tag named `own_tag` left out: a release's
+    /// tasks never count from its own tag, which the fetch records once the
+    /// release is published.
+    pub async fn preview_before(
+        &self,
+        repo_id: Uuid,
+        commit: Option<&str>,
+        prerelease: bool,
+        own_tag: Option<&str>,
+    ) -> Result<ReleasePreview> {
         let (revision, position) = self.resolve(repo_id, commit).await?;
-        let tags = self.tags(repo_id).await?;
+        let mut tags = self.tags(repo_id).await?;
+        tags.retain(|tag| Some(tag.name.as_str()) != own_tag);
         let merged = self.merged(repo_id).await?;
         let preview = derive::preview(&tags, &merged, position, prerelease);
         Ok(ReleasePreview {
