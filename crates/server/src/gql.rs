@@ -814,6 +814,7 @@ impl Query {
         repo_id: Uuid,
         number: i64,
     ) -> async_graphql::Result<Option<PullRequestDetail>> {
+        access::repo(ctx, repo_id).await?;
         Ok(engine(ctx).pull_request_detail(repo_id, number).await?)
     }
 }
@@ -902,6 +903,7 @@ impl Mutation {
         side: DiffSide,
         body: String,
     ) -> async_graphql::Result<PullRequestComment> {
+        access::repo(ctx, repo_id).await?;
         Ok(engine(ctx)
             .add_pull_request_comment(repo_id, number, &path, line, side, &body)
             .await?)
@@ -923,6 +925,7 @@ impl Mutation {
         event: ReviewEvent,
         body: Option<String>,
     ) -> async_graphql::Result<PullRequestDetail> {
+        access::repo(ctx, repo_id).await?;
         Ok(engine(ctx)
             .review_pull_request(repo_id, number, event, body.as_deref())
             .await?)
@@ -938,6 +941,7 @@ impl Mutation {
         method: MergeMethod,
         head_sha: Option<String>,
     ) -> async_graphql::Result<PullRequest> {
+        access::repo(ctx, repo_id).await?;
         Ok(engine(ctx)
             .merge_pull_request(repo_id, number, method, head_sha.as_deref())
             .await?)
@@ -973,6 +977,7 @@ impl Mutation {
         repo_id: Uuid,
         number: i64,
     ) -> async_graphql::Result<PullRequestDetail> {
+        access::repo(ctx, repo_id).await?;
         Ok(engine(ctx)
             .delete_pull_request_branch(repo_id, number)
             .await?)
@@ -1224,6 +1229,10 @@ impl Mutation {
         body: Option<String>,
         target_date: Option<String>,
     ) -> async_graphql::Result<Milestone> {
+        access::member(ctx, workspace_id).await?;
+        if let Some(project_id) = project_id {
+            access::project(ctx, project_id).await?;
+        }
         Ok(MilestoneService::new(&engine(ctx).db)
             .create(
                 workspace_id,
@@ -1244,6 +1253,7 @@ impl Mutation {
         status: Option<String>,
         target_date: Option<String>,
     ) -> async_graphql::Result<Milestone> {
+        access::milestone(ctx, id).await?;
         Ok(MilestoneService::new(&engine(ctx).db)
             .update(id, title, body, status, target_date)
             .await?)
@@ -1306,6 +1316,7 @@ impl Mutation {
         title: String,
         body: String,
     ) -> async_graphql::Result<Memory> {
+        access::member(ctx, workspace_id).await?;
         Ok(MemoryService::new(&engine(ctx).db)
             .create(
                 workspace_id,
@@ -1326,7 +1337,7 @@ impl Mutation {
         title: Option<String>,
         body: Option<String>,
     ) -> async_graphql::Result<Memory> {
-        memories::visible(ctx, id).await?;
+        access::memory(ctx, id).await?;
         Ok(MemoryService::new(&engine(ctx).db)
             .edit(id, kind.as_deref(), title.as_deref(), body.as_deref())
             .await?)
@@ -1339,14 +1350,14 @@ impl Mutation {
         id: Uuid,
         archived: bool,
     ) -> async_graphql::Result<Memory> {
-        memories::visible(ctx, id).await?;
+        access::memory(ctx, id).await?;
         Ok(MemoryService::new(&engine(ctx).db)
             .archive(id, archived)
             .await?)
     }
 
     async fn forget_memory(&self, ctx: &Context<'_>, id: Uuid) -> async_graphql::Result<bool> {
-        memories::visible(ctx, id).await?;
+        access::memory(ctx, id).await?;
         Ok(MemoryService::new(&engine(ctx).db).forget(id).await?)
     }
 
@@ -1394,6 +1405,10 @@ impl Mutation {
         issue_id: Uuid,
         milestone_id: Option<Uuid>,
     ) -> async_graphql::Result<Issue> {
+        access::task(ctx, issue_id).await?;
+        if let Some(milestone_id) = milestone_id {
+            access::milestone(ctx, milestone_id).await?;
+        }
         Ok(engine(ctx)
             .set_issue_milestone(issue_id, milestone_id)
             .await?)
@@ -1415,6 +1430,16 @@ impl Mutation {
         mime: Option<String>,
         content_base64: String,
     ) -> async_graphql::Result<Artifact> {
+        access::member(ctx, workspace_id).await?;
+        if let Some(project_id) = project_id {
+            access::project(ctx, project_id).await?;
+        }
+        if let Some(milestone_id) = milestone_id {
+            access::milestone(ctx, milestone_id).await?;
+        }
+        if let Some(issue_id) = issue_id {
+            access::task(ctx, issue_id).await?;
+        }
         use base64::Engine as _;
         let bytes = STANDARD
             .decode(content_base64.trim())
@@ -1453,6 +1478,13 @@ impl Mutation {
         author: Option<String>,
         author_is_agent: Option<bool>,
     ) -> async_graphql::Result<Artifact> {
+        access::member(ctx, workspace_id).await?;
+        if let Some(milestone_id) = milestone_id {
+            access::milestone(ctx, milestone_id).await?;
+        }
+        if let Some(issue_id) = issue_id {
+            access::task(ctx, issue_id).await?;
+        }
         Ok(ArtifactService::new(&engine(ctx).db)
             .create_document(
                 workspace_id,
@@ -1475,6 +1507,7 @@ impl Mutation {
         #[graphql(name = "type")] artifact_type: Option<String>,
         content: Option<String>,
     ) -> async_graphql::Result<Artifact> {
+        access::artifact(ctx, id).await?;
         Ok(ArtifactService::new(&engine(ctx).db)
             .update(id, title, artifact_type, content)
             .await?)
@@ -1488,6 +1521,13 @@ impl Mutation {
         issue_id: Option<Uuid>,
         milestone_id: Option<Uuid>,
     ) -> async_graphql::Result<Artifact> {
+        access::artifact(ctx, id).await?;
+        if let Some(issue_id) = issue_id {
+            access::task(ctx, issue_id).await?;
+        }
+        if let Some(milestone_id) = milestone_id {
+            access::milestone(ctx, milestone_id).await?;
+        }
         Ok(ArtifactService::new(&engine(ctx).db)
             .move_to(id, issue_id, milestone_id)
             .await?)
@@ -1501,6 +1541,7 @@ impl Mutation {
         mime: Option<String>,
         content_base64: String,
     ) -> async_graphql::Result<ArtifactFile> {
+        access::artifact(ctx, artifact_id).await?;
         use base64::Engine as _;
         let bytes = STANDARD
             .decode(content_base64.trim())
@@ -1520,6 +1561,7 @@ impl Mutation {
         ctx: &Context<'_>,
         id: Uuid,
     ) -> async_graphql::Result<bool> {
+        access::artifact_file(ctx, id).await?;
         Ok(ArtifactService::new(&engine(ctx).db)
             .remove_file(id)
             .await?)
@@ -1783,6 +1825,7 @@ impl Mutation {
     }
 
     async fn fetch_repo(&self, ctx: &Context<'_>, id: Uuid) -> async_graphql::Result<Repo> {
+        access::repo(ctx, id).await?;
         let engine = engine(ctx);
         RunnerJobService::new(&engine.db)
             .queue(id, None, "fetch", serde_json::json!({}))
@@ -3000,7 +3043,6 @@ mod link_loader;
 mod links;
 mod lumi;
 mod lumi_questions;
-mod memories;
 mod proposals;
 mod pull_upkeep;
 mod reads;

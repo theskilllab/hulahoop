@@ -19,11 +19,19 @@ impl ArtifactService<'_> {
     }
 
     pub async fn file(&self, id: Uuid) -> Result<ArtifactFile> {
-        sqlx::query_as::<_, ArtifactFile>("select * from artifact_files where id = ?")
-            .bind(id)
-            .fetch_optional(&self.db.pool)
+        self.find_file(id)
             .await?
             .ok_or_else(|| anyhow!("artifact file {id} not found"))
+    }
+
+    /// The file, or `None` when there is none with that id.
+    pub async fn find_file(&self, id: Uuid) -> Result<Option<ArtifactFile>> {
+        Ok(
+            sqlx::query_as::<_, ArtifactFile>("select * from artifact_files where id = ?")
+                .bind(id)
+                .fetch_optional(&self.db.pool)
+                .await?,
+        )
     }
 
     pub fn file_path(&self, file: &ArtifactFile) -> PathBuf {
