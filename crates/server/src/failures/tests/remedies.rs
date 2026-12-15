@@ -138,6 +138,17 @@ async fn a_passing_fault_runs_again_after_a_wait_at_most_twice() {
     let first = the_remedy_run(&stage).await;
     let wait = seconds_from_now(first.not_before.as_deref());
     assert!((90..=150).contains(&wait), "about 2 minutes, got {wait}s");
+    // The stored sentence names the time in UTC; the app words it locally.
+    let at = DateTime::parse_from_rfc3339(first.not_before.as_deref().unwrap()).unwrap();
+    let held = RunService::new(&stage.engine.db)
+        .get(first.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        held.wait_reason,
+        Some(format!("Tries again at {} UTC", at.format("%H:%M")))
+    );
+    assert_eq!(held.wait_detail, None);
     assert_eq!(stage.status().await, "in_progress");
     let comments = server_comments(&stage).await;
     assert!(

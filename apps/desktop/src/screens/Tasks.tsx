@@ -35,10 +35,11 @@ import { subTaskEntry, subTaskMenuItems } from "./taskMenus";
 
 const LAYOUT_KEY = "hulahoop.tasks.layout";
 const PANEL_KEY = "hulahoop.tasks.panel";
-/** `1 of 8 running · 2 queued · 3.1 GB short`: the host at a glance. The
- *  running count is out of the runner's cap when it has one. Queued runs are
- *  named only while there are some, with how much more memory (or `disk`) the
- *  first of them needs before it can start, when room is what it waits for.
+/** `1 of 8 running · 2 queued · needs 3.1 GB more memory`: the host at a
+ *  glance. The running count is out of the runner's cap when it has one.
+ *  Queued runs are named only while there are some, with how much more memory
+ *  (or disk space) the first of them needs before it can start, when room is
+ *  what it waits for, in the words of that run's own sentence.
  *  `· 1 paused for memory` is added when the host is short and a run gave way. */
 export function capacityLine(capacity: RunnerCapacity): string {
   const parts = [
@@ -47,7 +48,7 @@ export function capacityLine(capacity: RunnerCapacity): string {
   if (capacity.waiting > 0) {
     parts.push(`${capacity.waiting} queued`);
     if (capacity.shortBytes) {
-      parts.push(`${fmtGb(capacity.shortBytes)} ${capacity.shortOf === "disk" ? "disk short" : "short"}`);
+      parts.push(`needs ${fmtGb(capacity.shortBytes)} more ${capacity.shortOf === "disk" ? "disk space" : "memory"}`);
     }
   }
   if (capacity.paused > 0) parts.push(`${capacity.paused} paused for memory`);

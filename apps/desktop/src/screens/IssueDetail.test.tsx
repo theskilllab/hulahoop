@@ -7,6 +7,7 @@ const api = vi.hoisted(() => ({ gql: vi.fn(), updateIssue: vi.fn(), moveIssue: v
 
 vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), ...api }));
 
+import { publishRunnerCapacity } from "../runnerCapacity";
 import IssueDetail from "./IssueDetail";
 
 const issue = (over: Partial<Issue> = {}) =>
@@ -482,6 +483,85 @@ describe("IssueDetail's agent box", () => {
   it("is fed by the task panel's query, and costs the board list nothing", () => {
     expect(ISSUE_DETAIL_FIELDS).toMatch(/nextAgent \{ id name \}/);
     expect(/\bnextAgent\b/.test(ISSUE_SUMMARY_FIELDS)).toBe(false);
+  });
+});
+
+// Why a queued run waits is said once, in the agent's box; the Run row and
+// the activity list only say it is queued.
+describe("a task panel with a queued run", () => {
+  const agents = [{ id: "a2", name: "Reviewer" }] as unknown as Agent[];
+  const reason = "Needs 3.1 GB more memory to start";
+  const detail = "Needs about 4.5 GB. 1.4 GB is left after the 2.5 GB reserve and running builds; the host has 6.7 GB free.";
+  const queuedRun = {
+    id: "r1",
+    agentId: "a2",
+    status: "queued",
+    attempt: 1,
+    adapter: "pi",
+    flags: [],
+    error: null,
+    tokensIn: 0,
+    tokensOut: 0,
+    startedAt: null,
+    finishedAt: null,
+    createdAt: "2026-12-14T08:00:00Z",
+    waitReason: reason,
+    waitDetail: detail,
+    waitUntil: null,
+  };
+  const show = () => {
+    publishRunnerCapacity({
+      running: 4,
+      waiting: 1,
+      freeMemoryBytes: 1_400_000_000,
+      freeDiskBytes: 0,
+      freeCpuCores: 0,
+      maxRuns: 8,
+      paused: 0,
+      reportedAt: "2026-12-14T08:00:00Z",
+    });
+    setup(
+      issue({ status: "in_progress", currentRun: queuedRun, runs: [queuedRun], runCount: 1 } as never),
+      agents,
+      vi.fn(),
+    );
+  };
+  const runRow = () => {
+    const term = Array.from(document.querySelectorAll("dt")).find((dt) => dt.textContent?.trim() === "Run");
+    return term?.nextElementSibling as HTMLElement;
+  };
+
+  it("says the reason once, in the agent's box above Open live view", () => {
+    show();
+    const box = screen.getByRole("region", { name: "Agent" });
+    const said = screen.getAllByText((_, element) => element?.children.length === 0 && (element.textContent ?? "").includes(reason));
+    expect(said).toHaveLength(1);
+    expect(box.contains(said[0])).toBe(true);
+    const open = within(box).getByRole("button", { name: /Open live view/ });
+    expect(said[0].compareDocumentPosition(open) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(document.body.textContent?.split(reason).length).toBe(2);
+  });
+
+  it("is fed the breakdown and the retry time by the task panel's query", () => {
+    const current = ISSUE_DETAIL_FIELDS.match(/\n\s*currentRun \{([^}]*)\}/)?.[1] ?? "";
+    expect(current).toMatch(/\bwaitDetail\b/);
+    expect(current).toMatch(/\bwaitUntil\b/);
+    const summary = ISSUE_SUMMARY_FIELDS.match(/\n\s*currentRun \{([^}]*)\}/)?.[1] ?? "";
+    expect(summary).toMatch(/\bwaitUntil\b/);
+  });
+
+  it("shows only the Queued badge on the Run row", () => {
+    show();
+    expect(runRow().textContent?.trim()).toBe("Queued");
+  });
+
+  it("shows the run's row in the activity list as Queued with no reason", () => {
+    show();
+    const card = document.getElementById("run-r1") as HTMLElement;
+    expect(card).toBeTruthy();
+    expect(card.textContent).toContain("Queued");
+    expect(card.textContent).not.toContain(reason);
+    expect(card.textContent).not.toContain("Needs about");
   });
 });
 

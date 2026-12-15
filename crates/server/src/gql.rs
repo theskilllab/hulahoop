@@ -4,6 +4,7 @@
 use async_graphql::{
     ComplexObject, Context, MaybeUndefined, Object, Schema, SchemaBuilder, Subscription, ID,
 };
+use chrono::{DateTime, Utc};
 use hulahoop_core::IssueStatus;
 use uuid::Uuid;
 
@@ -2902,6 +2903,16 @@ impl Run {
         Ok(DecisionService::new(&engine(ctx).db)
             .of_run(self.id)
             .await?)
+    }
+
+    /// When a run held in the queue tries again, for the app to word in the
+    /// person's own time; null once the run is no longer queued.
+    async fn wait_until(&self) -> Option<DateTime<Utc>> {
+        if self.status != "queued" {
+            return None;
+        }
+        let at = DateTime::parse_from_rfc3339(self.not_before.as_deref()?).ok()?;
+        Some(at.with_timezone(&Utc))
     }
 
     async fn flags(&self) -> Vec<String> {

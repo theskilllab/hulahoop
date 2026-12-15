@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import type { Agent, Issue } from "../api";
 import Icon from "../Icon";
 import { useRunnerOnline } from "../runnerCapacity";
-import { Avatar, BotIcon, isLiveRun, RunStatusChip, waitingFor } from "./TaskBits";
+import { Avatar, BotIcon, isLiveRun, RunStatusChip, waitDetail, waitingFor } from "./TaskBits";
 import "./AgentBox.css";
 
 type Props = {
@@ -33,7 +33,12 @@ export default function AgentBox({ issue, agents, busy, onStart, onOpenLiveView 
         ? "Working on this now."
         : (waitingFor(live, runnerOnline) ?? "Queued. It starts when the runner has room.");
     return (
-      <Frame name={name} chip={<RunStatusChip status={live.status} />} line={line}>
+      <Frame
+        name={name}
+        chip={<RunStatusChip status={live.status} />}
+        line={line}
+        hint={waitDetail(live, runnerOnline)}
+      >
         {onOpenLiveView ? (
           <button type="button" className="btn" onClick={() => onOpenLiveView(live.agentId)}>
             <BotIcon />
@@ -63,8 +68,21 @@ function isCapped(issue: Issue): boolean {
   return limit > 0 && (issue.runsSinceCap ?? 0) >= limit;
 }
 
-/** The box itself: who, how it stands, one line and the button. */
-function Frame({ name, chip, line, children }: { name: string; chip?: ReactNode; line: string; children: ReactNode }) {
+/** The box itself: who, how it stands, one line and the button. `hint` is the
+ *  line's tooltip: the figures behind why a queued run waits. */
+function Frame({
+  name,
+  chip,
+  line,
+  hint,
+  children,
+}: {
+  name: string;
+  chip?: ReactNode;
+  line: string;
+  hint?: string | null;
+  children: ReactNode;
+}) {
   return (
     <section className="agent-box" aria-label="Agent">
       <div className="agent-box-head">
@@ -72,7 +90,9 @@ function Frame({ name, chip, line, children }: { name: string; chip?: ReactNode;
         <strong>{name}</strong>
         {chip}
       </div>
-      <p className="agent-box-line">{line}</p>
+      <p className="agent-box-line" title={hint ?? undefined}>
+        {line}
+      </p>
       {children}
     </section>
   );

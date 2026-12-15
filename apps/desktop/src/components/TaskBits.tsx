@@ -110,9 +110,6 @@ export function isLiveRun(status: string | null | undefined): boolean {
   return status === "running" || status === "queued";
 }
 
-/** Why a queued run has not started yet, when the server said; nothing for a
- *  run that is going or over, nor while no runner reports (`runnerOnline`
- *  false), since only a polling runner keeps the reason fresh. */
 /** The dot beside a task with a live run: blue and pulsing while an agent
  *  works, amber and still while its run is queued. Why it is queued is the
  *  dot's tooltip; the task's own page says it in full. */
@@ -120,7 +117,7 @@ export function RunDot({
   run,
   runnerOnline,
 }: {
-  run: { status: string; waitReason?: string | null } | null | undefined;
+  run: Waiting | null | undefined;
   runnerOnline: boolean;
 }) {
   if (!isLiveRun(run?.status)) return null;
@@ -130,11 +127,32 @@ export function RunDot({
   return <span className="pulse running-dot" title="An agent is working on this" aria-label="Agent working" />;
 }
 
-export function waitingFor(
-  run: { status: string; waitReason?: string | null } | null | undefined,
-  runnerOnline: boolean,
-): string | null {
-  return runnerOnline && run?.status === "queued" && run.waitReason ? run.waitReason : null;
+type Waiting = { status: string; waitReason?: string | null; waitDetail?: string | null; waitUntil?: string | null };
+
+/** Why a queued run has not started yet, when the server said; nothing for a
+ *  run that is going or over, nor while no runner reports (`runnerOnline`
+ *  false), since only a polling runner keeps the reason fresh. A run held
+ *  until a retry says when, in the person's own time: the server cannot know
+ *  their time zone. */
+export function waitingFor(run: Waiting | null | undefined, runnerOnline: boolean, now = Date.now()): string | null {
+  if (!runnerOnline || run?.status !== "queued") return null;
+  const retry = retryAt(run, now);
+  if (retry) return `Tries again at ${retry.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}`;
+  return run.waitReason || null;
+}
+
+/** The figures behind `waitingFor`'s sentence, for its tooltip; nothing when
+ *  that sentence is a retry time or is not shown. */
+export function waitDetail(run: Waiting | null | undefined, runnerOnline: boolean, now = Date.now()): string | null {
+  if (!runnerOnline || run?.status !== "queued" || retryAt(run, now)) return null;
+  return run.waitDetail || null;
+}
+
+/** When a held run tries again, while that is still ahead of `now`. */
+function retryAt(run: Waiting, now: number): Date | null {
+  if (!run.waitUntil) return null;
+  const at = new Date(run.waitUntil);
+  return at.getTime() > now ? at : null;
 }
 
 export function fmtTokens(value: number): string {

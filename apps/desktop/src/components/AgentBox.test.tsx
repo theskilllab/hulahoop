@@ -105,13 +105,31 @@ describe("AgentBox while a run is queued", () => {
   });
 
   it("says why the run waits when the runner reports it", () => {
-    const reason = "Waiting for memory: needs ~2.4 GB, 1.1 GB free";
+    const reason = "Needs 3.1 GB more memory to start";
     act(() => publishRunnerCapacity(room));
     show(issue({ status: "in_progress", currentRun: live("queued", { waitReason: reason }) }));
     const text = box()!.textContent ?? "";
     expect(text).toContain(reason);
     expect(text).not.toContain("Queued. It starts when the runner has room.");
     expect(screen.getByRole("button", { name: /Open live view/ })).toBeTruthy();
+  });
+
+  it("carries the breakdown in the reason's tooltip when the runner reported it", () => {
+    const reason = "Needs 3.1 GB more memory to start";
+    const detail =
+      "Needs about 4.5 GB. 1.4 GB is left after the 2.5 GB reserve and running builds; the host has 6.7 GB free.";
+    act(() => publishRunnerCapacity(room));
+    show(issue({ status: "in_progress", currentRun: live("queued", { waitReason: reason, waitDetail: detail }) }));
+    const line = screen.getByText(reason);
+    expect(box()!.contains(line)).toBe(true);
+    expect(line.getAttribute("title")).toBe(detail);
+  });
+
+  it("has no tooltip on a reason that came without a breakdown", () => {
+    const reason = "All 8 run slots are in use";
+    act(() => publishRunnerCapacity(room));
+    show(issue({ status: "in_progress", currentRun: live("queued", { waitReason: reason, waitDetail: null }) }));
+    expect(screen.getByText(reason).hasAttribute("title")).toBe(false);
   });
 });
 

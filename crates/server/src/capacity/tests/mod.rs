@@ -1,4 +1,5 @@
 use super::*;
+use crate::capacity::reason::Reason;
 use crate::db;
 use crate::db::Db;
 use crate::engine::RunCompletion;
@@ -11,6 +12,12 @@ use tokio::time;
 
 mod family;
 mod held;
+mod reason;
+
+/// The sentence a refused admission says, or none when the run may start.
+fn refusal(admitted: Result<(), Reason>) -> Option<String> {
+    admitted.err().map(|reason| reason.sentence())
+}
 
 #[test]
 fn the_90th_percentile_is_the_nearest_rank() {
@@ -100,16 +107,17 @@ fn a_runner_that_splits_its_cores_admits_by_memory_and_disk() {
         ..beside_one(3 * gb, 2 * gb, 0.0)
     };
     assert_eq!(admit(&need(2 * gb, gb, 3.0), &splitting, 1), Ok(()));
-    assert!(admit(&need(4 * gb, gb, 3.0), &splitting, 1)
-        .unwrap_err()
-        .starts_with("Waiting for memory"));
+    assert_eq!(
+        refusal(admit(&need(4 * gb, gb, 3.0), &splitting, 1)).as_deref(),
+        Some("Needs 1.0 GB more memory to start")
+    );
     let crowded = Capacity {
         share_cores: Some(0.8),
         ..splitting
     };
     assert_eq!(
-        admit(&need(gb, gb, 1.0), &crowded, 4),
-        Err("Waiting for CPU: every core already has a run".to_string())
+        refusal(admit(&need(gb, gb, 1.0), &crowded, 4)).as_deref(),
+        Some("Every CPU core is in use")
     );
 }
 
@@ -190,15 +198,20 @@ fn beside_others_a_run_narrows_a_little_or_waits() {
     // One of four is too narrow to be worth starting beside the other.
     let (thin, wait) = fit(build, &beside(3 * gb), 1);
     assert_eq!(thin.max_cores, Some(1));
-    assert!(wait
-        .unwrap()
-        .starts_with("Waiting for memory: room for 1 of its 4 cores"));
+    // It waits for the memory that starts it on two cores, half its share.
+    let wait = wait.unwrap();
+    assert_eq!(wait.sentence(), "Needs 1.0 GB more memory to start");
+    assert_eq!(
+        wait.detail().as_deref(),
+        Some("Needs about 4.0 GB; 3.0 GB is left for it. It starts on 2 of its 4 cores; there is room for 1.")
+    );
     // Not even one fits: the usual wait for memory.
     let (none, wait) = fit(build, &beside(gb), 1);
     assert_eq!(wait, None);
-    assert!(admit(&none, &beside(gb), 1)
-        .unwrap_err()
-        .starts_with("Waiting for memory: needs ~3.0 GB"));
+    assert_eq!(
+        refusal(admit(&none, &beside(gb), 1)).as_deref(),
+        Some("Needs 2.0 GB more memory to start")
+    );
     // A host that only has room for five cores alone: the even share of
     // four is under that, and the limit once alone is five.
     let small = Capacity {
@@ -228,24 +241,30 @@ fn a_run_that_fits_is_admitted_and_one_that_does_not_says_why() {
             &need(2_400_000_000, gb, 1.0),
             &room(1_100_000_000, 9 * gb, 4.0),
             1
-        ),
-        Err("Waiting for memory: needs ~2.4 GB, 1.1 GB free".to_string())
+        )
+        .map_err(|reason| reason.sentence()),
+        Err("Needs 1.3 GB more memory to start".to_string())
     );
     assert_eq!(
-        admit(&need(gb, 4_300_000_000, 1.0), &room(9 * gb, 2 * gb, 4.0), 1),
-        Err("Waiting for disk: needs ~4.3 GB, 2.0 GB free".to_string())
+        refusal(admit(
+            &need(gb, 4_300_000_000, 1.0),
+            &room(9 * gb, 2 * gb, 4.0),
+            1
+        ))
+        .as_deref(),
+        Some("Needs 2.3 GB more disk space to start")
     );
     assert_eq!(
-        admit(&need(gb, gb, 1.0), &room(9 * gb, 9 * gb, 0.4), 1),
-        Err("Waiting for CPU: needs ~1.0 cores, 0.4 free".to_string())
+        refusal(admit(&need(gb, gb, 1.0), &room(9 * gb, 9 * gb, 0.4), 1)).as_deref(),
+        Some("Needs 0.6 more CPU cores to start")
     );
     let full = Capacity {
         running: Some(4),
         ..room(9 * gb, 9 * gb, 8.0)
     };
     assert_eq!(
-        admit(&need(gb, gb, 1.0), &full, 4),
-        Err("Waiting for a free slot: 4 of 4 runs are going".to_string())
+        refusal(admit(&need(gb, gb, 1.0), &full, 4)).as_deref(),
+        Some("All 4 run slots are in use")
     );
 }
 
@@ -267,12 +286,12 @@ fn an_idle_runner_takes_a_run_unless_it_is_short_of_memory() {
         ..room(0, 9 * gb, 8.0)
     };
     assert_eq!(
-        admit(&need(gb, gb, 1.0), &pressed, 0),
-        Err("Waiting for memory: the host is short of memory".to_string())
+        refusal(admit(&need(gb, gb, 1.0), &pressed, 0)).as_deref(),
+        Some("The host is low on memory")
     );
     assert_eq!(
-        admit(&need(gb, gb, 1.0), &pressed, 1),
-        Err("Waiting for memory: the host is short of memory".to_string())
+        refusal(admit(&need(gb, gb, 1.0), &pressed, 1)).as_deref(),
+        Some("The host is low on memory")
     );
 }
 
@@ -636,7 +655,11 @@ async fn a_run_that_does_not_fit_waits_with_its_reason_until_it_does() {
     let waiting = RunService::new(&world.engine.db).get(run.id).await.unwrap();
     assert_eq!(
         waiting.wait_reason.as_deref(),
-        Some("Waiting for memory: needs ~3.2 GB, 1.1 GB free")
+        Some("Needs 2.1 GB more memory to start")
+    );
+    assert_eq!(
+        waiting.wait_detail.as_deref(),
+        Some("Needs about 3.2 GB; 1.1 GB is left for it.")
     );
     // The Tasks page is told how much more room would start it.
     let report = world.engine.runner_capacity().await.unwrap().unwrap();
@@ -655,6 +678,7 @@ async fn a_run_that_does_not_fit_waits_with_its_reason_until_it_does() {
         .0;
     assert_eq!(claimed.id, run.id);
     assert_eq!(claimed.wait_reason, None, "a claimed run waits for nothing");
+    assert_eq!(claimed.wait_detail, None, "nor keeps a breakdown");
     let report = world.engine.runner_capacity().await.unwrap().unwrap();
     assert_eq!(report.short_bytes, None, "nothing is left waiting for room");
 }
@@ -715,6 +739,69 @@ fn a_waiting_run_is_short_by_what_would_start_it() {
         short_of(need(10 * gb, gb, 1.0), &beside(gb), 1),
         Some((ShortOf::Memory, 9 * gb))
     );
+}
+
+/// A run measured by cores is short of the memory that starts it on half
+/// its share, not of its need on one core: the sentence, the Tasks bar's
+/// figure and its sentence name the same amount.
+#[tokio::test]
+async fn a_measured_run_says_the_amount_the_tasks_bar_shows() {
+    let world = world("measured-short").await;
+    // Two gigabytes in one process and one more for each of eight cores.
+    for n in 20..23 {
+        measured_on(&world, n, 10_000_000_000, 2_000_000_000, 8.0).await;
+    }
+    let issue = task(&world, 1, true).await;
+    let run = queued(&world, issue, world.developer).await;
+    let beside = Capacity {
+        share_cores: Some(4.0),
+        idle_memory_bytes: Some(12_000_000_000),
+        idle_disk_bytes: Some(500 * GIB),
+        ..beside_one(1_000_000_000, 500 * GIB, 8.0)
+    };
+    assert_eq!(claimed_with(&world, beside).await, None);
+    let waiting = RunService::new(&world.engine.db).get(run.id).await.unwrap();
+    let report = world.engine.runner_capacity().await.unwrap().unwrap();
+    let short = report.short_bytes.expect("the run is short of memory") as u64;
+    assert_eq!(report.short_of.as_deref(), Some("memory"));
+    assert_eq!(
+        waiting.wait_reason.as_deref(),
+        Some(format!("Needs {} more memory to start", gb(short)).as_str())
+    );
+    assert_eq!(report.short_reason, waiting.wait_reason);
+    // Freeing its need on one core would not start it.
+    let one_core = world
+        .engine
+        .predict_need(&run)
+        .await
+        .unwrap()
+        .for_share(Some(1.0))
+        .memory_bytes;
+    assert!(short > one_core - 1_000_000_000, "{short} vs {one_core}");
+}
+
+/// The breakdown stays off the position: a run further back has its place
+/// on the sentence and the same tooltip as the first.
+#[tokio::test]
+async fn a_second_waiting_run_keeps_its_breakdown_without_the_position() {
+    let world = world("position-detail").await;
+    let first = task(&world, 1, true).await;
+    let second = task(&world, 2, true).await;
+    queued_ago(&world, first, 6).await;
+    let b = queued_ago(&world, second, 5).await;
+    assert_eq!(
+        claimed_with(&world, beside_one(GIB, 500 * GIB, 8.0)).await,
+        None
+    );
+    let next = RunService::new(&world.engine.db).get(b.id).await.unwrap();
+    assert!(next
+        .wait_reason
+        .as_deref()
+        .unwrap()
+        .ends_with(" · 2nd in the queue"));
+    let detail = next.wait_detail.expect("a wait for memory has a breakdown");
+    assert!(detail.starts_with("Needs about "), "{detail}");
+    assert!(!detail.contains("in the queue"), "{detail}");
 }
 
 #[tokio::test]
@@ -785,7 +872,7 @@ async fn a_run_that_waited_too_long_is_not_overtaken() {
         held.wait_reason
             .as_deref()
             .unwrap()
-            .starts_with("behind KEP-1 ("),
+            .starts_with("Behind KEP-1 in the queue"),
         "the held run names the task it waits behind: {:?}",
         held.wait_reason
     );
@@ -793,10 +880,11 @@ async fn a_run_that_waited_too_long_is_not_overtaken() {
         .get(older.id)
         .await
         .unwrap();
-    assert!(older
-        .wait_reason
-        .unwrap()
-        .starts_with("Waiting for memory: needs ~6.0 GB"));
+    let reason = older.wait_reason.unwrap();
+    assert!(
+        reason.starts_with("Needs ") && reason.ends_with(" GB more memory to start"),
+        "{reason}"
+    );
 
     // A run bigger than an idle runner's room never fits beside another,
     // so it holds nothing back; it starts once the runner is idle.
@@ -843,7 +931,7 @@ async fn an_idle_runner_never_stalls_on_a_big_prediction() {
             .unwrap()
             .wait_reason
             .as_deref(),
-        Some("Waiting for memory: the host is short of memory")
+        Some("The host is low on memory")
     );
     let small = room(GIB, 0, 1.0);
     let (claimed, need) = world
@@ -884,7 +972,7 @@ async fn a_full_runner_takes_nothing_and_says_so() {
                 .unwrap()
                 .wait_reason
                 .as_deref(),
-            Some("Waiting for a free slot: 4 of 4 runs are going")
+            Some("All 4 run slots are in use")
         );
     }
     let report = world.engine.runner_capacity().await.unwrap().unwrap();
@@ -1322,17 +1410,18 @@ async fn a_to_do_run_is_held_while_started_work_waits() {
         .unwrap();
     let reason = held.wait_reason.unwrap();
     assert!(
-        reason.starts_with("held: KEP-1 is further along"),
+        reason.starts_with("KEP-1 goes first, as it is further along"),
         "{reason}"
     );
     let waiting = RunService::new(&world.engine.db)
         .get(started.id)
         .await
         .unwrap();
-    assert!(waiting
-        .wait_reason
-        .unwrap()
-        .starts_with("Waiting for memory"));
+    let reason = waiting.wait_reason.unwrap();
+    assert!(
+        reason.starts_with("Needs ") && reason.contains(" GB more memory to start"),
+        "{reason}"
+    );
 
     // A To do run waiting behind a To do run is not held that way: the
     // small run takes the gap.
@@ -1394,7 +1483,9 @@ async fn a_lower_ranked_small_run_starts_only_while_the_top_run_is_within_the_fa
         .await
         .unwrap();
     assert!(
-        held.wait_reason.unwrap().starts_with("behind KEP-1 ("),
+        held.wait_reason
+            .unwrap()
+            .starts_with("Behind KEP-1 in the queue"),
         "the reason names the run it waits behind"
     );
 }
@@ -1415,7 +1506,7 @@ async fn a_waiting_run_shows_its_place_in_the_queue() {
         .unwrap()
         .wait_reason
         .unwrap();
-    assert!(top.starts_with("Waiting for memory"), "{top}");
+    assert!(top.starts_with("Needs "), "{top}");
     assert!(!top.contains("in the queue"), "{top}");
     let next = RunService::new(&world.engine.db)
         .get(b.id)
@@ -1423,7 +1514,8 @@ async fn a_waiting_run_shows_its_place_in_the_queue() {
         .unwrap()
         .wait_reason
         .unwrap();
-    assert!(next.ends_with("(#2 in the queue)"), "{next}");
+    assert!(next.ends_with(" · 2nd in the queue"), "{next}");
+    assert!(next.starts_with("Needs "), "{next}");
 }
 
 /// Done when 8, server half: the claim carries a rank the runner orders by.
@@ -1460,13 +1552,17 @@ fn resource_reasons_say_what_free_means() {
         .unwrap()
     };
     let capacity = reported(1_100_000_000, 0);
+    let disk = admit(&need(gb, 300_000_000, 1.0), &capacity, 1).unwrap_err();
+    assert_eq!(disk.sentence(), "Needs 0.3 GB more disk space to start");
     assert_eq!(
-            admit(&need(gb, 300_000_000, 1.0), &capacity, 1),
-            Err("Waiting for disk: needs ~0.3 GB; 0.0 GB left after the 10.0 GB reserve and running builds (12.0 GB free on disk)".to_string())
+            disk.detail().as_deref(),
+            Some("Needs about 0.3 GB. 0.0 GB is left after the 10.0 GB reserve and running builds; the disk has 12.0 GB free.")
         );
     let capacity = reported(100_000_000, 9 * gb);
+    let memory = admit(&need(3_200_000_000, gb, 1.0), &capacity, 1).unwrap_err();
+    assert_eq!(memory.sentence(), "Needs 3.1 GB more memory to start");
     assert_eq!(
-            admit(&need(3_200_000_000, gb, 1.0), &capacity, 1),
-            Err("Waiting for memory: needs ~3.2 GB; 0.1 GB left after the 1.0 GB reserve and running builds (2.0 GB free memory)".to_string())
+            memory.detail().as_deref(),
+            Some("Needs about 3.2 GB. 0.1 GB is left after the 1.0 GB reserve and running builds; the host has 2.0 GB free.")
         );
 }

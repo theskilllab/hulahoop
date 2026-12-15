@@ -417,8 +417,12 @@ pub struct Run {
     /// How much the run's checkout grew, never below zero. A task's first run
     /// counts the whole fresh checkout.
     pub disk_growth_bytes: Option<i64>,
-    /// Why a queued run has not started yet; null once it is claimed.
+    /// Why a queued run has not started yet, as a short sentence; null once
+    /// it is claimed.
     pub wait_reason: Option<String>,
+    /// The figures behind `wait_reason`, for a tooltip; null when the reason
+    /// has none.
+    pub wait_detail: Option<String>,
     /// What the server answered to a report of the run's end it could not
     /// read, while the run was still running.
     #[graphql(skip)]

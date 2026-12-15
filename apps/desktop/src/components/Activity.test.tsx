@@ -143,14 +143,16 @@ describe("RunCard", () => {
     expect(screen.queryByText(/without the agent sandbox/)).toBeNull();
   });
 
-  it("says why a queued run has not started, and nothing once it runs", () => {
-    const reason = "Waiting for memory: needs ~2.4 GB, 1.1 GB free";
+  it("a queued run's card says Queued and no reason", () => {
+    const reason = "Needs 3.1 GB more memory to start";
     publishRunnerCapacity(room);
-    render(<RunCard run={run({ status: "queued", waitReason: reason })} agentName="Builder" onOpenTranscript={vi.fn()} />);
-    expect(screen.getByText(reason)).toBeTruthy();
-    cleanup();
-    render(<RunCard run={run({ status: "running", waitReason: reason })} agentName="Builder" onOpenTranscript={vi.fn()} />);
-    expect(screen.queryByText(reason)).toBeNull();
+    const { container } = render(
+      <RunCard run={run({ status: "queued", waitReason: reason, waitDetail: "Needs about 4.5 GB; 1.4 GB is left for it." })} agentName="Builder" onOpenTranscript={vi.fn()} />,
+    );
+    expect(container.textContent).toContain("Queued");
+    expect(container.textContent).not.toContain(reason);
+    expect(container.textContent).not.toContain("Needs about");
+    expect(container.querySelector(`[title="${reason}"]`)).toBeNull();
   });
 });
 

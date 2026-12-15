@@ -9,7 +9,7 @@ use serde::Serialize;
 use tokio::sync::RwLockReadGuard;
 
 /// The wait reason every queued run shows while the queue is held.
-pub(crate) const UPDATE_WAIT: &str = "Waiting for an update of Hulahoop to finish";
+pub(crate) const UPDATE_WAIT: &str = "Hulahoop is being updated";
 /// How long a hold lasts, so an update that dies half way does not stop the
 /// queue for good.
 const HOLD_SECS: i64 = 600;
