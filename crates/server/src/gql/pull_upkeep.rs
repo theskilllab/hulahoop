@@ -2,7 +2,7 @@
 //! The rules are the engine's (`pulls/upkeep.rs`), shared with the person
 //! tools `rerun_failed_checks` and `update_branch`.
 
-use super::engine;
+use super::{access, engine};
 use crate::model::Issue;
 use crate::pulls::PullRequest;
 use async_graphql::Context;
@@ -14,6 +14,7 @@ pub(super) async fn rerun(
     repo_id: Uuid,
     number: i64,
 ) -> async_graphql::Result<PullRequest> {
+    access::repo(ctx, repo_id).await?;
     Ok(engine(ctx).rerun_failed_checks(repo_id, number).await?)
 }
 
@@ -23,6 +24,7 @@ pub(super) async fn update(
     repo_id: Uuid,
     number: i64,
 ) -> async_graphql::Result<PullRequest> {
+    access::repo(ctx, repo_id).await?;
     Ok(engine(ctx)
         .update_pull_request_branch(repo_id, number)
         .await?)

@@ -30,6 +30,8 @@ use uuid::Uuid;
 
 #[path = "gql_membership/reads.rs"]
 mod reads;
+#[path = "gql_membership/writes.rs"]
+mod writes;
 
 /// The wording a guard gives; a member's call that fails for another reason
 /// must give none of these.

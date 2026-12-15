@@ -764,7 +764,8 @@ async fn an_agents_person_note_stays_public() {
 
 /// Done when 4 (GraphQL): `memories` lists a private note for its owner
 /// only, and `updateMemory`, `archiveMemory` and `forgetMemory` by another
-/// member answer "Memory not found" and change nothing.
+/// member answer `no such memory: {id}`, the words for an id that does not
+/// exist, and change nothing.
 #[tokio::test]
 async fn another_member_cannot_list_edit_archive_or_forget_it_in_the_app() {
     let f = fixture().await;
@@ -794,7 +795,7 @@ async fn another_member_cannot_list_edit_archive_or_forget_it_in_the_app() {
         format!(r#"mutation {{ forgetMemory(id: "{id}") }}"#),
     ] {
         let answer = f.gql_as(f.member, &mutation).await;
-        assert_eq!(answer, Err("Memory not found".to_string()), "{mutation}");
+        assert_eq!(answer, Err(format!("no such memory: {id}")), "{mutation}");
     }
     let row = f.row(&json!(id)).await.expect("not forgotten");
     assert_eq!(row.title, "Answer me in short sentences");

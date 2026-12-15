@@ -3,13 +3,17 @@
 //! checked elsewhere.
 //!
 //! Two kinds of refusal. A call that names a workspace is told plainly that the
-//! caller is not a member. A call that names a task, run, project or
-//! repository gets the same answer as for an id that does not exist, so an
-//! outsider cannot learn which ids are real.
+//! caller is not a member. A call that names a task, run, project,
+//! repository, milestone, artifact, artifact file or note gets the same answer
+//! as for an id that does not exist, so an outsider cannot learn which ids are
+//! real.
 
 use super::{engine, signed_in};
-use crate::model::{Issue, Project, Repo, Run};
-use crate::services::{IssueService, MemberService, ProjectService, RepoService, RunService};
+use crate::model::{Artifact, ArtifactFile, Issue, Memory, Milestone, Project, Repo, Run};
+use crate::services::{
+    ArtifactService, IssueService, MemberService, MemoryService, MilestoneService, ProjectService,
+    RepoService, RunService,
+};
 use async_graphql::{Context, Error};
 use uuid::Uuid;
 
@@ -93,4 +97,65 @@ pub(super) async fn repo(ctx: &Context<'_>, id: Uuid) -> async_graphql::Result<R
         return Err(refused());
     }
     Ok(repo)
+}
+
+/// The milestone, when it exists and the caller is a member of its workspace.
+pub(super) async fn milestone(ctx: &Context<'_>, id: Uuid) -> async_graphql::Result<Milestone> {
+    signed_in(ctx)?;
+    let refused = || Error::new(format!("no such milestone: {id}"));
+    let milestone = MilestoneService::new(&engine(ctx).db)
+        .find(id)
+        .await?
+        .ok_or_else(refused)?;
+    if !sees(ctx, milestone.workspace_id).await? {
+        return Err(refused());
+    }
+    Ok(milestone)
+}
+
+/// The artifact, when it exists and the caller is a member of its workspace.
+pub(super) async fn artifact(ctx: &Context<'_>, id: Uuid) -> async_graphql::Result<Artifact> {
+    signed_in(ctx)?;
+    let refused = || Error::new(format!("no such artifact: {id}"));
+    let artifact = ArtifactService::new(&engine(ctx).db)
+        .find(id)
+        .await?
+        .ok_or_else(refused)?;
+    if !sees(ctx, artifact.workspace_id).await? {
+        return Err(refused());
+    }
+    Ok(artifact)
+}
+
+/// The artifact file, when it exists and the caller is a member of its
+/// artifact's workspace. Every refusal names the file, never its artifact, so
+/// an outsider learns nothing about either.
+pub(super) async fn artifact_file(
+    ctx: &Context<'_>,
+    id: Uuid,
+) -> async_graphql::Result<ArtifactFile> {
+    signed_in(ctx)?;
+    let refused = || Error::new(format!("no such artifact file: {id}"));
+    let artifacts = ArtifactService::new(&engine(ctx).db);
+    let file = artifacts.find_file(id).await?.ok_or_else(refused)?;
+    let artifact = artifacts
+        .find(file.artifact_id)
+        .await?
+        .ok_or_else(refused)?;
+    if !sees(ctx, artifact.workspace_id).await? {
+        return Err(refused());
+    }
+    Ok(file)
+}
+
+/// The note, when the caller is a member of its workspace and it is shared or
+/// their own. Another person's private note is refused with the same words as
+/// a missing one, so a member cannot learn that it exists.
+pub(super) async fn memory(ctx: &Context<'_>, id: Uuid) -> async_graphql::Result<Memory> {
+    let user = signed_in(ctx)?;
+    let memories = MemoryService::new(&engine(ctx).db);
+    if memories.workspace_for_member(id, user).await?.is_none() {
+        return Err(Error::new(format!("no such memory: {id}")));
+    }
+    Ok(memories.get(id).await?)
 }
