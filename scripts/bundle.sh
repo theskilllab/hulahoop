@@ -18,10 +18,21 @@ else
   CONFIG=$(jq -cn --arg version "$VERSION" '{version: $version}')
 fi
 
-cargo build --release --target "$TARGET" -p hulahoop-cli
+# Built the way scripts/headless.sh builds it, into the same folder, so a
+# release that runs both on one machine compiles `hulahoop` once. With the
+# target named for the machine's own triple, cargo writes to another folder and
+# the second script starts from nothing.
+HOST=$(rustc -vV | awk '/^host:/ {print $2}')
+if [[ "$TARGET" == "$HOST" ]]; then
+  cargo build --release -p hulahoop-cli
+  OUT="target/release"
+else
+  cargo build --release --target "$TARGET" -p hulahoop-cli
+  OUT="target/$TARGET/release"
+fi
 
 mkdir -p apps/desktop/src-tauri/binaries
-cp "target/$TARGET/release/hulahoop" "apps/desktop/src-tauri/binaries/hulahoop-$TARGET"
+cp "$OUT/hulahoop" "apps/desktop/src-tauri/binaries/hulahoop-$TARGET"
 
 pnpm --prefix apps/desktop install --frozen-lockfile
 
