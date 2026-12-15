@@ -125,6 +125,17 @@ impl IssueService<'_> {
         Ok(())
     }
 
+    /// Remember, in the transaction that starts a person's run, that a person
+    /// let the task through what it waits for. The first time stays.
+    pub async fn let_through_in(connection: &mut SqliteConnection, id: Uuid) -> Result<()> {
+        sqlx::query("update issues set let_through_at = coalesce(let_through_at, ?) where id = ?")
+            .bind(now_rfc3339())
+            .bind(id)
+            .execute(connection)
+            .await?;
+        Ok(())
+    }
+
     /// Let a task that reached its run cap run again.
     pub async fn clear_run_cap(&self, id: Uuid) -> Result<()> {
         let now = now_rfc3339();

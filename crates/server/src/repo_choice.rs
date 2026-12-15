@@ -221,6 +221,12 @@ impl Engine {
         )
         .await?;
         tx.commit().await?;
+        // A sibling that waited only because this task might choose its
+        // repository is free once it chose another.
+        let released = IssueLinkService::new(&self.db)
+            .released_by(issue.id)
+            .await?;
+        self.start_if_free(&released).await;
         Ok(true)
     }
 

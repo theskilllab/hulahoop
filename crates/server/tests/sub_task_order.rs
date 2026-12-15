@@ -1,15 +1,22 @@
 //! Acceptance tests for "Sub-tasks run in their order, and a parent finishes
-//! when its last sub-task merges" (see the task's plan).
+//! when its last sub-task merges" (see the task's plan), and for "a hold
+//! follows the links, not the repository choice or a first run".
 //!
 //! The contract these tests fix:
-//! - A task that has not started (no run yet) is held while a task it comes
-//!   `after` is unfinished, or while a sibling in the same repository is
-//!   unfinished and has started or comes earlier and is not in Backlog. The
-//!   server starts nothing on a held task and says nothing about it.
-//! - A person's `startRun` passes the hold; Lumi's start does not. A parent
-//!   (a task with sub-tasks) never runs, whoever asks.
-//! - A task that finishes releases what waited for it; a parent is Done, with
-//!   `merged_at`, once every sub-task is finished and one of them is done.
+//! - A task is held while a task it comes `after` is unfinished, or while an
+//!   unfinished sibling it may share a repository with holds it: the same
+//!   repository, or either has none yet. An earlier sibling holds a later
+//!   one when it is out of Backlog or has a run, unless only the later one
+//!   has a run; a later sibling holds an earlier one only when it has a run
+//!   and the earlier one has none. The server starts nothing on a held task,
+//!   at any turn, and says nothing about it.
+//! - A person's `startRun` passes the hold and lets the task through for
+//!   good; a run the server or Lumi started does not. A parent (a task with
+//!   sub-tasks) never runs, whoever asks.
+//! - A task that finishes releases what waited for it, and a sibling that
+//!   chooses another repository releases the ones that waited because it had
+//!   none; a parent is Done, with `merged_at`, once every sub-task is finished
+//!   and one of them is done.
 //! - Cancelling a parent cancels its sub-tasks that have no run.
 //! - A sub-task's run input carries `part_of`: the parent's key, title,
 //!   description and plan.
@@ -157,6 +164,43 @@ impl Fixture {
             subs.push(sub);
         }
         (parent, subs)
+    }
+
+    /// A parent with one sub-task per entry, in that order, each in the
+    /// repository given or in none.
+    async fn family(&self, title: &str, repos: &[Option<Uuid>]) -> (Uuid, Vec<Uuid>) {
+        let parent = self.file(title, None).await;
+        let mut subs = Vec::new();
+        for (i, repo) in repos.iter().enumerate() {
+            let sub = self.file(&format!("{title} part {}", i + 1), *repo).await;
+            self.engine.link_sub_task(sub, parent).await.unwrap();
+            subs.push(sub);
+        }
+        (parent, subs)
+    }
+
+    /// The task's planning turn chooses `repository` and hands the task on,
+    /// which applies the choice.
+    async fn choose_and_hand_on(&self, task: Uuid, repository: &str) {
+        let run = self.live_run(task).await.expect("a planning turn runs");
+        let token = self.run_token(run).await;
+        self.call(
+            &token,
+            "choose_repository",
+            json!({"repository": repository, "reason": "The work is there."}),
+        )
+        .await
+        .unwrap();
+        self.hand_on(run).await;
+    }
+
+    /// Whether a person's Start let the task through for good.
+    async fn let_through(&self, task: Uuid) -> bool {
+        sqlx::query_scalar("select let_through_at is not null from issues where id = ?")
+            .bind(task)
+            .fetch_one(&self.engine.db.pool)
+            .await
+            .unwrap()
     }
 
     async fn issue(&self, task: Uuid) -> Issue {
@@ -409,10 +453,163 @@ async fn two_sub_tasks_with_no_repository_run_one_at_a_time() {
     assert_eq!(f.run_count(second).await, 0);
 }
 
+// --- 1b. The links hold, whatever the repository choice or a first run --------------
+
+/// Done when (HUL hold rule) 1: three sub-tasks with no repository. The first
+/// choosing one frees neither of the others; its merge starts the second and
+/// not the third.
+#[tokio::test]
+async fn three_sub_tasks_with_no_repository_keep_their_order_when_the_first_chooses() {
+    let f = fixture().await;
+    let (_, subs) = f.family("Checkout", &[None, None, None]).await;
+    let (first, second, third) = (subs[0], subs[1], subs[2]);
+
+    f.to_do(first).await;
+    f.choose_and_hand_on(first, "api").await;
+    assert_eq!(
+        f.issue(first).await.repo_id,
+        Some(f.api),
+        "the choice landed"
+    );
+    f.to_do(second).await;
+    f.to_do(third).await;
+    assert_eq!(
+        f.run_count(second).await,
+        0,
+        "the second may still choose api, so it waits for the first"
+    );
+    assert_eq!(f.run_count(third).await, 0, "the third waits too");
+
+    f.merge(first).await;
+    assert!(
+        f.live_run(second).await.is_some(),
+        "the first merged, so the second starts: {:?}",
+        f.server_comments(second).await
+    );
+    assert_eq!(
+        f.run_count(third).await,
+        0,
+        "the third waits for the second"
+    );
+}
+
+/// A sibling that chooses a repository other than a waiting sibling's frees
+/// it at once.
+#[tokio::test]
+async fn a_sibling_that_chooses_another_repository_frees_the_one_that_waited() {
+    let f = fixture().await;
+    let (_, subs) = f.family("Checkout", &[None, Some(f.web)]).await;
+    let (first, second) = (subs[0], subs[1]);
+    f.to_do(first).await;
+    assert!(f.live_run(first).await.is_some());
+    f.to_do(second).await;
+    assert_eq!(
+        f.run_count(second).await,
+        0,
+        "the first has no repository yet and may choose web"
+    );
+
+    f.choose_and_hand_on(first, "api").await;
+    assert!(
+        f.live_run(second).await.is_some(),
+        "the first chose api, so the second in web starts: {:?}",
+        f.server_comments(second).await
+    );
+}
+
+/// Done when (HUL hold rule) 2: a sub-task whose first run the server started
+/// is still held by an unfinished earlier sibling at its next turn. Nothing
+/// is lost: its next turn starts when the sibling merges.
+#[tokio::test]
+async fn a_server_started_sub_task_is_still_held_by_an_earlier_sibling() {
+    let f = fixture().await;
+    let (_, subs) = f.parent_of("Checkout", &[f.api, f.api]).await;
+    let (first, second) = (subs[0], subs[1]);
+    f.to_do(second).await;
+    let planning = f
+        .live_run(second)
+        .await
+        .expect("the first is in Backlog, so the server starts the second");
+    f.to_do(first).await;
+    assert_eq!(f.run_count(first).await, 0, "the started second holds it");
+    f.start_run(first)
+        .await
+        .unwrap_or_else(|e| panic!("a person's Start passes the hold: {e}"));
+
+    f.hand_on(planning).await;
+    assert_eq!(f.status(second).await, "in_progress", "the handover stands");
+    assert_eq!(
+        f.live_run(second).await,
+        None,
+        "both have runs, so the earlier first goes on alone"
+    );
+    assert!(
+        !f.server_comments(second)
+            .await
+            .iter()
+            .any(|c| c.contains("waits for") || c.contains("none could start")),
+        "a held task leaves no comment: {:?}",
+        f.server_comments(second).await
+    );
+
+    f.merge(first).await;
+    assert!(
+        f.live_run(second).await.is_some(),
+        "released by the merge, its next turn runs: {:?}",
+        f.server_comments(second).await
+    );
+    assert_eq!(f.status(second).await, "in_progress");
+}
+
+/// Done when (HUL hold rule) 2, the other half: a sub-task a person started
+/// is not held, and its later turns follow.
+#[tokio::test]
+async fn a_sub_task_a_person_started_is_not_held_by_an_earlier_sibling() {
+    let f = fixture().await;
+    let (_, subs) = f.parent_of("Checkout", &[f.api, f.api]).await;
+    let (first, second) = (subs[0], subs[1]);
+    f.to_do(first).await;
+    assert!(f.live_run(first).await.is_some());
+    f.to_do(second).await;
+    assert_eq!(f.run_count(second).await, 0, "held");
+
+    f.start_run(second)
+        .await
+        .unwrap_or_else(|e| panic!("a person's Start passes the hold: {e}"));
+    let planning = f.live_run(second).await.expect("the person's start ran");
+    f.hand_on(planning).await;
+    assert_eq!(f.status(second).await, "in_progress");
+    assert!(
+        f.live_run(second).await.is_some(),
+        "let through for good, though the first is unmerged: {:?}",
+        f.server_comments(second).await
+    );
+}
+
+/// Only a person's Start lets a task through; the server's does not.
+#[tokio::test]
+async fn a_persons_start_lets_a_task_through_and_the_servers_does_not() {
+    let f = fixture().await;
+    let (_, subs) = f.parent_of("Checkout", &[f.api, f.api]).await;
+    f.to_do(subs[0]).await;
+    assert!(f.live_run(subs[0]).await.is_some(), "the server started it");
+    assert!(
+        !f.let_through(subs[0]).await,
+        "a server start marks nothing"
+    );
+
+    f.to_do(subs[1]).await;
+    assert!(f.live_run(subs[1]).await.is_none(), "held by the first");
+    f.start_run(subs[1])
+        .await
+        .unwrap_or_else(|e| panic!("a person starts it: {e}"));
+    assert!(f.let_through(subs[1]).await, "a person's Start marks it");
+}
+
 // --- 2. Different repositories: together ------------------------------------------------
 
 /// Done when 2: two sub-tasks in different repositories can run at the same
-/// time.
+/// time, later turns included.
 #[tokio::test]
 async fn two_sub_tasks_in_different_repositories_run_at_the_same_time() {
     let f = fixture().await;
@@ -423,6 +620,15 @@ async fn two_sub_tasks_in_different_repositories_run_at_the_same_time() {
     assert!(
         f.live_run(subs[1]).await.is_some(),
         "{:?}",
+        f.server_comments(subs[1]).await
+    );
+
+    let planning = f.live_run(subs[1]).await.unwrap();
+    f.hand_on(planning).await;
+    assert_eq!(f.status(subs[1]).await, "in_progress");
+    assert!(
+        f.live_run(subs[1]).await.is_some(),
+        "the later one's next turn follows while the earlier one is unmerged: {:?}",
         f.server_comments(subs[1]).await
     );
 }
@@ -488,6 +694,35 @@ async fn a_person_starts_a_held_task_and_its_later_turns_follow() {
     assert!(
         f.live_run(later).await.is_some(),
         "the next turn follows, though the other task is still unmerged: {:?}",
+        f.server_comments(later).await
+    );
+}
+
+/// Done when (HUL hold rule) 3: an `after` link holds the next turn of a
+/// task the server started; its next turn starts when the other task merges.
+/// A task a person started is not held (see
+/// `a_person_starts_a_held_task_and_its_later_turns_follow`).
+#[tokio::test]
+async fn a_task_with_a_server_started_run_is_held_by_an_after_link() {
+    let f = fixture().await;
+    let first = f.file("Schema", Some(f.api)).await;
+    let later = f.file("Docs for the schema", Some(f.docs)).await;
+    f.to_do(later).await;
+    let planning = f.live_run(later).await.expect("nothing holds it yet");
+    f.engine.add_after(later, first).await.unwrap();
+
+    f.hand_on(planning).await;
+    assert_eq!(f.status(later).await, "in_progress", "the handover stands");
+    assert_eq!(
+        f.live_run(later).await,
+        None,
+        "its next turn waits for the task it comes after"
+    );
+
+    f.merge(first).await;
+    assert!(
+        f.live_run(later).await.is_some(),
+        "released by the merge: {:?}",
         f.server_comments(later).await
     );
 }

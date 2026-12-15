@@ -202,6 +202,13 @@ impl World {
             "up's server answers {OLD}:\n{}",
             started.output()
         );
+        // `up` writes `up.pid` only after it sees the server's connection
+        // file, so the server can answer before an update could find `up`.
+        assert!(
+            up::up_pid_becomes(&self.data, started.pid()),
+            "up.pid names up:\n{}",
+            started.output()
+        );
         started
     }
 

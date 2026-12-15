@@ -43,6 +43,35 @@ async fn an_after_chain_holds_until_every_task_before_has_finished() {
     assert_eq!(links.released_by(middle).await.unwrap(), [last]);
 }
 
+/// A project with one repository per name, for siblings that chose.
+async fn repos(db: &Db, workspace: Uuid, names: &[&str]) -> Vec<Uuid> {
+    let project = Uuid::now_v7();
+    sqlx::query("insert into projects (id, workspace_id, name, prefix, created_at) values (?,?,'Other','OTH',?)")
+        .bind(project).bind(workspace).bind(AT)
+        .execute(&db.pool).await.unwrap();
+    let mut ids = Vec::new();
+    for name in names {
+        let repo = Uuid::now_v7();
+        sqlx::query("insert into repos (id, project_id, name, remote_url, base_bookmark, contract_version, created_at) values (?,?,?,?,'main','1',?)")
+            .bind(repo).bind(project).bind(name).bind(format!("/srv/{name}")).bind(AT)
+            .execute(&db.pool).await.unwrap();
+        ids.push(repo);
+    }
+    ids
+}
+
+async fn give_repo(db: &Db, issue: Uuid, repo: Option<Uuid>) {
+    sqlx::query("update issues set repo_id = ? where id = ?")
+        .bind(repo)
+        .bind(issue)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+}
+
+/// Changed for the new rule: `elsewhere` used to have a repository while
+/// `first` and `second` had none, which a sibling with no repository now
+/// matches. They get one repository and `elsewhere` another.
 #[tokio::test]
 async fn a_sibling_holds_only_in_its_repository_when_started_or_earlier_and_out_of_backlog() {
     let (db, workspace) = TestDb::new("holds").await;
@@ -54,19 +83,10 @@ async fn a_sibling_holds_only_in_its_repository_when_started_or_earlier_and_out_
     for child in [first, second, elsewhere] {
         links.place_under(child, parent, AT).await.unwrap();
     }
-    let (project, repo) = (Uuid::now_v7(), Uuid::now_v7());
-    sqlx::query("insert into projects (id, workspace_id, name, prefix, created_at) values (?,?,'Other','OTH',?)")
-        .bind(project).bind(workspace).bind(AT)
-        .execute(&db.pool).await.unwrap();
-    sqlx::query("insert into repos (id, project_id, name, remote_url, base_bookmark, contract_version, created_at) values (?,?,'other','/srv/other','main','1',?)")
-        .bind(repo).bind(project).bind(AT)
-        .execute(&db.pool).await.unwrap();
-    sqlx::query("update issues set repo_id = ? where id = ?")
-        .bind(repo)
-        .bind(elsewhere)
-        .execute(&db.pool)
-        .await
-        .unwrap();
+    let repo = repos(&db, workspace, &["one", "other"]).await;
+    give_repo(&db, first, Some(repo[0])).await;
+    give_repo(&db, second, Some(repo[0])).await;
+    give_repo(&db, elsewhere, Some(repo[1])).await;
 
     assert_eq!(
         links.held_by_sibling(second).await.unwrap(),
@@ -88,6 +108,86 @@ async fn a_sibling_holds_only_in_its_repository_when_started_or_earlier_and_out_
     assert_eq!(links.held_by_sibling(elsewhere).await.unwrap(), None);
     assert!(links.has_started(second).await.unwrap());
     assert_eq!(links.released_by(second).await.unwrap(), [first, elsewhere]);
+}
+
+/// A sibling with no repository may still choose any, so it matches every
+/// sibling, both ways; only two that chose differently run side by side.
+#[tokio::test]
+async fn a_sibling_with_no_repository_matches_every_sibling() {
+    let (db, workspace) = TestDb::new("holds").await;
+    let links = IssueLinkService::new(&db);
+    let parent = task(&db, workspace, 1, "todo").await;
+    let first = task(&db, workspace, 2, "todo").await;
+    let second = task(&db, workspace, 3, "todo").await;
+    for child in [first, second] {
+        links.place_under(child, parent, AT).await.unwrap();
+    }
+    let repo = repos(&db, workspace, &["one", "other"]).await;
+
+    give_repo(&db, first, Some(repo[0])).await;
+    assert_eq!(
+        links.held_by_sibling(second).await.unwrap().as_deref(),
+        Some("TSK-2"),
+        "the earlier one chose; the later one, with none, still waits"
+    );
+    give_repo(&db, first, None).await;
+    give_repo(&db, second, Some(repo[1])).await;
+    assert_eq!(
+        links.held_by_sibling(second).await.unwrap().as_deref(),
+        Some("TSK-2"),
+        "the earlier one has none and may still choose the later one's"
+    );
+    give_repo(&db, first, Some(repo[0])).await;
+    assert_eq!(
+        links.held_by_sibling(second).await.unwrap(),
+        None,
+        "both chose, differently"
+    );
+}
+
+/// D2: of an earlier and a later sibling in one repository, exactly one
+/// waits for the other, whichever of them has a run.
+#[tokio::test]
+async fn siblings_never_wait_for_each_other() {
+    let (db, workspace) = TestDb::new("holds").await;
+    let links = IssueLinkService::new(&db);
+    let repo = repos(&db, workspace, &["one"]).await[0];
+    // (earlier ran, later ran, the one that waits: true for the later)
+    let cases = [
+        (false, false, true),
+        (true, false, true),
+        (false, true, false),
+        (true, true, true),
+    ];
+    for (n, (earlier_ran, later_ran, later_waits)) in cases.into_iter().enumerate() {
+        let base = 10 * (n as i64 + 1);
+        let parent = task(&db, workspace, base, "todo").await;
+        let earlier = task(&db, workspace, base + 1, "todo").await;
+        let later = task(&db, workspace, base + 2, "todo").await;
+        for child in [earlier, later] {
+            links.place_under(child, parent, AT).await.unwrap();
+            give_repo(&db, child, Some(repo)).await;
+        }
+        if earlier_ran {
+            start(&db, workspace, earlier).await;
+        }
+        if later_ran {
+            start(&db, workspace, later).await;
+        }
+        let (earlier_key, later_key) = (format!("TSK-{}", base + 1), format!("TSK-{}", base + 2));
+        let (on_earlier, on_later) = (
+            links.held_by_sibling(earlier).await.unwrap(),
+            links.held_by_sibling(later).await.unwrap(),
+        );
+        let case = format!("earlier ran: {earlier_ran}, later ran: {later_ran}");
+        if later_waits {
+            assert_eq!(on_later, Some(earlier_key), "{case}");
+            assert_eq!(on_earlier, None, "{case}");
+        } else {
+            assert_eq!(on_earlier, Some(later_key), "{case}");
+            assert_eq!(on_later, None, "{case}");
+        }
+    }
 }
 
 #[tokio::test]
