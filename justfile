@@ -27,8 +27,14 @@ test:
     exit $(( suite != 0 ? suite : docs ))
 
 # Check formatting without changing files.
-fmt-check:
+fmt-check: fmt-check-rust types-ui
+
+# The Rust half of `fmt-check`.
+fmt-check-rust:
     cargo fmt --all --check
+
+# The desktop app's types.
+types-ui:
     pnpm --prefix apps/desktop exec tsc --noEmit
 
 # Format the workspace.
@@ -68,8 +74,16 @@ lint-ui:
     pnpm --prefix apps/desktop exec stylelint "src/**/*.css"
     pnpm --prefix apps/desktop exec eslint src
 
+# `ci-rust` and `ci-desktop` need nothing from each other, so CI on Linux runs
+# them as two jobs side by side. A check added to either is in `ci` as well.
 # What CI runs.
-ci: fmt-check lint test lint-ui test-ui check-ui
+ci: ci-rust ci-desktop
+
+# The Rust half of `ci`, with the check of the app's requests against a server.
+ci-rust: fmt-check-rust lint test check-ui
+
+# The desktop app's half of `ci`. Nothing here compiles Rust.
+ci-desktop: types-ui lint-ui test-ui
     pnpm --prefix apps/desktop build
 
 # Start the server and the runner against a scratch data directory.
