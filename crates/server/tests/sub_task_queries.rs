@@ -5,32 +5,59 @@
 
 use async_graphql::Request;
 use chrono::{Duration as Minutes, Utc};
+use futures::future;
 use hulahoop_server::auth::CurrentUser;
 use hulahoop_server::db::Db;
 use hulahoop_server::engine::Engine;
 use hulahoop_server::gql;
 use serde_json::Value;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
-use std::{env, fs};
-use tokio::time;
+use sqlx::SqlitePool;
+use std::fmt::Debug;
+use std::sync::{Arc, Mutex};
+use std::{env, fs, mem};
+use tracing::field::{Field, Visit};
 use tracing::{subscriber, Event, Subscriber};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 use tracing_subscriber::registry;
 use uuid::Uuid;
 
-static STATEMENTS: AtomicUsize = AtomicUsize::new(0);
+/// Every statement sqlx logged since the list was last taken, by its summary,
+/// so a count that differs can say which statement made the difference.
+static STATEMENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// Counts every event sqlx logs for a statement it ran.
+/// Keeps every event sqlx logs for a statement it ran.
 struct CountStatements;
 
 impl<S: Subscriber> Layer<S> for CountStatements {
     fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
         if event.metadata().target() == "sqlx::query" {
-            STATEMENTS.fetch_add(1, Ordering::SeqCst);
+            let mut summary = Summary::default();
+            event.record(&mut summary);
+            STATEMENTS.lock().unwrap().push(summary.0);
         }
     }
+}
+
+/// The `summary` field of a `sqlx::query` event: the statement's start.
+#[derive(Default)]
+struct Summary(String);
+
+impl Visit for Summary {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        if field.name() == "summary" {
+            self.0 = value.to_string();
+        }
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
+        if field.name() == "summary" {
+            self.0 = format!("{value:?}");
+        }
+    }
+}
+
+fn taken() -> Vec<String> {
+    mem::take(&mut *STATEMENTS.lock().unwrap())
 }
 
 const NESTED: &str =
@@ -67,19 +94,30 @@ async fn file(db: &Db, workspace: Uuid, from: i64, parents: i64) {
 }
 
 /// Runs the nested list and returns it with the statements it cost.
-async fn count(engine: &Arc<Engine>, workspace: Uuid) -> (Value, usize) {
-    // Writes wake the change watcher, which reads after them; let it finish.
-    time::sleep(Duration::from_millis(500)).await;
+async fn count(engine: &Arc<Engine>, workspace: Uuid) -> (Value, Vec<String>) {
     let owner = engine.db.local_user_id().await.unwrap();
+    // Writes wake the change publisher, which reads after them. Wait for it
+    // by its own signal, so none of its reads is counted as the list's.
+    engine.db.changes.settled().await;
+    fill(&engine.db.pool).await;
     let schema = gql::build_schema(engine.clone());
     let query = NESTED.replace("WS", &workspace.to_string());
-    let before = STATEMENTS.load(Ordering::SeqCst);
+    taken();
     let response = schema
         .execute(Request::new(query).data(CurrentUser { id: owner }))
         .await;
-    let spent = STATEMENTS.load(Ordering::SeqCst) - before;
+    let spent = taken();
     assert!(response.errors.is_empty(), "{:?}", response.errors);
     (response.data.into_json().unwrap(), spent)
+}
+
+/// Opens every connection the pool may hold. sqlx hands a connection back to
+/// the pool from a spawned task, so a statement that follows another at once
+/// can find none idle and open one more, which counts its setup `PRAGMA` as
+/// the list's. A full pool can only wait for a connection, never open one.
+async fn fill(pool: &SqlitePool) {
+    let all = (0..pool.options().get_max_connections()).map(|_| pool.acquire());
+    future::try_join_all(all).await.unwrap();
 }
 
 fn check_nested(data: &Value, parents: usize) {
@@ -121,9 +159,13 @@ async fn the_nested_list_costs_the_same_statements_for_3_parents_as_for_30() {
     check_nested(&data, 30);
 
     assert!(
-        few > 0,
+        !few.is_empty(),
         "sqlx logged no statement: the count measures nothing"
     );
-    assert_eq!(few, many, "statements for 3 parents and for 30");
+    assert_eq!(
+        few.len(),
+        many.len(),
+        "statements for 3 parents: {few:#?}\nand for 30: {many:#?}"
+    );
     let _ = fs::remove_dir_all(&dir);
 }
