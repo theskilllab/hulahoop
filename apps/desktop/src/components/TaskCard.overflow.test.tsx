@@ -1,7 +1,7 @@
 /**
  * A board card with the meta row that overflowed its Backlog column: two
  * merge-order keys, a pull request number and a parent with twelve sub-tasks,
- * three of them blocked. Each part that may be cut carries the class the
+ * three of them blocked, which its marker names. Each part that may be cut carries the class the
  * shrink rules target and keeps its full wording in its title; the rules
  * themselves are checked as stylesheet text in `phoneLayout.test.ts`.
  */
@@ -72,16 +72,15 @@ describe("a card whose meta row is wider than its column", () => {
     expect(pr.title).toContain("#1234");
   });
 
-  it("draws the blocked chip as `.sub-blocked`, with every blocked key in its title", () => {
+  it("draws no blocked chip", () => {
     const { meta } = renderCard();
-    const chip = meta.querySelector(".sub-blocked") as HTMLElement;
-    expect(chip.title).toBe("Blocked sub-tasks: HUL-101, HUL-102, HUL-103");
+    expect(meta.querySelector(".sub-blocked")).toBeNull();
   });
 
-  it("draws the marker as `.submark` with one tick per sub-task in `.sm-bar`, and the count in its title", () => {
+  it("draws the marker as `.submark` with one tick per sub-task in `.sm-bar`, and the count and blocked keys in its title", () => {
     const { meta } = renderCard();
     const marker = meta.querySelector(".submark") as HTMLElement;
-    expect(marker.title).toBe("3 of 12 sub-tasks done");
+    expect(marker.title).toBe("3 of 12 sub-tasks done. Blocked: HUL-101, HUL-102, HUL-103");
     expect(marker.querySelectorAll(".sm-bar i")).toHaveLength(12);
   });
 

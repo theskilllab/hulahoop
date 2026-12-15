@@ -7,9 +7,10 @@ import { TaskMeta } from "./TaskCard";
 // Contract (plan "A parent's status follows its sub-tasks", Done when 2, and
 // plan "A blocked parent says which sub-tasks it waits on", D5): a parent with
 // a blocked sub-task carries a red chip naming the blocked sub-tasks, at most
-// two keys and then +N, every key in its title, whatever its own status, so a
-// blocked parent never shows less than an unblocked one. A parent with no
-// blocked sub-task has none.
+// two keys and then +N, every key in its title, whatever its own status. A
+// parent with no blocked sub-task has none. The chip is drawn in the task
+// panel, beside the Sub-tasks heading; on the card, the marker names the
+// blocked sub-task instead (plan "a fixed-width sub-task marker", D7).
 
 afterEach(cleanup);
 
@@ -63,13 +64,17 @@ describe("SubTaskBlocked", () => {
 });
 
 describe("a parent's card", () => {
-  it("carries the marker on a Blocked parent too", () => {
+  const signal = () => screen.getByRole("img", { name: "1 sub-task blocked" });
+
+  it("carries no chip on a Blocked parent, and its marker names the blocked sub-task", () => {
     render(<TaskMeta issue={parent("blocked", [sub("HUL-45", "done"), sub("HUL-46", "blocked")])} onSubTasks={() => {}} />);
-    expect(screen.getByText("Blocked: HUL-46")).toBeTruthy();
+    expect(chip()).toBeNull();
+    expect(signal().title).toBe("Blocked: HUL-46");
   });
 
-  it("carries the marker for a blocked sub-task", () => {
+  it("carries no chip for a blocked sub-task, and its marker names it", () => {
     render(<TaskMeta issue={parent("in_progress", [sub("HUL-45", "in_progress"), sub("HUL-46", "blocked")])} onSubTasks={() => {}} />);
-    expect(screen.getByText("Blocked: HUL-46")).toBeTruthy();
+    expect(chip()).toBeNull();
+    expect(signal().title).toBe("Blocked: HUL-46");
   });
 });
