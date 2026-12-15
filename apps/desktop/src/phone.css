@@ -8,23 +8,30 @@
   --fs-2xs: 11px;
   --fs-xs: 12px;
   --fs-sm: 13px;
-  --fs-md: 16px;
+  --fs-md: 15px;
+  --fs-body: 16px;
   --fs-lg: 17px;
   --fs-xl: 20px;
   --fs-title: 22px;
+  --fs-large: 30px;
   --h-compact: 36px;
-  --h-control: 44px;
+  --h-control: 36px;
+  --h-pill: 32px;
   --h-row: 44px;
   --h-tap: 44px;
   --h-opt: 52px;
   --tabbar-h: 52px;
-  --tabbar-clear: calc(var(--tabbar-h) + 2 * var(--s4));
+  /* What a list leaves free at its end to scroll its last row clear of the floating bar. */
+  --tabbar-clear: calc(var(--tabbar-h) + 2 * var(--s4) + var(--safe-bottom));
+  /* Set by keyboardInset.ts while the keyboard is up. */
+  --keyboard-h: 0px;
 }
 
 /* Every control a finger presses is at least a tap tall; a text link and a
-   checkbox keep their own size. */
-[data-device="phone"] :is(button):not(.linkbtn),
-[data-device="phone"] [role="tab"],
+   checkbox keep their own size, and a pill, a segment and the sub-task marker
+   are drawn small with a tap area beyond their box. */
+[data-device="phone"] :is(button):not(.linkbtn):not(.fpill):not(.submark):not(.seg *),
+[data-device="phone"] [role="tab"]:not(.seg *),
 [data-device="phone"] [role="option"],
 [data-device="phone"] .sel-btn,
 [data-device="phone"] input:not([type="checkbox"]):not([type="radio"]),
@@ -32,10 +39,65 @@
   min-height: var(--h-tap);
 }
 [data-device="phone"] .icon-btn { min-width: var(--h-tap); }
+[data-device="phone"] .fpill,
+[data-device="phone"] .seg button,
+[data-device="phone"] .submark { position: relative; }
+[data-device="phone"] .fpill::before,
+[data-device="phone"] .seg button::before,
+[data-device="phone"] .submark::before {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  inset-block: calc((100% - var(--h-tap)) / 2);
+}
 
-/* One column: no rail, and the stage leaves the tab bar's strip free. */
+/* iOS zooms into a field whose text is under 16pt and does not zoom back. The
+   selector outranks the editors' own `.richtext .tiptap` sizes. */
+[data-device="phone"] input:not([type="checkbox"]):not([type="radio"]),
+[data-device="phone"] textarea,
+[data-device="phone"] select,
+[data-device="phone"] .richtext .tiptap,
+[data-device="phone"] [contenteditable="true"] {
+  font-size: var(--fs-body);
+}
+
+/* What the prototype sets at body size; everything else on --fs-md is 15. */
+[data-device="phone"] .richtext-prose,
+[data-device="phone"] .sp-opt,
+[data-device="phone"] .as-c,
+[data-device="phone"] .as-md,
+[data-device="phone"] button.primary:not(.small),
+[data-device="phone"] button.secondary:not(.small),
+[data-device="phone"] button.ghost:not(.small) {
+  font-size: var(--fs-body);
+}
+
+/* The page never scrolls: only a screen's own list does, between the safe top
+   and the keyboard, under a tab bar that floats over it. */
+[data-device="phone"] body {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+  font-size: var(--fs-body);
+}
+[data-device="phone"] #root {
+  height: calc(100% - var(--keyboard-h));
+  padding-bottom: 0;
+}
+[data-device="phone"] .shell > main,
+[data-device="phone"] .stage { overflow: hidden; }
+[data-device="phone"] .screen { flex: 1 1 0; min-height: 0; min-width: 0; }
+[data-device="phone"] .split-pane-list,
+[data-device="phone"] .task-list,
+[data-device="phone"] .pr-rows,
+[data-device="phone"] .cost-body,
+[data-device="phone"] .settings-content {
+  padding-bottom: var(--tabbar-clear);
+}
+
+/* One column: no rail. */
 [data-device="phone"] .shell { grid-template-columns: minmax(0, 1fr); }
-[data-device="phone"] .stage { padding-bottom: var(--tabbar-clear); }
 /* The search field is a keyboard door to screens the phone does not have. */
 [data-device="phone"] .page-search { display: none; }
 
@@ -74,28 +136,43 @@
 [data-device="phone"] .tpage-title { order: -2; }
 [data-device="phone"] .tpage-side { order: -1; position: static; }
 
-/* Settings fill the screen. */
+/* Settings is a tab screen: the whole screen under the tab bar, its title large. */
 [data-device="phone"] .settings-dialog {
+  position: fixed;
+  inset: 0 0 var(--keyboard-h) 0;
+  z-index: 5;
   width: 100%;
-  max-height: 100dvh;
+  height: auto;
+  max-height: none;
+  border: 0;
   border-radius: 0;
+  box-shadow: none;
+  animation: none;
+  padding-top: var(--safe-top);
 }
+[data-device="phone"] .settings-form { flex: 1 1 0; }
+/* The screen under Settings is covered; hidden, its list does not scroll behind it. */
+[data-device="phone"] .shell:has(.settings-dialog[open]) > .stage { visibility: hidden; }
+[data-device="phone"] .settings-head { padding: var(--s2) var(--s4); border-bottom: 0; }
 
-/* The page header wraps: the title and its line over a row of tools that
-   scrolls sideways when they do not fit. */
+/* The prototype's large title: the safe area is #root's, counted once. */
 [data-device="phone"] .page-head {
   height: auto;
   flex-wrap: wrap;
   gap: var(--s2);
-  padding: calc(var(--safe-top) + var(--s3)) var(--s4) var(--s3);
+  padding: var(--s2) var(--s4);
+  border-bottom: 0;
 }
-[data-device="phone"] .page-head h1 {
+[data-device="phone"] .page-head h1,
+[data-device="phone"] .settings-head h2 {
   flex-wrap: wrap;
-  font-size: var(--fs-title);
+  font-size: var(--fs-large);
   font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
   white-space: normal;
 }
-[data-device="phone"] .page-head h1 small { flex-basis: 100%; }
+[data-device="phone"] .page-head h1 small { flex-basis: 100%; font-size: var(--fs-sm); }
 [data-device="phone"] .page-tools {
   flex: 1 1 100%;
   min-width: 0;
@@ -104,9 +181,32 @@
   scrollbar-width: none;
 }
 [data-device="phone"] .page-tools::-webkit-scrollbar { display: none; }
-[data-device="phone"] .screen > :not(.page-head) {
-  padding-left: var(--s4);
-  padding-right: var(--s4);
+/* Each block carries the 16pt margin itself, so every row shares one left edge. */
+[data-device="phone"] .screen > :where(:not(.page-head)) {
+  padding-left: 0;
+  padding-right: 0;
+}
+
+/* The prototype's segmented control: a filled track, no outline. Its buttons'
+   tap area is the shared `::before`. */
+[data-device="phone"] .seg,
+[data-device="phone"] .page-tools > .seg {
+  height: var(--h-control);
+  padding: var(--s0);
+  border: 0;
+  background: var(--bg-3);
+}
+[data-device="phone"] .seg button {
+  height: auto;
+  align-self: stretch;
+  font-size: var(--fs-sm);
+  font-weight: 500;
+}
+[data-device="phone"] .seg button[aria-pressed="true"],
+[data-device="phone"] .seg button[aria-selected="true"],
+[data-device="phone"] .seg button.on {
+  background: var(--bg);
+  font-weight: 600;
 }
 
 /* Lumi is a full screen of its own, under the notch and over the home indicator. */
@@ -114,21 +214,40 @@
 [data-device="phone"] .as-panel.wide {
   inset: 0;
   width: 100%;
-  height: 100%;
+  height: auto;
   border: 0;
   border-radius: 0;
   box-shadow: none;
   padding-top: var(--safe-top);
 }
 [data-device="phone"] .as-in { padding-bottom: calc(var(--s3) + var(--safe-bottom)); }
-/* Back, where the Mac's panel has Larger and Collapse at the other end. */
+[data-device="phone"] .as-in textarea { min-height: var(--h-tap); line-height: 1.5; }
+/* Back, on a line of its own above the title, where the Mac's panel has Larger and Collapse. */
+[data-device="phone"] .as-h { flex-wrap: wrap; }
 [data-device="phone"] .as-back {
   display: inline-flex;
+  flex: 0 0 100%;
   align-items: center;
   gap: var(--s0);
-  padding: 0 var(--s2) 0 0;
+  height: var(--h-tap);
+  padding: 0;
   border: 0;
   background: none;
   color: var(--accent-text);
-  font-size: var(--fs-md);
+  font-size: var(--fs-body);
 }
+
+/* With the keyboard up the bottom safe area is under it, and what is fixed to
+   the bottom ends at its top. */
+[data-device="phone"][data-keyboard] { --safe-bottom: 0px; }
+[data-device="phone"][data-keyboard] .tab-bar,
+[data-device="phone"][data-keyboard] .as-pill { display: none; }
+[data-device="phone"] .as-panel,
+[data-device="phone"] .as-panel.wide,
+[data-device="phone"] .side-panel,
+[data-device="phone"] .split-pane-detail.pushed {
+  bottom: var(--keyboard-h);
+  height: auto;
+}
+[data-device="phone"] .bottom-sheet,
+[data-device="phone"] .sel-pop.sheet { bottom: var(--keyboard-h); }

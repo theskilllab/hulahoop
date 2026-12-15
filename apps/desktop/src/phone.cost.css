@@ -1,7 +1,7 @@
 /* Cost on a phone: the Mac's sections in one scrolling column. Scoped to
    `data-device`, as in `phone.css`. */
 [data-device="phone"] .cost-kpis,
-[data-device="phone"] .cost-kpis-three { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+[data-device="phone"] .cost-kpis-three,
 [data-device="phone"] .cost-two-columns,
 [data-device="phone"] .cost-budget { grid-template-columns: minmax(0, 1fr); }
 /* Only a table scrolls sideways, inside its `.cost-scroll`. */
@@ -9,4 +9,4 @@
 [data-device="phone"] .cost-edit { flex-wrap: wrap; }
 [data-device="phone"] .cost-edit select,
 [data-device="phone"] .cost-edit input { min-width: 0; }
-[data-device="phone"] .cost-body { overflow-x: hidden; }
+[data-device="phone"] .cost-body { overflow-x: hidden; padding-inline: var(--s4); }

@@ -2,7 +2,9 @@ import { useState } from "react";
 import type { Project } from "../api";
 import Icon from "../Icon";
 import type { SubTaskMode } from "../subTasks";
+import type { StatusPill } from "../taskStatusFilter";
 import ActiveAllSeg from "./ActiveAllSeg";
+import FilterPill, { FilterPillRow } from "./FilterPill";
 import { MultiSelect, type SelectOption } from "./Select";
 import Seg, { type SegOption } from "./Seg";
 import Sheet from "./Sheet";
@@ -31,10 +33,26 @@ export function projectOptions(projects: Project[]): SelectOption[] {
   ];
 }
 
+interface PickerProps {
+  projects: Project[];
+  values: string[];
+  onChange: (values: string[]) => void;
+  /** Drawn as the phone's filter pill. */
+  pill?: boolean;
+}
+
 /** The project picker, the same on the Mac's header and the phone's toolbar. */
-export function ProjectPicker({ projects, values, onChange }: { projects: Project[]; values: string[]; onChange: (values: string[]) => void }) {
+export function ProjectPicker({ projects, values, onChange, pill }: PickerProps) {
   return (
-    <MultiSelect label="Project" allLabel="All projects" noun="projects" values={values} onChange={onChange} options={projectOptions(projects)} />
+    <MultiSelect
+      label="Project"
+      allLabel="All projects"
+      noun="projects"
+      values={values}
+      onChange={onChange}
+      options={projectOptions(projects)}
+      pill={pill}
+    />
   );
 }
 
@@ -51,6 +69,10 @@ interface Props {
   projects: Project[];
   projectFilter: string[];
   onProjectFilter: (filter: string[]) => void;
+  /** The list's status pills; empty on the board. */
+  statusPills: StatusPill[];
+  status: string | null;
+  onStatus: (status: string | null) => void;
   onNew: () => void;
 }
 
@@ -67,16 +89,21 @@ export default function TaskTools(props: Props) {
     <div className="task-tools">
       <div className="tt-row">
         <Seg<TaskLayout> label="Layout" value={layout} onChange={onLayout} options={LAYOUT_OPTIONS} />
-        <button type="button" className="pill tt-filters" aria-haspopup="dialog" aria-pressed={on > 0} onClick={() => setFiltersOpen(true)}>
-          Filters{on > 0 ? <span className="tt-count">{on}</span> : null}
-        </button>
-        <button type="button" className="primary tt-new" onClick={onNew}>
-          <Icon name="plus" size={14} /> New task
-        </button>
+        <FilterPill opensDialog pressed={on > 0} count={on > 0 ? on : undefined} icon={<Icon name="filter" size={14} />} onClick={() => setFiltersOpen(true)}>
+          Filters
+        </FilterPill>
+        <FilterPill pressed={false} className="tt-new" icon={<Icon name="plus" size={14} />} onClick={onNew}>
+          New task
+        </FilterPill>
       </div>
-      <div className="tt-row">
-        <ProjectPicker projects={props.projects} values={props.projectFilter} onChange={props.onProjectFilter} />
-      </div>
+      <FilterPillRow label="Show">
+        <ProjectPicker pill projects={props.projects} values={props.projectFilter} onChange={props.onProjectFilter} />
+        {props.statusPills.map((pill) => (
+          <FilterPill key={pill.status ?? ""} pressed={props.status === pill.status} count={pill.count} onClick={() => props.onStatus(pill.status)}>
+            {pill.label}
+          </FilterPill>
+        ))}
+      </FilterPillRow>
       {filtersOpen ? <FiltersSheet {...props} onClose={() => setFiltersOpen(false)} /> : null}
     </div>
   );

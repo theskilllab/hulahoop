@@ -29,6 +29,7 @@ import { useRunnerCapacity } from "../runnerCapacity";
 import { parentMoveLabel, parentMoved } from "../subTaskPanel";
 import { SUBS_KEY, focusSubTaskAdd, hasSubTasks, readMode, topLevelOf, type SubTaskMode } from "../subTasks";
 import { READY, type TaskLoad } from "../taskLoad";
+import { applyStatusFilter, statusPills } from "../taskStatusFilter";
 import { useDevice } from "../useDevice";
 import IssueDetail, { useIssueDetail, type DraftUpdate, type TaskDraft } from "./IssueDetail";
 import { subTaskEntry, subTaskMenuItems } from "./taskMenus";
@@ -130,6 +131,7 @@ export default function Tasks({
   const [menu, setMenu] = useState<{ x: number; y: number; issue: IssueSummary } | null>(null);
   const [subMenu, setSubMenu] = useState<{ x: number; y: number; issue: IssueSummary; anchor: HTMLElement } | null>(null);
   const [mode, setMode] = useState<SubTaskMode>(readMode);
+  const [statusChoice, setStatusChoice] = useState<string | null>(null);
   // The task whose panel should focus its field for adding sub-tasks once it has loaded.
   const [addSubTasksTo, setAddSubTasksTo] = useState<string | null>(null);
   const [transcript, setTranscript] = useState<Run | null>(null);
@@ -182,6 +184,10 @@ export default function Tasks({
   const parents = mode === "parents" && anySubTasks;
   // Filtered first, so a sub-task whose parent the filter leaves out is its own card.
   const shown = useMemo(() => (parents ? topLevelOf(inFilter) : inFilter), [parents, inFilter]);
+  // The phone's list narrows by status; a choice no longer offered falls back to Active.
+  const pills = phone && layout === "list" ? statusPills(shown, columns) : [];
+  const status = pills.some((pill) => pill.status === statusChoice) ? statusChoice : null;
+  const listed = useMemo(() => applyStatusFilter(shown, status), [shown, status]);
   const hiddenDone = showDone ? 0 : doneCount;
   // Counts the flat list, so the number does not change with Parents | Flat.
   const openCount = inFilter.filter((issue) => !isDoneStatus(issue.status)).length;
@@ -314,6 +320,9 @@ export default function Tasks({
           {...{ layout, mode, anySubTasks, showDone, onShowDone, doneCount, projects, projectFilter, onProjectFilter, onNew }}
           onLayout={setLayout}
           onMode={setMode}
+          statusPills={pills}
+          status={status}
+          onStatus={setStatusChoice}
         />
       ) : null}
 
@@ -334,7 +343,7 @@ export default function Tasks({
           />
         ) : (
           <TaskList
-            issues={shown}
+            issues={listed}
             columns={columns}
             milestones={milestones}
             selectedId={openId}

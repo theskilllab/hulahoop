@@ -81,6 +81,7 @@ export function MultiSelect({
   allLabel,
   noun,
   id,
+  pill,
 }: {
   label: string;
   values: string[];
@@ -91,6 +92,8 @@ export function MultiSelect({
   /** Plural shown with the count when several are chosen, e.g. "projects". */
   noun: string;
   id?: string;
+  /** Draws the trigger as the phone's filter pill, pressed while something is chosen. */
+  pill?: boolean;
 }) {
   const text =
     values.length === 0
@@ -106,7 +109,7 @@ export function MultiSelect({
   };
 
   return (
-    <Dropdown label={label} id={id} text={text}>
+    <Dropdown label={label} id={id} text={text} pressed={pill ? values.length > 0 : undefined}>
       {(trigger, close) => (
         <Popover
           trigger={trigger}
@@ -135,6 +138,7 @@ function Dropdown({
   title,
   prefix,
   text,
+  pressed,
   children,
 }: {
   label: string;
@@ -143,6 +147,8 @@ function Dropdown({
   title?: string;
   prefix?: ReactNode;
   text: string;
+  /** Set for a filter pill trigger: whether its filter is on. */
+  pressed?: boolean;
   children: (trigger: HTMLButtonElement, close: (refocus: boolean) => void) => ReactNode;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
@@ -160,14 +166,15 @@ function Dropdown({
         id={id}
         type="button"
         disabled={disabled}
-        className="pill sel-btn"
+        className={pressed === undefined ? "pill sel-btn" : "fpill sel-pill"}
         aria-label={label}
+        aria-pressed={pressed}
         aria-haspopup="listbox"
         aria-expanded={open}
         title={title}
         onClick={() => setOpen((was) => !was)}
       >
-        {prefix}
+        {pressed === undefined ? prefix : <Icon name="folder" size={14} />}
         <span className="sel-value">{text}</span>
         <Icon name="chevdown" size={12} />
       </button>

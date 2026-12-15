@@ -169,3 +169,11 @@ export function watchSystemTheme(): () => void {
   media.addEventListener("change", listener);
   return () => media.removeEventListener("change", listener);
 }
+
+/** The device a theme's text names: the one the app is read on. */
+export type DeviceNoun = "Mac" | "iPhone" | "iPad";
+
+/** The theme's text, naming the device it is read on where it names one. */
+export function themeBlurb(theme: ThemeChoice, noun: DeviceNoun): string {
+  return theme.blurb.replace("your Mac", `your ${noun}`);
+}

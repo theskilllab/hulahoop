@@ -817,7 +817,11 @@ export default function App() {
         <TabBar
           tabs={tabs}
           current={settingsTab ? "settings" : view.name === "issue" ? "tasks" : view.name}
-          onPick={(name) => (name === "settings" ? openSettings() : setView({ name } as View))}
+          onPick={(name) => {
+            if (name === "settings") return openSettings();
+            if (settingsTab) closeSettings();
+            setView({ name } as View);
+          }}
         />
       ) : null}
 

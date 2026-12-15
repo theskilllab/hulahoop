@@ -26,6 +26,9 @@
   --fs-xl: 18px;
   --fs-title: 20px;
   --fs-stat: 24px;
+  /* The phone's body text and large title; on the Mac they are the sizes it already draws. */
+  --fs-body: var(--fs-md);
+  --fs-large: var(--fs-title);
 
   /* Half steps. The prototype wrote these two as bare pixels; they are part of
      the scale all the same. */

@@ -4,7 +4,7 @@
 [data-device="phone"] .task-board {
   display: flex;
   gap: var(--s3);
-  padding: var(--s2) var(--s4) var(--s4);
+  padding: var(--s2) var(--s4) var(--tabbar-clear);
   overflow-x: auto;
   scroll-snap-type: x mandatory;
   scroll-padding-inline: var(--s4);
@@ -30,7 +30,7 @@
   min-height: var(--h-opt);
   padding: var(--s2) var(--s4);
 }
-[data-device="phone"] .task-row > .task-row-title { grid-area: 1 / 1; }
+[data-device="phone"] .task-row > .task-row-title { grid-area: 1 / 1; font-size: var(--fs-body); }
 [data-device="phone"] .task-row > .task-key { grid-area: 2 / 1; font-size: var(--fs-xs); }
 [data-device="phone"] .task-row > .task-row-status { grid-area: 1 / 2 / 3 / 3; }
 [data-device="phone"] .task-row > :nth-child(n + 4) { display: none; }

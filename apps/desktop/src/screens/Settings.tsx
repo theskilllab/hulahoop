@@ -17,14 +17,23 @@ import { setWorkspaceTimeZone } from "../routineApi";
 import ApiTokens from "./ApiTokens";
 import Members from "./Members";
 import SoundSetting from "./SoundSetting";
-import { applyTheme, resolvedTheme, savedPalette, THEME_GROUPS, THEMES } from "../theme";
+import { isMobileShell } from "../shell";
+import { applyTheme, resolvedTheme, savedPalette, themeBlurb, THEME_GROUPS, THEMES, type DeviceNoun } from "../theme";
 import { useDevice } from "../useDevice";
 import { closeModal } from "../useModal";
 
 type Tab = "personal" | "workspace";
 const TABS: Tab[] = ["personal", "workspace"];
 
+/** What the theme text calls the device: an iPhone or iPad in the mobile shell, the Mac otherwise. */
+function useDeviceNoun(): DeviceNoun {
+  const device = useDevice();
+  if (!isMobileShell()) return "Mac";
+  return device === "phone" ? "iPhone" : "iPad";
+}
+
 function Themes() {
+  const noun = useDeviceNoun();
   const [palette, setPalette] = useState(savedPalette());
   const painted = resolvedTheme(palette);
 
@@ -59,7 +68,7 @@ function Themes() {
                           {swatch.map((color) => <i key={color} style={{ background: color }} />)}
                         </span>
                       </span>
-                      <span className="dim small">{theme.blurb}</span>
+                      <span className="dim small">{themeBlurb(theme, noun)}</span>
                     </span>
                   </label>
                 );
@@ -68,7 +77,7 @@ function Themes() {
           </div>
         ))}
       </div>
-      <p className="dim small">Saved on this Mac. Match system follows your appearance setting.</p>
+      <p className="dim small">Saved on this {noun}. Match system follows your appearance setting.</p>
     </div>
   );
 }
@@ -225,7 +234,9 @@ export default function Settings({ workspace, initialTab, workspaceTab: offersWo
 
   useEffect(() => {
     const node = dialog.current;
-    node?.showModal();
+    // On a phone Settings is a tab screen: outside the top layer, so the tab bar stays over it.
+    if (phone) node?.show();
+    else node?.showModal();
     tabButton(initialTab).current?.focus();
     return () => closeModal(node);
     // The first tab is where focus starts; it does not follow later changes.

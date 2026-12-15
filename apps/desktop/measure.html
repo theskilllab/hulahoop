@@ -1,0 +1,24 @@
+<!doctype html>
+<!--
+  The measuring check's outer page. MiniBrowser's window is at least 447px wide,
+  so the app runs in an iPhone-sized iframe; the outer page gives it a saved
+  server, which the fixtures in src/measure answer.
+-->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Hulahoop measure</title>
+    <style>
+      html, body { margin: 0; padding: 0; }
+      iframe { display: block; border: 0; }
+    </style>
+    <script>
+      localStorage.clear();
+      localStorage.setItem("hulahoop.url", location.origin);
+      localStorage.setItem("hulahoop.token", "measure");
+    </script>
+  </head>
+  <body>
+    <iframe width="390" height="844" src="/measure-frame.html"></iframe>
+  </body>
+</html>

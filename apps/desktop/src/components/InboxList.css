@@ -26,3 +26,6 @@
 .inbox-item-meta { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s2); font-size: var(--fs-xs); color: var(--muted); }
 .inbox-item-age { font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; }
 .inbox-item-reason { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); color: var(--muted); }
+/* On a phone the screen has no gutter: a row's own margin is the screen's 16pt. */
+[data-device="phone"] .inbox-item { padding-inline: var(--s4); }
+[data-device="phone"] .inbox-item-title { font-size: var(--fs-body); }

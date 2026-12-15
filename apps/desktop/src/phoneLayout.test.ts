@@ -102,13 +102,6 @@ describe("nothing in a card's meta row is wider than the card", () => {
     expect(anyDeclares(bar, "flex", "0 1 auto")).toBe(true);
   });
 
-  it("gives the sub-task marker a phone tap area of the compact height, without moving the row", () => {
-    const tap = bodiesFor(sheet("SubTaskMarker"), `${PHONE} .submark`);
-    expect(anyDeclares(tap, "min-height", "var(--h-compact)")).toBe(true);
-    expect(anyMatches(tap, /margin-block:\s*calc\(-1 \* var\(--s1\)\)/)).toBe(true);
-    expect(anyMatches(tap, /padding-block:\s*var\(--s1\)/)).toBe(true);
-  });
-
   it("makes no item of the row `flex: none` but the key, priority, due date, run dot and avatar", () => {
     const mayShrink: [string, string][] = [
       [css, ".task-order"],
@@ -155,11 +148,6 @@ describe("a pull request's detail on a phone", () => {
 });
 
 describe("Cost on a phone is one scrolling column", () => {
-  it("puts two tiles to a row", () => {
-    expect(anyMatches(phoneBodies(".cost-kpis"), /grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/)).toBe(true);
-    expect(anyMatches(phoneBodies(".cost-kpis-three"), /grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/)).toBe(true);
-  });
-
   it("puts the paired panels and the budget in one column", () => {
     for (const tail of [".cost-two-columns", ".cost-budget"]) {
       expect(anyMatches(phoneBodies(tail), /grid-template-columns:\s*(minmax\(0,\s*1fr\)|1fr)\s*(;|$)/), tail).toBe(true);
@@ -175,18 +163,6 @@ describe("Cost on a phone is one scrolling column", () => {
     );
     expect(wide).toContain(".cost-scatter");
     for (const selector of wide) expect(anyDeclares(phoneBodies(selector), "min-width", "0"), selector).toBe(true);
-  });
-});
-
-describe("the page header on a phone", () => {
-  it("wraps, with no fixed height", () => {
-    const head = phoneBodies(".page-head");
-    expect(anyDeclares(head, "height", "auto")).toBe(true);
-    expect(anyDeclares(head, "flex-wrap", "wrap")).toBe(true);
-  });
-
-  it("puts its tools on a row that scrolls sideways", () => {
-    expect(anyDeclares(phoneBodies(".page-tools"), "overflow-x", "auto")).toBe(true);
   });
 });
 
