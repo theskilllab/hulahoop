@@ -9,7 +9,7 @@ interface Props {
   /** Opens a new release; null while no repository can take one. */
   onNew: (() => void) | null;
   onOpen: (releaseId: string) => void;
-  /** Publishing lacks the GitHub permission; the chip that says so is not built yet. */
+  /** The GitHub connection lacks Contents write on one of the repositories, so publishing would be refused. */
   missingContentsWrite?: boolean;
 }
 
@@ -21,12 +21,18 @@ function shortDate(iso: string): string {
 }
 
 /** A milestone's releases, the same version together, with the button that starts one. */
-export default function ReleasesSection({ releases, onNew, onOpen }: Props) {
+export default function ReleasesSection({ releases, onNew, onOpen, missingContentsWrite = false }: Props) {
   const rows = groupByVersion(releases).flatMap((group) => group.rows);
   return (
     <>
       <div className="rel-head">
         <span className="field-label od-fill">Releases · {releases.length}</span>
+        {missingContentsWrite ? (
+          <span className="chip warn" title="Publishing needs Contents write on the GitHub connection">
+            <Icon name="alert" size={12} />
+            Missing · Contents write
+          </span>
+        ) : null}
         <button
           type="button"
           className="secondary"

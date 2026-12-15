@@ -6,7 +6,9 @@ import type { Release } from "../releaseApi";
 import { useModal } from "../useModal";
 import { useReleaseSheet } from "../useReleaseSheet";
 import { RichText } from "./prose";
+import ReleaseCiLine from "./ReleaseCiLine";
 import ReleaseNotesLine from "./ReleaseNotesLine";
+import ReleasePublish from "./ReleasePublish";
 import ReleaseTasks from "./ReleaseTasks";
 import Select from "./Select";
 import "./ReleaseSheet.css";
@@ -18,6 +20,8 @@ interface Props {
   /** The saved release to open; null for a new one. */
   releaseId: string | null;
   onClose: () => void;
+  /** The release went public; the sheet is done. */
+  onPublished: (release: Release) => void;
 }
 
 function title(state: FormState, saved: Release | null): string {
@@ -31,16 +35,23 @@ function title(state: FormState, saved: Release | null): string {
  * The notes are the server's until the person writes in them; a published
  * release opens read-only.
  */
-export default function ReleaseSheet({ milestoneId, repos, releaseId, onClose }: Props) {
+export default function ReleaseSheet({ milestoneId, repos, releaseId, onClose, onPublished }: Props) {
   const ids = { version: useId(), name: useId(), target: useId(), title: useId() };
   const dialog = useRef<HTMLDialogElement>(null);
   const backdrop = useRef({ down: false, up: false });
   // Only a change made while the notes box has focus is the person's: the
   // editor also reports changes when it settles the server's text.
   const notesFocused = useRef(false);
-  const { state, saved, changed, actions } = useReleaseSheet({ milestoneId, firstRepoId: repos[0]?.id ?? "", releaseId, onClose });
+  const { state, saved, changed, ci, checking, againCi, actions } = useReleaseSheet({
+    milestoneId,
+    firstRepoId: repos[0]?.id ?? "",
+    releaseId,
+    onClose,
+    onPublished,
+  });
   const published = saved?.state === "published";
-  const locked = published || state.busy;
+  // While the question is up the fields stay as saved: an edit would not be in what is published.
+  const locked = published || state.busy || state.confirming;
 
   useModal(dialog);
 
@@ -75,7 +86,7 @@ export default function ReleaseSheet({ milestoneId, repos, releaseId, onClose }:
         className="settings-form"
         onSubmit={(event) => {
           event.preventDefault();
-          if (!published && state.version.trim()) void actions.save();
+          if (!published && !state.confirming && state.version.trim()) void actions.save();
         }}
       >
         <div className="settings-head">
@@ -164,6 +175,15 @@ export default function ReleaseSheet({ milestoneId, repos, releaseId, onClose }:
               ) : null}
             </div>
           </div>
+          {published ? null : (
+            <ReleaseCiLine
+              ci={ci}
+              checking={checking}
+              target={saved?.target ?? ""}
+              commit={saved?.targetCommit?.slice(0, 7) ?? ""}
+              onAgain={againCi}
+            />
+          )}
           <label className="rel-sheet-check">
             <input
               type="checkbox"
@@ -178,8 +198,26 @@ export default function ReleaseSheet({ milestoneId, repos, releaseId, onClose }:
               {state.error}
             </p>
           ) : null}
+          {state.confirming && saved && ci ? (
+            <ReleasePublish
+              version={saved.version}
+              repository={saved.repoName}
+              ci={ci}
+              busy={state.busy}
+              onNo={actions.notYet}
+              onYes={() => void actions.publish()}
+            />
+          ) : null}
         </div>
-        <Footer saved={saved} busy={state.busy} canSave={state.version.trim() !== ""} onDismiss={dismiss} onDelete={() => void actions.remove()} />
+        <Footer
+          saved={saved}
+          busy={state.busy}
+          confirming={state.confirming}
+          canSave={state.version.trim() !== ""}
+          onDismiss={dismiss}
+          onDelete={() => void actions.remove()}
+          onPublish={() => void actions.askPublish()}
+        />
       </form>
     </dialog>
   );
@@ -188,15 +226,20 @@ export default function ReleaseSheet({ milestoneId, repos, releaseId, onClose }:
 function Footer({
   saved,
   busy,
+  confirming,
   canSave,
   onDismiss,
   onDelete,
+  onPublish,
 }: {
   saved: Release | null;
   busy: boolean;
+  /** The publish question is up: only Cancel and the question's own buttons act. */
+  confirming: boolean;
   canSave: boolean;
   onDismiss: () => void;
   onDelete: () => void;
+  onPublish: () => void;
 }) {
   if (saved?.state === "published") {
     return (
@@ -218,12 +261,15 @@ function Footer({
         Cancel
       </button>
       {saved ? (
-        <button type="button" className="danger" onClick={onDelete} disabled={busy}>
+        <button type="button" className="danger" onClick={onDelete} disabled={busy || confirming}>
           Delete draft
         </button>
       ) : null}
-      <button type="submit" className="primary" disabled={busy || !canSave}>
+      <button type="submit" className="secondary" disabled={busy || confirming || !canSave}>
         {busy ? "Saving…" : "Save draft"}
+      </button>
+      <button type="button" className="primary" onClick={onPublish} disabled={busy || confirming || !canSave}>
+        Publish to GitHub
       </button>
     </div>
   );

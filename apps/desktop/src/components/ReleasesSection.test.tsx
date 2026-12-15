@@ -24,10 +24,10 @@ const releases = [
   row({ id: "p2", version: "v1.0.0", repoName: "app", state: "published", taskCount: 1, date: "2026-03-02T12:00:00Z" }),
 ];
 
-function setup(list: ReleaseRow[]) {
+function setup(list: ReleaseRow[], missingContentsWrite?: boolean) {
   const onNew = vi.fn();
   const onOpen = vi.fn();
-  const view = render(<ReleasesSection releases={list} onNew={onNew} onOpen={onOpen} />);
+  const view = render(<ReleasesSection releases={list} onNew={onNew} onOpen={onOpen} missingContentsWrite={missingContentsWrite} />);
   return { onNew, onOpen, view };
 }
 
@@ -82,5 +82,20 @@ describe("ReleasesSection", () => {
     expect(screen.getByText(/Releases · 0/)).toBeTruthy();
     expect(screen.getByText("No releases yet")).toBeTruthy();
     expect(screen.getByRole("button", { name: "New release" })).toBeTruthy();
+  });
+
+  it("shows Missing · Contents write in the header when the connection lacks it", () => {
+    const { view } = setup(releases, true);
+    const chip = screen.getByText("Missing · Contents write").closest(".chip") as HTMLElement;
+    expect(chip.className).toMatch(/\bwarn\b/);
+    expect(chip.title).toBe("Publishing needs Contents write on the GitHub connection");
+    expect(view.container.querySelector(".rel-head")?.contains(chip)).toBe(true);
+  });
+
+  it("shows no permission chip when nothing is missing", () => {
+    setup(releases, false);
+    expect(screen.queryByText("Missing · Contents write")).toBeNull();
+    setup(releases);
+    expect(screen.queryByText("Missing · Contents write")).toBeNull();
   });
 });

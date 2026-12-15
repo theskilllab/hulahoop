@@ -12,6 +12,7 @@ const api = vi.hoisted(() => ({
   milestoneReleases: vi.fn(),
   issueRelease: vi.fn(),
   writeReleaseNotes: vi.fn(),
+  releaseCi: vi.fn(),
 }));
 
 vi.mock("../releaseApi", async (importOriginal) => ({ ...(await importOriginal<typeof import("../releaseApi")>()), ...api }));
@@ -71,12 +72,13 @@ const saved = (over: Partial<Release> = {}): Release => ({
   notesEdited: false,
   writing: none,
   url: null,
+  publishError: null,
   ...over,
 });
 
 function setup(releaseId: string | null = null, offered: Repo[] = repos) {
   const onClose = vi.fn();
-  render(<ReleaseSheet milestoneId="m1" repos={offered} releaseId={releaseId} onClose={onClose} />);
+  render(<ReleaseSheet milestoneId="m1" repos={offered} releaseId={releaseId} onClose={onClose} onPublished={vi.fn()} />);
   return { onClose };
 }
 
@@ -105,6 +107,7 @@ beforeEach(() => {
     notes: leftOut.length ? `${previews[repoId].notes} Without ${leftOut.join(",")}.` : previews[repoId].notes,
   }));
   api.release.mockResolvedValue(saved());
+  api.releaseCi.mockResolvedValue({ state: "passing", failedCheck: null, problem: null });
   api.saveReleaseDraft.mockImplementation(async (input) => saved({ ...input, id: input.id ?? "r-new" }));
   api.deleteReleaseDraft.mockResolvedValue(undefined);
   api.writeReleaseNotes.mockResolvedValue(none);

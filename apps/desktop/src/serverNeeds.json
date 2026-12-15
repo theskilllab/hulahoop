@@ -641,6 +641,7 @@
           }
         },
         "prerelease": {},
+        "publishError": {},
         "publishedAt": {},
         "repo": {
           "fields": {
@@ -1198,6 +1199,59 @@
       ],
       "types": [
         "UUID"
+      ]
+    },
+    "publishRelease": {
+      "args": {
+        "id": {}
+      },
+      "fields": {
+        "githubUrl": {},
+        "id": {},
+        "milestoneId": {},
+        "name": {},
+        "notes": {},
+        "notesEdited": {},
+        "notesWriting": {
+          "fields": {
+            "reason": {},
+            "state": {},
+            "taskCount": {},
+            "written": {}
+          }
+        },
+        "prerelease": {},
+        "publishError": {},
+        "publishedAt": {},
+        "repo": {
+          "fields": {
+            "id": {},
+            "name": {}
+          }
+        },
+        "status": {},
+        "target": {},
+        "targetCommit": {},
+        "tasks": {
+          "fields": {
+            "issue": {
+              "fields": {
+                "id": {},
+                "key": {},
+                "title": {}
+              }
+            },
+            "leftOut": {}
+          }
+        },
+        "updatedAt": {},
+        "version": {}
+      },
+      "screens": [
+        "Milestones"
+      ],
+      "types": [
+        "ID"
       ]
     },
     "rejectSplit": {
@@ -2238,6 +2292,7 @@
           }
         },
         "prerelease": {},
+        "publishError": {},
         "publishedAt": {},
         "repo": {
           "fields": {
@@ -3570,6 +3625,13 @@
         "id": {}
       },
       "fields": {
+        "ci": {
+          "fields": {
+            "failedCheck": {},
+            "problem": {},
+            "state": {}
+          }
+        },
         "githubUrl": {},
         "id": {},
         "milestoneId": {},
@@ -3585,6 +3647,7 @@
           }
         },
         "prerelease": {},
+        "publishError": {},
         "publishedAt": {},
         "repo": {
           "fields": {
@@ -3614,6 +3677,20 @@
         "Issue detail",
         "Milestones",
         "Tasks"
+      ],
+      "types": [
+        "ID"
+      ]
+    },
+    "releaseAccess": {
+      "args": {
+        "repoId": {}
+      },
+      "fields": {
+        "missing": {}
+      },
+      "screens": [
+        "Milestones"
       ],
       "types": [
         "ID"

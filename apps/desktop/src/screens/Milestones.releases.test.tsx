@@ -19,6 +19,9 @@ const api = vi.hoisted(() => ({
   saveReleaseDraft: vi.fn(),
   deleteReleaseDraft: vi.fn(),
   writeReleaseNotes: vi.fn(),
+  releaseCi: vi.fn(),
+  publishRelease: vi.fn(),
+  contentsWriteMissing: vi.fn(),
 }));
 
 vi.mock("../releaseApi", async (importOriginal) => ({ ...(await importOriginal<typeof import("../releaseApi")>()), ...api }));
@@ -73,6 +76,7 @@ const saved: Release = {
   notesEdited: false,
   writing: none,
   url: null,
+  publishError: null,
 };
 
 function setup(milestones: Milestone[], projects: Project[]) {
@@ -101,6 +105,8 @@ beforeEach(() => {
   api.previewRelease.mockResolvedValue({ version: "v0.1.0", target: "main", tasks: [], notes: "", writing: none });
   api.writeReleaseNotes.mockResolvedValue(none);
   api.release.mockResolvedValue(saved);
+  api.contentsWriteMissing.mockResolvedValue(false);
+  api.releaseCi.mockResolvedValue({ state: "passing", failedCheck: null, problem: null });
 });
 
 describe("Milestones, releases", () => {
@@ -158,5 +164,36 @@ describe("Milestones, releases", () => {
     expect(within(group).getByRole("button", { name: /^All/ }).getAttribute("aria-pressed")).toBe("true");
     expect(container.querySelector(".msdetail h2")?.textContent).toBe("Shipped");
     expect(takeRequest()).toBeNull();
+  });
+
+  it("shows Missing · Contents write when one of the milestone's repositories lacks it", async () => {
+    api.contentsWriteMissing.mockImplementation(async (repoId: string) => repoId === "repo-b");
+    setup([milestone({ projectId: null })], withRepo);
+    expect(await screen.findByText("Missing · Contents write")).toBeTruthy();
+    expect(api.contentsWriteMissing).toHaveBeenCalledWith("repo-a");
+    expect(api.contentsWriteMissing).toHaveBeenCalledWith("repo-b");
+  });
+
+  it("shows no permission chip when every repository has it", async () => {
+    setup([milestone({})], withRepo);
+    await screen.findByText("No releases yet");
+    await waitFor(() => expect(api.contentsWriteMissing).toHaveBeenCalledWith("repo-a"));
+    expect(screen.queryByText("Missing · Contents write")).toBeNull();
+  });
+
+  it("closes the sheet and says so after publishing", async () => {
+    api.milestoneReleases.mockResolvedValue([{ ...row, milestoneId: "m1", version: "v1.3.0" }]);
+    const draft = { ...saved, milestoneId: "m1", version: "v1.3.0", targetCommit: "0123456789abcdef" };
+    api.release.mockResolvedValue(draft);
+    api.saveReleaseDraft.mockResolvedValue(draft);
+    api.publishRelease.mockResolvedValue({ ...draft, state: "published" });
+    const { container } = setup([milestone({})], withRepo);
+    await screen.findByText(/Releases · 1/);
+    await userEvent.click(container.querySelector(".mt-row button.mt-main") as HTMLElement);
+    await screen.findByRole("dialog", { name: "Edit draft release" });
+    await userEvent.click(await screen.findByRole("button", { name: "Publish to GitHub" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Publish" }));
+    expect(await screen.findByText("Published v1.3.0 on GitHub")).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "Edit draft release" })).toBeNull();
   });
 });

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { touches, useReloadOnChange } from "./changes";
 // Imported through the module so a test that stands in for the requests reaches the hooks too.
-import { issueRelease, milestoneReleases, type IssueRelease, type ReleaseRow } from "./releaseApi";
+import { contentsWriteMissing, issueRelease, milestoneReleases, type IssueRelease, type ReleaseRow } from "./releaseApi";
 
 const NONE: ReleaseRow[] = [];
 const RELEASE_TABLES = ["releases"];
@@ -41,4 +41,15 @@ export function useMilestoneReleases(milestoneId: string | null): ReleaseRow[] {
 /** Which release brought a done task; null for a task that is not done. */
 export function useIssueRelease(issue: { id: string; status: string }): IssueRelease {
   return useReleaseRead(issue.status === "done" ? issue.id : null, issueRelease, null);
+}
+
+/** Whether the key's repositories, joined by commas, include one whose connection lacks Contents write. */
+async function anyMissing(repoIds: string): Promise<boolean> {
+  const answers = await Promise.all(repoIds.split(",").map((id) => contentsWriteMissing(id)));
+  return answers.includes(true);
+}
+
+/** Whether publishing on one of the repositories lacks Contents write; false until known. */
+export function useContentsWriteMissing(repoIds: string[]): boolean {
+  return useReleaseRead(repoIds.length ? repoIds.join(",") : null, anyMissing, false);
 }

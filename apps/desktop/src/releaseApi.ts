@@ -84,6 +84,17 @@ export interface Release extends ReleaseRow {
   writing: NotesWriting;
   /** The release's page on GitHub, once published. */
   url: string | null;
+  /** Why the last publish was refused; set only on a draft. */
+  publishError: string | null;
+}
+
+/** What the checks on a saved release's commit say. */
+export interface CiLine {
+  state: "passing" | "failing" | "running" | "none";
+  /** The first failed check, while failing. */
+  failedCheck: string | null;
+  /** Why there is no answer, while "none". */
+  problem: string | null;
 }
 
 /** A draft to save: without `id` a new one. */
@@ -250,11 +261,12 @@ interface ReleaseData extends Omit<ReleaseRowData, "tasks"> {
   notesEdited: boolean;
   notesWriting: WritingData;
   githubUrl: string | null;
+  publishError: string | null;
   tasks: { leftOut: boolean; issue: { id: string; key: string; title: string } }[];
 }
 
 const RELEASE_FIELDS =
-  "id milestoneId repo { id name } version name status prerelease publishedAt updatedAt target targetCommit notes notesEdited notesWriting { state written reason taskCount } githubUrl tasks { leftOut issue { id key title } }";
+  "id milestoneId repo { id name } version name status prerelease publishedAt updatedAt target targetCommit notes notesEdited notesWriting { state written reason taskCount } githubUrl publishError tasks { leftOut issue { id key title } }";
 
 function toRelease(data: ReleaseData): Release {
   return {
@@ -267,6 +279,7 @@ function toRelease(data: ReleaseData): Release {
     notesEdited: data.notesEdited,
     writing: toWriting(data.notesWriting),
     url: data.githubUrl,
+    publishError: data.publishError,
   };
 }
 
@@ -319,4 +332,36 @@ export async function saveReleaseDraft(input: DraftInput): Promise<Release> {
 /** Deletes a draft. */
 export async function deleteReleaseDraft(id: string): Promise<void> {
   await gql(`mutation ($id: ID!) { deleteRelease(id: $id) }`, { id });
+}
+
+/** The CI of a saved release's fixed commit. */
+export async function releaseCi(id: string): Promise<CiLine> {
+  const data = await gql<{ release: { ci: { state: string; failedCheck: string | null; problem: string | null } } | null }>(
+    `query ($id: ID!) { release(id: $id) { ci { state failedCheck problem } } }`,
+    { id },
+  );
+  if (!data.release) throw new Error("This release no longer exists.");
+  const ci = data.release.ci;
+  return { state: ci.state.toLowerCase() as CiLine["state"], failedCheck: ci.failedCheck, problem: ci.problem };
+}
+
+/**
+ * Creates the tag and the release page on GitHub. A refusal is not thrown: the
+ * answer is still a draft, with `publishError` saying why.
+ */
+export async function publishRelease(id: string): Promise<Release> {
+  const data = await gql<{ publishRelease: ReleaseData }>(`mutation ($id: ID!) { publishRelease(id: $id) { ${RELEASE_FIELDS} } }`, { id });
+  return toRelease(data.publishRelease);
+}
+
+/**
+ * Whether the GitHub connection lacks Contents write on the repository. Other
+ * missing pieces show no chip; publishing refuses with the server's sentence.
+ */
+export async function contentsWriteMissing(repoId: string): Promise<boolean> {
+  const data = await gql<{ releaseAccess: { missing: string | null } }>(
+    `query ($repoId: ID!) { releaseAccess(repoId: $repoId) { missing } }`,
+    { repoId },
+  );
+  return data.releaseAccess.missing === "Contents write";
 }
