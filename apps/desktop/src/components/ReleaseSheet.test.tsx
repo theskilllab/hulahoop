@@ -11,6 +11,7 @@ const api = vi.hoisted(() => ({
   deleteReleaseDraft: vi.fn(),
   milestoneReleases: vi.fn(),
   issueRelease: vi.fn(),
+  writeReleaseNotes: vi.fn(),
 }));
 
 vi.mock("../releaseApi", async (importOriginal) => ({ ...(await importOriginal<typeof import("../releaseApi")>()), ...api }));
@@ -44,9 +45,11 @@ const appTasks = [
 ];
 const serverTasks = [{ issueId: "i9", key: "EX-9", title: "Faster start" }];
 
+const none = { state: "none", written: false, reason: null, taskCount: 0 } as const;
+
 const previews: Record<string, ReleasePreview> = {
-  "repo-a": { version: "v1.2.4", target: "main", tasks: appTasks, notes: "App notes." },
-  "repo-b": { version: "v0.4.1", target: "trunk", tasks: serverTasks, notes: "Server notes." },
+  "repo-a": { version: "v1.2.4", target: "main", tasks: appTasks, notes: "App notes.", writing: none },
+  "repo-b": { version: "v0.4.1", target: "trunk", tasks: serverTasks, notes: "Server notes.", writing: none },
 };
 
 const saved = (over: Partial<Release> = {}): Release => ({
@@ -66,6 +69,7 @@ const saved = (over: Partial<Release> = {}): Release => ({
   leftOut: ["i4"],
   notes: "Saved notes.",
   notesEdited: false,
+  writing: none,
   url: null,
   ...over,
 });
@@ -103,6 +107,7 @@ beforeEach(() => {
   api.release.mockResolvedValue(saved());
   api.saveReleaseDraft.mockImplementation(async (input) => saved({ ...input, id: input.id ?? "r-new" }));
   api.deleteReleaseDraft.mockResolvedValue(undefined);
+  api.writeReleaseNotes.mockResolvedValue(none);
 });
 
 describe("ReleaseSheet, a new release", () => {

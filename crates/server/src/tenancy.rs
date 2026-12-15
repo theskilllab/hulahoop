@@ -12,7 +12,7 @@ use crate::model::Issue;
 use crate::model::*;
 use crate::services::{
     IssueService, MemberService, MemoryService, MilestoneService, ProjectService, RepoService,
-    RunService, RunnerJobService, WorkspaceService,
+    RunService, RunnerJobService, SkillService, WorkspaceService,
 };
 use anyhow::{anyhow, bail, Result};
 use uuid::Uuid;
@@ -83,6 +83,7 @@ impl Engine {
         if let Ok(user) = self.db.local_user_id().await {
             members.add_owner(id, user).await?;
         }
+        SkillService::new(&self.db).seed_release_notes(id).await?;
         Ok(workspace)
     }
 

@@ -1,7 +1,8 @@
 //! The tools that read a repository's releases, for a person and for a run:
 //! the same answer `Repo.releases` and `Repo.releasePreview` give the app.
 //! A person also reads, drafts, changes and deletes a release stored in
-//! Hulahoop, through the engine methods GraphQL calls. No tool publishes.
+//! Hulahoop, and asks for its notes to be written, through the engine
+//! methods GraphQL calls. No tool publishes.
 
 use super::marker_tools::given_flag;
 use super::person_tools::member;
@@ -9,7 +10,8 @@ use super::tools::{optional, required, Args, Kind, Param, Tool, Type, When};
 use super::Touched;
 use crate::engine::Engine;
 use crate::model::{Issue, Repo};
-use crate::release_drafts::{preview_notes, NewRelease, ReleaseChange, ReleaseRead};
+use crate::release_drafts::{NewRelease, ReleaseChange, ReleaseRead};
+use crate::release_notes::{NotesState, NotesWriting, WriteNotes};
 use crate::services::release_drafts::{Release, ReleaseDraftService};
 use crate::services::releases::{ReleasePreview, ReleaseService, ReleaseTask, RepoReleases};
 use crate::services::{IssueService, ProjectService, RepoService};
@@ -116,6 +118,19 @@ pub(super) static TOOLS: &[Tool] = &[
         params: &[RELEASE],
     },
     Tool {
+        name: "write_release_notes",
+        kind: Kind::Person,
+        when: When::Always,
+        about: "Ask for a release's notes to be written from its ticked tasks by the workspace's Lumi harness, as the release sheet does. Takes preview_release's arguments and the tasks left out. Notes already written for the same tasks are answered as they stand unless again. Without a harness nothing is written and the state is none.",
+        params: &[
+            PERSON_REPOSITORY,
+            COMMIT,
+            PRERELEASE,
+            LEFT_OUT,
+            optional("again", Type::Flag, "Write them again even when notes for these tasks exist. false by default."),
+        ],
+    },
+    Tool {
         name: "preview_release",
         kind: Kind::Person,
         when: When::Always,
@@ -203,6 +218,16 @@ async fn repository_call(
         .await
         .map_err(|_| refusal())?;
     touched.workspace = Some(project.workspace_id);
+    if tool == "write_release_notes" {
+        let ask = WriteNotes {
+            repo_id: repo.id,
+            commit: args.text("commit").map(str::to_string),
+            prerelease: args.flag("prerelease", false),
+            left_out: left_out(engine, user, args).await?.unwrap_or_default(),
+            again: args.flag("again", false),
+        };
+        return Ok(writing_json(&engine.write_release_notes(user, ask).await?));
+    }
     let mut answer = answer(engine, &repo, tool, args).await?;
     if tool == "list_releases" && args.flag("drafts", false) {
         let drafts = ReleaseDraftService::new(&engine.db)
@@ -246,7 +271,8 @@ async fn answer(engine: &Engine, repo: &Repo, tool: &str, args: &Args) -> Result
             let preview = service
                 .preview(repo.id, args.text("commit"), args.flag("prerelease", false))
                 .await?;
-            Ok(preview_json(&preview))
+            let notes = engine.preview_notes(repo.id, &preview.tasks, &[]).await?;
+            Ok(preview_json(&preview, &notes.text, &notes.writing))
         }
         other => bail!("no release tool {other}"),
     }
@@ -275,14 +301,34 @@ fn releases_json(read: &RepoReleases) -> Value {
     })
 }
 
-fn preview_json(preview: &ReleasePreview) -> Value {
+fn preview_json(preview: &ReleasePreview, notes: &str, writing: &NotesWriting) -> Value {
     json!({
         "revision": preview.revision,
         "previous_tag": preview.previous_tag,
         "suggested_version": preview.suggested_version,
         "tasks": tasks_json(&preview.tasks),
-        "notes": preview_notes(&preview.tasks, &[]),
+        "notes": notes,
+        "notes_state": state_name(writing.state),
+        "notes_written": writing.written,
     })
+}
+
+fn writing_json(writing: &NotesWriting) -> Value {
+    json!({
+        "state": state_name(writing.state),
+        "written": writing.written,
+        "reason": writing.reason,
+        "task_count": writing.task_count,
+    })
+}
+
+fn state_name(state: NotesState) -> &'static str {
+    match state {
+        NotesState::None => "none",
+        NotesState::Writing => "writing",
+        NotesState::Ready => "ready",
+        NotesState::Failed => "failed",
+    }
 }
 
 fn tasks_json(tasks: &[ReleaseTask]) -> Vec<Value> {
@@ -373,6 +419,8 @@ fn release_json(read: &ReleaseRead) -> Value {
         "target_commit": release.target_commit,
         "notes": read.notes,
         "notes_edited": read.notes_edited,
+        "notes_state": state_name(read.notes_writing.state),
+        "notes_written": read.notes_writing.written,
         "prerelease": release.prerelease,
         "status": status(release),
         "tasks": tasks,

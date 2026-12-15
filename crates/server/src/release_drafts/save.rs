@@ -52,9 +52,10 @@ impl Engine {
             github_url: None,
         };
         let derived = self.release_tasks(&repo, &release, &left_out).await?;
-        release.notes = new
-            .notes
-            .and_then(|text| notes::to_store(text, &derived.tasks));
+        if let Some(text) = new.notes {
+            let shown = self.shown_notes(repo.id, &derived).await?.text;
+            release.notes = notes::to_store(text, &derived.tasks, &shown);
+        }
         let saved = ReleaseDraftService::new(&self.db)
             .insert(&release, &left_out)
             .await?;
@@ -98,7 +99,8 @@ impl Engine {
                 None => service.left_out(id).await?,
             };
             let derived = self.release_tasks(&repo, &release, &marks).await?;
-            release.notes = notes::to_store(text, &derived.tasks);
+            let shown = self.shown_notes(repo.id, &derived).await?.text;
+            release.notes = notes::to_store(text, &derived.tasks, &shown);
         }
         release.updated_at = Utc::now();
         let saved = service.update(&release, left_out.as_deref()).await?;

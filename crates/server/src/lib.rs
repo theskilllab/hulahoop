@@ -29,6 +29,7 @@ pub mod proposals;
 pub mod pulls;
 pub mod rank;
 pub mod release_drafts;
+pub mod release_notes;
 pub mod repo_choice;
 pub mod resume;
 pub mod routines;
@@ -172,13 +173,13 @@ pub async fn serve(args: Vec<String>) -> anyhow::Result<()> {
         tracing::warn!("the agent sandbox is OFF: agents run with the runner's own file access");
     }
     let engine = Arc::new(engine);
-    // A workspace gets its starter house rules once; startup is the one place
+    // A workspace gets its starter house rules and release notes rules once; startup is the one place
     // that sees every workspace, including ones made before the rules existed.
     for workspace in WorkspaceService::new(&engine.db).list().await? {
         let id = workspace.id;
-        SkillService::new(&engine.db)
-            .seed_house_rules(id, None)
-            .await?;
+        let skills = SkillService::new(&engine.db);
+        skills.seed_house_rules(id, None).await?;
+        skills.seed_release_notes(id).await?;
     }
     // Nothing fetches at startup, so a repository fetched before onboarding
     // existed gets its onboarding task here, once.

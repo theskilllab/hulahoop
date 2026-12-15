@@ -43,6 +43,20 @@ export interface ReleaseTask {
   title: string;
 }
 
+/**
+ * Where the written notes for the ticked tasks stand. While none are ready the
+ * server's notes are the plain lines; "none" means no writer is set up.
+ */
+export interface NotesWriting {
+  state: "none" | "writing" | "ready" | "failed";
+  /** The notes the server gives are the written text. */
+  written: boolean;
+  /** Why the writing failed. */
+  reason: string | null;
+  /** The ticked tasks the notes are written from. */
+  taskCount: number;
+}
+
 /** What a new release on a repository would hold, as the server suggests it. */
 export interface ReleasePreview {
   /** The suggested version; "" when the repository has no release yet. */
@@ -52,6 +66,7 @@ export interface ReleasePreview {
   tasks: ReleaseTask[];
   /** The server's notes for the tasks not left out. */
   notes: string;
+  writing: NotesWriting;
 }
 
 /** One stored release, as the sheet edits or shows it. */
@@ -66,6 +81,7 @@ export interface Release extends ReleaseRow {
   /** The stored notes, or the server's prefill when none are stored. */
   notes: string;
   notesEdited: boolean;
+  writing: NotesWriting;
   /** The release's page on GitHub, once published. */
   url: string | null;
 }
@@ -174,9 +190,26 @@ export async function issueRelease(issueId: string): Promise<IssueRelease> {
   return { kind: "released", version: place.version, releaseId, milestoneId: releaseId ? issue.milestoneId : null };
 }
 
+interface WritingData {
+  state: "NONE" | "WRITING" | "READY" | "FAILED";
+  written: boolean;
+  reason: string | null;
+  taskCount: number;
+}
+
+const WRITING_FIELDS = "state written reason taskCount";
+
+const toWriting = (data: WritingData): NotesWriting => ({
+  state: data.state.toLowerCase() as NotesWriting["state"],
+  written: data.written,
+  reason: data.reason,
+  taskCount: data.taskCount,
+});
+
 interface PreviewData {
   suggestedVersion: string | null;
   notes: string;
+  notesWriting: WritingData;
   tasks: { issue: { id: string; key: string; title: string } }[];
 }
 
@@ -193,7 +226,9 @@ const toTask = (issue: { id: string; key: string; title: string }): ReleaseTask 
 export async function previewRelease(repoId: string, target: string | null, leftOut: string[]): Promise<ReleasePreview> {
   const data = await gql<{ repo: { baseBookmark: string; releasePreview: PreviewData } | null }>(
     `query ($id: UUID!, $commit: String, $leftOut: [ID!]) { repo(id: $id) {
-       baseBookmark releasePreview(commit: $commit, leftOut: $leftOut) { suggestedVersion notes tasks { issue { id key title } } }
+       baseBookmark releasePreview(commit: $commit, leftOut: $leftOut) {
+         suggestedVersion notes notesWriting { ${WRITING_FIELDS} } tasks { issue { id key title } }
+       }
      } }`,
     { id: repoId, commit: target, leftOut },
   );
@@ -204,6 +239,7 @@ export async function previewRelease(repoId: string, target: string | null, left
     target: data.repo.baseBookmark,
     tasks: preview.tasks.map((task) => toTask(task.issue)),
     notes: preview.notes,
+    writing: toWriting(preview.notesWriting),
   };
 }
 
@@ -212,12 +248,13 @@ interface ReleaseData extends Omit<ReleaseRowData, "tasks"> {
   targetCommit: string;
   notes: string;
   notesEdited: boolean;
+  notesWriting: WritingData;
   githubUrl: string | null;
   tasks: { leftOut: boolean; issue: { id: string; key: string; title: string } }[];
 }
 
 const RELEASE_FIELDS =
-  "id milestoneId repo { id name } version name status prerelease publishedAt updatedAt target targetCommit notes notesEdited githubUrl tasks { leftOut issue { id key title } }";
+  "id milestoneId repo { id name } version name status prerelease publishedAt updatedAt target targetCommit notes notesEdited notesWriting { state written reason taskCount } githubUrl tasks { leftOut issue { id key title } }";
 
 function toRelease(data: ReleaseData): Release {
   return {
@@ -228,8 +265,24 @@ function toRelease(data: ReleaseData): Release {
     leftOut: data.tasks.filter((task) => task.leftOut).map((task) => task.issue.id),
     notes: data.notes,
     notesEdited: data.notesEdited,
+    writing: toWriting(data.notesWriting),
     url: data.githubUrl,
   };
+}
+
+/**
+ * Asks the server to write the notes for the tasks not left out, as a preview
+ * at `target` would hold them. Without `again` an existing writing for the same
+ * tasks is answered as it is.
+ */
+export async function writeReleaseNotes(repoId: string, target: string | null, leftOut: string[], again: boolean): Promise<NotesWriting> {
+  const data = await gql<{ writeReleaseNotes: WritingData }>(
+    `mutation ($repoId: UUID!, $commit: String, $leftOut: [ID!], $again: Boolean) {
+       writeReleaseNotes(repoId: $repoId, commit: $commit, leftOut: $leftOut, again: $again) { ${WRITING_FIELDS} }
+     }`,
+    { repoId, commit: target, leftOut, again },
+  );
+  return toWriting(data.writeReleaseNotes);
 }
 
 /** One stored release. */

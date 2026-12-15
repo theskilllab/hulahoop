@@ -2,6 +2,7 @@
 //! release, and saving, changing and deleting a draft. Each call goes through
 //! the engine method its person tool calls, with the same refusals.
 
+use super::release_notes::ReleaseNotesWriting;
 use super::{engine, signed_in};
 use crate::model::{Issue, Repo};
 use crate::pulls::CiState;
@@ -46,12 +47,18 @@ impl ReleaseRead {
     async fn target_commit(&self) -> &str {
         &self.release.target_commit
     }
-    /// The stored notes, or the prefill from the tasks when none are stored.
+    /// The stored notes, or the notes worked out from the tasks when none
+    /// are stored: the written text for them, or one line per task.
     async fn notes(&self) -> &str {
         &self.notes
     }
     async fn notes_edited(&self) -> bool {
         self.notes_edited
+    }
+    /// Where the writing of the notes for the ticked tasks stands, also
+    /// when the notes are edited, so the person can have them replaced.
+    async fn notes_writing(&self) -> ReleaseNotesWriting {
+        self.notes_writing.clone().into()
     }
     async fn prerelease(&self) -> bool {
         self.release.prerelease

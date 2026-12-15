@@ -204,6 +204,11 @@ impl Engine {
         error: Option<&str>,
         tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     ) -> Result<()> {
+        if job_payload["release_notes"].is_object() {
+            return self
+                .release_notes_complete(job_id, job_payload, result, error, tx)
+                .await;
+        }
         if job_payload["routine"].is_object() {
             return self
                 .routine_complete(job_id, job_payload, result, error, tx)

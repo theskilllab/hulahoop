@@ -4,6 +4,7 @@
 
 use crate::engine::Engine;
 use crate::model::{Issue, Repo};
+use crate::release_notes::{NotesWriting, ResolvedNotes};
 use crate::services::release_drafts::{Release, ReleaseDraftService};
 use crate::services::releases::{ReleaseHistoryService, ReleaseService, ReleaseTask};
 use crate::services::{MemberService, MilestoneService, RepoService};
@@ -56,9 +57,12 @@ pub struct ReleaseRead {
     pub tasks: Vec<DraftTask>,
     /// Why the task list is empty, when the stored line lacks the commit.
     pub tasks_problem: Option<String>,
-    /// The stored notes, or the prefill when none are stored.
+    /// The stored notes, or the resolved notes when none are stored.
     pub notes: String,
     pub notes_edited: bool,
+    /// Where the writing of the notes for the ticked tasks stands, edited
+    /// or not; `written` only when the notes shown are its text.
+    pub notes_writing: NotesWriting,
 }
 
 /// A finished task of a release, and whether its notes leave it out.
@@ -74,20 +78,46 @@ pub(crate) struct Derived {
     pub problem: Option<String>,
 }
 
-/// The notes a new release holding `tasks` starts with, `left_out` aside:
-/// the same text a saved draft is prefilled with.
-pub fn preview_notes(tasks: &[ReleaseTask], left_out: &[Uuid]) -> String {
-    let tasks: Vec<DraftTask> = tasks
-        .iter()
-        .map(|task| DraftTask {
-            issue: task.issue.clone(),
-            left_out: left_out.contains(&task.issue.id),
-        })
-        .collect();
-    notes::prefill(&tasks)
+/// The plain notes of `tasks`: one line per task the notes do not leave out.
+pub(crate) fn plain_notes(tasks: &[DraftTask]) -> String {
+    notes::prefill(tasks)
 }
 
 impl Engine {
+    /// The notes a new release of `repo_id` holding `tasks` starts with,
+    /// `left_out` aside: the same text a saved draft with those tasks shows.
+    pub async fn preview_notes(
+        &self,
+        repo_id: Uuid,
+        tasks: &[ReleaseTask],
+        left_out: &[Uuid],
+    ) -> Result<ResolvedNotes> {
+        let tasks: Vec<DraftTask> = tasks
+            .iter()
+            .map(|task| DraftTask {
+                issue: task.issue.clone(),
+                left_out: left_out.contains(&task.issue.id),
+            })
+            .collect();
+        self.resolved_notes(repo_id, &tasks).await
+    }
+
+    /// The notes an unedited draft shows. While its tasks are not known
+    /// there is nothing to resolve, and saying "nothing new" would invent it.
+    pub(crate) async fn shown_notes(
+        &self,
+        repo_id: Uuid,
+        derived: &Derived,
+    ) -> Result<ResolvedNotes> {
+        if derived.problem.is_some() {
+            return Ok(ResolvedNotes {
+                text: notes::prefill(&derived.tasks),
+                writing: NotesWriting::none(0),
+            });
+        }
+        self.resolved_notes(repo_id, &derived.tasks).await
+    }
+
     /// One release, for a member of its workspace; `None` otherwise.
     pub async fn release(&self, by: Uuid, id: Uuid) -> Result<Option<ReleaseRead>> {
         let Some(release) = ReleaseDraftService::new(&self.db).find(id).await? else {
@@ -133,9 +163,19 @@ impl Engine {
             .left_out(release.id)
             .await?;
         let derived = self.release_tasks(&repo, &release, &left_out).await?;
-        let (notes, notes_edited) = match &release.notes {
-            Some(text) => (text.clone(), true),
-            None => (notes::prefill(&derived.tasks), false),
+        let shown = self.shown_notes(repo.id, &derived).await?;
+        // Edited notes still report the writing of their tasks, so the sheet
+        // can offer to replace them with it.
+        let (notes, notes_edited, notes_writing) = match &release.notes {
+            Some(text) => (
+                text.clone(),
+                true,
+                NotesWriting {
+                    written: false,
+                    ..shown.writing
+                },
+            ),
+            None => (shown.text, false, shown.writing),
         };
         Ok(ReleaseRead {
             release,
@@ -144,6 +184,7 @@ impl Engine {
             tasks_problem: derived.problem,
             notes,
             notes_edited,
+            notes_writing,
         })
     }
 

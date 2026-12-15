@@ -6,6 +6,7 @@ import type { Release } from "../releaseApi";
 import { useModal } from "../useModal";
 import { useReleaseSheet } from "../useReleaseSheet";
 import { RichText } from "./prose";
+import ReleaseNotesLine from "./ReleaseNotesLine";
 import ReleaseTasks from "./ReleaseTasks";
 import Select from "./Select";
 import "./ReleaseSheet.css";
@@ -128,6 +129,10 @@ export default function ReleaseSheet({ milestoneId, repos, releaseId, onClose }:
               }}
             />
           </div>
+          {/* Outside the notes field: a press here must not count as focus in the notes box. */}
+          {published ? null : (
+            <ReleaseNotesLine writing={state.writing} touched={state.notes !== null} onAgain={actions.writeAgain} onReplace={actions.replaceNotes} />
+          )}
           <div className="new-milestone-pair">
             {repos.length > 1 ? (
               <div className="field">

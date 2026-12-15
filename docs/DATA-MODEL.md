@@ -344,7 +344,17 @@ What it holds is still derived, as above.
   `target_commit` (counted as a pre-release when the row is one), each with
   its mark; while the stored line does not hold the commit the list is empty
   and says why, and the save that resolved it queued a fetch. Unedited notes
-  are one line per task not left out, `- {title} (#{pr})`.
+  are `Nothing new in this release.` when no task is ticked, the written text
+  of a ready `release_writings` row for exactly the ticked tasks, or else
+  one line per task not left out, `- {title} (#{pr})`.
+- **`release_writings`** is notes written by the workspace's Lumi harness,
+  one row per repository and set of ticked tasks (`input_key`, the sha256 of
+  the repository id and the sorted task ids), whatever the version or commit,
+  so an unsaved release and the draft saved from it find the same text.
+  `status` is `writing`, `ready` (with `notes`) or `failed` (with `reason`);
+  a row still writing 15 minutes after `started_at` reads as failed. Only the
+  answer of the row's current `job_id` is taken. Its text is never copied
+  into `releases.notes`.
 
 GraphQL reads and writes it as `releases(milestoneId)`, `release(id)`,
 `createRelease`, `updateRelease` and `deleteRelease`; MCP as

@@ -33,6 +33,8 @@ pub enum Origin {
     Conversation,
     /// A routine fired, with no person in the conversation.
     Routine,
+    /// The notes writer of a release: it only reads, and only its tasks.
+    ReleaseNotes,
 }
 
 /// Whether `bearer` looks like a Lumi token.
@@ -73,8 +75,11 @@ pub(super) async fn ask_of_token(engine: &Engine, bearer: &str) -> Result<Option
     let (Some(asker), Some(workspace)) = (parsed("asked_by"), parsed("workspace_id")) else {
         return Ok(None);
     };
-    // Only a routine's firing puts `routine` in its job's payload.
-    let origin = if payload["routine"].is_object() {
+    // Only a routine's firing puts `routine` in its job's payload, and only
+    // a notes writer's job `release_notes`.
+    let origin = if payload["release_notes"].is_object() {
+        Origin::ReleaseNotes
+    } else if payload["routine"].is_object() {
         Origin::Routine
     } else {
         Origin::Conversation

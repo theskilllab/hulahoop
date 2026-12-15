@@ -43,7 +43,7 @@ pub(crate) enum Undo {
 
 /// Every tool with an entry below, reading or changing.
 #[cfg(test)]
-const DECLARED: [&str; 64] = [
+const DECLARED: [&str; 65] = [
     "list_artifacts",
     "list_releases",
     "preview_release",
@@ -108,6 +108,7 @@ const DECLARED: [&str; 64] = [
     "draft_release",
     "update_release",
     "delete_release",
+    "write_release_notes",
 ];
 
 const fn change(verb: &'static str, rest: &'static str, undo: Undo) -> Effect {
@@ -209,6 +210,7 @@ pub(crate) fn effect(tool: &str) -> Effect {
         "draft_release" => asked_only("drafted the release", " {version}"),
         "update_release" => asked_only("changed the release", " {release}"),
         "delete_release" => asked_only("deleted the release", " {release}"),
+        "write_release_notes" => asked_only("asked for the notes of a release to be written", ""),
         "set_time_zone" => asked_and_undone("set the time zone", " to {time_zone}"),
         "save_note" => asked_and_undone("remembered", ": {title}"),
         "forget_note" => asked_only("forgot a note", ""),

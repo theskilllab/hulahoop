@@ -18,6 +18,7 @@ const api = vi.hoisted(() => ({
   release: vi.fn(),
   saveReleaseDraft: vi.fn(),
   deleteReleaseDraft: vi.fn(),
+  writeReleaseNotes: vi.fn(),
 }));
 
 vi.mock("../releaseApi", async (importOriginal) => ({ ...(await importOriginal<typeof import("../releaseApi")>()), ...api }));
@@ -60,6 +61,8 @@ const row: ReleaseRow = {
   date: "2026-03-01T12:00:00Z",
 };
 
+const none = { state: "none", written: false, reason: null, taskCount: 0 } as const;
+
 const saved: Release = {
   ...row,
   target: "main",
@@ -68,6 +71,7 @@ const saved: Release = {
   leftOut: [],
   notes: "Saved notes.",
   notesEdited: false,
+  writing: none,
   url: null,
 };
 
@@ -94,7 +98,8 @@ beforeEach(() => {
   takeRequest();
   for (const fn of Object.values(api)) fn.mockReset();
   api.milestoneReleases.mockResolvedValue([]);
-  api.previewRelease.mockResolvedValue({ version: "v0.1.0", target: "main", tasks: [], notes: "" });
+  api.previewRelease.mockResolvedValue({ version: "v0.1.0", target: "main", tasks: [], notes: "", writing: none });
+  api.writeReleaseNotes.mockResolvedValue(none);
   api.release.mockResolvedValue(saved);
 });
 

@@ -58,7 +58,7 @@ const RUN_TOOLS: [&str; 20] = [
     "save_note",
     "search_notes",
 ];
-const PERSON_TOOLS: [&str; 64] = [
+const PERSON_TOOLS: [&str; 65] = [
     "abandon_task",
     "accept_proposal",
     "accept_split",
@@ -123,6 +123,7 @@ const PERSON_TOOLS: [&str; 64] = [
     "update_routine",
     "update_task",
     "updates",
+    "write_release_notes",
 ];
 
 struct Fixture {
