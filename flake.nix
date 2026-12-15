@@ -35,7 +35,21 @@
             openssl
             pkg-config
             xvfb-run
+            mold
           ]);
+          # Linux links with mold: the test programs link in a fraction of the
+          # time and memory GNU ld takes. Cargo is given the linker, not a
+          # rustc flag, so a RUSTFLAGS of the caller's cannot switch it off.
+          # Only this shell does it: the packages above and a build outside
+          # nix link as they did.
+          moldLinker = pkgs.writeShellScriptBin "hulahoop-cc-mold" ''
+            exec cc -fuse-ld=mold "$@"
+          '';
+          rustTarget = pkgs.stdenv.hostPlatform.rust.rustcTarget;
+          linkerVariable = "CARGO_TARGET_${pkgs.lib.toUpper (builtins.replaceStrings [ "-" ] [ "_" ] rustTarget)}_LINKER";
+          linuxLinker = pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+            ${linkerVariable} = "${moldLinker}/bin/hulahoop-cc-mold";
+          };
         in {
           default = pkgs.mkShell {
             name = "hulahoop";
@@ -61,7 +75,7 @@
             env = {
               RUST_BACKTRACE = "1";
               HULAHOOP_DEV_SHELL = "1";
-            };
+            } // linuxLinker;
             shellHook = ''
               echo "hulahoop dev shell: rust $(rustc --version | cut -d' ' -f2), node $(node --version), jj $(jj --version | head -1 | cut -d' ' -f2)"
             '';
