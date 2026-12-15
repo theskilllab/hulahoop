@@ -28,6 +28,8 @@ const api = vi.hoisted(() => ({
 vi.mock("../api", () => api);
 const routineApi = vi.hoisted(() => ({ setWorkspaceTimeZone: vi.fn() }));
 vi.mock("../routineApi", () => routineApi);
+const notesApi = vi.hoisted(() => ({ loadMyNotes: vi.fn(), forgetNote: vi.fn() }));
+vi.mock("../notesApi", () => notesApi);
 
 import css from "../styles.css?raw";
 import Settings, { GithubAccountBlock } from "./Settings";
@@ -145,6 +147,18 @@ describe("Settings", () => {
     api.loadApiTokens.mockResolvedValue([]);
     api.savedRemote.mockReturnValue({ url: "https://hulahoop.example", label: "hulahoop.example" });
     api.signOut.mockResolvedValue(undefined);
+    notesApi.loadMyNotes.mockResolvedValue([]);
+  });
+
+  it("shows what Lumi remembers on the Personal tab, after API tokens and before Theme", async () => {
+    renderSettings("personal");
+    const notes = await screen.findByText("What Lumi remembers about you");
+    const tokens = screen.getByText("API tokens");
+    const theme = screen.getByText("Theme", { selector: ".field-label" });
+    const follows = (a: Node, b: Node) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(follows(tokens, notes)).toBe(true);
+    expect(follows(notes, theme)).toBe(true);
+    expect(notesApi.loadMyNotes).toHaveBeenCalledWith("w1");
   });
 
   it("has exactly two tabs, Personal and Workspace", () => {
