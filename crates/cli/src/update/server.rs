@@ -66,6 +66,11 @@ impl Server {
         Ok(Server { data_dir, http })
     }
 
+    /// The live server's process id; none when no server is live.
+    pub fn pid(&self) -> Option<i64> {
+        already_running(&contract::connection_file(&self.data_dir)).map(|(_, pid, _)| pid)
+    }
+
     /// What the server says, changing nothing; none when no server is live.
     pub async fn status(&self) -> Result<Option<Status>> {
         self.ask(Method::GET, STATUS).await

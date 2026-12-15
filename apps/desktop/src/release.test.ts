@@ -96,6 +96,15 @@ describe("downloads", () => {
     }
   });
 
+  it("tells a macOS host to update with ./hulahoop update", () => {
+    for (const signed of [true, false]) {
+      const host = downloads(signed).split("\n\n")[1];
+      const mac = host.slice(host.indexOf("On macOS"));
+      expect(host).toContain("On macOS");
+      expect(mac.slice(0, mac.indexOf("The host needs"))).toContain("`./hulahoop update`");
+    }
+  });
+
   it("says how to open an unsigned build", () => {
     expect(downloads(false)).toContain(UNSIGNED);
     expect(downloads(false)).not.toContain(SIGNED);

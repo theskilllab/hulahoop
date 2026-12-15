@@ -302,34 +302,6 @@ fn a_release_candidate_version_is_refused() {
     world.assert_nothing_installed(&out);
 }
 
-/// A newer release on a binary that is not the service's: the update of an
-/// unpacked binary comes with a later release, so it is refused, having
-/// installed nothing and made no backup.
-#[test]
-fn a_newer_release_on_an_unpacked_binary_is_refused() {
-    let world = World::new("newer");
-    world.release("0.5.0");
-
-    let output = world.run_signed(&[]);
-    let out = text(&output);
-    assert_eq!(output.status.code(), Some(1), "{out}");
-    assert!(
-        out.contains(
-            "updating a binary run from an unpacked release comes with a later release of this command; download the new asset and replace this one by hand"
-        ),
-        "{out}"
-    );
-    assert!(
-        !out.contains("this build cannot install it yet"),
-        "the old refusal is gone: {out}"
-    );
-    world.assert_nothing_installed(&out);
-    assert!(
-        !world.root.join("data/install/previous").exists(),
-        "no backup was made: {out}"
-    );
-}
-
 /// A build with no update key cannot verify a release: `update` refuses and
 /// names the install script; `--check` prints the latest marked not verified.
 #[test]

@@ -32,15 +32,25 @@ pub async fn apply(
             return refuse(host, &status.active);
         }
     }
-    if kind == Kind::Unpacked {
-        bail!(say::UNPACKED);
-    }
+    host.ready()?;
     host.fetch()?;
     host.authorize()?;
     take_hold(host, flags).await?;
-    let installed_ok = install(host, latest).await?;
-    let confirmed = confirm(host, latest).await;
-    settle(host, installed_ok, confirmed, latest, installed).await
+    let swapped = install(host, latest).await?;
+    if swapped && !host.restarting() {
+        host.say(&say::in_place(latest));
+        return Ok(());
+    }
+    let confirmed = host.restarting() && confirm(host, latest).await;
+    let versions = Versions { latest, installed };
+    settle(host, kind, swapped, confirmed, versions).await
+}
+
+/// The release being installed and the one it replaces.
+#[derive(Clone, Copy)]
+struct Versions<'a> {
+    latest: &'a str,
+    installed: &'a str,
 }
 
 /// Names each active entry and refuses.
@@ -79,7 +89,7 @@ async fn take_hold(host: &mut impl Host, flags: Flags) -> Result<()> {
     }
 }
 
-/// Backs up and swaps; whether the new release's install exited 0. A failed
+/// Backs up and swaps; whether the swap worked. A failed
 /// backup gives the hold back, since nothing restarts.
 async fn install(host: &mut impl Host, latest: &str) -> Result<bool> {
     if let Err(error) = host.back_up() {
@@ -91,7 +101,7 @@ async fn install(host: &mut impl Host, latest: &str) -> Result<bool> {
 }
 
 /// Whether the server answers with `latest` within the tries. An error or
-/// no server is "not yet": the service is restarting.
+/// no server is "not yet": the server is restarting.
 async fn confirm(host: &mut impl Host, latest: &str) -> bool {
     for _ in 0..CONFIRM_TRIES {
         if let Ok(Some(status)) = host.active().await {
@@ -107,12 +117,13 @@ async fn confirm(host: &mut impl Host, latest: &str) -> bool {
 /// The end: done, done with unmet needs, or the old version put back.
 async fn settle(
     host: &mut impl Host,
-    installed_ok: bool,
+    kind: Kind,
+    swapped: bool,
     confirmed: bool,
-    latest: &str,
-    installed: &str,
+    versions: Versions<'_>,
 ) -> Result<()> {
-    if confirmed && installed_ok {
+    let Versions { latest, installed } = versions;
+    if confirmed && swapped {
         host.say(&say::running(latest));
         return Ok(());
     }
@@ -123,8 +134,37 @@ async fn settle(
     let put_back = host.put_back();
     // The old server may never have restarted, and would hold until expiry.
     let _ = host.release_hold().await;
+    if kind == Kind::Unpacked {
+        return unpacked_end(host, swapped, put_back, versions).await;
+    }
     if put_back {
         bail!(say::put_back(latest, installed));
     }
     bail!(say::put_back_failed(latest, installed, &host.previous()))
+}
+
+/// How an unpacked update ends once its files were put back: always an error,
+/// saying whether the old version is back, and running.
+async fn unpacked_end(
+    host: &mut impl Host,
+    swapped: bool,
+    put_back: bool,
+    versions: Versions<'_>,
+) -> Result<()> {
+    let Versions { latest, installed } = versions;
+    let first = say::unpacked_first(latest, swapped);
+    if !put_back {
+        bail!(say::unpacked_put_back_failed(
+            &first,
+            installed,
+            &host.previous()
+        ));
+    }
+    if !host.restarting() {
+        bail!(say::unpacked_back(&first, installed));
+    }
+    if confirm(host, installed).await {
+        bail!(say::unpacked_back_running(&first, installed));
+    }
+    bail!(say::unpacked_back_silent(&first, installed))
 }

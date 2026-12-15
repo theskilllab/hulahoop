@@ -11,13 +11,12 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::Duration;
 
-const OLD: &str = "0.4.0";
-const NEW: &str = "0.5.0";
+pub(super) const OLD: &str = "0.4.0";
+pub(super) const NEW: &str = "0.5.0";
 const PREVIOUS: &str = "/data/install/previous";
 
 const NOTHING_INSTALLED: &str =
     "Nothing was installed. Run hulahoop update --wait to update when it ends.";
-const UNPACKED: &str = "updating a binary run from an unpacked release comes with a later release of this command; download the new asset and replace this one by hand";
 const RUN_LINE: &str = "HUL-12 \"Fix the login\" is running (Developer).";
 const WAITING: &str = "Waiting for HUL-12 \"Fix the login\" to end.";
 const CHECKSUM: &str =
@@ -40,36 +39,43 @@ fn job(task: Option<&str>) -> Active {
 
 /// A host with a live server running 0.4.0, a release 0.5.0, and a log of
 /// every call in order.
-struct Fake {
+pub(super) struct Fake {
     /// What the service runs: `swap` sets the new version, `put_back` the old.
-    installed: String,
+    pub(super) installed: String,
     /// Whether a server answers before the swap.
-    live: bool,
+    pub(super) live: bool,
     /// What `active` reports before the swap.
-    busy: Vec<Active>,
+    pub(super) busy: Vec<Active>,
     /// The answers `hold` gives before it holds: each refuses with these entries.
-    refusals: VecDeque<Vec<Active>>,
-    fetch_error: Option<String>,
-    back_up_error: Option<String>,
+    pub(super) refusals: VecDeque<Vec<Active>>,
+    pub(super) fetch_error: Option<String>,
+    pub(super) back_up_error: Option<String>,
     /// What `swap` returns: whether `hulahoop install` exited 0.
-    swap_ok: bool,
+    pub(super) swap_ok: bool,
     /// Whether the new server answers after the swap.
-    new_answers: bool,
-    put_back_ok: bool,
-    holding: bool,
-    ever_held: bool,
-    swapped: bool,
-    calls: Vec<&'static str>,
-    said: Vec<String>,
+    pub(super) new_answers: bool,
+    pub(super) put_back_ok: bool,
+    pub(super) holding: bool,
+    pub(super) ever_held: bool,
+    pub(super) swapped: bool,
+    pub(super) calls: Vec<&'static str>,
+    pub(super) said: Vec<String>,
     /// Whether the hold stood at each `pause` before the swap.
-    holding_at_pauses: Vec<bool>,
-    pauses: Vec<Duration>,
+    pub(super) holding_at_pauses: Vec<bool>,
+    pub(super) pauses: Vec<Duration>,
     /// `active` calls after the swap.
-    confirms: usize,
+    pub(super) confirms: usize,
+    pub(super) ready_error: Option<String>,
+    /// Whether the old version answers once it is put back.
+    pub(super) old_answers: bool,
+    /// What `restarting` says after `swap`, and after `put_back`.
+    pub(super) restarts: bool,
+    pub(super) restarts_after_put_back: bool,
+    pub(super) restarting: bool,
 }
 
 impl Fake {
-    fn new() -> Fake {
+    pub(super) fn new() -> Fake {
         Fake {
             installed: OLD.to_string(),
             live: true,
@@ -88,6 +94,11 @@ impl Fake {
             holding_at_pauses: Vec::new(),
             pauses: Vec::new(),
             confirms: 0,
+            ready_error: None,
+            old_answers: true,
+            restarts: true,
+            restarts_after_put_back: true,
+            restarting: false,
         }
     }
 
@@ -99,11 +110,11 @@ impl Fake {
         }
     }
 
-    fn count(&self, call: &str) -> usize {
+    pub(super) fn count(&self, call: &str) -> usize {
         self.calls.iter().filter(|c| **c == call).count()
     }
 
-    fn position(&self, call: &str) -> Option<usize> {
+    pub(super) fn position(&self, call: &str) -> Option<usize> {
         self.calls.iter().position(|c| *c == call)
     }
 
@@ -130,7 +141,12 @@ impl Host for Fake {
         self.calls.push("active");
         if self.swapped {
             self.confirms += 1;
-            if !self.new_answers {
+            let answers = if self.installed == NEW {
+                self.new_answers
+            } else {
+                self.old_answers
+            };
+            if !answers {
                 return Err(anyhow!("connection refused"));
             }
             return Ok(Some(self.status(Vec::new())));
@@ -158,6 +174,14 @@ impl Host for Fake {
         self.calls.push("release_hold");
         self.holding = false;
         Ok(())
+    }
+
+    fn ready(&mut self) -> Result<()> {
+        self.calls.push("ready");
+        match &self.ready_error {
+            Some(error) => Err(anyhow!(error.clone())),
+            None => Ok(()),
+        }
     }
 
     fn fetch(&mut self) -> Result<()> {
@@ -189,13 +213,19 @@ impl Host for Fake {
         self.calls.push("swap");
         self.swapped = true;
         self.installed = NEW.to_string();
+        self.restarting = self.restarts;
         self.swap_ok
     }
 
     fn put_back(&mut self) -> bool {
         self.calls.push("put_back");
         self.installed = OLD.to_string();
+        self.restarting = self.restarts_after_put_back;
         self.put_back_ok
+    }
+
+    fn restarting(&self) -> bool {
+        self.restarting
     }
 
     async fn pause(&mut self, length: Duration) {
@@ -221,7 +251,7 @@ fn service() -> Facts {
 }
 
 /// A release binary anywhere else.
-fn unpacked() -> Facts {
+pub(super) fn unpacked() -> Facts {
     Facts {
         exe: PathBuf::from("/tmp/release/hulahoop"),
         linux: true,
@@ -233,11 +263,11 @@ fn wait(wait: bool) -> Flags {
     Flags { check: false, wait }
 }
 
-async fn update(host: &mut Fake, facts: &Facts, wait_flag: bool) -> Result<()> {
+pub(super) async fn update(host: &mut Fake, facts: &Facts, wait_flag: bool) -> Result<()> {
     flow(host, facts, true, wait(wait_flag)).await
 }
 
-fn message(result: Result<()>) -> String {
+pub(super) fn message(result: Result<()>) -> String {
     format!("{:#}", result.expect_err("the update fails"))
 }
 
@@ -473,23 +503,4 @@ async fn an_unpacked_binary_with_a_run_active_names_the_task() {
     assert!(error.contains(NOTHING_INSTALLED), "{error}");
     assert!(host.said.iter().any(|l| l == RUN_LINE), "{:?}", host.said);
     assert_eq!(host.count("fetch"), 0, "{:?}", host.calls);
-}
-
-#[tokio::test]
-async fn an_unpacked_binary_with_nothing_active_is_refused_before_the_fetch() {
-    for wait_flag in [false, true] {
-        let mut host = Fake::new();
-
-        let error = message(update(&mut host, &unpacked(), wait_flag).await);
-
-        assert!(error.contains(UNPACKED), "wait {wait_flag}: {error}");
-        for call in ["fetch", "authorize", "hold", "swap"] {
-            assert_eq!(
-                host.count(call),
-                0,
-                "wait {wait_flag}, no {call}: {:?}",
-                host.calls
-            );
-        }
-    }
 }

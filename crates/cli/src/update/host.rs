@@ -4,6 +4,7 @@
 use crate::update::release::{Release, Step};
 use crate::update::server::{Server, Status};
 use crate::update::service::Service;
+use crate::update::unpacked::Unpacked;
 use crate::update::{say, verify};
 use anyhow::{bail, Context, Result};
 use std::fs;
@@ -22,6 +23,8 @@ pub(crate) trait Host {
     async fn hold(&mut self) -> Result<Option<Status>>;
     /// Ends the hold on the queue.
     async fn release_hold(&mut self) -> Result<()>;
+    /// What must hold before anything is fetched.
+    fn ready(&mut self) -> Result<()>;
     /// Downloads this machine's asset of the release `latest` read, checks
     /// it again, and unpacks it.
     fn fetch(&mut self) -> Result<()>;
@@ -35,6 +38,8 @@ pub(crate) trait Host {
     fn swap(&mut self) -> bool;
     /// Installs the copy `back_up` kept; true when its install exited 0.
     fn put_back(&mut self) -> bool;
+    /// Whether the last `swap` or `put_back` asked a server to come up.
+    fn restarting(&self) -> bool;
     /// Waits `length`.
     async fn pause(&mut self, length: Duration);
     /// The directory `back_up` writes, for a person to install by hand.
@@ -50,31 +55,34 @@ pub struct Latest {
     pub verified: bool,
 }
 
+/// Where the install that is updated lives.
+pub enum Place {
+    /// The Linux service `hulahoop install` made.
+    Service(Service),
+    /// A binary run from an unpacked release.
+    Unpacked(Unpacked),
+}
+
 /// This machine: a release read through the install script, the key built
-/// into this binary, the live server and the service's files.
+/// into this binary, the live server and the install's files.
 pub struct ThisHost {
     release: Release,
     key: Option<String>,
     server: Server,
-    service: Service,
+    place: Place,
     /// The version `latest` read, which `fetch` must find again.
     read: Option<String>,
 }
 
 impl ThisHost {
     /// A host reading `release`, checking it with `key` when there is one,
-    /// and updating `service` behind `server`.
-    pub fn new(
-        release: Release,
-        key: Option<String>,
-        server: Server,
-        service: Service,
-    ) -> ThisHost {
+    /// and updating `place` behind `server`.
+    pub fn new(release: Release, key: Option<String>, server: Server, place: Place) -> ThisHost {
         ThisHost {
             release,
             key,
             server,
-            service,
+            place,
             read: None,
         }
     }
@@ -120,6 +128,13 @@ impl Host for ThisHost {
         self.server.release().await
     }
 
+    fn ready(&mut self) -> Result<()> {
+        match &self.place {
+            Place::Service(_) => Ok(()),
+            Place::Unpacked(unpacked) => unpacked.ready(self.server.pid()),
+        }
+    }
+
     fn fetch(&mut self) -> Result<()> {
         self.release.step(Step::Fetch)?;
         self.check_signature()?;
@@ -130,23 +145,46 @@ impl Host for ThisHost {
     }
 
     fn authorize(&mut self) -> Result<()> {
-        self.service.authorize()
+        match &self.place {
+            Place::Service(service) => service.authorize(),
+            Place::Unpacked(_) => Ok(()),
+        }
     }
 
     fn keep_authorized(&mut self) {
-        self.service.keep_authorized();
+        if let Place::Service(service) = &self.place {
+            service.keep_authorized();
+        }
     }
 
     fn back_up(&mut self) -> Result<()> {
-        self.service.back_up()
+        match &mut self.place {
+            Place::Service(service) => service.back_up(),
+            Place::Unpacked(unpacked) => {
+                unpacked.back_up(&self.release.unpacked(), self.server.pid())
+            }
+        }
     }
 
     fn swap(&mut self) -> bool {
-        self.service.swap(&self.release.unpacked())
+        match &mut self.place {
+            Place::Service(service) => service.swap(&self.release.unpacked()),
+            Place::Unpacked(unpacked) => unpacked.swap(),
+        }
     }
 
     fn put_back(&mut self) -> bool {
-        self.service.put_back()
+        match &mut self.place {
+            Place::Service(service) => service.put_back(),
+            Place::Unpacked(unpacked) => unpacked.put_back(),
+        }
+    }
+
+    fn restarting(&self) -> bool {
+        match &self.place {
+            Place::Service(_) => true,
+            Place::Unpacked(unpacked) => unpacked.restarting(),
+        }
     }
 
     async fn pause(&mut self, length: Duration) {
@@ -154,6 +192,9 @@ impl Host for ThisHost {
     }
 
     fn previous(&self) -> String {
-        self.service.previous().display().to_string()
+        match &self.place {
+            Place::Service(service) => service.previous().display().to_string(),
+            Place::Unpacked(unpacked) => unpacked.previous().display().to_string(),
+        }
     }
 }

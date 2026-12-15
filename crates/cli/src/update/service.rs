@@ -119,7 +119,7 @@ fn copy(from: &Path, to: &Path) -> Result<()> {
 }
 
 /// The regular files in `dir` with their names; none when it is missing.
-fn tool_files(dir: &Path) -> Result<Vec<(PathBuf, OsString)>> {
+pub(super) fn tool_files(dir: &Path) -> Result<Vec<(PathBuf, OsString)>> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
