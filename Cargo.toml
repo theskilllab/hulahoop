@@ -28,6 +28,12 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+# SQLite is C, and unoptimised it takes most of a second to run the
+# migrations for one test's database. Optimised, it compiles once, a little
+# slower, and every test that opens a database is faster for it.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
+
 # Lints clippy leaves off unless asked. Every crate takes these with
 # `[lints] workspace = true`, so `cargo clippy` alone enforces them, in an
 # editor as much as in `just lint`. The numbers they measure by are in
