@@ -8,6 +8,7 @@ use anyhow::{bail, Context, Result};
 use hulahoop_core::contract;
 use hulahoop_runner::tools;
 use hulahoop_server::{db, user_cmd};
+use restart::{PidFile, Running};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::process::Child;
@@ -25,6 +26,7 @@ mod install;
 mod parent;
 mod prerequisites;
 mod requirements;
+mod restart;
 mod update;
 
 #[tokio::main]
@@ -90,6 +92,8 @@ async fn main() -> Result<()> {
     reason = "longer than the limit when it was set; split it"
 )]
 async fn up(args: &[String]) -> Result<()> {
+    restart::watch()?;
+    let started = restart::Started::now(args)?;
     let mut data_dir: Option<PathBuf> = None;
     let mut listen: Option<String> = None;
     let mut port: Option<String> = None;
@@ -212,6 +216,7 @@ async fn up(args: &[String]) -> Result<()> {
         thread::sleep(Duration::from_millis(100));
     };
 
+    let pid_file = PidFile::write(&data_dir)?;
     let url = connection["url"]
         .as_str()
         .map(|url| url.to_string())
@@ -258,6 +263,15 @@ async fn up(args: &[String]) -> Result<()> {
             let _ = fs::remove_file(&connection_path);
             tracing::info!("stopped");
             return Ok(());
+        }
+        if restart::asked() {
+            let running = Running {
+                server: &mut server,
+                runner: &mut runner,
+                connection: &connection_path,
+                pid_file,
+            };
+            return Err(restart::again(&started, running));
         }
         time::sleep(Duration::from_millis(500)).await;
     }

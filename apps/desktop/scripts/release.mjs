@@ -49,7 +49,7 @@ export function downloads(signed) {
   const signing = signed ? SIGNED : UNSIGNED;
   return [
     `**The desktop app** (\`Hulahoop_<version>_aarch64.dmg\`) needs macOS 14 on Apple silicon. ${signing}`,
-    "**The host that runs the agents** takes one of the `hulahoop-*.tar.gz` assets — one `hulahoop` binary that runs the server, the runner, and the CLI; the Linux ones carry `jj` too. On Linux, install it as a service with `curl -fsSL https://raw.githubusercontent.com/theskilllab/hulahoop/stable/scripts/install.sh | bash` (docs/UBUNTU.md); it needs no nix unless a repository uses a flake, and then nix and direnv. On macOS, unpack the asset, put `jj` on the PATH and run `./hulahoop up --listen 0.0.0.0 --port 9000`. The host needs the agent CLIs; the Mac only needs the app.",
+    "**The host that runs the agents** takes one of the `hulahoop-*.tar.gz` assets — one `hulahoop` binary that runs the server, the runner, and the CLI; the Linux ones carry `jj` too. On Linux, install it as a service with `curl -fsSL https://raw.githubusercontent.com/theskilllab/hulahoop/stable/scripts/install.sh | bash` (docs/UBUNTU.md); it needs no nix unless a repository uses a flake, and then nix and direnv. On macOS, unpack the asset, put `jj` on the PATH and run `./hulahoop up --listen 0.0.0.0 --port 9000`; later releases install with `./hulahoop update`. The host needs the agent CLIs; the Mac only needs the app.",
     BEFORE_YOU_UPDATE,
   ].join("\n\n");
 }

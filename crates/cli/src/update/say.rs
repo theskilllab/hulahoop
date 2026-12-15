@@ -92,8 +92,52 @@ pub fn unknown_argument(argument: &str) -> String {
 pub const NOTHING_INSTALLED: &str =
     "Nothing was installed. Run hulahoop update --wait to update when it ends.";
 
-/// Why an unpacked binary is not replaced yet.
-pub const UNPACKED: &str = "updating a binary run from an unpacked release comes with a later release of this command; download the new asset and replace this one by hand";
+/// Why a live server that `hulahoop up` did not start is not updated: only
+/// `up` restarts itself as the new binary.
+pub const NOT_UP: &str =
+    "a server is running that hulahoop up did not start; stop it, then run hulahoop update again";
+
+/// Why a binary in a directory that cannot be written is not updated.
+pub fn not_writable(dir: &str) -> String {
+    format!(
+        "{dir} cannot be written, so the hulahoop in it cannot be replaced. Nothing was installed."
+    )
+}
+
+/// An unpacked binary replaced while nothing ran.
+pub fn in_place(version: &str) -> String {
+    format!("Hulahoop {version} is in place. Start it with hulahoop up.")
+}
+
+/// The first sentence when an unpacked update is put back: whether the new
+/// version was in place and did not answer, or never got in place.
+pub fn unpacked_first(latest: &str, swapped: bool) -> String {
+    if swapped {
+        format!("Hulahoop {latest} did not answer within 60s.")
+    } else {
+        format!("Hulahoop {latest} could not be put in place.")
+    }
+}
+
+/// The unpacked files could not be put back.
+pub fn unpacked_put_back_failed(first: &str, installed: &str, previous: &str) -> String {
+    format!("{first} Putting {installed} back failed: rename {previous} to hulahoop by hand.")
+}
+
+/// The unpacked files are back and no `up` runs them.
+pub fn unpacked_back(first: &str, installed: &str) -> String {
+    format!("{first} {installed} is back in place. Start it with hulahoop up.")
+}
+
+/// The unpacked files are back and `up` answers with them.
+pub fn unpacked_back_running(first: &str, installed: &str) -> String {
+    format!("{first} {installed} is back in place and running.")
+}
+
+/// The unpacked files are back, and the restarted `up` does not answer.
+pub fn unpacked_back_silent(first: &str, installed: &str) -> String {
+    format!("{first} {installed} is back in place, but it has not answered either; look at the terminal hulahoop up runs in.")
+}
 
 /// The wait when the server refuses the hold and names nothing active.
 pub const WAITING_FOR_HOLD: &str = "Waiting for the server to give the hold.";

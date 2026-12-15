@@ -8,6 +8,7 @@ mod release;
 mod say;
 mod server;
 mod service;
+mod unpacked;
 mod verify;
 
 #[cfg(test)]
@@ -16,12 +17,13 @@ mod tests;
 use crate::install::Layout;
 use crate::platform_data_dir;
 use anyhow::{bail, Result};
-use host::{Host, Latest, ThisHost};
+use host::{Host, Latest, Place, ThisHost};
 use hulahoop_core::release as built;
 use kind::{Facts, Kind};
 use release::Release;
 use server::Server;
 use service::Service;
+use unpacked::Unpacked;
 
 /// The arguments of `hulahoop update`.
 #[derive(Debug, Clone, Copy, Default)]
@@ -61,8 +63,11 @@ pub async fn run(args: &[String]) -> Result<()> {
     let key = built::update_key();
     let has_key = key.is_some();
     let data_dir = platform_data_dir()?;
-    let service = Service::new(Layout::system(), &data_dir);
-    let mut host = ThisHost::new(Release::open()?, key, Server::new(data_dir)?, service);
+    let place = match kind::kind(&facts) {
+        Kind::Unpacked => Place::Unpacked(Unpacked::new(facts.exe.clone(), data_dir.clone())),
+        _ => Place::Service(Service::new(Layout::system(), &data_dir)),
+    };
+    let mut host = ThisHost::new(Release::open()?, key, Server::new(data_dir)?, place);
     flow(&mut host, &facts, has_key, flags).await
 }
 

@@ -69,6 +69,10 @@ impl Host for Fake {
         unreachable!("{READS_ONLY}")
     }
 
+    fn ready(&mut self) -> Result<()> {
+        unreachable!("{READS_ONLY}")
+    }
+
     fn fetch(&mut self) -> Result<()> {
         unreachable!("{READS_ONLY}")
     }
@@ -90,6 +94,10 @@ impl Host for Fake {
     }
 
     fn put_back(&mut self) -> bool {
+        unreachable!("{READS_ONLY}")
+    }
+
+    fn restarting(&self) -> bool {
         unreachable!("{READS_ONLY}")
     }
 

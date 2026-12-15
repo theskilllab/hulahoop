@@ -48,6 +48,20 @@ Where the binaries come from:
   `/nix/store` paths for glibc — the same trap the macOS bundle had. The glibc floor
   is 2.35 on x86_64 (Ubuntu 22.04) and 2.39 on arm64 (the oldest hosted arm image).
   The desktop app ships for Apple silicon only; there is no desktop build for Linux.
+
+  To update an unpacked asset, run `./hulahoop update` beside it (`--check` only
+  says whether a newer release exists; `--wait` waits for the runs in flight
+  instead of refusing). It downloads and checks the release, puts the new
+  `hulahoop` (and `tools/`) beside the old by rename, and keeps the old ones as
+  `hulahoop.previous` and `tools.previous`. A running `./hulahoop up` restarts
+  itself as the new version in its own terminal, with the same process id; when
+  the new version does not answer within 60 s, the old files are put back and
+  `up` restarts onto them. With nothing running, the files are replaced and
+  `./hulahoop up` starts the new version. The directory must be writable by the
+  person who runs the command. `update` finds the server through the default
+  data directory, so an `up` started with `--data-dir DIR` needs
+  `HULAHOOP_DATA=DIR` set for `update` too. A server that `hulahoop up` did not
+  start (a plain `hulahoop serve`) is refused: stop it first.
 - **Nix.** The flake builds the same binary and ships a NixOS module; see
   [Installing with Nix](#installing-with-nix) below.
 - **From source.** `nix develop --command cargo build --release -p hulahoop-cli`
