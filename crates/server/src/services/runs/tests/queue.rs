@@ -1,4 +1,5 @@
 use super::*;
+use crate::capacity::reason::Wait;
 use crate::services::runs::{QueuedTask, Resources};
 use crate::services::IssueLinkService;
 
@@ -74,8 +75,12 @@ async fn a_wait_reason_is_only_for_queued_runs_and_a_claim_clears_it() {
     let queued = run(&db, issue, agent, 1, "queued", None).await;
     let finished = run(&db, issue, agent, 2, "succeeded", None).await;
 
-    runs.set_wait_reason(queued, "no room").await.unwrap();
-    runs.set_wait_reason(finished, "no room").await.unwrap();
+    let no_room = Wait {
+        reason: "no room".to_string(),
+        detail: None,
+    };
+    runs.set_wait(queued, &no_room).await.unwrap();
+    runs.set_wait(finished, &no_room).await.unwrap();
     assert_eq!(
         runs.get(queued).await.unwrap().wait_reason.as_deref(),
         Some("no room")

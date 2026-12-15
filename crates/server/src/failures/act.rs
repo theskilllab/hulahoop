@@ -130,10 +130,7 @@ impl Engine {
                 let at = Utc::now() + wait;
                 Hold {
                     not_before: Some(at),
-                    wait_reason: Some(format!(
-                        "Runs again by itself at {} UTC",
-                        at.format("%H:%M")
-                    )),
+                    wait_reason: Some(format!("Tries again at {} UTC", at.format("%H:%M"))),
                     ..Hold::default()
                 }
             }

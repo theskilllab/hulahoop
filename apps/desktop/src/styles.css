@@ -4020,7 +4020,6 @@ input[type="date"].date-empty::-webkit-datetime-edit { color: var(--line); }
   padding: var(--s2);
 }
 .run-wait { margin: 0; color: var(--warn); font-size: var(--fs-sm); }
-.props-text .run-wait { margin-left: var(--s2); font-size: var(--fs-xs); }
 .run-meta { margin: 0; font-size: var(--fs-xs); color: var(--muted); font-variant-numeric: tabular-nums; }
 
 /* Read-only markdown: tighter than the editor surface. */

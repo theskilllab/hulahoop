@@ -89,9 +89,14 @@ export interface Run {
   /** What the turn ran under: the sandbox's fingerprint, `on` before the runner
    *  reported it, or `off` when the server ran agents without the sandbox. */
   sandbox?: string | null;
-  /** Why a queued run has not started yet: `Waiting for memory: needs ~2.4 GB,
-   *  1.1 GB free`. Null once it runs. */
+  /** Why a queued run has not started yet, in a short sentence: `Needs 3.1 GB
+   *  more memory to start`. Null once it runs. */
   waitReason?: string | null;
+  /** The figures behind `waitReason`, for its tooltip; null when it has none. */
+  waitDetail?: string | null;
+  /** When a run held in the queue tries again; the app words it in local
+   *  time. Null unless the run is queued and held. */
+  waitUntil?: string | null;
   /** What the run used of the host, as the runner measured it. */
   peakMemoryBytes?: number | null;
   cpuCores?: number | null;
@@ -271,7 +276,7 @@ export type IssueSummary = Omit<
   | "parent"
   | "subTasks"
 > & {
-  currentRun: Pick<Run, "id" | "agentId" | "status" | "waitReason"> | null;
+  currentRun: Pick<Run, "id" | "agentId" | "status" | "waitReason" | "waitUntil"> | null;
   /** The task this one is a sub-task of, with the priority it ranks by; null
    *  for a top-level task. */
   parent: { id: string; key: string; priority?: string } | null;
@@ -660,7 +665,7 @@ export const ISSUE_SUMMARY_FIELDS = `
   pinnedComment { id author authorType body pinned createdAt }
   lumiQuestion { id body createdAt }
   stuckReason { text quote reader } waitsOnSubTasks
-  currentRun { id agentId status waitReason }
+  currentRun { id agentId status waitReason waitUntil }
   parent { id key priority }
   subTasks { id key title status assignee { type id name } currentRun { id agentId status waitReason } }
 `;
@@ -693,7 +698,7 @@ export const ISSUE_DETAIL_FIELDS = `
   reviews { id reviewedRunId reviewerRunId verdict body createdAt }
   comments(newestFirst: true) { id author authorType body pinned createdAt runId answersCommentId mentions { type id name } }
   turnNumber turnLimit nextAgent { id name } runsSinceCap runsExcludedFromCap runLimit moves
-  currentRun { ${RUN_FIELDS} }
+  currentRun { ${RUN_FIELDS} waitDetail waitUntil }
 `;
 
 /** How many runs share the host and the room the runner last reported. */

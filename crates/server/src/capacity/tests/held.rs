@@ -100,7 +100,8 @@ async fn a_memory_floor_raises_the_need_the_run_is_admitted_with() {
     // Room for the default 3 GB need, not for the floor.
     assert_eq!(claimed_with(&world, one_slot()).await, None);
     let waiting = wait_reason(&world, run.id).await.unwrap_or_default();
-    assert!(waiting.starts_with("Waiting for memory"), "{waiting}");
+    assert!(waiting.starts_with("Needs "), "{waiting}");
+    assert!(waiting.ends_with(" GB more memory to start"), "{waiting}");
 
     let (claimed, need) = world
         .engine

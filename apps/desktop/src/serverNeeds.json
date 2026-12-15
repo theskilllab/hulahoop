@@ -495,7 +495,8 @@
             "agentId": {},
             "id": {},
             "status": {},
-            "waitReason": {}
+            "waitReason": {},
+            "waitUntil": {}
           }
         },
         "dueDate": {},
@@ -2687,7 +2688,9 @@
             "status": {},
             "tokensIn": {},
             "tokensOut": {},
-            "waitReason": {}
+            "waitDetail": {},
+            "waitReason": {},
+            "waitUntil": {}
           }
         },
         "dueDate": {},
@@ -3030,7 +3033,8 @@
             "agentId": {},
             "id": {},
             "status": {},
-            "waitReason": {}
+            "waitReason": {},
+            "waitUntil": {}
           }
         },
         "dueDate": {},

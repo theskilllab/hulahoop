@@ -10,6 +10,7 @@ mod repo_less;
 mod repo_settings;
 mod repo_url;
 mod routines_schema;
+mod run_wait;
 mod stuck_reason;
 mod tool_folders;
 mod unlink_refusal;

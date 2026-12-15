@@ -4,6 +4,7 @@
 //! `capacity.rs`.
 
 use super::RunService;
+use crate::capacity::reason::Wait;
 use crate::model::Run;
 use crate::services::issue_links::FAMILY_UNDERWAY;
 use anyhow::Result;
@@ -117,7 +118,7 @@ impl RunService<'_> {
     pub async fn claim(&self, id: Uuid, runner_id: &str) -> Result<bool> {
         let now = Utc::now().to_rfc3339();
         let updated = sqlx::query(
-            "update runs set status = 'running', runner_id = ?, claimed_at = ?, started_at = ?, last_heartbeat_at = ?, wait_reason = null where id = ? and status = 'queued'",
+            "update runs set status = 'running', runner_id = ?, claimed_at = ?, started_at = ?, last_heartbeat_at = ?, wait_reason = null, wait_detail = null where id = ? and status = 'queued'",
         )
         .bind(runner_id)
         .bind(&now)
@@ -129,27 +130,33 @@ impl RunService<'_> {
         Ok(updated.rows_affected() > 0)
     }
 
-    /// Say why a queued run waits. The row is written only when the reason
-    /// changed, so a runner polling every second does not rewrite it every
-    /// second.
-    pub async fn set_wait_reason(&self, id: Uuid, reason: &str) -> Result<()> {
+    /// Say why a queued run waits, with the breakdown its tooltip shows. The
+    /// row is written only when either changed, so a runner polling every
+    /// second does not rewrite it every second.
+    pub async fn set_wait(&self, id: Uuid, wait: &Wait) -> Result<()> {
         sqlx::query(
-            "update runs set wait_reason = ? where id = ? and status = 'queued' and wait_reason is not ?",
+            "update runs set wait_reason = ?, wait_detail = ?
+              where id = ? and status = 'queued'
+                and (wait_reason is not ? or wait_detail is not ?)",
         )
-        .bind(reason)
+        .bind(&wait.reason)
+        .bind(&wait.detail)
         .bind(id)
-        .bind(reason)
+        .bind(&wait.reason)
+        .bind(&wait.detail)
         .execute(&self.db.pool)
         .await?;
         Ok(())
     }
 
-    /// Say why every queued run waits, when one reason holds them all. A run
-    /// held until later keeps its own reason.
+    /// Say why every queued run waits, when one reason holds them all; such
+    /// a reason has no breakdown. A run held until later keeps its own
+    /// reason.
     pub async fn set_wait_reason_for_all(&self, reason: &str) -> Result<()> {
         sqlx::query(
-            "update runs set wait_reason = ? where status = 'queued' and wait_reason is not ?
-               and (not_before is null or not_before <= ?)",
+            "update runs set wait_reason = ?, wait_detail = null
+              where status = 'queued' and (wait_reason is not ? or wait_detail is not null)
+                and (not_before is null or not_before <= ?)",
         )
         .bind(reason)
         .bind(reason)

@@ -31,11 +31,11 @@ impl RunService<'_> {
         .await?)
     }
 
-    /// Take `reason` off every queued run that carries it, leaving any other
-    /// reason in place.
+    /// Take `reason`, and its breakdown, off every queued run that carries
+    /// it, leaving any other reason in place.
     pub async fn clear_wait_reason(&self, reason: &str) -> Result<()> {
         sqlx::query(
-            "update runs set wait_reason = null where status = 'queued' and wait_reason = ?",
+            "update runs set wait_reason = null, wait_detail = null where status = 'queued' and wait_reason = ?",
         )
         .bind(reason)
         .execute(&self.db.pool)

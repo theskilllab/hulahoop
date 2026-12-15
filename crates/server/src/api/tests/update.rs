@@ -15,7 +15,7 @@ use tokio::net::TcpListener;
 use uuid::Uuid;
 
 const KEY: &str = include_str!("../../../tests/fixtures/github_app_key.pem");
-const UPDATE_WAIT: &str = "Waiting for an update of Hulahoop to finish";
+const UPDATE_WAIT: &str = "Hulahoop is being updated";
 
 /// A served router over a database with one repository, one agent and two
 /// tasks that have no runs yet.

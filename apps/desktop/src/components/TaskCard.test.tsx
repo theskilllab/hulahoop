@@ -22,7 +22,7 @@ vi.mock("../api", async (importOriginal) => ({
 
 import { publishRunnerCapacity } from "../runnerCapacity";
 import { capacityLine } from "../screens/Tasks";
-import { RunDot } from "./TaskBits";
+import { RunDot, waitDetail, waitingFor } from "./TaskBits";
 import { TaskMeta } from "./TaskCard";
 
 afterEach(() => {
@@ -36,7 +36,7 @@ const issue = (currentRun: IssueSummary["currentRun"]): IssueSummary =>
   ({ id: "i1", key: "KEP-1", title: "Task", status: "in_progress", priority: "medium", currentRun }) as IssueSummary;
 
 describe("RunDot", () => {
-  const reason = "Waiting for CPU: needs ~1.0 cores, 0.4 free";
+  const reason = "Needs 0.6 more CPU cores to start";
 
   it("marks a queued run with a still dot that says why on hover", () => {
     render(<RunDot run={{ status: "queued", waitReason: reason }} runnerOnline />);
@@ -51,7 +51,7 @@ describe("RunDot", () => {
   });
 
   it("pulses for a run that is going, whatever reason it once had", () => {
-    render(<RunDot run={{ status: "running", waitReason: "Waiting for disk" }} runnerOnline />);
+    render(<RunDot run={{ status: "running", waitReason: "Needs 8.0 GB more disk space to start" }} runnerOnline />);
     const dot = screen.getByLabelText("Agent working");
     expect(dot.className).toBe("pulse running-dot");
     expect(screen.queryByLabelText("Agent queued")).toBeNull();
@@ -63,9 +63,54 @@ describe("RunDot", () => {
   });
 });
 
+describe("waitingFor a retry", () => {
+  const retry = {
+    status: "queued",
+    waitReason: "Tries again at 02:32 UTC",
+    waitDetail: null,
+    waitUntil: "2026-12-15T02:32:00Z",
+  };
+  const before = Date.parse("2026-12-15T02:30:00Z");
+  const after = Date.parse("2026-12-15T02:33:00Z");
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("says the retry time in the person's local time", () => {
+    vi.stubEnv("TZ", "Asia/Jakarta");
+    const said = waitingFor(retry, true, before);
+    expect(said).toMatch(/^Tries again at /);
+    expect(said).toContain("09:32");
+    expect(said).not.toContain("UTC");
+    expect(said).not.toContain("02:32");
+  });
+
+  it("falls back to the stored reason once the time has passed", () => {
+    vi.stubEnv("TZ", "Asia/Jakarta");
+    expect(waitingFor(retry, true, after)).toBe("Tries again at 02:32 UTC");
+  });
+
+  it("shows no breakdown while the retry sentence shows", () => {
+    expect(waitDetail({ ...retry, waitDetail: "Needs about 4.5 GB; 1.4 GB is left for it." }, true, before)).toBeNull();
+  });
+
+  it("gives the breakdown of a queued run while a runner reports", () => {
+    const run = {
+      status: "queued",
+      waitReason: "Needs 3.1 GB more memory to start",
+      waitDetail: "Needs about 4.5 GB; 1.4 GB is left for it.",
+      waitUntil: null,
+    };
+    expect(waitDetail(run, true, before)).toBe("Needs about 4.5 GB; 1.4 GB is left for it.");
+    expect(waitDetail(run, false, before)).toBeNull();
+    expect(waitDetail({ ...run, status: "running" }, true, before)).toBeNull();
+  });
+});
+
 describe("TaskMeta", () => {
   it("keeps the reason a run is queued off the card", async () => {
-    const reason = "Waiting for CPU: needs ~1.0 cores, 0.4 free";
+    const reason = "Needs 0.6 more CPU cores to start";
     await act(async () => {
       publishRunnerCapacity(capacity);
     });
@@ -119,13 +164,24 @@ describe("capacityLine", () => {
 
   it("says how much more memory the next queued run needs", () => {
     expect(capacityLine({ ...capacity, shortBytes: 3_100_000_000, shortOf: "memory" })).toBe(
-      "3 of 4 running · 1 queued · 3.1 GB short",
+      "3 of 4 running · 1 queued · needs 3.1 GB more memory",
     );
+  });
+
+  it("names the same amount as the queued run's own sentence", () => {
+    const line = capacityLine({
+      ...capacity,
+      shortBytes: 3_100_000_000,
+      shortOf: "memory",
+      shortReason: "Needs 3.1 GB more memory to start",
+    });
+    expect(line).toContain("3.1 GB more memory");
+    expect("Needs 3.1 GB more memory to start").toContain(line.split("needs ")[1]);
   });
 
   it("names the disk when that is what is short", () => {
     expect(capacityLine({ ...capacity, shortBytes: 1_200_000_000, shortOf: "disk" })).toBe(
-      "3 of 4 running · 1 queued · 1.2 GB disk short",
+      "3 of 4 running · 1 queued · needs 1.2 GB more disk space",
     );
   });
 

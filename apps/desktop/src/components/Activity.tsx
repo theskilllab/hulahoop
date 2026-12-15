@@ -3,7 +3,6 @@ import { addComment, gql, type Agent, type Comment, type Issue, type Run } from 
 import type { LumiAction } from "../lumiApi";
 import { shownRuns, taskOfRun, useRollMode } from "../effortRoll";
 import { answerText, commentRoles, type CommentRole } from "../questionAnswer";
-import { useRunnerOnline } from "../runnerCapacity";
 import { useSplitProposal } from "../splitApi";
 import { useStoppedTurn } from "../turnApi";
 import EffortRoll from "./EffortRoll";
@@ -16,7 +15,7 @@ import { readingLine } from "./runReading";
 import Seg from "./Seg";
 import SplitCard from "./SplitCard";
 import StoppedTurnCard from "./StoppedTurnCard";
-import { Avatar, RunStatusChip, fmtDuration, fmtTokens, fmtUsd, fmtWhen, isLiveRun, plural, waitingFor } from "./TaskBits";
+import { Avatar, RunStatusChip, fmtDuration, fmtTokens, fmtUsd, fmtWhen, isLiveRun, plural } from "./TaskBits";
 import WaitingOnSubTasks from "./WaitingOnSubTasks";
 
 function commentKind(comment: Comment): "agent" | "lumi" | "server" | "human" {
@@ -158,7 +157,6 @@ export function RunCard({
   task?: { key: string; title: string; onOpen: () => void };
 }) {
   const live = isLiveRun(run.status);
-  const waiting = waitingFor(run, useRunnerOnline());
   // The server stores the reported model with its provider, so this is the
   // name Cost control counts it under.
   const model = run.actualModel || run.model;
@@ -191,7 +189,6 @@ export function RunCard({
           ) : null}
           <RunStatusChip status={run.status} />
         </div>
-        {waiting ? <p className="run-wait">{waiting}</p> : null}
         {run.sandbox === "off" ? <p className="run-wait">Ran without the agent sandbox</p> : null}
         {showSummary && run.summary ? <ClampedMarkdown value={run.summary} mentions={[]} /> : null}
         {run.error && (run.status === "failed" || run.status === "timed_out") ? (

@@ -3,6 +3,7 @@
 //! says there is room for it. A run that does not fit waits with a reason a
 //! person can read, and starts by itself once room frees up.
 
+use crate::capacity::reason::{Cores, Reason};
 use crate::engine::Engine;
 use crate::model::Run;
 use crate::rank::{self, Rank, Standing};
@@ -16,6 +17,8 @@ use hulahoop_core::IssueStatus;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
+
+pub mod reason;
 
 const GIB: u64 = 1 << 30;
 const MIB: u64 = 1 << 20;
@@ -136,7 +139,7 @@ impl Need {
 ///
 /// A run narrowed by the room left now stays that narrow. One that fits its
 /// share now may widen when the others end, up to what fits an idle runner.
-pub fn fit(need: Need, capacity: &Capacity, live_on_runner: u32) -> (Need, Option<String>) {
+pub fn fit(need: Need, capacity: &Capacity, live_on_runner: u32) -> (Need, Option<Reason>) {
     let Some(share) = capacity.share_cores.filter(|share| share.is_finite()) else {
         return (need, None);
     };
@@ -160,10 +163,18 @@ pub fn fit(need: Need, capacity: &Capacity, live_on_runner: u32) -> (Need, Optio
         alone.filter(|alone| *alone < every)
     };
     let narrow = (live_on_runner > 0 && now.is_some() && cores * 2 < even).then(|| {
-        format!(
-            "Waiting for memory: room for {cores} of its {even} cores; {} left after the reserve and running builds",
-            gb(capacity.memory_bytes)
-        )
+        let start = even.div_ceil(2);
+        Reason::Memory {
+            needs: need.for_share(Some(f64::from(start))).memory_bytes,
+            left: capacity.memory_bytes,
+            reserve: capacity.memory_reserve_bytes,
+            host_free: capacity.host_memory_bytes,
+            cores: Some(Cores {
+                start,
+                share: even,
+                room: cores,
+            }),
+        }
     });
     (fitted, narrow)
 }
@@ -300,7 +311,7 @@ pub(crate) struct Report {
 }
 
 /// What keeps the first queued run from starting, with the sentence its
-/// task shows.
+/// task shows. The amount is the one that sentence names.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Short {
     of: ShortOf,
@@ -354,105 +365,49 @@ fn gb(bytes: u64) -> String {
 /// disk, or a prediction bigger than the host's room still makes progress one
 /// run at a time instead of never starting anything. Beside live runs,
 /// memory, disk and CPU must all fit.
-pub fn admit(need: &Need, capacity: &Capacity, live_on_runner: u32) -> Result<(), String> {
+pub fn admit(need: &Need, capacity: &Capacity, live_on_runner: u32) -> Result<(), Reason> {
     if let Some((running, max)) = capacity.full() {
-        return Err(slot_reason(running, max));
+        return Err(Reason::Slots { running, max });
     }
     if capacity.pressure {
-        return Err(PRESSURE.to_string());
+        return Err(Reason::Pressure);
     }
     if live_on_runner == 0 {
         return Ok(());
     }
     if need.memory_bytes > capacity.memory_bytes {
-        return Err(short_reason(
-            "memory",
-            need.memory_bytes,
-            capacity.memory_bytes,
-            (capacity.memory_reserve_bytes, capacity.host_memory_bytes),
-            "free memory",
-        ));
+        return Err(Reason::Memory {
+            needs: need.memory_bytes,
+            left: capacity.memory_bytes,
+            reserve: capacity.memory_reserve_bytes,
+            host_free: capacity.host_memory_bytes,
+            cores: None,
+        });
     }
     if need.disk_bytes > capacity.disk_bytes {
-        return Err(short_reason(
-            "disk",
-            need.disk_bytes,
-            capacity.disk_bytes,
-            (capacity.disk_reserve_bytes, capacity.host_disk_bytes),
-            "free on disk",
-        ));
+        return Err(Reason::Disk {
+            needs: need.disk_bytes,
+            left: capacity.disk_bytes,
+            reserve: capacity.disk_reserve_bytes,
+            host_free: capacity.host_disk_bytes,
+        });
     }
     // A runner that splits its cores has a share for every run it takes; one
     // more run only has to leave each a whole core.
     if let Some(share) = capacity.share_cores {
         return if share < 1.0 {
-            Err("Waiting for CPU: every core already has a run".to_string())
+            Err(Reason::EveryCore)
         } else {
             Ok(())
         };
     }
     if need.cpu_cores > capacity.cpu_cores {
-        return Err(format!(
-            "Waiting for CPU: needs ~{:.1} cores, {:.1} free",
-            need.cpu_cores,
-            capacity.cpu_cores.max(0.0)
-        ));
+        return Err(Reason::Cpu {
+            needs: need.cpu_cores,
+            free: capacity.cpu_cores,
+        });
     }
     Ok(())
-}
-
-/// Why a run waits for `what`. `left` is the room after the reserve and the
-/// live runs' expected growth, which is not what the host has free; a runner
-/// that reports `(reserve, host free)` has both said, so a person can tell
-/// them apart.
-fn short_reason(
-    what: &str,
-    needs: u64,
-    left: u64,
-    (reserve, host_free): (Option<u64>, Option<u64>),
-    free_label: &str,
-) -> String {
-    let Some((reserve, host_free)) = reserve.zip(host_free) else {
-        return format!(
-            "Waiting for {what}: needs ~{}, {} free",
-            gb(needs),
-            gb(left)
-        );
-    };
-    format!(
-        "Waiting for {what}: needs ~{}; {} left after the {} reserve and running builds ({} {free_label})",
-        gb(needs),
-        gb(left),
-        gb(reserve),
-        gb(host_free)
-    )
-}
-
-/// The reason a queued run waits behind a higher-ranked one that has waited
-/// past the fairness window.
-fn behind_reason(top: &Standing) -> String {
-    format!("behind {} ({})", top.key, top.status.title().to_lowercase())
-}
-
-/// The reason a To do run waits while the work of a started task waits.
-fn further_along_reason(key: &str) -> String {
-    format!("held: {key} is further along")
-}
-
-/// `reason`, with the run's place in the queue when it is not the first.
-fn with_position(reason: &str, position: usize) -> String {
-    if position > 1 {
-        format!("{reason} (#{position} in the queue)")
-    } else {
-        reason.to_string()
-    }
-}
-
-const HELD_FOR_TASK: &str = "Waiting for this task's other run to finish";
-const PRESSURE: &str = "Waiting for memory: the host is short of memory";
-
-fn slot_reason(running: u32, max: u32) -> String {
-    format!("Waiting for a free slot: {running} of {max} runs are going")
 }
 
 /// What a run is assumed to need when its history cannot be read.
@@ -649,12 +604,12 @@ impl Engine {
             });
         }
         let reason = match capacity.full() {
-            Some((running, max)) => slot_reason(running, max),
-            None if capacity.pressure => PRESSURE.to_string(),
+            Some((running, max)) => Reason::Slots { running, max },
+            None if capacity.pressure => Reason::Pressure,
             None => return Ok(true),
         };
         RunService::new(&self.db)
-            .set_wait_reason_for_all(&reason)
+            .set_wait_reason_for_all(&reason.sentence())
             .await?;
         Ok(false)
     }
@@ -715,7 +670,7 @@ impl Engine {
         // The reason every later run waits, once a run that waited too long
         // holds the queue; and the task whose started work waits, which holds
         // back every To do run after it.
-        let mut held: Option<String> = None;
+        let mut held: Option<Reason> = None;
         let mut further_along: Option<String> = None;
         let mut position = 0;
         // What the first run tried lacks, for the Tasks page.
@@ -723,7 +678,7 @@ impl Engine {
         for (standing, run) in queued {
             if busy.contains(&run.issue_id) {
                 RunService::new(&self.db)
-                    .set_wait_reason(run.id, HELD_FOR_TASK)
+                    .set_wait(run.id, &Reason::OtherRun.said(1))
                     .await?;
                 continue;
             }
@@ -735,12 +690,14 @@ impl Engine {
             position += 1;
             let hold = match (&held, &further_along) {
                 (Some(reason), _) => Some(reason.clone()),
-                (None, Some(key)) if !standing.is_underway() => Some(further_along_reason(key)),
+                (None, Some(key)) if !standing.is_underway() => {
+                    Some(Reason::FurtherAlong { key: key.clone() })
+                }
                 _ => None,
             };
             if let Some(reason) = hold {
                 RunService::new(&self.db)
-                    .set_wait_reason(run.id, &with_position(&reason, position))
+                    .set_wait(run.id, &reason.said(position))
                     .await?;
                 continue;
             }
@@ -791,17 +748,23 @@ impl Engine {
                     }
                 }
                 Err(reason) => {
+                    // A run measured by cores waits for what starts it on
+                    // half its share, the figure the Tasks bar shows too.
+                    let reason = match short_of(predicted_need, &capacity, live_on_runner) {
+                        Some((ShortOf::Memory, bytes)) => {
+                            reason.needing(capacity.memory_bytes.saturating_add(bytes))
+                        }
+                        _ => reason,
+                    };
                     if position == 1 {
-                        short = short_of(predicted_need, &capacity, live_on_runner).map(
-                            |(of, bytes)| Short {
-                                of,
-                                bytes,
-                                reason: reason.clone(),
-                            },
-                        );
+                        short = reason.short().map(|(of, bytes)| Short {
+                            of,
+                            bytes,
+                            reason: reason.sentence(),
+                        });
                     }
                     RunService::new(&self.db)
-                        .set_wait_reason(run.id, &with_position(&reason, position))
+                        .set_wait(run.id, &reason.said(position))
                         .await?;
                     if standing.is_underway() && further_along.is_none() {
                         further_along = Some(standing.key.clone());
@@ -809,7 +772,9 @@ impl Engine {
                     if (now - run.created_at).num_seconds() > FAIRNESS_SECS
                         && capacity.fits_idle(&need)
                     {
-                        held = Some(behind_reason(&standing));
+                        held = Some(Reason::Behind {
+                            key: standing.key.clone(),
+                        });
                     }
                 }
             }
