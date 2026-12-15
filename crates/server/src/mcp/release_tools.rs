@@ -158,7 +158,7 @@ pub(super) async fn person(
             let read = engine.release(user, release_id(args)?).await?;
             let read = read.ok_or_else(|| anyhow!("no such release"))?;
             touched.workspace = Some(read.release.workspace_id);
-            Ok(release_json(&read))
+            Ok(release_with_github(engine, user, &read).await)
         }
         "draft_release" => {
             let new = new_release(engine, user, args).await?;
@@ -384,6 +384,33 @@ fn release_json(read: &ReleaseRead) -> Value {
         "created_at": release.created_at,
         "updated_at": release.updated_at,
     })
+}
+
+/// The release with what GitHub says about it now: its CI line and whether
+/// the GitHub App may publish it. Only `read_release` asks, so the changing
+/// tools make no extra GitHub call; a failed access read is shown, not raised.
+async fn release_with_github(engine: &Engine, user: Uuid, read: &ReleaseRead) -> Value {
+    let ci = engine.release_ci(read).await;
+    let access = match engine.release_access(user, read.repo.id).await {
+        Ok(access) => json!({
+            "can_publish": access.can_publish,
+            "missing": access.missing,
+            "problem": null,
+        }),
+        Err(error) => json!({
+            "can_publish": false,
+            "missing": null,
+            "problem": format!("{error:#}"),
+        }),
+    };
+    let mut answer = release_json(read);
+    answer["ci"] = json!({
+        "state": ci.state.as_str().to_lowercase(),
+        "failed_check": ci.failed_check,
+        "problem": ci.problem,
+    });
+    answer["access"] = access;
+    answer
 }
 
 fn draft_json(release: &Release) -> Value {

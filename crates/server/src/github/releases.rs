@@ -1,7 +1,9 @@
 //! What GitHub says about a release's target before anything is published.
 
 use super::{Github, GithubError};
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
+use reqwest::{Client, StatusCode};
+use serde_json::Value;
 
 impl Github {
     /// The commit `reference` (a branch, tag or commit) names in
@@ -29,6 +31,39 @@ impl Github {
             Err(error) => Err(error),
         }
     }
+}
+
+/// GET {base}/repos/{owner}/{repo}/installation with the App's JWT: the
+/// installation's `permissions` object; None on 404; any other refusal or an
+/// unreachable GitHub is an error.
+pub async fn installation_grants_at(
+    http: &Client,
+    base: &str,
+    jwt: &str,
+    owner: &str,
+    repo: &str,
+) -> Result<Option<Value>> {
+    let base = base.trim_end_matches('/');
+    let response = http
+        .get(format!("{base}/repos/{owner}/{repo}/installation"))
+        .header("accept", "application/vnd.github+json")
+        .header("user-agent", "hulahoop")
+        .bearer_auth(jwt)
+        .send()
+        .await
+        .context("asking GitHub for the installation that covers this repository")?;
+    let status = response.status();
+    if status == StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    let body: Value = response.json().await.unwrap_or(Value::Null);
+    if !status.is_success() {
+        bail!(
+            "GitHub would not show the installation on {owner}/{repo} ({status}): {}",
+            body["message"].as_str().unwrap_or("no reason given")
+        );
+    }
+    Ok(Some(body["permissions"].clone()))
 }
 
 /// `reference` with every byte a branch name rarely holds percent-encoded,

@@ -180,7 +180,7 @@ impl ReviewState {
 }
 
 impl CiState {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Passing => "PASSING",
             Self::Failing => "FAILING",
@@ -2579,4 +2579,4 @@ mod given_text;
 mod merge_state;
 #[cfg(test)]
 pub(crate) mod tests;
-mod upkeep;
+pub(crate) mod upkeep;

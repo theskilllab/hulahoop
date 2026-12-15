@@ -68,7 +68,7 @@ pub(super) fn offered(
 /// GitHub's own reason for a refusal. It follows the wording of
 /// `Github::send`, whose message is "GitHub refused <call> (<status>):
 /// <reason>"; an error without a status is given whole.
-pub(super) fn github_said(error: &Error) -> String {
+pub(crate) fn github_said(error: &Error) -> String {
     match GithubError::of(error) {
         Some(github) if github.status.is_some() => match github.message.split_once("): ") {
             Some((_, reason)) => reason.to_string(),

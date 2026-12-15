@@ -4,7 +4,10 @@
 
 use super::{engine, signed_in};
 use crate::model::{Issue, Repo};
-use crate::release_drafts::{DraftTask, NewRelease, ReleaseChange, ReleaseRead};
+use crate::pulls::CiState;
+use crate::release_drafts::{
+    DraftTask, NewRelease, ReleaseAccess, ReleaseChange, ReleaseCi, ReleaseRead,
+};
 use async_graphql::{Context, Enum, InputObject, Object, Result, ID};
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -87,6 +90,37 @@ impl ReleaseRead {
     async fn updated_at(&self) -> DateTime<Utc> {
         self.release.updated_at
     }
+    /// The checks on the commit as GitHub reports them now; asked only when
+    /// selected, and never a reason to refuse publishing.
+    async fn ci(&self, ctx: &Context<'_>) -> ReleaseCi {
+        engine(ctx).release_ci(self).await
+    }
+}
+
+#[Object(name = "ReleaseCi")]
+impl ReleaseCi {
+    async fn state(&self) -> CiState {
+        self.state
+    }
+    /// The first check that failed, while the state is failing.
+    async fn failed_check(&self) -> Option<&str> {
+        self.failed_check.as_deref()
+    }
+    /// Why GitHub's answer is missing; the state is then `NONE`.
+    async fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
+    }
+}
+
+#[Object(name = "ReleaseAccess")]
+impl ReleaseAccess {
+    async fn can_publish(&self) -> bool {
+        self.can_publish
+    }
+    /// The first thing the GitHub connection lacks, for a person to set up.
+    async fn missing(&self) -> Option<&str> {
+        self.missing.as_deref()
+    }
 }
 
 #[Object(name = "ReleaseDraftTask")]
@@ -145,6 +179,14 @@ pub(super) async fn one(ctx: &Context<'_>, id: ID) -> Result<Option<ReleaseRead>
         return Ok(None);
     };
     Ok(engine(ctx).release(signed_in(ctx)?, id).await?)
+}
+
+/// `Query.releaseAccess`: whether the GitHub App may publish to the
+/// repository.
+pub(super) async fn access(ctx: &Context<'_>, repo_id: ID) -> Result<ReleaseAccess> {
+    let by = signed_in(ctx)?;
+    let repo_id = uuid(&repo_id).ok_or("no such repository")?;
+    Ok(engine(ctx).release_access(by, repo_id).await?)
 }
 
 pub(super) async fn create(ctx: &Context<'_>, input: NewReleaseInput) -> Result<ReleaseRead> {
