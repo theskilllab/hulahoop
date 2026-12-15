@@ -107,6 +107,7 @@ function openedDraft(notesEdited: boolean): FormAction {
       notesEdited,
       writing: ready,
       url: null,
+      publishError: null,
     },
   };
 }

@@ -71,6 +71,7 @@ const saved = (over: Partial<Release> = {}): Release => ({
   notesEdited: false,
   writing: writing("none"),
   url: null,
+  publishError: null,
   ...over,
 });
 
