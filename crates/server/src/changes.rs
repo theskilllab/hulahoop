@@ -12,6 +12,7 @@
 //! everything through its normal, permission-checked queries.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -23,7 +24,7 @@ use futures::stream;
 use sqlx::sqlite::{LockedSqliteHandle, SqliteOperation};
 use sqlx::SqlitePool;
 use std::mem;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, watch};
 use tokio::time;
 use tokio::time::Instant;
 use uuid::Uuid;
@@ -80,15 +81,26 @@ pub struct Change {
 pub struct Changes {
     touched: mpsc::UnboundedSender<Vec<Touched>>,
     events: broadcast::Sender<Arc<Change>>,
+    /// Notices the commit hooks have handed to the publisher.
+    noticed: Arc<AtomicU64>,
+    /// Notices the publisher has finished with, their events sent.
+    published: watch::Receiver<u64>,
 }
 
 impl Changes {
     /// A hub nothing reads from yet. [`Changes::publish_from`] starts the task
     /// that turns touched rows into events.
     pub fn new() -> (Self, Inbox) {
-        let (touched, inbox) = mpsc::unbounded_channel();
+        let (touched, notices) = mpsc::unbounded_channel();
         let (events, _) = broadcast::channel(256);
-        (Self { touched, events }, Inbox(inbox))
+        let (done, published) = watch::channel(0);
+        let hub = Self {
+            touched,
+            events,
+            noticed: Arc::default(),
+            published,
+        };
+        (hub, Inbox { notices, done })
     }
 
     /// A hub for a database nobody subscribes to, such as one a test builds by
@@ -127,10 +139,13 @@ impl Changes {
 
         let committed = pending.clone();
         let touched = self.touched.clone();
+        let noticed = self.noticed.clone();
         handle.set_commit_hook(move || {
             if let Ok(mut committed) = committed.lock() {
-                if !committed.is_empty() {
-                    let _ = touched.send(mem::take(&mut *committed));
+                // Only a notice that reached the publisher is counted, so a
+                // hub with no publisher never makes `settled` wait.
+                if !committed.is_empty() && touched.send(mem::take(&mut *committed)).is_ok() {
+                    noticed.fetch_add(1, Ordering::SeqCst);
                 }
             }
             // `true` lets the commit go ahead; this hook only listens.
@@ -149,9 +164,10 @@ impl Changes {
     pub fn publish_from(&self, pool: SqlitePool, inbox: Inbox) {
         let events = self.events.clone();
         tokio::spawn(async move {
-            let mut inbox = inbox.0;
+            let Inbox { mut notices, done } = inbox;
             let mut resolver = Resolver::default();
-            while let Some(mut batch) = inbox.recv().await {
+            while let Some(mut batch) = notices.recv().await {
+                let mut gathered: u64 = 1;
                 // The commit hook runs just before the commit lands, and more
                 // writes usually follow at once: wait, then read them together.
                 let settle = time::sleep(COALESCE);
@@ -159,9 +175,10 @@ impl Changes {
                 let mut newest = Instant::now();
                 loop {
                     tokio::select! {
-                        more = inbox.recv() => match more {
+                        more = notices.recv() => match more {
                             Some(more) => {
                                 batch.extend(more);
+                                gathered += 1;
                                 newest = Instant::now();
                             }
                             None => break,
@@ -181,8 +198,26 @@ impl Changes {
                     // No receiver is not an error: nobody is watching.
                     let _ = events.send(Arc::new(change));
                 }
+                // After the events, so a subscriber holds them once
+                // `settled` returns.
+                done.send_modify(|published| *published += gathered);
             }
         });
+    }
+
+    /// Waits until every write whose commit had returned when this was called
+    /// has been published: its events are sent to every subscriber. For tests,
+    /// and for anything that must read after the feed is quiet. Returns at
+    /// once when the publisher is gone (a detached hub, a closed pool).
+    pub async fn settled(&self) {
+        let target = self.noticed.load(Ordering::SeqCst);
+        // `>=`: the publisher can finish a notice before its hook has
+        // counted it.
+        let _ = self
+            .published
+            .clone()
+            .wait_for(|published| *published >= target)
+            .await;
     }
 }
 
@@ -260,7 +295,11 @@ async fn is_member(pool: &SqlitePool, workspace: Uuid, user: Uuid) -> bool {
 }
 
 /// The receiving end of the touched rows, handed to [`Changes::publish_from`].
-pub struct Inbox(mpsc::UnboundedReceiver<Vec<Touched>>);
+pub struct Inbox {
+    notices: mpsc::UnboundedReceiver<Vec<Touched>>,
+    /// How many notices have been published, read by [`Changes::settled`].
+    done: watch::Sender<u64>,
+}
 
 fn silent(table: &str) -> bool {
     SILENT.contains(&table) || table.starts_with("sqlite_") || table.starts_with("memories_fts")
@@ -380,8 +419,11 @@ mod tests {
     use crate::db::Db;
     use crate::engine::Engine;
     use crate::gql;
-    use std::path::PathBuf;
+    use hulahoop_core::{contract, SQLITE_BUSY_TIMEOUT_MS};
+    use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+    use std::path::{Path, PathBuf};
     use std::pin::Pin;
+    use std::str::FromStr;
     use std::{env, fs};
     use tokio::time;
 
@@ -402,8 +444,8 @@ mod tests {
         let dir = env::temp_dir().join(format!("hulahoop-changes-{}", Uuid::now_v7()));
         let db = Db::open(&dir).await.unwrap();
         let workspace = db.seed_local().await.unwrap();
-        // Seeding wrote rows of its own; start listening after they settle.
-        time::sleep(COALESCE * 3).await;
+        // Seeding wrote rows of its own; start listening once they are out.
+        db.changes.settled().await;
         let events = db.changes.subscribe();
         Fixture {
             db,
@@ -413,19 +455,51 @@ mod tests {
         }
     }
 
-    /// Everything published until the hub has been quiet for a while.
-    ///
-    /// The first change gets a longer wait: on a loaded CI machine the
-    /// publisher can take well over its coalescing window to read the rows,
-    /// and giving up early reads as "nothing was announced".
-    async fn settle(events: &mut broadcast::Receiver<Arc<Change>>) -> Vec<Change> {
+    /// Everything published for the writes made so far. It waits on the hub's
+    /// own signal, not on a clock, so a slow machine only makes it slower.
+    async fn settle(f: &mut Fixture) -> Vec<Change> {
+        f.db.changes.settled().await;
+        drain(&mut f.events)
+    }
+
+    fn drain(events: &mut broadcast::Receiver<Arc<Change>>) -> Vec<Change> {
         let mut seen = Vec::new();
-        let mut wait = COALESCE * 10;
-        while let Ok(Ok(change)) = time::timeout(wait, events.recv()).await {
+        while let Ok(change) = events.try_recv() {
             seen.push((*change).clone());
-            wait = COALESCE * 4;
         }
         seen
+    }
+
+    /// A second pool on the fixture's database whose writes go to a hub of its
+    /// own, with no publisher started: what it writes waits in the inbox until
+    /// the test hands it to [`Changes::publish_from`].
+    async fn unpublished(dir: &Path) -> (SqlitePool, Changes, Inbox) {
+        let (changes, inbox) = Changes::new();
+        let pool = watched_by(dir, &changes).await;
+        (pool, changes, inbox)
+    }
+
+    /// A second pool on the database in `dir` whose connections report to `hub`.
+    async fn watched_by(dir: &Path, hub: &Changes) -> SqlitePool {
+        let file = contract::database_file(dir);
+        let options = SqliteConnectOptions::from_str(&format!("sqlite://{}", file.display()))
+            .unwrap()
+            .busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS as u64))
+            .journal_mode(SqliteJournalMode::Wal)
+            .foreign_keys(true);
+        let hooks = hub.clone();
+        SqlitePoolOptions::new()
+            .max_connections(2)
+            .after_connect(move |connection, _| {
+                let hooks = hooks.clone();
+                Box::pin(async move {
+                    hooks.watch(&mut connection.lock_handle().await?);
+                    Ok(())
+                })
+            })
+            .connect_with(options)
+            .await
+            .unwrap()
     }
 
     async fn workspace(db: &Db, name: &str) -> Uuid {
@@ -443,7 +517,7 @@ mod tests {
         id
     }
 
-    async fn issue(db: &Db, workspace: Uuid, key: &str) -> Uuid {
+    async fn issue(pool: &SqlitePool, workspace: Uuid, key: &str) -> Uuid {
         let id = Uuid::now_v7();
         let now = db::now_rfc3339();
         sqlx::query(
@@ -454,13 +528,13 @@ mod tests {
         .bind(key)
         .bind(&now)
         .bind(&now)
-        .execute(&db.pool)
+        .execute(pool)
         .await
         .unwrap();
         id
     }
 
-    async fn comment(db: &Db, issue: Uuid) -> Uuid {
+    async fn comment(pool: &SqlitePool, issue: Uuid) -> Uuid {
         let id = Uuid::now_v7();
         sqlx::query(
             "insert into comments (id, issue_id, author_type, body, created_at) values (?, ?, 'human', 'hello', ?)",
@@ -468,23 +542,69 @@ mod tests {
         .bind(id)
         .bind(issue)
         .bind(db::now_rfc3339())
-        .execute(&db.pool)
+        .execute(pool)
         .await
         .unwrap();
         id
     }
 
+    /// Two commits, both made before the publisher looks, so they are in one
+    /// window however slow the machine is. One transaction would not do: one
+    /// commit is one notice, and the test would pass with no gathering at all.
     #[tokio::test]
     async fn a_write_is_announced_to_its_workspace_with_its_task() {
-        let mut f = fixture().await;
-        let task = issue(&f.db, f.workspace, "LOC-1").await;
-        comment(&f.db, task).await;
+        let f = fixture().await;
+        let (pool, changes, inbox) = unpublished(&f.dir).await;
+        let task = issue(&pool, f.workspace, "LOC-1").await;
+        comment(&pool, task).await;
 
-        let seen = settle(&mut f.events).await;
+        let mut events = changes.subscribe();
+        changes.publish_from(pool.clone(), inbox);
+        changes.settled().await;
+        let seen = drain(&mut events);
         assert_eq!(seen.len(), 1, "a burst of writes is one event: {seen:?}");
         assert_eq!(seen[0].workspace_id, Some(f.workspace));
         assert_eq!(seen[0].tables, vec!["comments", "issues"]);
         assert_eq!(seen[0].issue_ids, vec![task]);
+    }
+
+    /// The signal the tests wait on: once it returns, the events for every
+    /// write already committed are in the subscriber's queue.
+    #[tokio::test]
+    async fn settled_returns_once_the_events_of_a_commit_are_sent() {
+        let mut f = fixture().await;
+        let task = issue(&f.db.pool, f.workspace, "LOC-1").await;
+        f.db.changes.settled().await;
+
+        let seen = drain(&mut f.events);
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert_eq!(seen[0].issue_ids, vec![task]);
+    }
+
+    /// A hub whose publisher has not started has published nothing, so it is
+    /// not settled. A slow machine can only make the timeout pass sooner.
+    #[tokio::test]
+    async fn a_write_nobody_has_published_is_not_settled() {
+        let f = fixture().await;
+        let (pool, changes, _inbox) = unpublished(&f.dir).await;
+        issue(&pool, f.workspace, "LOC-1").await;
+
+        let waited = time::timeout(Duration::from_millis(200), changes.settled()).await;
+        assert!(waited.is_err(), "settled before anything was published");
+    }
+
+    /// Nothing will ever publish for a hub with no inbox, and nothing should
+    /// wait on it: a test database built by hand uses one.
+    #[tokio::test]
+    async fn a_detached_hub_is_settled_at_once() {
+        let f = fixture().await;
+        let detached = Changes::detached();
+        let pool = watched_by(&f.dir, &detached).await;
+        issue(&pool, f.workspace, "LOC-1").await;
+
+        time::timeout(Duration::from_secs(30), detached.settled())
+            .await
+            .expect("a detached hub does not wait");
     }
 
     /// The commit hook speaks just before its commit lands. A row that is not
@@ -494,7 +614,7 @@ mod tests {
     #[tokio::test]
     async fn a_row_whose_commit_is_still_landing_is_placed_once_it_lands() {
         let f = fixture().await;
-        let task = issue(&f.db, f.workspace, "LOC-1").await;
+        let task = issue(&f.db.pool, f.workspace, "LOC-1").await;
         // The row is written now and its commit lands a little later. Writing
         // it before the notice leaves only the commit to the timer: a slow
         // machine that took longer than the second look to insert the row made
@@ -538,8 +658,8 @@ mod tests {
     #[tokio::test]
     async fn a_rolled_back_transaction_announces_nothing() {
         let mut f = fixture().await;
-        let task = issue(&f.db, f.workspace, "LOC-1").await;
-        settle(&mut f.events).await;
+        let task = issue(&f.db.pool, f.workspace, "LOC-1").await;
+        settle(&mut f).await;
 
         let mut tx = f.db.pool.begin().await.unwrap();
         sqlx::query("update issues set title = 'Renamed' where id = ?")
@@ -549,22 +669,26 @@ mod tests {
             .unwrap();
         tx.rollback().await.unwrap();
 
-        assert_eq!(settle(&mut f.events).await, Vec::new());
+        assert_eq!(settle(&mut f).await, Vec::new());
     }
 
     #[tokio::test]
     async fn another_workspaces_write_is_addressed_to_that_workspace() {
         let mut f = fixture().await;
         let other = workspace(&f.db, "Other").await;
-        settle(&mut f.events).await;
+        settle(&mut f).await;
 
-        let task = issue(&f.db, other, "OTH-1").await;
-        comment(&f.db, task).await;
+        let task = issue(&f.db.pool, other, "OTH-1").await;
+        comment(&f.db.pool, task).await;
 
-        let seen = settle(&mut f.events).await;
-        assert_eq!(seen.len(), 1, "{seen:?}");
-        assert_eq!(seen[0].workspace_id, Some(other));
-        assert_ne!(seen[0].workspace_id, Some(f.workspace));
+        // Two commits may be one event or two; this test is about where
+        // they go, so every one of them must go to the other workspace.
+        let seen = settle(&mut f).await;
+        assert!(!seen.is_empty(), "the writes are announced");
+        assert!(
+            seen.iter().all(|change| change.workspace_id == Some(other)),
+            "{seen:?}"
+        );
     }
 
     /// The Inbox reloads its proposals on this event, so a proposal an agent
@@ -572,8 +696,8 @@ mod tests {
     #[tokio::test]
     async fn a_new_proposal_is_announced_to_its_workspace() {
         let mut f = fixture().await;
-        let task = issue(&f.db, f.workspace, "LOC-1").await;
-        settle(&mut f.events).await;
+        let task = issue(&f.db.pool, f.workspace, "LOC-1").await;
+        settle(&mut f).await;
 
         sqlx::query(
             "insert into task_proposals (id, workspace_id, issue_id, title, body, reason, created_at) values (?, ?, ?, 'Retry', 'what', 'why', ?)",
@@ -586,7 +710,7 @@ mod tests {
         .await
         .unwrap();
 
-        let seen = settle(&mut f.events).await;
+        let seen = settle(&mut f).await;
         assert_eq!(seen.len(), 1, "{seen:?}");
         assert_eq!(seen[0].workspace_id, Some(f.workspace));
         assert_eq!(seen[0].tables, vec!["task_proposals"]);
@@ -595,9 +719,9 @@ mod tests {
     #[tokio::test]
     async fn a_deleted_row_is_announced_by_table_alone() {
         let mut f = fixture().await;
-        let task = issue(&f.db, f.workspace, "LOC-1").await;
-        let note = comment(&f.db, task).await;
-        settle(&mut f.events).await;
+        let task = issue(&f.db.pool, f.workspace, "LOC-1").await;
+        let note = comment(&f.db.pool, task).await;
+        settle(&mut f).await;
 
         sqlx::query("delete from comments where id = ?")
             .bind(note)
@@ -605,7 +729,7 @@ mod tests {
             .await
             .unwrap();
 
-        let seen = settle(&mut f.events).await;
+        let seen = settle(&mut f).await;
         assert_eq!(seen.len(), 1, "{seen:?}");
         // The row is gone, so nothing says whose it was: every watcher hears
         // that a comment went, and no ids travel with it.
@@ -617,7 +741,7 @@ mod tests {
     #[tokio::test]
     async fn a_heartbeat_is_not_announced_but_a_status_change_is() {
         let mut f = fixture().await;
-        let task = issue(&f.db, f.workspace, "LOC-1").await;
+        let task = issue(&f.db.pool, f.workspace, "LOC-1").await;
         let agent = Uuid::now_v7();
         let now = db::now_rfc3339();
         sqlx::query(
@@ -642,7 +766,7 @@ mod tests {
         .execute(&f.db.pool)
         .await
         .unwrap();
-        let seen = settle(&mut f.events).await;
+        let seen = settle(&mut f).await;
         assert!(
             seen.iter().any(|change| change.run_ids == vec![run]),
             "the new run is announced: {seen:?}"
@@ -661,7 +785,7 @@ mod tests {
             .unwrap();
         }
         assert_eq!(
-            settle(&mut f.events).await,
+            settle(&mut f).await,
             Vec::new(),
             "heartbeats and resource samples are bookkeeping"
         );
@@ -671,7 +795,7 @@ mod tests {
             .execute(&f.db.pool)
             .await
             .unwrap();
-        let seen = settle(&mut f.events).await;
+        let seen = settle(&mut f).await;
         assert_eq!(seen.len(), 1, "{seen:?}");
         assert_eq!(seen[0].tables, vec!["runs"]);
         assert_eq!(seen[0].run_ids, vec![run]);
@@ -742,11 +866,29 @@ mod tests {
         .unwrap();
     }
 
-    async fn next(messages: &mut Messages) -> Option<serde_json::Value> {
+    /// The next message, once everything written so far is published. The
+    /// guard only turns a hang into a failure; it returns as soon as the
+    /// message is there.
+    async fn heard(changes: &Changes, messages: &mut Messages) -> Option<serde_json::Value> {
         use futures::StreamExt;
-        let response = time::timeout(COALESCE * 6, messages.next()).await.ok()??;
+        changes.settled().await;
+        let response = time::timeout(Duration::from_secs(30), messages.next())
+            .await
+            .expect("the stream answers or ends")?;
         assert!(response.errors.is_empty(), "{:?}", response.errors);
         Some(response.data.into_json().unwrap()["workspaceChanges"].clone())
+    }
+
+    /// True when nothing more comes, or the stream has ended. Everything is
+    /// already published, so the stream has only queued events to skip; 200 ms
+    /// is ample for that. A slow machine can make this pass wrongly, never
+    /// fail wrongly.
+    async fn nothing_more(changes: &Changes, messages: &mut Messages) -> bool {
+        use futures::StreamExt;
+        changes.settled().await;
+        time::timeout(Duration::from_millis(200), messages.next())
+            .await
+            .map_or(true, |message| message.is_none())
     }
 
     #[tokio::test]
@@ -754,11 +896,11 @@ mod tests {
         let f = fixture().await;
         let (home, dir) = (f.workspace, f.dir.clone());
         let other = workspace(&f.db, "Other").await;
-        let elsewhere = issue(&f.db, other, "OTH-1").await;
-        let task = issue(&f.db, home, "LOC-1").await;
+        let elsewhere = issue(&f.db.pool, other, "OTH-1").await;
+        let task = issue(&f.db.pool, home, "LOC-1").await;
         let ben = person(&f.db, "Ben").await;
         join(&f.db, home, ben).await;
-        time::sleep(COALESCE * 3).await;
+        f.db.changes.settled().await;
         let engine = Arc::new(Engine::new(Db {
             pool: f.db.pool.clone(),
             data_dir: dir,
@@ -769,15 +911,20 @@ mod tests {
         assert!(refused.is_none(), "{refused:?}");
 
         // A write in a workspace Ben is not looking at, then one in his.
-        comment(&f.db, elsewhere).await;
-        time::sleep(COALESCE * 3).await;
-        comment(&f.db, task).await;
+        comment(&f.db.pool, elsewhere).await;
+        f.db.changes.settled().await;
+        comment(&f.db.pool, task).await;
 
-        let heard = next(&mut messages).await.expect("Ben hears the comment");
+        let heard = heard(&f.db.changes, &mut messages)
+            .await
+            .expect("Ben hears the comment");
         assert_eq!(heard["tables"], serde_json::json!(["comments"]));
         assert_eq!(heard["issueIds"], serde_json::json!([task.to_string()]));
         assert_eq!(heard["reloadAll"], false);
-        assert!(next(&mut messages).await.is_none(), "and nothing else");
+        assert!(
+            nothing_more(&f.db.changes, &mut messages).await,
+            "and nothing else"
+        );
     }
 
     #[tokio::test]
@@ -799,12 +946,11 @@ mod tests {
 
     #[tokio::test]
     async fn removing_a_member_ends_what_they_hear() {
-        use futures::StreamExt;
         let f = fixture().await;
         let ben = person(&f.db, "Ben").await;
         join(&f.db, f.workspace, ben).await;
-        let task = issue(&f.db, f.workspace, "LOC-1").await;
-        time::sleep(COALESCE * 3).await;
+        let task = issue(&f.db.pool, f.workspace, "LOC-1").await;
+        f.db.changes.settled().await;
         let engine = Arc::new(Engine::new(Db {
             pool: f.db.pool.clone(),
             data_dir: f.dir.clone(),
@@ -819,16 +965,12 @@ mod tests {
             .execute(&f.db.pool)
             .await
             .unwrap();
-        let ended = time::timeout(COALESCE * 6, messages.next())
-            .await
-            .expect("the stream ends rather than going quiet");
-        assert!(ended.is_none(), "{ended:?}");
+        let ended = heard(&f.db.changes, &mut messages).await;
+        assert!(ended.is_none(), "the stream ends: {ended:?}");
 
         // Nothing written afterwards reaches them.
-        comment(&f.db, task).await;
-        assert!(time::timeout(COALESCE * 4, messages.next())
-            .await
-            .map_or(true, |message| message.is_none()));
+        comment(&f.db.pool, task).await;
+        assert!(nothing_more(&f.db.changes, &mut messages).await);
     }
 
     #[tokio::test]
@@ -844,6 +986,6 @@ mod tests {
         .execute(&f.db.pool)
         .await
         .unwrap();
-        assert_eq!(settle(&mut f.events).await, Vec::new());
+        assert_eq!(settle(&mut f).await, Vec::new());
     }
 }
