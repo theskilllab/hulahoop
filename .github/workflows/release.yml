@@ -453,7 +453,8 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATER_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.UPDATER_PRIVATE_KEY_PASSWORD }}
-        run: pnpm --prefix apps/desktop tauri signer sign release/SHA256SUMS
+        # pnpm runs the signer inside apps/desktop, so the path is given in full.
+        run: pnpm --prefix apps/desktop tauri signer sign "$GITHUB_WORKSPACE/release/SHA256SUMS"
       - name: the signature is the updater key's
         # A signature from another key would make every host refuse the release.
         if: env.SIGNS == 'true'
