@@ -19,6 +19,7 @@ const api = vi.hoisted(() => ({
   milestoneReleases: vi.fn(),
   issueRelease: vi.fn(),
   writeReleaseNotes: vi.fn(),
+  releaseCi: vi.fn(),
 }));
 
 vi.mock("../releaseApi", async (importOriginal) => ({ ...(await importOriginal<typeof import("../releaseApi")>()), ...api }));
@@ -77,7 +78,7 @@ const saved = (over: Partial<Release> = {}): Release => ({
 
 function setup(releaseId: string | null = null) {
   const onClose = vi.fn();
-  render(<ReleaseSheet milestoneId="m1" repos={repos} releaseId={releaseId} onClose={onClose} />);
+  render(<ReleaseSheet milestoneId="m1" repos={repos} releaseId={releaseId} onClose={onClose} onPublished={vi.fn()} />);
   return { onClose };
 }
 
@@ -91,6 +92,7 @@ beforeEach(() => {
   api.previewRelease.mockResolvedValue(preview(PLAIN, "none"));
   api.writeReleaseNotes.mockResolvedValue(writing("writing"));
   api.release.mockResolvedValue(saved());
+  api.releaseCi.mockResolvedValue({ state: "passing", failedCheck: null, problem: null });
   api.saveReleaseDraft.mockImplementation(async (input) => saved({ ...input, id: input.id ?? "r-new" }));
 });
 

@@ -27,6 +27,8 @@ export interface FormState {
   prereleaseSet: boolean;
   error: string | null;
   busy: boolean;
+  /** The publish question is up; the fields stay as saved until it is answered. */
+  confirming: boolean;
 }
 
 /**
@@ -47,6 +49,9 @@ export type FormAction =
   | { type: "writing"; writing: NotesWriting }
   | { type: "prerelease"; value: boolean }
   | { type: "saving" }
+  | { type: "kept"; release: Release }
+  | { type: "asking" }
+  | { type: "notYet" }
   | { type: "refused"; message: string };
 
 export const initialForm: FormState = {
@@ -66,6 +71,7 @@ export const initialForm: FormState = {
   prereleaseSet: false,
   error: null,
   busy: false,
+  confirming: false,
 };
 
 /** A version with a suffix after its numbers, such as `v2.0.0-rc1`. */
@@ -151,7 +157,15 @@ export function releaseForm(state: FormState, action: FormAction): FormState {
       return { ...state, prerelease: action.value, prereleaseSet: true };
     case "saving":
       return { ...state, busy: true, error: null };
+    case "kept":
+      // Tasks, ticks and notes stay: a just-saved draft can come back without
+      // tasks until a fetch records its commit.
+      return { ...state, version: action.release.version, target: action.release.target, notesStored: action.release.notesEdited };
+    case "asking":
+      return { ...state, busy: false, confirming: true };
+    case "notYet":
+      return { ...state, confirming: false };
     case "refused":
-      return { ...state, busy: false, error: action.message };
+      return { ...state, busy: false, confirming: false, error: action.message };
   }
 }

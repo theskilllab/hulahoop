@@ -2,8 +2,10 @@ import { useEffect, useState } from "react";
 import type { Milestone, Project } from "../api";
 import type { ReleaseRow } from "../releaseApi";
 import { takeRequest } from "../releaseOpen";
+import { useContentsWriteMissing } from "../useReleases";
 import ReleaseSheet from "./ReleaseSheet";
 import ReleasesSection from "./ReleasesSection";
+import { useToast } from "./Toast";
 
 interface Props {
   milestone: Milestone;
@@ -18,6 +20,8 @@ export default function MilestoneReleases({ milestone, projects, releases, onSel
   // undefined: no sheet; null: a new release; a string: that saved release.
   const [open, setOpen] = useState<string | null | undefined>(undefined);
   const repos = projects.filter((project) => !milestone.projectId || project.id === milestone.projectId).flatMap((project) => project.repos);
+  const missingContentsWrite = useContentsWriteMissing(repos.map((repo) => repo.id));
+  const [toast, showToast] = useToast();
 
   // A task asked for a release before this page was on screen.
   useEffect(() => {
@@ -29,10 +33,26 @@ export default function MilestoneReleases({ milestone, projects, releases, onSel
 
   return (
     <>
-      <ReleasesSection releases={releases} onNew={repos.length ? () => setOpen(null) : null} onOpen={setOpen} />
+      <ReleasesSection
+        releases={releases}
+        onNew={repos.length ? () => setOpen(null) : null}
+        onOpen={setOpen}
+        missingContentsWrite={missingContentsWrite}
+      />
       {open !== undefined ? (
-        <ReleaseSheet key={open ?? "new"} milestoneId={milestone.id} repos={repos} releaseId={open} onClose={() => setOpen(undefined)} />
+        <ReleaseSheet
+          key={open ?? "new"}
+          milestoneId={milestone.id}
+          repos={repos}
+          releaseId={open}
+          onClose={() => setOpen(undefined)}
+          onPublished={(release) => {
+            setOpen(undefined);
+            showToast(`Published ${release.version} on GitHub`);
+          }}
+        />
       ) : null}
+      {toast}
     </>
   );
 }

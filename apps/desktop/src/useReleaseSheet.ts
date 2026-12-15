@@ -1,8 +1,17 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { initialForm, notesToSave, releaseForm, type FormAction, type FormState } from "./releaseForm";
+import { useReleaseCi } from "./useReleaseCi";
 import { useReleaseNotes } from "./useReleaseNotes";
 // Imported through the module so a test that stands in for the requests reaches the hook too.
-import { deleteReleaseDraft, previewRelease, release as readRelease, saveReleaseDraft, type Release } from "./releaseApi";
+import {
+  deleteReleaseDraft,
+  previewRelease,
+  publishRelease,
+  release as readRelease,
+  saveReleaseDraft,
+  type DraftInput,
+  type Release,
+} from "./releaseApi";
 
 /** How long the target must stay unchanged before the prefill is asked again. */
 const TARGET_PAUSE_MS = 400;
@@ -28,11 +37,13 @@ export function useReleaseSheet({
   firstRepoId,
   releaseId,
   onClose,
+  onPublished,
 }: {
   milestoneId: string;
   firstRepoId: string;
   releaseId: string | null;
   onClose: () => void;
+  onPublished: (release: Release) => void;
 }) {
   const [state, dispatch] = useReducer(releaseForm, initialForm);
   const [saved, setSaved] = useState<Release | null>(null);
@@ -68,6 +79,7 @@ export function useReleaseSheet({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- opened once; another release remounts the sheet
   }, []);
 
+  const ci = useReleaseCi(saved, state.target);
   const target = previewTarget(state, saved);
   const written = useReleaseNotes({
     state,
@@ -87,6 +99,20 @@ export function useReleaseSheet({
   function edit(action: FormAction) {
     setChanged(true);
     dispatch(action);
+  }
+
+  function draft(): DraftInput {
+    return {
+      id: saved?.id,
+      milestoneId: saved?.milestoneId ?? milestoneId,
+      repoId: state.repoId,
+      version: state.version.trim(),
+      name: state.name.trim() || null,
+      target: state.target,
+      prerelease: state.prerelease,
+      leftOut: state.leftOut,
+      notes: notesToSave(state),
+    };
   }
 
   const actions = {
@@ -113,18 +139,46 @@ export function useReleaseSheet({
     async save() {
       dispatch({ type: "saving" });
       try {
-        await saveReleaseDraft({
-          id: saved?.id,
-          milestoneId: saved?.milestoneId ?? milestoneId,
-          repoId: state.repoId,
-          version: state.version.trim(),
-          name: state.name.trim() || null,
-          target: state.target,
-          prerelease: state.prerelease,
-          leftOut: state.leftOut,
-          notes: notesToSave(state),
-        });
+        await saveReleaseDraft(draft());
         onClose();
+      } catch (cause) {
+        dispatch({ type: "refused", message: message(cause) });
+      }
+    },
+    /**
+     * Saves, reads the saved commit's CI, then puts the question up. The
+     * confirm does not save again: that would move the target to the branch
+     * head, away from the commit the CI was read for.
+     */
+    async askPublish() {
+      dispatch({ type: "saving" });
+      let kept: Release;
+      try {
+        kept = await saveReleaseDraft(draft());
+      } catch (cause) {
+        dispatch({ type: "refused", message: message(cause) });
+        return;
+      }
+      setSaved(kept);
+      setChanged(false);
+      dispatch({ type: "kept", release: kept });
+      await ci.read(kept.id);
+      dispatch({ type: "asking" });
+    },
+    notYet() {
+      dispatch({ type: "notYet" });
+    },
+    async publish() {
+      if (!saved) return;
+      dispatch({ type: "saving" });
+      try {
+        const result = await publishRelease(saved.id);
+        if (result.state === "published") {
+          onPublished(result);
+          return;
+        }
+        setSaved(result);
+        dispatch({ type: "refused", message: result.publishError ?? "GitHub did not publish the release. Try again." });
       } catch (cause) {
         dispatch({ type: "refused", message: message(cause) });
       }
@@ -141,5 +195,5 @@ export function useReleaseSheet({
     },
   };
 
-  return { state, saved, changed, actions };
+  return { state, saved, changed, ci: ci.ci, checking: ci.checking, againCi: ci.again, actions };
 }
