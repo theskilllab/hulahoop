@@ -1,19 +1,7 @@
-.task-tools { display: flex; flex-direction: column; gap: var(--s2); padding: var(--s2) var(--s4); }
-.tt-row { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
-.tt-new { margin-left: auto; }
-.tt-count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: var(--s4);
-  margin-left: var(--s1);
-  padding: 0 var(--s1);
-  border-radius: var(--r-pill);
-  background: var(--accent);
-  color: var(--accent-fg);
-  font-size: var(--fs-2xs);
-}
-.tt-filters[aria-pressed="true"] { border-color: var(--accent); color: var(--accent-text); }
+/* The rows sit a segment's tap reach apart, so neither row's tap area takes the other's. */
+.task-tools { display: flex; flex-direction: column; gap: var(--s2); padding: var(--s2) 0 0; }
+.tt-row { display: flex; align-items: center; gap: var(--s2); min-width: 0; padding: 0 var(--s4); }
+.tt-new { margin-left: auto; color: var(--accent-text); }
 .tt-filter { display: flex; flex-direction: column; gap: var(--s2); }
 .tt-filter .seg { align-self: stretch; }
 .tt-filter .seg button { flex: 1 1 0; }

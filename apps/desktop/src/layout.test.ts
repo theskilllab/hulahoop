@@ -296,7 +296,7 @@ describe("the phone stylesheet", () => {
 
   it("re-values the tokens for touch: 16px body text and 44px tap targets", () => {
     const tokens = bodiesFor(phoneCss, PHONE).join(";");
-    expect(declares(tokens.split(";").find((part) => part.includes("--fs-md")) ?? "", "--fs-md", "16px")).toBe(true);
+    expect(declares(tokens.split(";").find((part) => part.includes("--fs-body")) ?? "", "--fs-body", "16px")).toBe(true);
     expect(declares(tokens.split(";").find((part) => part.includes("--h-tap")) ?? "", "--h-tap", "44px")).toBe(true);
   });
 
@@ -314,8 +314,11 @@ describe("the phone stylesheet", () => {
     expect(panel).toMatch(/position:\s*fixed/);
   });
 
-  it("reserves the tab bar's strip under the stage", () => {
-    expect(bodiesFor(phoneCss, `${PHONE} .stage`).some((body) => declares(body, "padding-bottom", "var(--tabbar-clear)"))).toBe(true);
+  it("lets the lists scroll under the floating tab bar, their ends clear of it", () => {
+    expect(bodiesFor(phoneCss, `${PHONE} .stage`).some((body) => /padding-bottom/.test(body))).toBe(false);
+    for (const list of [".split-pane-list", ".task-list", ".pr-rows", ".cost-body", ".settings-content"]) {
+      expect(bodiesFor(phoneCss, `${PHONE} ${list}`).some((body) => declares(body, "padding-bottom", "var(--tabbar-clear)")), list).toBe(true);
+    }
   });
 });
 

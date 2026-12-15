@@ -1,5 +1,8 @@
+import { isMobileShell } from "./shell";
+
 // A trackpad pinch reaches the webview as a ctrl-wheel (Chromium, WebKitGTK) or as
 // Safari's gesture events (WKWebView). Left alone, either zooms the whole window.
+// On an iPhone or iPad a pinch is how a person zooms back out, so it is let through.
 const GESTURES = ["gesturestart", "gesturechange", "gestureend"] as const;
 const ACTIVE = { passive: false } as const;
 
@@ -8,7 +11,7 @@ function stopPinch(event: WheelEvent) {
 }
 
 function stopGesture(event: Event) {
-  event.preventDefault();
+  if (!isMobileShell()) event.preventDefault();
 }
 
 /** Stops a trackpad pinch from zooming the whole app. Returns the function that removes the guard. */

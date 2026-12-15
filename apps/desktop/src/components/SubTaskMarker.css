@@ -16,13 +16,9 @@
 @media (hover: hover) {
   .submark:hover { background: var(--line); color: var(--text); }
 }
-/* On a phone the marker is the only way to a parent's sub-tasks, so its tap
-   area grows; the negative margin keeps the card's row as tall as before. */
-[data-device="phone"] .submark {
-  min-height: var(--h-compact);
-  margin-block: calc(-1 * var(--s1));
-  padding-block: var(--s1);
-}
+/* On a phone the marker is the only way to a parent's sub-tasks: its tap area,
+   phone.css's shared `::before`, reaches a compact height while the box stays 16. */
+[data-device="phone"] .submark::before { inset-block: calc((100% - var(--h-compact)) / 2); }
 .submark:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .submark > :not(.sm-bar) { flex: none; }

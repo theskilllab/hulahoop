@@ -5,3 +5,8 @@
 @media (hover: hover) { .proposal-row:hover { background: var(--bg-2); } }
 .proposal-row[data-current="true"] { background: var(--accent-soft); }
 .proposal-row .inbox-item:hover, .proposal-row .inbox-item[aria-current="true"] { background: none; }
+/* On a phone the checkbox takes the icon's column, so a proposal's text starts
+   where a question's does. */
+[data-device="phone"] .proposal-row-check { width: var(--icon-lg); height: var(--icon-lg); margin-left: var(--s4); }
+[data-device="phone"] .proposal-row .inbox-item.proposal { grid-template-columns: minmax(0, 1fr) auto; padding-left: var(--s2); }
+[data-device="phone"] .inbox-item.proposal .inbox-item-icon { display: none; }

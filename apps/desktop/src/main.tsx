@@ -4,6 +4,7 @@ import App from "./App";
 import { preloadProse } from "./components/prose";
 import { WhatsNew } from "./components/WhatsNew";
 import { installDrag } from "./drag";
+import { installKeyboardInset } from "./keyboardInset";
 import { installExternalLinks } from "./links";
 import { installPageZoomGuard } from "./pageZoom";
 import { installSwipeBack } from "./swipeBack";
@@ -13,7 +14,7 @@ import "./phone.tasks.css";
 import "./phone.pulls.css";
 import "./phone.cost.css";
 
-import { loadShell, shellKind } from "./shell";
+import { isMobileShell, loadShell, shellKind } from "./shell";
 import { applyTheme, watchSystemTheme } from "./theme";
 
 applyTheme();
@@ -79,6 +80,7 @@ function markShell() {
 // The page has to know which shell it is in before App decides what to call.
 void loadShell().finally(() => {
   markShell();
+  if (isMobileShell()) installKeyboardInset();
   createRoot(document.getElementById("root")!).render(
     <React.StrictMode>
       <Boundary>

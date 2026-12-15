@@ -15,6 +15,7 @@ import Icon from "../Icon";
 import { useOnePane } from "../onePane";
 import PageHeader from "../PageHeader";
 import { CiChip, ConflictChip, ReviewChip, age, checkingConflicts, stateClass } from "../components/PullRequestChips";
+import PullRequestFilters from "../components/PullRequestFilters";
 import PullRequestPane from "../components/PullRequestPane";
 import { fmtWhen } from "../components/TaskBits";
 import { useToast } from "../components/Toast";
@@ -230,22 +231,14 @@ export default function PullRequests({
       ) : (
         <div className={showDetail && current ? "prsplit showdetail" : "prsplit"}>
           <div className="prlist">
-            <div className="pr-filters" role="group" aria-label="Filter">
-              {FILTERS.map((option) => (
-                <button
-                  key={option.value}
-                  type="button"
-                  aria-pressed={filter === option.value}
-                  onClick={() => {
-                    if (option.value === filter) return;
-                    setPrs(null);
-                    setFilter(option.value);
-                  }}
-                >
-                  {option.label}
-                </button>
-              ))}
-            </div>
+            <PullRequestFilters
+              options={FILTERS}
+              value={filter}
+              onPick={(next) => {
+                setPrs(null);
+                setFilter(next);
+              }}
+            />
             <div className="pr-rows" aria-busy={prs === null || syncing}>
               {prs === null ? (
                 Array.from({ length: 5 }, (_, index) => <div key={index} className="pr-skel" />)

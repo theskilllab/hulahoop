@@ -34,6 +34,7 @@
             at-spi2-atk
             openssl
             pkg-config
+            xvfb-run
           ]);
         in {
           default = pkgs.mkShell {

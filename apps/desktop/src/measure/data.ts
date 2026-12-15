@@ -91,7 +91,8 @@ const QUESTION = {
 
 const ISSUES = [
   task(1, { status: "blocked", pinnedCommentId: QUESTION.id, pinnedComment: QUESTION }),
-  task(2, { title: "Import the orchard plots from the old spreadsheet", subTasks: SUB_TASKS }),
+  // In the board's first column, so its sub-task marker is on the screen to be measured.
+  task(2, { title: "Import the orchard plots from the old spreadsheet", status: "backlog", subTasks: SUB_TASKS }),
   ...Array.from({ length: 28 }, (_, index) => task(index + 3)),
 ];
 
