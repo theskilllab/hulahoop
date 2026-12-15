@@ -25,6 +25,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # On Linux the checks are three jobs side by side: this one (Rust), `desktop`
+  # and `desktop-shell`. None needs another's output, and one after another they
+  # took twice as long as the longest of them. macOS runs `just ci` whole.
   ci:
     strategy:
       fail-fast: false
@@ -42,10 +45,6 @@ jobs:
           primary-key: nix-${{ runner.os }}-${{ env.NIX_INSTALLER }}-${{ hashFiles('flake.lock') }}
           restore-prefixes-first-match: nix-${{ runner.os }}-${{ env.NIX_INSTALLER }}-
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            . -> target
-            apps/desktop/src-tauri -> target
       - uses: pnpm/action-setup@v4
         with:
           version: 12.9.0
@@ -56,8 +55,11 @@ jobs:
         run: |
           sudo apt-get install -y bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # The check of the app's requests reads them with the app's own TypeScript.
+      - name: desktop dependencies
+        run: nix develop --command pnpm --prefix apps/desktop install --frozen-lockfile
       - name: ci
-        run: nix develop --command just ci
+        run: nix develop --command just ${{ matrix.os == 'ubuntu-latest' && 'ci-rust' || 'ci' }}
       # The package is built from scratch each time, about six minutes. On Linux the
       # nixos-vm job builds the same package and runs it, so only macOS needs it here,
       # and only on main: a pull request already compiles and tests everything above.
@@ -72,11 +74,6 @@ jobs:
       - name: a flake repository and a host repository side by side
         if: matrix.os == 'ubuntu-latest'
         run: nix develop --command bash tests/e2e/environments.sh flake host
-      # The desktop shell is a separate Cargo build; compiling it here means a shell
-      # bug fails on every push instead of on the next release tag.
-      - name: desktop shell compiles
-        if: matrix.os == 'ubuntu-latest'
-        run: nix develop --command just shell-check
       # GitHub's artifact storage timing out says nothing about the code, so the
       # upload cannot turn the job red; the step after it says so instead.
       - name: junit
@@ -93,6 +90,52 @@ jobs:
         run: |
           echo "::warning::The test report junit-${{ matrix.os }} was not stored: its upload failed."
           echo "The test report \`junit-${{ matrix.os }}\` was not stored: its upload failed. The job's result is that of its tests." >> "$GITHUB_STEP_SUMMARY"
+
+  # The desktop app's own checks: types, lint, tests and the build. No Rust.
+  desktop:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@v23
+        with:
+          source-tag: ${{ env.NIX_INSTALLER }}
+      - uses: nix-community/cache-nix-action@v7
+        with:
+          primary-key: nix-${{ runner.os }}-${{ env.NIX_INSTALLER }}-${{ hashFiles('flake.lock') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-${{ env.NIX_INSTALLER }}-
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.9.0
+      - name: desktop dependencies
+        run: nix develop --command pnpm --prefix apps/desktop install --frozen-lockfile
+      - name: ci
+        run: nix develop --command just ci-desktop
+
+  # The desktop shell is a separate Cargo build; compiling it here means a shell
+  # bug fails on every push instead of on the next release tag.
+  desktop-shell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@v23
+        with:
+          source-tag: ${{ env.NIX_INSTALLER }}
+      - uses: nix-community/cache-nix-action@v7
+        with:
+          primary-key: nix-${{ runner.os }}-${{ env.NIX_INSTALLER }}-${{ hashFiles('flake.lock') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-${{ env.NIX_INSTALLER }}-
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            apps/desktop/src-tauri -> target
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.9.0
+      - name: desktop dependencies
+        run: nix develop --command pnpm --prefix apps/desktop install --frozen-lockfile
+      - name: desktop shell compiles
+        run: nix develop --command just shell-check
 
   # Hulahoop on a machine with no nix: the binary a release ships, installed as a
   # service the way docs/UBUNTU.md says, a repository with no flake, the sandbox
