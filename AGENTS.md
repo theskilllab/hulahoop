@@ -47,6 +47,9 @@ Run these before handing work over, and quote their result:
 - **Tests sit in a `tests/` folder inside the module they test**, not at the
   bottom of the source file. Tests that go through a crate's public interface
   stay in the crate's own `tests/` directory.
+- **A test's database comes from `Db::open` or `TestDb`.** Both start from
+  one migrated copy, so opening is quick. Do not run the migrations by hand
+  in a test; a test that is about migrating is the exception, and says so.
 - **Import names; do not spell out paths in code.** This holds for our own
   modules, the standard library and other crates. Write
   `use crate::services::comments::Said;` at the top of the file and `Said` in

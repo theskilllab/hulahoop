@@ -13,6 +13,8 @@ use std::{fs, thread};
 mod backups;
 mod quiet;
 mod read_only;
+#[cfg(debug_assertions)]
+mod template;
 
 /// Copies kept beside the data, so a migration that rebuilds a parent table
 /// cannot cost a workspace.
@@ -177,6 +179,9 @@ impl Db {
 
         let file = contract::database_file(data_dir);
         backup_before_migrations(&file, data_dir);
+        // After the backup, which has nothing to copy on a first start.
+        #[cfg(debug_assertions)]
+        template::start(&file).await;
 
         let options = SqliteConnectOptions::from_str(&format!("sqlite://{}", file.display()))?
             .create_if_missing(true)
