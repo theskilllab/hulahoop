@@ -230,6 +230,9 @@ impl Engine {
             spend_turn,
         )
         .await?;
+        if asked == Asked::Person {
+            IssueService::let_through_in(&mut write, issue_id).await?;
+        }
         write.commit().await?;
 
         // Starting a run never moves the task. An agent works *in* the status it

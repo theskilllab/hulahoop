@@ -1,12 +1,15 @@
 //! What the links between tasks make the server do: which task may start,
 //! and what a task that finished releases.
 //!
-//! A task that has not started is held while a task it comes `after` has not
-//! finished, or while a sibling in its repository has not finished and has
-//! started or comes earlier and is out of Backlog. A person's Start passes
-//! the hold; the server's starts and Lumi's do not. A parent never runs: its
-//! status follows from its sub-tasks (`parents.rs`). Nothing tells a person
-//! what a task waits for; the log does.
+//! A task is held, at every turn the server starts, while a task it comes
+//! `after` has not finished, or while an unfinished sibling that may work in
+//! its repository comes first (`held_by_sibling` says when). Having run does
+//! not free a task: only a person's Start does, and the task remembers it
+//! (`issues.let_through_at`), so its later turns follow. The server's starts
+//! and Lumi's never pass a hold. A held task keeps its status and its work,
+//! and its next turn starts when what held it finishes. A parent never runs:
+//! its status follows from its sub-tasks (`parents.rs`). Nothing tells a
+//! person what a task waits for; the log does.
 
 use crate::engine::Engine;
 use crate::model::Issue;
@@ -18,13 +21,16 @@ use uuid::Uuid;
 /// Who asks for a run, which decides whether a hold applies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Asked {
-    /// A person's Start: it passes a hold.
+    /// A person's Start: it passes a hold and lets the task through for good.
     Person,
     /// The server's dispatch or Lumi: held tasks stay where they are.
     Server,
     /// A person sent a parent back to planning (`plan_again`): the one run a
     /// parent may have. Only `plan_again` passes it.
     PlanAgain,
+    /// The server runs a failed turn again: the turn had started, so no hold
+    /// is asked and nothing is remembered.
+    Again,
 }
 
 impl Engine {
@@ -36,11 +42,11 @@ impl Engine {
     }
 
     /// The key of a task that holds this one back; `None` when it is free.
-    /// A task that has started is never held, so a person's Start is needed
-    /// once and its later turns follow.
+    /// A task a person let through is never held, so a person's Start is
+    /// needed once and its later turns follow.
     pub(crate) async fn held_by(&self, issue: &Issue) -> Result<Option<String>> {
         let links = IssueLinkService::new(&self.db);
-        if links.has_started(issue.id).await? {
+        if links.let_through(issue.id).await? {
             return Ok(None);
         }
         if let Some(key) = links.held_by_after(issue.id).await? {
@@ -50,7 +56,7 @@ impl Engine {
     }
 
     /// Refuses a run on a parent, unless a person sent it back to planning,
-    /// and on a held task unless a person asks.
+    /// and on a held task when the server asks.
     pub(crate) async fn check_may_start(&self, issue: &Issue, asked: Asked) -> Result<()> {
         if asked == Asked::PlanAgain {
             return Ok(());
@@ -61,7 +67,7 @@ impl Engine {
                 issue.issue_key
             );
         }
-        if asked == Asked::Person {
+        if asked != Asked::Server {
             return Ok(());
         }
         if let Some(other) = self.held_by(issue).await? {

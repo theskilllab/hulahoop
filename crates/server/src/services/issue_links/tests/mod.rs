@@ -2,6 +2,7 @@ use super::*;
 use crate::services::testing::TestDb;
 
 mod holds;
+mod let_through;
 mod place_after;
 mod table;
 

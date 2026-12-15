@@ -150,7 +150,7 @@ impl Engine {
             Some(run.agent_id),
             run.parent_run_id,
             false,
-            Asked::Server,
+            Asked::Again,
             Some(hold),
         ))
         .await

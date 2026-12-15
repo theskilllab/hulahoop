@@ -108,7 +108,7 @@ impl Engine {
         let new = self
             .file_pieces(task, &pieces.parent, proposal, &mut entries)
             .await?;
-        self.give_first_piece_repo(task, &entries[0]).await?;
+        let chose = self.give_first_piece_repo(task, &entries[0]).await?;
         let linked = self.link_split(&entries).await?;
         let filed = Filed {
             task,
@@ -125,6 +125,9 @@ impl Engine {
         self.resume_answered_with(task.id, &planner_answer(&filed), Some(by), false)
             .await?;
         self.follow_family(task.id).await;
+        if chose {
+            self.start_if_free(&links.released_by(task.id).await?).await;
+        }
         let issues = IssueService::new(&self.db);
         let mut sub_tasks = vec![issues.get(task.id).await?];
         for piece in &new {
@@ -184,13 +187,16 @@ impl Engine {
     }
 
     /// A sub-task with no repository yet works where its entry says. No
-    /// agent chose it, so no choice is recorded.
-    async fn give_first_piece_repo(&self, task: &Issue, first: &Entry) -> Result<()> {
+    /// agent chose it, so no choice is recorded. Returns whether it wrote
+    /// one, as siblings that waited for the choice may now start.
+    async fn give_first_piece_repo(&self, task: &Issue, first: &Entry) -> Result<bool> {
         if task.repo_id.is_some() || first.repo_id.is_none() {
-            return Ok(());
+            return Ok(false);
         }
         let mut connection = self.db.pool.acquire().await?;
-        IssueService::set_repo_in(&mut connection, task.id, first.repo_id, &db::now_rfc3339()).await
+        IssueService::set_repo_in(&mut connection, task.id, first.repo_id, &db::now_rfc3339())
+            .await?;
+        Ok(true)
     }
 
     /// What the task waited for, each new piece waits for; what waited for

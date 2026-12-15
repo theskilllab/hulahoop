@@ -1,5 +1,5 @@
 //! What the links hold back: a task that waits for one it comes `after`, and
-//! a sub-task that waits for a sibling in its repository. The rules are the
+//! a sub-task that waits for a sibling that may work in its repository. The rules are the
 //! engine's (`waits.rs`); these are the reads they need.
 
 use super::sub_tasks::ORDER;
@@ -10,6 +10,12 @@ use uuid::Uuid;
 /// Merged, done or cancelled: a task that no longer holds anything back. A
 /// task closed without a repository never merges, so its status counts too.
 const FINISHED: &str = "(i.merged_at is not null or i.status in ('done', 'cancelled'))";
+
+/// Whether the sibling `i` has a run, of any kind.
+const I_RAN: &str = "exists (select 1 from runs r where r.issue_id = i.id)";
+
+/// Whether the task `t` that may be held has a run, of any kind.
+const T_RAN: &str = "exists (select 1 from runs r where r.issue_id = t.id)";
 
 /// Whether the family of the parent `p` is underway: the parent has not
 /// finished and one of its sub-tasks was worked on (a claimed run, or merged
@@ -34,10 +40,13 @@ impl IssueLinkService<'_> {
         .await?)
     }
 
-    /// The key of one sibling in the same repository that holds this
-    /// sub-task: unfinished, and either started or earlier in the order and
-    /// out of Backlog. Two sub-tasks with no repository count as the same
-    /// one, since they may be about to choose it.
+    /// The key of one unfinished sibling that holds this sub-task. Two
+    /// siblings match unless both chose a repository and chose different
+    /// ones: one with none may still choose the other's. An earlier sibling
+    /// holds once it is out of Backlog or has a run, unless this one has a
+    /// run and it has none; a later one holds only when it has a run and this
+    /// one has none. The two cases exclude each other, so siblings never wait
+    /// for each other.
     pub async fn held_by_sibling(&self, issue_id: Uuid) -> Result<Option<String>> {
         Ok(sqlx::query_scalar(&format!(
             "select i.issue_key from issue_links me
@@ -45,15 +54,27 @@ impl IssueLinkService<'_> {
                join issues i on i.id = s.issue_id
                join issues t on t.id = me.issue_id
               where me.issue_id = ?1 and me.kind = 'part_of'
-                and i.repo_id is t.repo_id and not {FINISHED}
-                and (exists (select 1 from runs r where r.issue_id = i.id)
-                     or (i.status <> 'backlog'
-                         and (s.position, s.created_at, s.issue_id) < (me.position, me.created_at, me.issue_id)))
+                and (i.repo_id is null or t.repo_id is null or i.repo_id = t.repo_id)
+                and not {FINISHED}
+                and case when (s.position, s.created_at, s.issue_id) < (me.position, me.created_at, me.issue_id)
+                         then (i.status <> 'backlog' or {I_RAN}) and not ({T_RAN} and not {I_RAN})
+                         else {I_RAN} and not {T_RAN} end
               order by s.position, s.created_at, s.issue_id limit 1"
         ))
         .bind(issue_id)
         .fetch_optional(&self.db.pool)
         .await?)
+    }
+
+    /// Whether a person started the task, which lets it past every hold for
+    /// good.
+    pub async fn let_through(&self, issue_id: Uuid) -> Result<bool> {
+        Ok(
+            sqlx::query_scalar("select let_through_at is not null from issues where id = ?")
+                .bind(issue_id)
+                .fetch_one(&self.db.pool)
+                .await?,
+        )
     }
 
     /// Whether any run was ever started on the task.

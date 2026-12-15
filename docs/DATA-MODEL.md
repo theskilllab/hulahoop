@@ -147,24 +147,41 @@ The engine decides this in `waits.rs`; the reads are in
 
 - **Finished** means merged, Done or Cancelled. A task closed without a
   repository never merges, so its status counts.
-- **Started** means the task has at least one run. A hold applies only to a
-  task that has not started, so a person's Start is needed once and its later
-  turns follow by themselves. An `after` link added to a started task holds
-  nothing.
-- A task that has not started is **held** while a task it reaches through
-  `after` links (any number of steps) has not finished, or, for a sub-task,
-  while a sibling in the same repository has not finished and either has
-  started or comes earlier in the order and is out of Backlog. An earlier
-  sibling in Backlog holds nothing: the order is not a hard dependency. Two
-  sub-tasks with no repository count as the same repository. Sub-tasks in
-  different repositories run together; in the queue of runs a parent's
+- **Let through** means a person started the task: `startRun`, `retry_run`
+  or a person's Resume of a failed run sets `issues.let_through_at`, once. A
+  task let through is never held again, so a person's Start is needed once
+  and its later turns follow by themselves. A run the server started does not
+  let a task through. Tasks that had a run before migration 0085 are let
+  through from their first run.
+- A task that is not let through is **held**, at every turn the server
+  starts, while a task it reaches through `after` links (any number of steps)
+  has not finished, also when the link was added after the task had runs.
+  A sub-task is also held by an unfinished sibling whose repository may be
+  its own: the same one, or either of the two has none yet, as it may still
+  choose the other's. Only two siblings that both chose, and chose different
+  repositories, never hold each other. Between such a sibling `i` and the
+  task `t`:
+
+  | `i` is | `t` waits for `i` when |
+  |---|---|
+  | earlier than `t` | `i` is out of Backlog or has a run, and not (`t` has a run and `i` has none) |
+  | later than `t` | `i` has a run and `t` has none |
+
+  An earlier sibling in Backlog that never ran holds nothing: the order is
+  not a hard dependency. The two rows exclude each other, so siblings never
+  wait for each other. In the queue of runs a parent's
   sub-tasks keep the slots the ranking gave them and fill them in position
   order. A sub-task is ranked by its parent's priority, not its own, and once
   its family is underway it goes before other tasks of that priority
   (`docs/WORKFLOW.md`, "Which queued run goes first").
+- A task held between turns keeps its status and its work; it gets no next
+  run, and the next turn starts when what held it finishes. When a sub-task's
+  repository is chosen, its siblings are dispatched again, as one that waited
+  only for the choice may now start.
 - The server's dispatch and Lumi's `start_run` do not start a held task; the
   dispatch is silent (a log line names the holder), Lumi's is refused. A
-  person's Start (`startRun`, `retry_run`) passes the hold.
+  person's Start (`startRun`, `retry_run`) passes the hold. The server running
+  a failed turn again (a remedy) passes it too, and lets nothing through.
 - A **parent** gets no run, from anyone, and no pull request. A task with a
   pull request or a live run cannot be given sub-tasks.
 - When a task becomes Done or Cancelled, the tasks with an `after` link to it

@@ -1,6 +1,7 @@
 //! Each reading's remedy, its bound, and what the task says about it.
 
 use super::*;
+use crate::services::IssueLinkService;
 
 const GIB: i64 = 1 << 30;
 
@@ -312,4 +313,39 @@ async fn a_memory_floor_is_never_below_what_the_run_used() {
 
     let again = the_remedy_run(&stage).await;
     assert!(again.memory_floor_bytes.unwrap_or_default() >= 12 * GIB);
+}
+
+/// D5: running a failed turn again is no new start. It passes a hold the
+/// task came under mid-turn, and does not let the task through for good.
+#[tokio::test]
+async fn a_turn_run_again_passes_a_hold_and_lets_nothing_through() {
+    let stage = ready("held").await;
+    let pool = &stage.engine.db.pool;
+    let (workspace, project): (Uuid, Uuid) =
+        sqlx::query_as("select workspace_id, project_id from issues where id = ?")
+            .bind(stage.issue)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let before = Uuid::now_v7();
+    let at = Utc::now().to_rfc3339();
+    sqlx::query("insert into issues (id, workspace_id, project_id, issue_key, number, title, status, created_at, updated_at) values (?,?,?,'DEC-2',2,'Before','todo',?,?)")
+        .bind(before).bind(workspace).bind(project).bind(&at).bind(&at)
+        .execute(pool).await.unwrap();
+    IssueLinkService::new(&stage.engine.db)
+        .add_after(stage.issue, before, &at)
+        .await
+        .unwrap();
+
+    stage.finish(session_expired()).await;
+
+    let again = the_remedy_run(&stage).await;
+    assert_eq!(again.status, "queued", "the hold does not stop it");
+    let let_through: Option<String> =
+        sqlx::query_scalar("select let_through_at from issues where id = ?")
+            .bind(stage.issue)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(let_through, None, "no person started the task");
 }
