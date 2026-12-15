@@ -179,6 +179,24 @@ describe("App on a phone", () => {
     expect(tab("Settings").getAttribute("aria-current")).toBe("page");
   });
 
+  it("closes Settings when another tab is picked, and shows that tab", async () => {
+    await boot();
+    await userEvent.click(tab("Settings"));
+    expect(settings()).toBeTruthy();
+    await userEvent.click(tab("Inbox, 2"));
+    expect(screen.queryByTestId("screen-settings")).toBeNull();
+    expect(screen.getByTestId("screen-inbox")).toBeTruthy();
+    expect(tab("Inbox, 2").getAttribute("aria-current")).toBe("page");
+  });
+
+  it("closes Settings when Tasks is picked", async () => {
+    await boot();
+    await userEvent.click(tab("Settings"));
+    await userEvent.click(tab("Tasks"));
+    expect(screen.queryByTestId("screen-settings")).toBeNull();
+    expect(tab("Tasks").getAttribute("aria-current")).toBe("page");
+  });
+
   it("cannot reach Workspace settings, even from a link that asks for them", async () => {
     await boot();
     await userEvent.click(screen.getByRole("button", { name: "Lumi settings" }));
