@@ -3,8 +3,10 @@ import { addComment, gql, type Agent, type Comment, type Issue, type Run } from 
 import type { LumiAction } from "../lumiApi";
 import { shownRuns, taskOfRun, useRollMode } from "../effortRoll";
 import { answerText, commentRoles, type CommentRole } from "../questionAnswer";
+import { sendOnIssue } from "../sendOnApi";
 import { useSplitProposal } from "../splitApi";
 import { useStoppedTurn } from "../turnApi";
+import AnswerActions from "./AnswerActions";
 import EffortRoll from "./EffortRoll";
 import LumiActivityRow from "./LumiActivityRow";
 import type { MentionCandidate } from "./MentionEditor";
@@ -243,7 +245,7 @@ export function RunCard({
  * person who wants to steer the next turn comments first.
  */
 export function BlockedQuestion({ issue, question, onChanged, onError }: {
-  issue: Pick<Issue, "id" | "blockedBy">;
+  issue: Pick<Issue, "id" | "blockedBy" | "sendOn">;
   question: Comment | null;
   onChanged: () => void | Promise<void>;
   onError: (message: string) => void;
@@ -253,14 +255,12 @@ export function BlockedQuestion({ issue, question, onChanged, onError }: {
   const asked = question?.authorType === "agent";
   const split = useSplitProposal(issue.id, asked && question ? question.id : null);
   const stopped = useStoppedTurn(issue.id, question?.authorType === "server" ? question.id : null);
-  async function resume() {
+  async function resume(sendOn = false) {
     if (asked && !answer.trim()) return;
     setBusy(true);
     try {
-      await gql(`mutation ($id: UUID!, $answer: String!) { resumeIssue(issueId: $id, answer: $answer) { id } }`, {
-        id: issue.id,
-        answer: asked ? answer.trim() : "",
-      });
+      if (sendOn) await sendOnIssue(issue.id, answer.trim());
+      else await gql(`mutation ($id: UUID!, $answer: String!) { resumeIssue(issueId: $id, answer: $answer) { id } }`, { id: issue.id, answer: asked ? answer.trim() : "" });
       setAnswer("");
       await onChanged();
     } catch (cause) {
@@ -307,11 +307,15 @@ export function BlockedQuestion({ issue, question, onChanged, onError }: {
       ) : (
         <p className="dim blocked-hint">Resuming sends the task back to where it was, with a fresh count of turns. To steer the next turn, comment first.</p>
       )}
-      <div className="row end">
-        <button type="button" className="primary" disabled={busy || (asked && !answer.trim())} onClick={() => void resume()}>
-          {asked ? "Answer and resume" : "Resume"}
-        </button>
-      </div>
+      {asked ? (
+        <AnswerActions offer={issue.sendOn} disabled={busy || !answer.trim()} onResume={() => void resume()} onSendOn={() => void resume(true)} />
+      ) : (
+        <div className="row end">
+          <button type="button" className="primary" disabled={busy} onClick={() => void resume()}>
+            Resume
+          </button>
+        </div>
+      )}
     </div>
   );
 }

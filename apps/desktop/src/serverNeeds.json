@@ -1647,6 +1647,25 @@
         "UUID"
       ]
     },
+    "sendOnIssue": {
+      "args": {
+        "answer": {},
+        "issueId": {}
+      },
+      "fields": {
+        "id": {},
+        "status": {}
+      },
+      "screens": [
+        "Inbox",
+        "Issue detail",
+        "Tasks"
+      ],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    },
     "setAgentInstructions": {
       "args": {
         "agentId": {},
@@ -2936,6 +2955,13 @@
         },
         "runsExcludedFromCap": {},
         "runsSinceCap": {},
+        "sendOn": {
+          "fields": {
+            "asker": {},
+            "nextAgent": {},
+            "status": {}
+          }
+        },
         "splitProposal": {
           "fields": {
             "askedAgain": {},

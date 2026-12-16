@@ -208,7 +208,7 @@ impl Engine {
 
     /// Refuses to resume a parent whose Blocked is derived from its
     /// sub-tasks: the answers it waits for are theirs.
-    async fn check_not_blocked_by_sub_tasks(&self, issue: &Issue) -> Result<()> {
+    pub(super) async fn check_not_blocked_by_sub_tasks(&self, issue: &Issue) -> Result<()> {
         if !self.blocked_by_sub_tasks(issue).await? {
             return Ok(());
         }

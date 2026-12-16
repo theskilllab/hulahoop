@@ -15,8 +15,8 @@ use crate::changes::WorkspaceChange;
 use crate::decisions::{Decision, DecisionSetup};
 use crate::effort::Effort;
 use crate::engine::Engine;
-use crate::engine::StoppedTurn;
 use crate::engine::{priority as checked_priority, CLEANUP_MOVED};
+use crate::engine::{SendOnOffer, StoppedTurn};
 use crate::github::{GithubInstallation, GithubRepo};
 use crate::mentions::Mention;
 use crate::model::SkillUsage;
@@ -2287,6 +2287,18 @@ impl Mutation {
             .await?)
     }
 
+    /// Answer an agent's question without a turn: the answer stays on the
+    /// task for the next agent, and the task goes where the asker's finished
+    /// turn would have sent it.
+    async fn send_on_issue(
+        &self,
+        ctx: &Context<'_>,
+        issue_id: Uuid,
+        answer: String,
+    ) -> async_graphql::Result<Issue> {
+        send_on::send(ctx, issue_id, answer).await
+    }
+
     /// Answer the question Lumi left on a task: the answer becomes the
     /// person's comment on it and the question leaves the Inbox.
     async fn answer_lumi_question(
@@ -2635,6 +2647,12 @@ impl Issue {
     /// The turn a decision model's reading stopped, while the task waits on it.
     async fn stopped_turn(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<StoppedTurn>> {
         turn_readings::stopped(ctx, self).await
+    }
+
+    /// What the answer box offers besides resuming: answering without a turn
+    /// for the agent that asked. None when the task cannot be sent on.
+    async fn send_on(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<SendOnOffer>> {
+        send_on::offer(ctx, self).await
     }
 
     /// Blocked only because every unfinished sub-task is; nothing on this
@@ -3106,6 +3124,7 @@ mod release_notes;
 mod releases;
 mod repository;
 mod routines;
+mod send_on;
 mod splits;
 mod stuck;
 #[cfg(test)]

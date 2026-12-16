@@ -68,13 +68,19 @@ impl Engine {
         if issue.status_enum() == IssueStatus::Cancelled || blocked_on_its_own(&issue) {
             return Ok(());
         }
-        let standings = IssueLinkService::new(&self.db)
-            .sub_task_standings(parent)
-            .await?;
-        let Some(derived) = derive(&rule_input(&standings)) else {
+        let Some(derived) = self.derived_status(parent).await? else {
             return Ok(());
         };
         self.write_derived(&issue, derived).await
+    }
+
+    /// The status `parent`'s sub-tasks give it, written nowhere; `None` when
+    /// no sub-task counts and the parent stays where it is.
+    pub(crate) async fn derived_status(&self, parent: Uuid) -> Result<Option<IssueStatus>> {
+        let standings = IssueLinkService::new(&self.db)
+            .sub_task_standings(parent)
+            .await?;
+        Ok(derive(&rule_input(&standings)))
     }
 
     async fn family_parent(&self, issue_id: Uuid) -> Result<Option<Uuid>> {
