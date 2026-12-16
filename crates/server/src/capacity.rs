@@ -18,6 +18,7 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
+pub mod light;
 pub mod reason;
 
 const GIB: u64 = 1 << 30;

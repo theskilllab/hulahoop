@@ -95,6 +95,11 @@ impl RunService<'_> {
         .await?)
     }
 
+    /// The runs a runner has going.
+    pub async fn running_on_runner(&self, _runner_id: &str) -> Result<Vec<Run>> {
+        todo!("RunService::running_on_runner: the runs with status running on this runner")
+    }
+
     /// The tasks that have a run going.
     pub async fn tasks_with_a_running_run(&self) -> Result<Vec<Uuid>> {
         Ok(

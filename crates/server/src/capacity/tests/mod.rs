@@ -12,6 +12,7 @@ use tokio::time;
 
 mod family;
 mod held;
+mod light;
 mod reason;
 
 /// The sentence a refused admission says, or none when the run may start.
@@ -825,7 +826,7 @@ async fn a_run_that_waited_too_long_is_not_overtaken() {
             scratch,
             None,
             world.developer,
-            (100_000_000, 0.1, 1_000),
+            (2_000_000_000, 0.1, 1_000),
         )
         .await;
     }
@@ -1380,7 +1381,7 @@ async fn big_and_small(world: &World) -> Capacity {
             scratch,
             None,
             world.developer,
-            (100_000_000, 0.1, 1_000),
+            (2_000_000_000, 0.1, 1_000),
         )
         .await;
     }
