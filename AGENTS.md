@@ -12,10 +12,14 @@ is being moved over step by step; do not fix it in passing.
 
 Run these before handing work over, and quote their result:
 
-- `just fmt-check`
-- `just lint`
-- `just test`
-- `just lint-ui` and `just test-ui`, when the change touches `apps/desktop`
+- `just ci-rust`, when the change touches `crates/`, `apps/desktop/src-tauri`,
+  `Cargo.toml`, `Cargo.lock` or anything else Rust is built from
+- `just ci-desktop`, when the change touches `apps/desktop` outside `src-tauri`
+- both, when it touches both; neither, when it changes documentation only
+
+Run only the half the change touches: CI runs both on every pull request, and a
+Rust build for a change that has no Rust in it holds memory other work is
+waiting for. When unsure which half a file belongs to, run both.
 
 ## A failed check on a pull request
 
