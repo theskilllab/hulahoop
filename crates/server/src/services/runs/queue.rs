@@ -96,8 +96,13 @@ impl RunService<'_> {
     }
 
     /// The runs a runner has going.
-    pub async fn running_on_runner(&self, _runner_id: &str) -> Result<Vec<Run>> {
-        todo!("RunService::running_on_runner: the runs with status running on this runner")
+    pub async fn running_on_runner(&self, runner_id: &str) -> Result<Vec<Run>> {
+        Ok(sqlx::query_as::<_, Run>(
+            "select * from runs where status = 'running' and runner_id = ?",
+        )
+        .bind(runner_id)
+        .fetch_all(&self.db.pool)
+        .await?)
     }
 
     /// The tasks that have a run going.

@@ -83,7 +83,7 @@ impl Reason {
             Reason::OtherRun => "Waiting for this task's other run to finish".to_string(),
             Reason::Behind { key } => format!("Behind {key} in the queue"),
             Reason::FurtherAlong { key } => format!("{key} goes first, as it is further along"),
-            Reason::KeptFor { .. } => todo!("Reason::KeptFor sentence"),
+            Reason::KeptFor { key } => format!("The room left is kept for {key}"),
         }
     }
 

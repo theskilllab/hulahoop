@@ -204,3 +204,13 @@ other tasks, so a started family is finished rather than overtaken by newer
 tasks. A sub-task's own priority does not move the queue. A change takes effect
 on runs already queued, at the next ranking. The runner orders its live runs by
 the same key, without step 1.
+
+A run that has waited more than ten minutes for room **holds the queue**: runs
+ranked below it wait behind it. When it waits for memory, a **light turn**, one
+predicted from the same history to need 1 GB or less, may still start beside
+it, if it fits what is spare now. No more light turns run at once than
+`(the runner's memory when idle - the waiting run's need) / 1 GB`, worked out
+at every claim, so the waiting run's room is there once the heavy runs end. A
+light turn stopped by that limit says "The room left is kept for KEY". Nothing
+passes a run that waits for disk or cores: a light turn takes disk too, and
+disk does not come back when a run ends.
