@@ -8,8 +8,9 @@ type View = "signin" | "token" | "register";
 /**
  * The first screen: work on this Mac, or on a server. Hulahoop's server owns the
  * repository, the database and the runner, so for a server the desktop only needs
- * an address and an account or token: point it at a machine with nix, direnv, jj
- * and the agent CLIs and the loop runs there.
+ * an address and an account or token: point it at a machine with jj and the
+ * agent CLIs (and nix and direnv, when a repository uses a nix flake for its
+ * tools) and the loop runs there.
  */
 export default function Connect({
   onConnected,
