@@ -62,3 +62,19 @@ pub(super) fn log_memory_step(step: MemoryGuard, run_id: &str, free_mb: u64, sta
         }
     }
 }
+
+/// Why a light run ended: it held more than its allowance without asking
+/// for build room, so it is started again and told to ask first. Figures in
+/// whole MB, the largest process by name and size.
+pub(super) fn over_allowance_message(
+    allowance_mb: u64,
+    held_mb: u64,
+    largest: Option<(&str, u64)>,
+) -> String {
+    let largest = largest
+        .map(|(name, mb)| format!(", {mb} MB of it in {name}"))
+        .unwrap_or_default();
+    format!(
+        "this run was stopped because it used more than the {allowance_mb} MB a turn starts with, without asking for build room: it held {held_mb} MB{largest}. It is started again by itself and told to ask first."
+    )
+}

@@ -30,6 +30,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 use std::{thread, time};
 
+mod room;
 mod run_memory;
 
 use run_memory::is_memory_stop;
@@ -97,6 +98,9 @@ pub struct Need {
     /// the host. None when the server set no limit.
     pub max_cores: Option<usize>,
     pub rank: Rank,
+    /// The run starts light: `memory_bytes` is its allowance until it is
+    /// granted build room.
+    pub light: bool,
 }
 
 impl Need {
@@ -108,6 +112,7 @@ impl Need {
         cpu_cores: 1.0,
         max_cores: None,
         rank: Rank::UNRANKED,
+        light: false,
     };
 
     /// The `need` of a claim envelope; the defaults when the server sent none.
@@ -128,6 +133,7 @@ impl Need {
                 .filter(|cores| *cores > 0)
                 .map(|cores| cores as usize),
             rank: Rank::from_envelope(&need["rank"]),
+            light: need["light"].as_bool().unwrap_or(false),
         }
     }
 }
@@ -472,7 +478,12 @@ struct Usage {
 /// and the loop that decides whether another run fits beside it.
 #[derive(Debug)]
 pub struct Meter {
-    pub need: Need,
+    /// The need the run was claimed with; read through `need()`.
+    first: Need,
+    /// The build room the server granted a light run, once.
+    granted: OnceLock<Need>,
+    /// Whether the agent's process lives: a light run's ceiling holds only then.
+    agent_live: AtomicBool,
     rss: AtomicU64,
     /// How much the run's checkout has grown so far, as last walked.
     grown: AtomicU64,
@@ -506,7 +517,9 @@ pub struct LiveUse {
 impl Meter {
     pub fn new(need: Need) -> Arc<Meter> {
         Arc::new(Meter {
-            need,
+            first: need,
+            granted: OnceLock::new(),
+            agent_live: AtomicBool::new(false),
             rss: AtomicU64::new(0),
             grown: AtomicU64::new(0),
             usage: Mutex::new(Usage::default()),
@@ -589,7 +602,7 @@ impl Meter {
 
     /// The most cores the server allows the run, when it set a limit.
     pub fn max_cores(&self) -> Option<usize> {
-        self.need.max_cores
+        self.need().max_cores
     }
 
     /// Confines the run to `cores` from now on. Returns whether that changed.
@@ -692,7 +705,7 @@ impl Meter {
     /// What the run holds now beside what it is expected to.
     pub fn live_use(&self) -> LiveUse {
         LiveUse {
-            need: self.need,
+            need: self.need(),
             rss: self.rss(),
             grown: self.grown.load(Ordering::Relaxed),
         }
@@ -893,6 +906,7 @@ pub fn capacity(host: &Host, live: &[LiveUse], max_runs: usize) -> Value {
         "cpuCores": cpu,
         "maxRuns": max_runs,
         "running": live.len(),
+        "heavy": live.iter().filter(|run| !run.need.light).count(),
         "pressure": host.memory_available < memory_reserve,
         "idleMemoryBytes": idle_memory,
         "idleDiskBytes": idle_disk,

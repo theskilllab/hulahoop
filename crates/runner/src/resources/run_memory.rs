@@ -11,7 +11,10 @@ use std::process::Command;
 /// Whether a completion's `stop_kind` says the memory guard stopped the run.
 pub(super) fn is_memory_stop(kind: Option<&Value>) -> bool {
     let kind = kind.and_then(Value::as_str).and_then(StopKind::parse);
-    matches!(kind, Some(StopKind::MemoryQueued | StopKind::MemoryLone))
+    matches!(
+        kind,
+        Some(StopKind::MemoryQueued | StopKind::MemoryLone | StopKind::OverAllowance)
+    )
 }
 
 impl Meter {

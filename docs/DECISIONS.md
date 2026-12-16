@@ -43,7 +43,8 @@ is still asked, so the two can be compared.
 | --- | --- |
 | `timeout` | the runner reports the run timed out |
 | `auth` | the harness ended with its own expired-session error (`session_expired`) |
-| `out_of_memory` | the runner's memory guard stopped the run (stop kind `memory_queued` or `memory_lone`) |
+| `out_of_memory` | the runner's memory guard stopped the run (stop kind `memory_queued` or `memory_lone`), or the runner stopped a light run over its allowance (`over_allowance`) |
+| `timeout` | the runner stopped a run that waited 240 minutes for build room (`room_wait`) |
 | `setup` | the repository's setup command failed (stop kind `setup`) |
 
 The category the cost screen shows is not a certain reading: it is stored as
@@ -66,6 +67,8 @@ person and counts. Code: `crates/server/src/failures/kind.rs`.
 | `tools_unreachable` | the runner: Hulahoop's tools did not answer | `runner` | no | yes |
 | `memory_queued` | the runner: stopped for memory beside other runs | `runner` | no | yes |
 | `memory_lone` | the runner: the only run, stopped for memory | `out_of_memory` | yes | no |
+| `over_allowance` | the runner: a light run held more than its allowance without asking for build room | `out_of_memory` | yes | no |
+| `room_wait` | the runner: the run waited 240 minutes for build room | `timeout` | yes | no |
 | `report_refused` | the server or the runner: the report of the run's end was refused | `runner` | no | no |
 | `server_error` | the server: it could not finish the run | `runner` | no | no |
 | `setup` | the runner: the setup command failed and the agent did not start | `setup` | yes | no |
@@ -82,7 +85,7 @@ changed no files" failure carry no kind.
 | Answer | Meaning | What Hulahoop does | Bound | When the bound is used up |
 | --- | --- | --- | --- | --- |
 | `auth` | a login, token or key was missing, expired or refused | runs the turn again now; a run claimed later starts with the current sign-in | 1 | Blocked: "Sign in again in Connectors, then resume." |
-| `out_of_memory` | a process ran out of memory | queues the turn again with 1.5 times the larger of what the run used and what was predicted as its memory need; it starts when the host has that much | 1 | Blocked, with the runner's reason |
+| `out_of_memory` | a process ran out of memory | queues the turn again with 1.5 times the larger of what the run used and what was predicted as its memory need; it starts when the host has that much. After `over_allowance` the next try gets no memory floor: it is told to call `ask_for_build_room` first | 1 | Blocked, with the runner's reason |
 | `rate_limit` | the provider asked to slow down | runs the turn again after a wait: 2 minutes, then 10 | 2, shared with `network` | Blocked |
 | `network` | a connection failed, or a provider answered 5xx or was overloaded | the same | 2, shared with `rate_limit` | Blocked |
 | `setup` | the setup command or the checkout's preparation failed | never runs it again by itself: Blocked, with the setup output quoted. Also for a run declared dead, which the sweep would otherwise start again blindly | - | - |

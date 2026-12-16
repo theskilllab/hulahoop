@@ -161,8 +161,11 @@ pub(crate) fn own_reading(run: &Run, ended: Ended) -> Option<&'static str> {
         return Some("auth");
     }
     match run.stop()? {
-        StopKind::MemoryQueued | StopKind::MemoryLone => Some("out_of_memory"),
+        StopKind::MemoryQueued | StopKind::MemoryLone | StopKind::OverAllowance => {
+            Some("out_of_memory")
+        }
         StopKind::Setup => Some("setup"),
+        StopKind::RoomWait => Some("timeout"),
         _ => None,
     }
 }
@@ -187,6 +190,15 @@ fn ran_again_line(
     };
     format!(
         "Ran again by itself: {phrase} ({}). Cancel the run to stop it.",
+        reading.who()
+    )
+}
+
+/// The task's line for a light turn run again because it used more than
+/// its allowance without asking for build room.
+fn asked_first_line(reading: &FailureReading) -> String {
+    format!(
+        "Ran again by itself: it used more than the memory a turn starts with, without asking for build room; this try is told to ask first ({}). Cancel the run to stop it.",
         reading.who()
     )
 }

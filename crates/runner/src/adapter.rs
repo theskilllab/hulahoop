@@ -203,6 +203,9 @@ pub fn invocation(
                 "BASH_MAX_TIMEOUT_MS".to_string(),
                 (90 * 60 * 1000).to_string(),
             ));
+            // ask_for_build_room holds the call for up to 240 s while the run
+            // waits for build room; the tool call must outlast it.
+            env.push(("MCP_TOOL_TIMEOUT".to_string(), (300 * 1000).to_string()));
             args.push(message.to_string());
             ("claude".to_string(), args)
         }

@@ -19,6 +19,7 @@ use tokio::{task, time};
 mod again;
 mod ending;
 mod prepared;
+mod room;
 mod setup;
 mod start;
 #[cfg(test)]
@@ -26,6 +27,7 @@ mod tests;
 
 use ending::harness_ending;
 use prepared::{has_references, Prepared, Step};
+use room::{out_of_time, room_wait_message, RoomClock};
 use setup::SetupTurn;
 
 /// The turn's plan: `plan.md` in the artifact directory, when it is there, not
@@ -137,11 +139,8 @@ impl Executor {
             let mut beats = 0u64;
             loop {
                 every.tick().await;
-                if let Ok(Some(status)) = client.heartbeat(&run_id, None, None).await {
-                    if run_is_over(&status) {
-                        tracing::info!(run_id, %status, "the server stopped the run");
-                        watch.stop();
-                    }
+                if let Ok(beat) = client.heartbeat(&run_id, None, None).await {
+                    watch.heard(&run_id, &beat);
                 }
                 beats += 1;
                 if beats.is_multiple_of(DISK_SAMPLE_EVERY) {
@@ -933,14 +932,10 @@ impl Executor {
         Ok(())
     }
 
-    /// One heartbeat for the agent `pid`; a reply that says the server has
-    /// stopped the run stops it here too.
+    /// One heartbeat for the agent `pid`; the watch hears the reply.
     pub(super) async fn beat(&self, run_id: &str, pid: i64, watch: &RunWatch) {
-        if let Ok(Some(status)) = self.client.heartbeat(run_id, Some(pid), Some(pid)).await {
-            if run_is_over(&status) {
-                tracing::info!(run_id, %status, "the server stopped the run");
-                watch.stop();
-            }
+        if let Ok(beat) = self.client.heartbeat(run_id, Some(pid), Some(pid)).await {
+            watch.heard(run_id, &beat);
         }
     }
 
@@ -1009,6 +1004,7 @@ impl Executor {
         // group is killed if the server stops the run.
         watch.enter(pid);
         meter.agent_is(pid);
+        meter.agent_runs(true);
         meter.sample(pid);
         self.beat(run_id, pid, watch).await;
 
@@ -1046,6 +1042,7 @@ impl Executor {
 
         let heartbeat_every = Duration::from_secs(hulahoop_core::HEARTBEAT_INTERVAL_SECS as u64);
         let mut next_heartbeat = Instant::now() + heartbeat_every;
+        let mut room = RoomClock::default();
         // The transcript is an artifact the review screen reads, so it is written
         // where the server expects it while the run is still going.
         // A reminder pass adds to the first pass's transcript.
@@ -1105,13 +1102,22 @@ impl Executor {
                 _ = time::sleep(wait) => {
                     meter.sample(pid);
                     self.beat(run_id, pid, watch).await;
+                    room.tick(watch, heartbeat_every);
                     next_heartbeat = Instant::now() + heartbeat_every;
                 }
             }
-            if started.elapsed() > wall_clock {
-                outcome.timed_out = true;
-                kill_run(pid, meter);
-                break;
+            match out_of_time(started.elapsed(), room.waited(), wall_clock) {
+                Some(StopKind::RoomWait) => {
+                    kill_run(pid, meter);
+                    outcome.stopped(StopKind::RoomWait, room_wait_message());
+                    break;
+                }
+                Some(_) => {
+                    outcome.timed_out = true;
+                    kill_run(pid, meter);
+                    break;
+                }
+                None => {}
             }
             if let Some((kind, stop)) = watch.memory_stop() {
                 kill_run(pid, meter);
@@ -1136,6 +1142,8 @@ impl Executor {
                 break;
             }
         }
+        meter.agent_runs(false);
+        outcome.waited = room.waited();
 
         if outcome.timed_out {
             outcome.stopped(
@@ -1263,7 +1271,8 @@ impl Executor {
                 return;
             }
         };
-        let used = (pass.started.elapsed().as_secs() / 60) as i64;
+        let used = pass.started.elapsed().saturating_sub(outcome.waited);
+        let used = (used.as_secs() / 60) as i64;
         let minutes =
             hulahoop_core::TOOL_REMINDER_MINUTES.min((pass.wall_clock_minutes - used).max(1));
         outcome.reminded = true;

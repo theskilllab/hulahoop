@@ -45,7 +45,7 @@ fn an_envelope_says_whether_the_run_starts_light() {
     assert!(need.light);
     assert_eq!(need.memory_bytes, GIB);
     assert!(!Need::from_envelope(&json!({ "memoryBytes": GIB })).light);
-    assert!(!Need::DEFAULT.light);
+    const { assert!(!Need::DEFAULT.light) };
 }
 
 #[test]

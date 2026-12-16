@@ -9,6 +9,8 @@ use crate::repo_choice;
 use crate::services::{RepoService, SkillService};
 use hulahoop_core::runspec::SkillInput;
 
+mod ask_first;
+
 /// The contract every turn has to read: what the server hands over, the
 /// tools a turn ends through, and how a turn ends. It is the server's own text and part
 /// of every prompt; it is not a skill, and nobody attaches or edits it.

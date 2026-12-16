@@ -89,8 +89,8 @@ impl Executor {
         outcome: &mut Outcome,
         pass: &ReminderPass<'_>,
     ) -> bool {
-        let used = (pass.started.elapsed().as_secs() / 60) as i64;
-        let minutes = pass.wall_clock_minutes - used;
+        let used = pass.started.elapsed().saturating_sub(outcome.waited);
+        let minutes = pass.wall_clock_minutes - (used.as_secs() / 60) as i64;
         if minutes < LEAST_MINUTES || watch.is_stopped() {
             return false;
         }
@@ -142,6 +142,7 @@ impl Executor {
                 *outcome = Outcome {
                     lines,
                     tried_again: true,
+                    waited: outcome.waited + again.waited,
                     ..again
                 };
                 true

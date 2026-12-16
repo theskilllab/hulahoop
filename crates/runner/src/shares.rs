@@ -25,7 +25,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{env, fs, io, thread};
 
+mod room;
 mod run_memory;
+
+#[cfg(test)]
+pub use room::LIGHT_HEADROOM;
+pub use room::{light_limits, room_shares};
 
 /// The indices of `ranks`, best ranked first. Runs of equal rank keep the
 /// order they were given in, which is oldest first. Every ordering of live
