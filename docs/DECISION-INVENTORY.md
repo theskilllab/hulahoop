@@ -7,7 +7,9 @@ or following a fixed rule. For each one it says whether the decision model
 stays as it is and why. It is the yardstick for "offload as much of the
 decision as possible" (HUL-177).
 
-It describes `main` at `c7c953a` (2026-12-09). Places are named by file and
+It was written against `main` at `c7c953a` (2026-12-09) and is corrected when
+the code it names moves. Section A's failure entries (A1 to A3) were checked
+again on 2026-12-16, after HUL-177 sub-task 1. Places are named by file and
 function, not by line, so they can be found after the code moves.
 
 ## The rules every ruling follows
@@ -40,15 +42,19 @@ function, not by line, so they can be found after the code moves.
    (the model is asked on top), not Keep.
 
 A ruling is one of: `Decision model` (with the task that follows, M1 to M7),
-`Decision model, already planned` (with the HUL-177 sub-task), `Keep` (with the
-reason) or `Keep, with a defect` (with the defect, F3 to F8, listed at the end).
+`Decision model, already planned` (with the HUL-177 sub-task; "done" once it
+has landed), `Keep` (with the reason) or `Keep, with a defect` (with the
+defect, F3 to F8, listed at the end).
 
 **How often a reading is wrong** can only be told where both readings are
-stored. Only `read_failure` stores Hulahoop's own reading beside the model's
+stored. A failure's reading (`read_failed_run`, `failures/read.rs`) and a
+turn's reading store Hulahoop's own reading beside the model's
 (`decisions.marker`); for every other entry the answer is "not recorded:
-nothing stores this reading". The parent's measured figures (2026-12-08): the
-model was asked 10 times in 10 days, all of kind `failure`, all ten right;
-28 runs failed in that time, so 18 were never read. The kinds `turn_ending`
+nothing stores this reading". The parent's measured figures (2026-12-08,
+before sub-task 1, when only `complete_run` read a failure): the model was
+asked 10 times in 10 days, all of kind `failure`, all ten right; 28 runs
+failed in that time, so 18 were not read. Since sub-task 1 every failed run is
+read, except a cancelled one. The kinds `turn_ending`
 and `needs_person` are recorded since every succeeded turn is read
 (2026-12-09); see B4 for their figures.
 
@@ -66,43 +72,61 @@ and `needs_person` are recorded since every succeeded turn is read
   `signal` → `killed`. Only a run with no such kind (`quit`, `conflicts`,
   `disk`, `runner_error`, none) is read from its words: the error's first
   line `contains` `provider` or `model` → `provider`, else `other`.
-- **Wrong how often:** for the failures the model read, the query at the end of
-  this page compares the two readings; 18 of 28 failures were never read, so
-  their keyword category was never checked.
-- **A wrong answer costs:** `runner` keeps a run out of the 12-run cap and
-  stops the model from being asked; any other wrong category gives wrong or no
-  advice and a wrong line on the cost screen. A person cannot change it.
-- **Ruling:** Decision model, already planned (sub-task 1). The keywords stay
-  as the fallback.
+- **Wrong how often:** before sub-task 1 (2026-12-08), 18 of 28 failures were
+  not read, so their keyword category was not checked. Every failure is read
+  now, so the query at the end of this page compares the two readings for all
+  of them.
+- **A wrong answer costs:** the keyword category no longer decides what
+  follows: it is the decision's `marker` and the cost screen's line, and it
+  never starts a remedy ([DECISIONS.md](DECISIONS.md#the-answers-and-their-remedies)).
+  `runner` still keeps a run out of the 12-run cap and keeps the reading from
+  replacing the category; the model is still asked. A person cannot change it.
+- **Ruling:** Decision model (sub-task 1, done). The keywords stay as the
+  fallback.
 
 ### A2. The model's reading of a failure
 
-- **Place:** `crates/server/src/decisions.rs`, `read_failure`; called only from
-  `complete_run` in `engine/runner_api.rs`.
-- **Today:** the model picks one of the 10 `FAILURES` (`decision.rs`); at 0.8
-  or more its answer replaces `runs.failure_category`. It is not asked when the
-  keyword said `runner`, nor when the runner reported `session_expired` (then
-  the category is `auth`). Runs that were reaped or that the server failed are
-  never read.
-- **Wrong how often:** 10 readings in 10 days, all right; 18 of 28 failures
-  were never read.
-- **A wrong answer costs:** nothing is done with the reading beyond storing
-  it; five `auth` readings each left a task Blocked that only needed to run
-  again.
-- **Ruling:** Decision model, already planned (sub-task 1).
+- **Place:** `crates/server/src/failures/read.rs`, `read_failed_run`;
+  `own_reading`, `remedy_for` and `bound` in `failures.rs`; `settle_failure`
+  and `act_on_failure` in `failures/act.rs`. Called from `complete_run`
+  (`engine/runner_api.rs`), `reap_dead_runs` (`engine/housekeeping.rs`) and
+  `finish_server_error` (`engine/issues.rs`, read and stored only).
+- **Today:** the model picks one of the 13 `FAILURES` (`decision.rs`).
+  Hulahoop's own certain reading (`own_reading`: `timeout`, `auth`,
+  `out_of_memory`, `setup`) comes first and wins. The model is asked about
+  every failed run, also when the own reading is certain, so the two can be
+  compared; it is not asked when the stored secrets cannot be read. Its answer
+  is acted on only when there is no own reading and it is at 0.8 or more. The
+  reading replaces `runs.failure_category` unless the stored category is
+  `runner`. A cancelled run is never read. Each answer leads to a fixed remedy
+  within a bound, recorded in `run_remedies`. The answers, remedies and bounds
+  are the table in [DECISIONS.md](DECISIONS.md#the-answers-and-their-remedies).
+- **Wrong how often:** before sub-task 1 (2026-12-08), 10 readings in 10 days,
+  all right, and 18 of 28 failures not read. Every failure is read since; the
+  query at the end of this page compares the two readings.
+- **A wrong answer costs:** a wrong `auth`, `out_of_memory`, `rate_limit` or
+  `network` costs at most the bounded automatic runs (a chain is at most four);
+  a wrong `setup`, `conflict` or `task` blocks a task that could have run
+  again, with "Read as" in the note. A person stops a remedy by cancelling the
+  queued run.
+- **Ruling:** Decision model (sub-task 1, done).
 
 ### A3. Advice on a failure note
 
 - **Place:** `crates/server/src/engine/failed_turn.rs`, `advice`, used by
   `failure_note`.
 - **Today:** an advice sentence only for the categories `auth`, `quota`,
-  `rate_limit` and `wrong_model`, or for an expired session. No keyword
-  category is one of those four, so with no model only an expired sign-in gets
-  advice.
+  `rate_limit` and `wrong_model`, or for an expired session; an `auth`
+  reading that failed again after Hulahoop ran the turn again gets the "sign
+  in again" sentence. `failure_note` adds `Read as: …` for a model's `setup`,
+  `conflict` or `task`, and how many times Hulahoop ran the turn again. With
+  no model, the category is the own reading or the keyword one, so only an
+  expired sign-in gets advice. What each category leads to is in
+  [DECISIONS.md](DECISIONS.md#the-answers-and-their-remedies).
 - **Wrong how often:** not recorded: nothing stores this reading.
 - **A wrong answer costs:** a person reads a failure note with no hint of what
   to do.
-- **Ruling:** Decision model, already planned (sub-task 1).
+- **Ruling:** Decision model (sub-task 1, done).
 
 ### A4. An expired sign-in
 
@@ -767,9 +791,10 @@ So nobody has to look again, these do not exist on `main`:
 ## Tasks that follow
 
 In this order. Already in HUL-177, with no new task: **sub-task 1** (A1 to A3,
-every failure is read and acted on), **sub-task 3** (B3 and B4, how a turn
-ended and whether a person is needed), **sub-task 4** (the wording of D4's
-notes, why a task is stuck).
+every failure is read and acted on; done, see
+[DECISIONS.md](DECISIONS.md#the-answers-and-their-remedies)), **sub-task 3**
+(B3 and B4, how a turn ended and whether a person is needed), **sub-task 4**
+(the wording of D4's notes, why a task is stuck).
 
 New, for the decision model. Each one: a closed question, the 0.8 threshold,
 today's rule when there is no model, one stored reading shown on the task, and
@@ -782,7 +807,7 @@ tests with and without a model.
 | M3 | A reworded repeat of a rejected split is caught | "Is this the split that was rejected?" `same` / `changed` / `unclear`, asked only when `same_split` says no. `same` → the existing question instead of a new proposal. | One reading per proposal; the person answers either way. |
 | M4 | A proposed task that may repeat one says so | Options: up to 10 open proposals and open tasks nearest by title, and `none`. A match → the proposal is filed with "may repeat HUL-n". | Nothing suppressed; a person accepts or dismisses. |
 | M5 | An answer is kept as a decision note only when it is one | "Does this answer settle something lasting?" `decision` / `not_a_decision` / `unclear`. `not_a_decision` → no note. | A person can add the note by hand. |
-| M6 | A failed Lumi job is read like a failed run | The same question and answers as sub-task 1's failure reading; the runner's keyword line stays as the fallback. Only after sub-task 1. | A message only. |
+| M6 | A failed Lumi job is read like a failed run | The same question and answers as `read_failed_run` asks: `decision::failure_questions` and `FAILURES`; the runner's keyword line stays as the fallback. | A message only. |
 | M7 | A change asked for on GitHub hands the task back | Needs a person's yes first: new behaviour. Per unresolved comment on the head: `asks_change` / `remark` / `unclear`. A `CHANGES_REQUESTED` review on the head, or an `asks_change` → In review to In progress and one rework. Needs something that looks at GitHub without a person; today nothing does. | Once per head commit; nothing is written to GitHub. |
 | M8 | Candidates, not yet tasks | Which `Next:` to take when a status has several (D3); whether two notes are the same fact (F-3). File one only when a real case shows the fixed rule wrong. | — |
 
@@ -825,10 +850,14 @@ Fixed code, none of them for the model.
 
 ## Comparing the two readings of a failure
 
-The one place both readings are stored. Run against the server's database:
+Both readings of a failure are stored in `decisions`. Run against the
+server's database:
 
 ```sql
 select marker, answer, count(*) from decisions where kind = 'failure' group by 1, 2
 ```
 
-`marker` is Hulahoop's keyword category, `answer` the model's.
+`marker` is Hulahoop's own reading when it has a certain one, else its
+keyword category; `answer` is the model's. What each answer leads to is in
+[DECISIONS.md](DECISIONS.md#the-answers-and-their-remedies), and what was done
+is in `run_remedies`.
