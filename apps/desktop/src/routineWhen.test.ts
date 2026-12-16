@@ -2,7 +2,7 @@
  * When a routine runs next, and when a firing ran, in words, in the
  * workspace's time zone and never the test machine's.
  */
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { firingText, nextRunText, whenText } from "./routineWhen";
 
 // Saturday 12 December 2026, 10:00 UTC (17:00 in Jakarta).
@@ -79,5 +79,66 @@ describe("firingText", () => {
   it("is the firing's start, in the zone given", () => {
     expect(firingText({ startedAt: "2026-12-12T08:15:00Z" }, "UTC", NOW)).toBe("Today, 08:15");
     expect(firingText({ startedAt: "2026-12-11T18:00:00Z" }, "Asia/Jakarta", NOW)).toBe("Today, 01:00");
+  });
+});
+
+// The formatters are cached for the life of the module, so each test here uses
+// zones no other test in the file asks for, and counts constructions from cold.
+describe("the formatters", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  // Counts `new Intl.DateTimeFormat(...)` and hands back the real formatter.
+  const original = Intl.DateTimeFormat;
+  const constructions = () =>
+    vi.spyOn(Intl, "DateTimeFormat").mockImplementation(function (...args: ConstructorParameters<typeof original>) {
+      return Reflect.construct(original, args);
+    } as typeof original);
+
+  it("builds a known zone's two formatters once, however many times are shown", () => {
+    const built = constructions();
+    expect(whenText("2026-12-12T18:00:00Z", "Europe/Berlin", NOW)).toBe("Today, 19:00");
+    expect(built).toHaveBeenCalledTimes(2);
+    built.mockClear();
+    for (let hour = 0; hour < 20; hour++) {
+      whenText(new Date(Date.UTC(2026, 11, 1 + hour, hour)).toISOString(), "Europe/Berlin", NOW);
+    }
+    expect(built).toHaveBeenCalledTimes(0);
+  });
+
+  it("shares one entry between the zone asked for and the zone it resolves to", () => {
+    const built = constructions();
+    expect(whenText("2026-12-12T18:00:00Z", "europe/paris", NOW)).toBe("Today, 19:00");
+    built.mockClear();
+    expect(whenText("2026-12-12T18:00:00Z", "Europe/Paris", NOW)).toBe("Today, 19:00");
+    expect(built).toHaveBeenCalledTimes(0);
+  });
+
+  it("tries an unknown zone once, then serves it from the UTC entry", () => {
+    const built = constructions();
+    expect(whenText("2026-12-12T18:00:00Z", "Mars/Phobos", NOW)).toBe("Today, 18:00");
+    built.mockClear();
+    for (let i = 0; i < 5; i++) {
+      expect(whenText("2026-12-12T18:00:00Z", "Mars/Phobos", NOW)).toBe("Today, 18:00");
+    }
+    expect(built).toHaveBeenCalledTimes(0);
+  });
+
+  it("builds nothing for an unknown zone once UTC is cached, beyond its one failed attempt", () => {
+    whenText("2026-12-12T18:00:00Z", "UTC", NOW);
+    const built = constructions();
+    expect(whenText("2026-12-12T18:00:00Z", "Mars/Deimos", NOW)).toBe("Today, 18:00");
+    expect(built).toHaveBeenCalledTimes(1);
+    expect(built.mock.results[0].type).toBe("throw");
+  });
+
+  it("reads a cached zone without asking any formatter for its options", () => {
+    whenText("2026-12-12T18:00:00Z", "Europe/Lisbon", NOW);
+    const built = constructions();
+    const resolved = vi.spyOn(original.prototype, "resolvedOptions");
+    expect(whenText("2026-12-14T09:00:00Z", "Europe/Lisbon", NOW)).toBe("Mon 14 Dec, 09:00");
+    expect(built).toHaveBeenCalledTimes(0);
+    expect(resolved).toHaveBeenCalledTimes(0);
   });
 });
