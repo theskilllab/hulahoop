@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 mod evidence;
 mod kind;
+mod over_allowance;
 mod remedies;
 mod ways;
 

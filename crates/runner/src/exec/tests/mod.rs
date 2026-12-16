@@ -24,6 +24,7 @@ mod reclaim;
 mod recorded_commands;
 mod refused_report;
 mod remote;
+mod room;
 mod scratch;
 mod second_try;
 mod setup_failure;

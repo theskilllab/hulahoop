@@ -481,6 +481,8 @@ mod tests {
         };
         assert_eq!(env_value("BASH_DEFAULT_TIMEOUT_MS"), Some("900000"));
         assert_eq!(env_value("BASH_MAX_TIMEOUT_MS"), Some("5400000"));
+        // ask_for_build_room holds for up to 240 s: the tool call outlasts it.
+        assert_eq!(env_value("MCP_TOOL_TIMEOUT"), Some("300000"));
         let pi = invocation(Adapter::Pi, "m", file, "go", None, None).unwrap();
         assert!(pi.env.is_empty());
     }

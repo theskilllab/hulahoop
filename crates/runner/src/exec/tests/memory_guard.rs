@@ -83,6 +83,23 @@ fn the_two_stop_messages_say_what_became_of_the_run() {
     assert!(memory_stop_queued(498, None).contains("stall figure unknown"));
 }
 
+/// A light run over its allowance is told, in one line, what it held and
+/// that it is started again and told to ask for build room first.
+#[test]
+fn the_over_allowance_message_says_what_the_run_held_and_what_comes_next() {
+    let message = over_allowance_message(1024, 1830, Some(("rustc", 1210)));
+    assert_eq!(
+        message,
+        "this run was stopped because it used more than the 1024 MB a turn starts with, without asking for build room: it held 1830 MB, 1210 MB of it in rustc. It is started again by itself and told to ask first."
+    );
+    let bare = over_allowance_message(1024, 1830, None);
+    assert_eq!(
+        bare,
+        "this run was stopped because it used more than the 1024 MB a turn starts with, without asking for build room: it held 1830 MB. It is started again by itself and told to ask first."
+    );
+    assert!(!message.contains('\n'));
+}
+
 /// The run carries the kind and the message it was stopped with, for its
 /// turn to report.
 #[test]

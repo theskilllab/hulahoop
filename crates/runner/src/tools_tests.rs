@@ -107,7 +107,7 @@ fn write_lays_out_the_settings_and_the_skill_in_the_run_home() {
     // Pi reads its settings from the home, not from a flag.
     assert_eq!(
         fs::read_to_string(home.join(".pi/agent/mcp.json")).unwrap(),
-        tools::settings(URL)
+        tools::pi_settings(URL)
     );
     for file in files_under(&home) {
         let text = fs::read_to_string(&file).unwrap();
@@ -588,4 +588,20 @@ async fn the_check_asks_for_the_tool_its_caller_needs() {
         .unwrap_err();
     assert!(reason.contains("read_task"), "{reason}");
     assert!(!reason.contains(TOKEN), "{reason}");
+}
+
+/// Pi's own settings wait 300 s for a tool, longer than `ask_for_build_room`
+/// holds; the run's settings file, which Claude Code reads, is unchanged.
+#[test]
+fn pis_settings_outlast_the_wait_for_build_room() {
+    let home = temp_home("pi-timeout");
+    tools::write(&home, Adapter::Pi, URL, Some(SKILL)).unwrap();
+    let pi = fs::read_to_string(home.join(".pi/agent/mcp.json")).unwrap();
+    assert_eq!(hulahoop_entry(&pi)["timeout"], 300, "{pi}");
+    let run = fs::read_to_string(home.join(".hulahoop-tools/mcp.json")).unwrap();
+    assert!(hulahoop_entry(&run).get("timeout").is_none(), "{run}");
+    let pi_entry = hulahoop_entry(&tools::pi_settings(URL));
+    assert_eq!(pi_entry["url"], URL);
+    assert_eq!(pi_entry["timeout"], 300);
+    let _ = fs::remove_dir_all(home);
 }

@@ -453,6 +453,10 @@ impl RunGroup {
 mod memory_tests;
 
 #[cfg(test)]
+#[path = "shares/tests/room.rs"]
+mod room_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::{env, fs, process};

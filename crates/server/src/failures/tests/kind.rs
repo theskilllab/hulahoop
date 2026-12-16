@@ -24,6 +24,8 @@ fn each_kind_files_its_category() {
         (StopKind::Conflicts, "other"),
         (StopKind::Disk, "other"),
         (StopKind::RunnerError, "other"),
+        (StopKind::OverAllowance, "out_of_memory"),
+        (StopKind::RoomWait, "timeout"),
     ] {
         assert_eq!(category(Some(kind), ANY), Some(filed), "{kind:?}");
     }
@@ -92,6 +94,8 @@ fn only_the_host_s_passing_losses_are_tried_once_more() {
         StopKind::Conflicts,
         StopKind::Disk,
         StopKind::RunnerError,
+        StopKind::OverAllowance,
+        StopKind::RoomWait,
     ] {
         assert!(!host_lost(Some(kind)), "{kind:?}");
     }

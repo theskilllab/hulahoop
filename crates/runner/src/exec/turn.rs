@@ -21,6 +21,8 @@ mod ending;
 mod prepared;
 mod setup;
 mod start;
+#[cfg(test)]
+mod tests;
 
 use ending::harness_ending;
 use prepared::{has_references, Prepared, Step};

@@ -933,6 +933,10 @@ mod memory_tests;
 #[path = "resources/tests/rank.rs"]
 mod rank_tests;
 
+#[cfg(test)]
+#[path = "resources/tests/room.rs"]
+mod room_tests;
+
 #[cfg(all(test, target_os = "linux"))]
 #[path = "resources/tests/grandchild.rs"]
 mod grandchild;
@@ -1360,6 +1364,7 @@ mod tests {
                 cpu_cores: 1.5,
                 max_cores: None,
                 rank: Rank::UNRANKED,
+                light: false,
             },
             rss: GIB,
             grown: GIB,
@@ -1428,6 +1433,7 @@ mod tests {
                 cpu_cores: 0.5,
                 max_cores: None,
                 rank: Rank::UNRANKED,
+                light: false,
             }
         );
         // The limit on its cores travels with the need.

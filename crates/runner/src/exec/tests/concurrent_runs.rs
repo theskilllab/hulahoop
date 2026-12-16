@@ -1167,11 +1167,11 @@ async fn the_task_message_is_posted_as_a_prompt_event_before_any_output() {
     let _ = fs::remove_dir_all(root);
 }
 
-/// With every slot taken the runner claims nothing, whatever the room:
-/// a server that ignored the room it was told would otherwise hand out
-/// more runs than the runner may hold. It still says how the host is.
+/// With every slot taken the runner still claims, with its room: the
+/// server hands no run to a full runner, but may grant a live one build
+/// room. The claim carries the host's room, so there is no separate report.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_full_runner_claims_nothing_and_reports_its_room() {
+async fn a_full_runner_still_claims_with_its_room_and_starts_nothing() {
     let mut test_env = TestEnv::new().await;
     let root = temp_root("full");
     let release = root.join("release");
@@ -1185,12 +1185,7 @@ async fn a_full_runner_claims_nothing_and_reports_its_room() {
         );
     test_env.set("HULAHOOP_FAKE_SCRIPT", &script);
     let run = uuid::Uuid::now_v7().to_string();
-    let spare = uuid::Uuid::now_v7().to_string();
-    let (base, seen) = serve(
-        vec![envelope(&root, &run), envelope(&root, &spare)],
-        json!({}),
-    )
-    .await;
+    let (base, seen) = serve(vec![envelope(&root, &run)], json!({})).await;
     let client = Client::new(&Connection::remote(&base, "token", root.clone())).unwrap();
     let executor = Executor::new(client, root.clone());
 
@@ -1198,11 +1193,15 @@ async fn a_full_runner_claims_nothing_and_reports_its_room() {
     assert!(executor.tick("runner", &mut live, 1).await.unwrap());
     assert!(!executor.tick("runner", &mut live, 1).await.unwrap());
     assert_eq!(live.len(), 1);
-    assert_eq!(posted_to(&seen, "/internal/runs/claim").len(), 1);
-    let reports = posted_to(&seen, "/internal/runner/capacity");
-    assert_eq!(reports.len(), 1, "the host is still reported");
-    assert_eq!(reports[0]["capacity"]["running"], 1);
-    assert_eq!(reports[0]["capacity"]["maxRuns"], 1);
+    let claims = posted_to(&seen, "/internal/runs/claim");
+    assert_eq!(claims.len(), 2, "the full runner claimed once more");
+    assert_eq!(claims[1]["rooms"], true, "{}", claims[1]);
+    assert_eq!(claims[1]["capacity"]["running"], 1, "{}", claims[1]);
+    assert_eq!(claims[1]["capacity"]["maxRuns"], 1, "{}", claims[1]);
+    assert!(
+        posted_to(&seen, "/internal/runner/capacity").is_empty(),
+        "the claim carries the room"
+    );
 
     fs::write(&release, "").unwrap();
     until_finished(&live, 30).await;

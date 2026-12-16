@@ -23,6 +23,7 @@ mod repo_description;
 mod repo_less;
 mod returns;
 mod rework;
+mod room_wait;
 mod run_report;
 mod send_on;
 mod session_expired;
