@@ -25,10 +25,63 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Whether anything but documentation changed. Every other job waits for this
+  # one and is skipped when the answer is no, so the run still ends as passed and
+  # a release tagged on that commit is not refused.
+  #
+  # Documentation is README.md, AGENTS.md and CLAUDE.md at the top, and a file in
+  # docs/ whose name no code or test mentions: tests read some of those pages, and
+  # a change to one of them is a change to what the tests check. Anything this job
+  # cannot work out counts as code.
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      code: ${{ steps.decide.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: decide
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+        run: |
+          # A renamed file counts under both of its names.
+          NAMES='.[] | .filename, (.previous_filename // empty)'
+          if [[ -n "$PR" ]]; then
+            gh api --paginate "repos/$REPO/pulls/$PR/files" --jq "$NAMES" > "$RUNNER_TEMP/changed.txt" || true
+          else
+            # The comparison lists 300 files at most; that many is not a documentation change.
+            gh api "repos/$REPO/compare/$BEFORE...$SHA" --jq ".files | if length >= 300 then empty else $NAMES end" \
+              > "$RUNNER_TEMP/changed.txt" || true
+          fi
+          CODE=false
+          if [[ ! -s "$RUNNER_TEMP/changed.txt" ]]; then CODE=true; fi
+          while IFS= read -r file; do
+            case "$file" in
+              README.md|AGENTS.md|CLAUDE.md) ;;
+              docs/*.md)
+                if git grep -qF -- "$(basename "$file")" -- ':!*.md'; then
+                  echo "$file is read by code or a test"
+                  CODE=true
+                fi ;;
+              *)
+                echo "$file is not documentation"
+                CODE=true ;;
+            esac
+          done < "$RUNNER_TEMP/changed.txt"
+          echo "code=$CODE" | tee -a "$GITHUB_OUTPUT"
+
   # On Linux the checks are three jobs side by side: this one (Rust), `desktop`
   # and `desktop-shell`. None needs another's output, and one after another they
   # took twice as long as the longest of them. macOS runs `just ci` whole.
   ci:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -93,6 +146,8 @@ jobs:
 
   # The desktop app's own checks: types, lint, tests and the build. No Rust.
   desktop:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -114,6 +169,8 @@ jobs:
   # The desktop shell is a separate Cargo build; compiling it here means a shell
   # bug fails on every push instead of on the next release tag.
   desktop-shell:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -144,6 +201,8 @@ jobs:
   # profile that lets bwrap start a sandbox, so the install has nothing to set
   # up and the narrow way would go untested.
   without-nix:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -210,6 +269,8 @@ jobs:
 
   # Nothing else builds the nix package for aarch64-linux.
   nix-build-arm64:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
@@ -224,6 +285,8 @@ jobs:
   # udev rule below opens it, while the GitHub arm runners do not and the TCG fallback
   # failed repeatedly. The aarch64-linux package build is covered by nix-build-arm64.
   nixos-vm:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
