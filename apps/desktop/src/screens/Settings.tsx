@@ -2,25 +2,19 @@ import { useEffect, useRef, useState } from "react";
 import {
   clearGithubToken,
   loadGithubAccount,
-  loadModels,
   setGithubToken,
-  setWorkspaceLumi,
-  updateWorkspace,
   type GithubAccount,
-  type ModelOption,
   type Workspace,
 } from "../api";
 import { Avatar, fmtWhen } from "../components/TaskBits";
 import LumiNotes from "../components/LumiNotes";
-import TimeZoneField from "../components/TimeZoneField";
-import { setWorkspaceTimeZone } from "../routineApi";
 import ApiTokens from "./ApiTokens";
-import Members from "./Members";
 import SoundSetting from "./SoundSetting";
 import { isMobileShell } from "../shell";
 import { applyTheme, resolvedTheme, savedPalette, themeBlurb, THEME_GROUPS, THEMES, type DeviceNoun } from "../theme";
 import { useDevice } from "../useDevice";
 import { closeModal } from "../useModal";
+import { useWorkspaceForm } from "./workspaceForm";
 
 type Tab = "personal" | "workspace";
 const TABS: Tab[] = ["personal", "workspace"];
@@ -218,46 +212,20 @@ export default function Settings({ workspace, initialTab, workspaceTab: offersWo
   onChanged: () => Promise<void>;
   onClose: () => void;
 }) {
-  const phone = useDevice() === "phone";
   const dialog = useRef<HTMLDialogElement>(null);
   const firstTab = useRef<HTMLButtonElement>(null);
   const workspaceTab = useRef<HTMLButtonElement>(null);
   const [tab, setTab] = useState<Tab>(offersWorkspace ? initialTab : "personal");
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [wsName, setWsName] = useState(workspace.name);
-  const [wsPrefix, setWsPrefix] = useState(workspace.defaultPrefix);
-  const [lumiHarness, setLumiHarness] = useState(workspace.lumiHarness ?? "pi");
-  const [lumiModel, setLumiModel] = useState(workspace.lumiModel ?? "");
-  const [lumiModels, setLumiModels] = useState<ModelOption[]>([]);
-  const [timeZone, setTimeZone] = useState(workspace.timeZone);
+  const form = useWorkspaceForm(workspace, onChanged, onClose);
 
   useEffect(() => {
     const node = dialog.current;
-    // On a phone Settings is a tab screen: outside the top layer, so the tab bar stays over it.
-    if (phone) node?.show();
-    else node?.showModal();
+    node?.showModal();
     tabButton(initialTab).current?.focus();
     return () => closeModal(node);
     // The first tab is where focus starts; it does not follow later changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once, when the dialog opens
   }, []);
-
-  useEffect(() => {
-    let live = true;
-    loadModels(lumiHarness)
-      .then((models) => {
-        if (!live) return;
-        setLumiModels(models);
-        // A model saved for another harness is foreign to this catalogue; the
-        // first entry is a real choice, the stale id is a guaranteed failure.
-        setLumiModel((current) =>
-          models.length && !models.some((model) => model.id === current) ? models[0].id : current,
-        );
-      })
-      .catch(() => { if (live) setLumiModels([]); });
-    return () => { live = false; };
-  }, [lumiHarness]);
 
   function tabButton(name: Tab) {
     return name === "workspace" ? workspaceTab : firstTab;
@@ -268,36 +236,13 @@ export default function Settings({ workspace, initialTab, workspaceTab: offersWo
     tabButton(next).current?.focus();
   }
 
-  async function save() {
-    setBusy(true);
-    setError(null);
-    try {
-      if (wsName.trim() !== workspace.name || wsPrefix.trim() !== workspace.defaultPrefix) {
-        await updateWorkspace(workspace.id, wsName.trim(), wsPrefix.trim());
-      }
-      if (lumiHarness !== (workspace.lumiHarness ?? "pi") || lumiModel.trim() !== (workspace.lumiModel ?? "")) {
-        await setWorkspaceLumi(workspace.id, lumiHarness, lumiModel.trim());
-      }
-      if (timeZone && timeZone !== workspace.timeZone) {
-        await setWorkspaceTimeZone(workspace.id, timeZone);
-      }
-      await onChanged();
-      onClose();
-    } catch (cause) {
-      await onChanged().catch(() => undefined);
-      setError(`Some settings may have saved. ${String(cause instanceof Error ? cause.message : cause)}`);
-    } finally {
-      setBusy(false);
-    }
-  }
-
   return (
     <dialog
       aria-labelledby="settings-title"
       className="settings-dialog"
       ref={dialog}
-      onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }}
-      onClick={(event) => { if (!busy && event.target === event.currentTarget) onClose(); }}
+      onCancel={(event) => { event.preventDefault(); if (!form.busy) onClose(); }}
+      onClick={(event) => { if (!form.busy && event.target === event.currentTarget) onClose(); }}
     >
       <div className="settings-head">
         <h2 id="settings-title" className="fill">Settings</h2>
@@ -323,58 +268,19 @@ export default function Settings({ workspace, initialTab, workspaceTab: offersWo
         aria-labelledby={offersWorkspace ? `settings-${tab}-tab` : undefined}>
         {tab === "personal" ? (
           <>
-            {/* A phone keeps Lumi's notes, the look and the sounds; a token is added on the Mac. */}
-            {phone ? null : <GithubAccountBlock />}
-            {phone ? null : <ApiTokens />}
+            <GithubAccountBlock />
+            <ApiTokens />
             <LumiNotes workspaceId={workspace.id} />
             <Themes />
             <SoundSetting />
           </>
-        ) : (
-          <>
-            <div className="settings-block">
-              <div className="row">
-                <label className="field fill"><span className="field-label">Workspace name</span>
-                  <input type="text" value={wsName} onChange={(event) => setWsName(event.target.value)} /></label>
-                <label className="field"><span className="field-label">Issue prefix</span>
-                  <input type="text" className="narrow-input" maxLength={5} value={wsPrefix}
-                    onChange={(event) => setWsPrefix(event.target.value.toUpperCase())} /></label>
-              </div>
-              <p className="dim small">Tasks without a project use {workspace.defaultPrefix}-1, {workspace.defaultPrefix}-2…</p>
-            </div>
-            <Members workspaceId={workspace.id} />
-            <div className="settings-block">
-              <span className="field-label">Lumi</span>
-              <div className="grid-2">
-                <label><span>Harness</span><select value={lumiHarness} onChange={(event) => {
-                  const next = event.target.value;
-                  setLumiHarness(next);
-                  setLumiModel(next === (workspace.lumiHarness ?? "pi") ? (workspace.lumiModel ?? "") : "");
-                }}>
-                  <option value="pi">Pi</option><option value="claude_code">Claude Code</option>
-                  <option value="fake">Fake (development)</option>
-                </select></label>
-                <label><span>Model</span>{lumiModels.length ? (
-                  <select value={lumiModel} onChange={(event) => setLumiModel(event.target.value)}>
-                    {!lumiModels.some((model) => model.id === lumiModel) && (
-                      <option value={lumiModel}>{lumiModel || "Choose a model"}</option>
-                    )}
-                    {lumiModels.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
-                  </select>
-                ) : <input type="text" value={lumiModel} placeholder="model id" onChange={(event) => setLumiModel(event.target.value)} />}</label>
-              </div>
-              <p className="dim small">Choose the harness and model for Ask Lumi. Changes to tasks still require your approval.</p>
-            </div>
-            <TimeZoneField value={timeZone} saved={workspace.timeZone} onChange={setTimeZone} />
-          </>
-        )}
-        {error && <p className="error" role="alert">{error}</p>}
+        ) : form.fields}
+        {form.error && <p className="error" role="alert">{form.error}</p>}
       </div>
       <div className="settings-actions">
-        {tab === "workspace" && <button onClick={onClose} disabled={busy}>Cancel</button>}
+        {tab === "workspace" && <button onClick={onClose} disabled={form.busy}>Cancel</button>}
         {tab !== "workspace" ? <button className="primary" onClick={onClose}>Done</button>
-          : <button className="primary" disabled={busy || !wsName.trim() || ((lumiHarness !== (workspace.lumiHarness ?? "pi") || lumiModel !== (workspace.lumiModel ?? "")) && !lumiModel.trim())}
-            onClick={() => void save()}>Save</button>}
+          : <button className="primary" disabled={!form.canSave} onClick={() => void form.save()}>Save</button>}
       </div>
     </dialog>
   );

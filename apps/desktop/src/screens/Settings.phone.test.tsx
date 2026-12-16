@@ -28,7 +28,8 @@ const api = vi.hoisted(() => ({
   savedRemote: vi.fn(),
   signOut: vi.fn(),
 }));
-vi.mock("../api", () => api);
+// The real module underneath, so `invoke` reaches the shell bridge a Sounds case installs.
+vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<object>()), ...api }));
 vi.mock("../routineApi", () => ({ setWorkspaceTimeZone: vi.fn() }));
 const notesApi = vi.hoisted(() => ({ loadMyNotes: vi.fn(), forgetNote: vi.fn() }));
 vi.mock("../notesApi", () => notesApi);

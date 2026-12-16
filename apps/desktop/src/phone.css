@@ -20,6 +20,8 @@
   --h-row: 44px;
   --h-tap: 44px;
   --h-opt: 52px;
+  --switch-w: 51px;
+  --switch-h: 31px;
   --tabbar-h: 52px;
   /* How tall the connection banner along the bottom edge is; 0 while none shows. */
   --banner-h: 0px;
@@ -36,9 +38,10 @@
 }
 
 /* Every control a finger presses is at least a tap tall; a text link and a
-   checkbox keep their own size, and a pill, a segment and the sub-task marker
-   are drawn small with a tap area beyond their box. */
-[data-device="phone"] :is(button):not(.linkbtn):not(.fpill):not(.submark):not(.seg *),
+   checkbox keep their own size, a group row is taller still, and a pill, a
+   segment, a switch and the sub-task marker are drawn small with a tap area
+   beyond their box. */
+[data-device="phone"] :is(button):not(.linkbtn):not(.fpill):not(.submark):not(.switch):not(.group-row):not(.seg *),
 [data-device="phone"] [role="tab"]:not(.seg *),
 [data-device="phone"] [role="option"],
 [data-device="phone"] .sel-btn,
@@ -52,6 +55,7 @@
 [data-device="phone"] .submark { position: relative; }
 [data-device="phone"] .fpill::before,
 [data-device="phone"] .seg button::before,
+[data-device="phone"] .switch::before,
 [data-device="phone"] .submark::before {
   content: "";
   position: absolute;
@@ -169,6 +173,9 @@
 /* The screen under Settings is covered; hidden, its list does not scroll behind it. */
 [data-device="phone"] .shell:has(.settings-dialog[open]) > .stage { visibility: hidden; }
 [data-device="phone"] .settings-head { order: -2; padding: var(--s2) var(--s4); border-bottom: 0; }
+/* The phone's own Settings screen: groups run from edge to edge. Scoped to it,
+   since other dialogs share .settings-content and keep their side padding. */
+[data-device="phone"] .phone-settings .settings-content { display: block; padding-inline: 0; }
 
 /* The prototype's large title: the safe area is #root's, counted once. */
 [data-device="phone"] .page-head {

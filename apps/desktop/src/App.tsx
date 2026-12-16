@@ -41,6 +41,7 @@ import Skills from "./screens/Skills";
 import Routines from "./screens/Routines";
 import WorkflowScreen from "./screens/Workflow";
 import Lumi from "./screens/Lumi";
+import PhoneSettings from "./screens/PhoneSettings";
 import Settings from "./screens/Settings";
 import CreateWorkspace from "./screens/CreateWorkspace";
 import WorkspaceMenu from "./components/WorkspaceMenu";
@@ -825,7 +826,14 @@ export default function App() {
         />
       ) : null}
 
-      {settingsTab && (
+      {settingsTab && (phone ? (
+        <PhoneSettings
+          key={workspace.id}
+          workspace={workspace}
+          onChanged={reload}
+          onSignOut={() => { closeSettings(); void logOut(); }}
+        />
+      ) : (
         <Settings
           key={`${workspace.id}-${settingsTab}`}
           workspace={workspace}
@@ -834,7 +842,7 @@ export default function App() {
           onChanged={reload}
           onClose={closeSettings}
         />
-      )}
+      ))}
 
       {creatingTask && (
         <NewTaskDialog
