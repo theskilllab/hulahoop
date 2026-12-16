@@ -49,6 +49,8 @@ const BANNERS: Raised[] = [
 async function showBanner(state: Raised): Promise<void> {
   await state.raise();
   await waitFor(page(), "return !!document.querySelector('.conn-banner')");
+  // The bar and the Lumi button rise with a 130ms transition; read where they land.
+  await new Promise((resolve) => setTimeout(resolve, 300));
 }
 
 async function clearBanner(): Promise<void> {

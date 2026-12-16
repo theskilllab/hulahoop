@@ -2,6 +2,8 @@
  * Starts the app for the measuring check: an iPhone's safe areas, and a server
  * that is the fixtures. Loaded by `measure-frame.html` only.
  */
+import { publishConnection } from "../connection";
+import { clearOutdated, reportOutdated } from "../serverAge";
 import { answer, MEASURE_SAFE_AREA } from "./fixtures";
 import { read } from "./inPage";
 import { FakeSocket } from "./socket";
@@ -13,8 +15,11 @@ const style = document.createElement("style");
 style.textContent = `html:root { --safe-top: ${MEASURE_SAFE_AREA.top}px; --safe-bottom: ${MEASURE_SAFE_AREA.bottom}px; }`;
 document.head.append(style);
 
-/** What the check reads back: the fields asked, those no fixture answers, and the readings. */
-const record = { asked: [] as string[], missing: [] as string[], read };
+/** States the check raises through the app's own stores, as the server's answers would. */
+const stage = { connection: publishConnection, outdated: reportOutdated, clear: clearOutdated };
+
+/** What the check reads back: the fields asked, those no fixture answers, the readings, and the states it can raise. */
+const record = { asked: [] as string[], missing: [] as string[], read, stage };
 (window as unknown as { __measure: typeof record }).__measure = record;
 
 window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {

@@ -5,7 +5,7 @@
   z-index: 10;
   left: var(--s4);
   right: calc(var(--s4) + var(--tabbar-h) + var(--s2));
-  bottom: calc(var(--s4) + var(--safe-bottom));
+  bottom: var(--tabbar-bottom);
   display: flex;
   height: var(--tabbar-h);
   padding: var(--s1);
@@ -15,6 +15,10 @@
   box-shadow: var(--shadow);
   -webkit-backdrop-filter: blur(24px) saturate(1.4);
   backdrop-filter: blur(24px) saturate(1.4);
+  transition: bottom var(--t-med) ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tab-bar { transition: none; }
 }
 
 .tab-bar-tab {

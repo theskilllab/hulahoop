@@ -22,10 +22,11 @@
   inset: 0;
   z-index: 20;
   background: var(--bg);
-  overflow-y: auto;
-  padding: var(--safe-top) 0 var(--safe-bottom);
+  overflow: hidden;
+  padding: var(--safe-top) 0 0;
 }
-[data-device="phone"] .split-pane-nav { display: flex; align-items: center; padding: 0 var(--s2); border-bottom: 1px solid var(--line); }
+/* Back stays put while the detail under it scrolls. */
+[data-device="phone"] .split-pane-nav { flex: none; display: flex; align-items: center; padding: 0 var(--s2); border-bottom: 1px solid var(--line); }
 [data-device="phone"] .split-pane-back {
   display: inline-flex;
   align-items: center;
@@ -34,4 +35,12 @@
   background: none;
   color: var(--accent-text);
   font-size: var(--fs-md);
+}
+.split-pane-scroll {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding-bottom: var(--safe-bottom);
 }

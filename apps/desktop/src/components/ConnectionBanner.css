@@ -31,3 +31,34 @@
 .shell:has(> .conn-banner) {
   grid-template-rows: minmax(0, 1fr) auto;
 }
+
+/* On a phone the banner is one line fixed along the bottom edge, over the home
+   indicator; the tab bar and the Lumi button rise above it (`--banner-h` in
+   phone.css), and a full-screen cover hides it as it hides them. */
+[data-device="phone"] .conn-banner {
+  position: fixed;
+  inset: auto 0 0 0;
+  z-index: 10;
+  height: var(--banner-h);
+  padding: 0 var(--s4) var(--safe-bottom);
+}
+[data-device="phone"] .shell:has(> .conn-banner) {
+  grid-template-rows: minmax(0, 1fr);
+}
+
+/* The phone's line is a button that opens the whole sentence in a sheet. */
+.conn-banner-line {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: var(--fs-sm);
+}
+.conn-banner-line > span {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

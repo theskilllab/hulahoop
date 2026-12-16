@@ -21,10 +21,18 @@
   --h-tap: 44px;
   --h-opt: 52px;
   --tabbar-h: 52px;
+  /* How tall the connection banner along the bottom edge is; 0 while none shows. */
+  --banner-h: 0px;
+  /* The floating bar sits over the home indicator, 16 above the edge or the banner. */
+  --tabbar-bottom: calc(var(--s4) + var(--banner-h));
   /* What a list leaves free at its end to scroll its last row clear of the floating bar. */
-  --tabbar-clear: calc(var(--tabbar-h) + 2 * var(--s4) + var(--safe-bottom));
+  --tabbar-clear: calc(var(--tabbar-h) + 2 * var(--s4) + var(--banner-h));
   /* Set by keyboardInset.ts while the keyboard is up. */
   --keyboard-h: 0px;
+}
+/* The banner is one line above the home indicator, never shorter than a tap. */
+[data-device="phone"]:not([data-keyboard]):has(.conn-banner) {
+  --banner-h: max(var(--h-tap), calc(var(--h-compact) + var(--safe-bottom)));
 }
 
 /* Every control a finger presses is at least a tap tall; a text link and a
@@ -104,7 +112,7 @@
 /* Lumi is a round glass button beside the tab bar. */
 [data-device="phone"] .as-pill {
   right: var(--s4);
-  bottom: calc(var(--s4) + var(--safe-bottom));
+  bottom: var(--tabbar-bottom);
   z-index: 10;
   width: var(--tabbar-h);
   height: var(--tabbar-h);
@@ -114,6 +122,10 @@
   background: color-mix(in srgb, var(--bg-2) 82%, transparent);
   -webkit-backdrop-filter: blur(24px) saturate(1.4);
   backdrop-filter: blur(24px) saturate(1.4);
+  transition: bottom var(--t-med) ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-device="phone"] .as-pill { transition: none; }
 }
 [data-device="phone"] .as-pill > span:not(.as-ic):not(.as-badge),
 [data-device="phone"] .as-pill kbd { display: none; }
@@ -151,9 +163,12 @@
   padding-top: var(--safe-top);
 }
 [data-device="phone"] .settings-form { flex: 1 1 0; }
+/* Done or Save sits under the title, as on an iOS sheet, so the settings
+   scroll to the bottom edge and the tab bar never covers the button. */
+[data-device="phone"] .settings-actions { order: -1; padding-top: 0; border-top: 0; }
 /* The screen under Settings is covered; hidden, its list does not scroll behind it. */
 [data-device="phone"] .shell:has(.settings-dialog[open]) > .stage { visibility: hidden; }
-[data-device="phone"] .settings-head { padding: var(--s2) var(--s4); border-bottom: 0; }
+[data-device="phone"] .settings-head { order: -2; padding: var(--s2) var(--s4); border-bottom: 0; }
 
 /* The prototype's large title: the safe area is #root's, counted once. */
 [data-device="phone"] .page-head {
@@ -241,7 +256,8 @@
    the bottom ends at its top. */
 [data-device="phone"][data-keyboard] { --safe-bottom: 0px; }
 [data-device="phone"][data-keyboard] .tab-bar,
-[data-device="phone"][data-keyboard] .as-pill { display: none; }
+[data-device="phone"][data-keyboard] .as-pill,
+[data-device="phone"][data-keyboard] .conn-banner { display: none; }
 [data-device="phone"] .as-panel,
 [data-device="phone"] .as-panel.wide,
 [data-device="phone"] .side-panel,
