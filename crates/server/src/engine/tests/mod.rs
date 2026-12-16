@@ -20,6 +20,7 @@ mod onboarding_upgrade;
 mod pull_request_comment;
 mod repo_description;
 mod repo_less;
+mod returns;
 mod rework;
 mod run_report;
 mod session_expired;

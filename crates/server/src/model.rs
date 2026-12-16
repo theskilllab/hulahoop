@@ -269,6 +269,10 @@ pub struct Issue {
     pub turn_queue: String,
     pub turn_served: String,
     pub turns_used: i64,
+    /// The returns carried out in this status, as a JSON list of
+    /// `"<from agent id>><to agent id>"`: the same pair returns once per stay.
+    #[graphql(skip)]
+    pub turn_returns: String,
     pub merge_revision: Option<String>,
     pub merged_at: Option<DateTime<Utc>>,
     pub pr_url: Option<String>,

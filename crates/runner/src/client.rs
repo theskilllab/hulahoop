@@ -94,6 +94,10 @@ pub struct TurnResult {
     /// The commit subject the agent named, already cleaned by the server.
     #[serde(default)]
     pub commit_title: Option<String>,
+    /// The agent the turn returned its task to through `return_task`; a
+    /// third way a turn ends.
+    #[serde(default)]
+    pub return_to: Option<String>,
 }
 
 impl Client {

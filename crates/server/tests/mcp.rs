@@ -36,7 +36,7 @@ const WORKFLOW: &str = "# Workflows\n\nTurns: 6\n\n## Backlog\n\nUsers: human\n\
 /// A change to either list breaks the contract `docs/MCP.md` publishes and the
 /// settings in `hulahoop-extensions` depend on: tools may be added, never
 /// renamed or removed.
-const RUN_TOOLS: [&str; 20] = [
+const RUN_TOOLS: [&str; 21] = [
     "ask_for_folder",
     "ask_question",
     "check_item",
@@ -55,6 +55,7 @@ const RUN_TOOLS: [&str; 20] = [
     "read_task",
     "record_repository",
     "record_verdict",
+    "return_task",
     "save_note",
     "search_notes",
 ];
@@ -816,6 +817,76 @@ async fn the_last_of_verdict_and_question_wins() {
     assert_eq!(g.status(g.task).await, "blocked");
     assert_eq!(g.pinned(g.task).await.as_deref(), Some("Which one?"));
     assert!(g.review(g.run).await.is_none());
+}
+
+/// `return_task` checks its reason before anything else, answers what it
+/// recorded, and warns when this pair has returned the task once already.
+#[tokio::test]
+async fn a_return_is_recorded_with_its_target_and_warned_about_the_second_time() {
+    let f = fixture().await;
+    let token = f.run_token(f.run).await;
+    let blank = f
+        .refused(
+            &token,
+            "return_task",
+            json!({"to": "Developer", "reason": "  "}),
+        )
+        .await;
+    assert!(blank.contains("a return needs a reason"), "{blank}");
+    let long = f
+        .refused(
+            &token,
+            "return_task",
+            json!({"to": "Developer", "reason": "x".repeat(4097)}),
+        )
+        .await;
+    assert!(long.contains("a reason is at most 4096 bytes"), "{long}");
+    assert!(RunService::new(&f.engine.db)
+        .turn_result(f.run)
+        .await
+        .unwrap()
+        .is_none());
+
+    let recorded = f
+        .ok(
+            &token,
+            "return_task",
+            json!({"to": "@developer", "reason": "The build misses the export."}),
+        )
+        .await;
+    assert_eq!(
+        recorded,
+        json!({"recorded": "return", "to": "Developer", "takes_effect": "when the turn ends"})
+    );
+
+    let mut ids = Vec::new();
+    for name in ["Reviewer", "Developer"] {
+        let id: Uuid = sqlx::query_scalar("select id from agents where name = ?")
+            .bind(name)
+            .fetch_one(&f.engine.db.pool)
+            .await
+            .unwrap();
+        ids.push(id);
+    }
+    let pair = format!("{}>{}", ids[0], ids[1]);
+    sqlx::query("update issues set turn_returns = ? where id = ?")
+        .bind(json!([pair]).to_string())
+        .bind(f.task)
+        .execute(&f.engine.db.pool)
+        .await
+        .unwrap();
+    let again = f
+        .ok(
+            &token,
+            "return_task",
+            json!({"to": "Developer", "reason": "Still missing."}),
+        )
+        .await;
+    assert_eq!(again["recorded"], "return");
+    assert_eq!(
+        again["warning"],
+        "You have already returned this task to Developer in In progress. A second return is not carried out: the task goes to a person, with your reason as the question."
+    );
 }
 
 #[tokio::test]

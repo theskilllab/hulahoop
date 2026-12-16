@@ -55,10 +55,11 @@ impl IssueService<'_> {
     }
 
     /// Start a status's round of turns: `queue` is the JSON list of who is
-    /// owed one, nobody has been served, and no turn has been used.
+    /// owed one, nobody has been served, no turn has been used and no task
+    /// has been returned.
     pub async fn start_turns(&self, id: Uuid, queue: &str) -> Result<()> {
         sqlx::query(
-            "update issues set turn_queue = ?, turn_served = '[]', turns_used = 0 where id = ?",
+            "update issues set turn_queue = ?, turn_served = '[]', turns_used = 0, turn_returns = '[]' where id = ?",
         )
         .bind(queue)
         .bind(id)
@@ -81,6 +82,17 @@ impl IssueService<'_> {
     pub async fn set_turn_served(&self, id: Uuid, served: &str) -> Result<()> {
         sqlx::query("update issues set turn_served = ? where id = ?")
             .bind(served)
+            .bind(id)
+            .execute(&self.db.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Replace the returns carried out in this status, as a JSON list of
+    /// `"<from id>><to id>"` pairs.
+    pub async fn set_turn_returns(&self, id: Uuid, returns: &str) -> Result<()> {
+        sqlx::query("update issues set turn_returns = ? where id = ?")
+            .bind(returns)
             .bind(id)
             .execute(&self.db.pool)
             .await?;

@@ -201,6 +201,12 @@ empty for anyone else. The question stays pinned, and so is handed to each run
 that is built, until the asker has been handed it or the asker is no longer owed
 a turn in the task's status.
 
+A turn after a return is handed `returned`: `by`, the name of the agent that
+returned the task to it, and `reason`, why that agent could not go on. It is
+set when the newest succeeded run on the task before this one returned the
+task to this run's agent, so a retry still reads it and the next round does
+not.
+
 ## Protocol methods
 
 | Method | Answer |
@@ -230,7 +236,7 @@ refused with "this token is limited to <KEY>".
 | `verdict` | `done` \| `approved` \| `changes_requested` | yes | how the turn ends |
 
 Result: `{"recorded": "verdict", "verdict": …, "takes_effect": "when the turn ends"}`.
-Clears an earlier `ask_question`. The findings stay in the final message, which
+Clears an earlier `ask_question` or `return_task`. The findings stay in the final message, which
 remains the review body.
 
 ### `ask_question`
@@ -240,7 +246,43 @@ remains the review body.
 | `question` | string | yes | one question for a person, at most 4096 bytes |
 
 Result: `{"recorded": "question", "takes_effect": "when the turn ends"}`.
-Clears an earlier `record_verdict`. Refused when blank or too long.
+Clears an earlier `record_verdict` or `return_task`. Refused when blank or too
+long.
+
+### return_task
+
+Ends the turn by returning the task to an agent that comes before the caller in
+the same status, because that agent's output (the plan, the tests) must change
+before the caller can go on. Not for a decision only a person can make: that is
+`ask_question`.
+
+| Argument | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `to` | string | yes | an agent's name, compared as mentions are (case, spaces and a leading `@` ignored) |
+| `reason` | string | yes | why its work must change, at most 4096 bytes; the agent reads it |
+
+Result: `{"recorded": "return", "to": "<agent's name>", "takes_effect": "when
+the turn ends"}`, plus `"warning": "You have already returned this task to {To}
+in {Status}. A second return is not carried out: the task goes to a person, with
+your reason as the question."` when this pair has returned the task in this
+status before. Clears an earlier `record_verdict` or `ask_question`.
+
+Who comes before the caller is read from the document's order for the task's
+status (`Users:`), not from a queue a mention may have turned. Refused, in this
+order, recording nothing:
+
+| When | Refusal |
+| --- | --- |
+| blank reason | `a return needs a reason` |
+| reason past 4096 bytes | `a reason is at most 4096 bytes` |
+| an onboarding task | `an onboarding task is not returned; to ask a person, call ask_question` |
+| a task with sub-tasks | `a task with sub-tasks is not returned: its status follows from its sub-tasks` |
+| the status does not name the caller | `{Caller} has no turn in {Status} per WORKFLOWS.md, so it cannot return the task. To ask a person, call ask_question.` |
+| `to` names no agent of the status (`human` included) | `{Name} has no turn in {Status} per WORKFLOWS.md. A task is returned only to an agent that comes before you in the same status: {names}.` |
+| `to` is the caller or comes after it | `{Name} does not come before you in {Status}. A task is returned only to an agent before you: {names}. To hand your own work on, call record_verdict.` |
+
+`{names}` lists the agents before the caller, or says `nobody comes before
+you`.
 
 ### `ask_for_folder`
 
@@ -1054,15 +1096,30 @@ What a task and its sub-tasks took, the figures of the task's Activity. An
 
 ## Turn results
 
-- `record_verdict`, `ask_question` and `name_commit` only record. They take
-  effect when the turn ends. Between `record_verdict` and `ask_question`, the
-  last call wins.
+- `record_verdict`, `ask_question`, `return_task` and `name_commit` only
+  record. They take effect when the turn ends. Among `record_verdict`,
+  `ask_question` and `return_task`, the last call wins.
+- A succeeded turn that recorded a return posts `Returned to {To}: {reason}` as
+  the agent's comment, publishes its head as a question does, and owes the
+  earlier agent a turn, which starts now. The returner is not counted as served,
+  so it runs again after that agent; agents between the two that already
+  served stay served. No decision reading is made of a returning turn, and a
+  split, a repository choice or ticks it recorded are not applied. A failed
+  turn's return is not carried out.
+- The same agent returns the task to the same agent once per stay in a status
+  (`issues.turn_returns`). The second time the return is not carried out: the
+  server says so on the task, the reason becomes the returner's pinned question
+  and the task is Blocked, so a person answers it; naming the earlier agent in
+  the answer gives it the turn. A return whose target has no earlier turn in
+  the status any more blocks the task with a pinned note and the reason. A
+  task a person moved to Blocked or a terminal status meanwhile gets only the
+  `Returned to` comment.
 - `propose_split` (and `choose_repository` with `others`) only records too: the
   split becomes a proposal when the turn ends with a verdict and a `plan.md`,
   and the task then waits for a person instead of being handed on.
 - Nothing is read from the final message. It stays prose for people, and a
   reviewer's final message is still the review body.
-- A turn that ends without a verdict or a question is reminded once, in the same
+- A turn that ends without a verdict, a question or a return is reminded once, in the same
   session, to make the call. If it still records none, the task waits for a
   person with the closing message shown.
 - A turn that changed files and named no commit, even after the reminder, gets

@@ -46,6 +46,10 @@ pub struct RunSpec {
     #[serde(default)]
     pub previous_review: Option<PreviousReview>,
     pub blocked_answer: Option<BlockedAnswer>,
+    /// Set when the turn before this one returned the task to this agent
+    /// through `return_task`: who returned it and why its work must change.
+    #[serde(default)]
+    pub returned: Option<ReturnedInput>,
     pub limits: Limits,
     /// The skills this agent carries, so the runner can write them into the
     /// checkout where the harness looks for them.
@@ -275,6 +279,16 @@ pub struct BlockedAnswer {
     pub note: String,
 }
 
+/// A return to the agent reading it: an agent after it in the status could
+/// not go on until its output changes.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReturnedInput {
+    /// The name of the agent that returned the task.
+    pub by: String,
+    /// Why that agent could not go on.
+    pub reason: String,
+}
+
 /// What an agent is told when it gets the answer to its own question.
 pub const OWN_QUESTION_NOTE: &str = "You asked this question at the end of your previous turn on this task, and a person has answered it. Continue from where you stopped: act on the answer and finish the turn. The work and checks you did before asking still stand, so do not repeat them unless the answer changes what they covered.";
 
@@ -322,6 +336,9 @@ impl RunSpec {
         if let Some(answer) = &mut self.blocked_answer {
             answer.question = truncate(&answer.question);
             answer.answer = truncate(&answer.answer);
+        }
+        if let Some(returned) = &mut self.returned {
+            returned.reason = truncate(&returned.reason);
         }
         self
     }
@@ -409,6 +426,7 @@ mod tests {
             parent: None,
             previous_review: None,
             blocked_answer: None,
+            returned: None,
             limits: Limits::default(),
             skills: vec![],
             memories: vec![],

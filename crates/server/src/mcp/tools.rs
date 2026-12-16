@@ -5,8 +5,8 @@
 use super::{
     activity_tools, artifact_tools, ask_tools, branch_tools, change_tools, checklist_tools,
     folder_tools, link_tools, marker_tools, note_tools, proposal_tools, pull_action_tools,
-    pull_request_tools, release_tools, report_tools, repository_tools, routine_tools, split_tools,
-    turn_tools,
+    pull_request_tools, release_tools, report_tools, repository_tools, return_tools, routine_tools,
+    split_tools, turn_tools,
 };
 use anyhow::{anyhow, Result};
 use hulahoop_core::memory::KINDS;
@@ -114,14 +114,14 @@ static TOOLS: &[Tool] = &[
         name: "record_verdict",
         kind: Kind::Run,
         when: When::Always,
-        about: "Record how this turn ends. Takes effect when the turn ends and replaces an earlier question.",
+        about: "Record how this turn ends. Takes effect when the turn ends and replaces an earlier question or return.",
         params: &[required("verdict", Type::OneOf(&VERDICTS), "done, approved or changes_requested.")],
     },
     Tool {
         name: "ask_question",
         kind: Kind::Run,
         when: When::Always,
-        about: "Ask a person a question that blocks the task. Takes effect when the turn ends and replaces an earlier verdict.",
+        about: "Ask a person a question that blocks the task. Takes effect when the turn ends and replaces an earlier verdict or return.",
         params: &[required("question", Type::Text, "One question a person can answer, at most 4096 bytes.")],
     },
     Tool {
@@ -364,6 +364,7 @@ fn offered(kind: Kind, choosing: bool) -> impl Iterator<Item = &'static Tool> {
         .chain(activity_tools::TOOLS)
         .chain(artifact_tools::TOOLS)
         .chain(release_tools::TOOLS)
+        .chain(return_tools::TOOLS)
         .filter(move |tool| tool.kind == kind && (tool.when == When::Always || choosing))
 }
 

@@ -3,6 +3,7 @@
 
 use super::diff_size::diff_size;
 use super::fetch_history;
+use super::returns::TurnReturn;
 use super::stop_kind::final_stop;
 use super::turn_reading::turn_marker;
 use super::*;
@@ -126,6 +127,7 @@ impl Engine {
         // How the turn ended is what it recorded through the tools, and
         // nothing else. Only a run an old runner started before the upgrade
         // may still carry what that runner read out of its closing message.
+        let mut returning = None;
         match RunService::new(&self.db).turn_result(run_id).await? {
             Some(result) if result.question.is_some() => {
                 payload.question = result.question;
@@ -133,6 +135,11 @@ impl Engine {
             }
             Some(result) if result.verdict.is_some() => {
                 payload.verdict = result.verdict;
+                payload.question = None;
+            }
+            Some(result) if result.return_reason.is_some() => {
+                returning = TurnReturn::of(&result);
+                payload.verdict = None;
                 payload.question = None;
             }
             _ if self.legacy_marker_run(&run).await? => {}
@@ -212,7 +219,8 @@ impl Engine {
         // a review: it is not failed and not guessed at; its message is posted
         // and a person decides what it meant.
         let planned = plan.is_some();
-        let owed = final_status == RunStatus::Succeeded && !asked && !answered;
+        let owed =
+            final_status == RunStatus::Succeeded && !asked && !answered && returning.is_none();
         let silent = owed && changed_paths.is_empty() && summary.is_none() && !planned;
         let parked = owed && !silent && adapter_failure(&payload).is_none();
         let server_failed = owed && !parked;
@@ -240,7 +248,7 @@ impl Engine {
         // nothing the reading is a suggestion in the note; on a work turn
         // recorded as done a sure reading can send it to a person instead.
         let reading = match summary.as_deref() {
-            Some(text) if final_status == RunStatus::Succeeded => {
+            Some(text) if final_status == RunStatus::Succeeded && returning.is_none() => {
                 let marker = turn_marker(asked, payload.verdict.as_deref());
                 let facts = self
                     .turn_facts(&run, &issue, changed_paths.len(), planned)
@@ -345,6 +353,17 @@ impl Engine {
                 )
                 .await?;
             }
+        }
+
+        // A failed turn's return is not carried out: it falls through to
+        // `act_on_failure` like any failed turn.
+        if let Some(returned) = returning.filter(|_| final_status == RunStatus::Succeeded) {
+            if publishes {
+                self.publish_head(&issue, &run, payload.commit.as_deref(), size)
+                    .await?;
+            }
+            self.carry_out_return(&run, &returned).await?;
+            return RunService::new(&self.db).get(run_id).await;
         }
 
         if let Some(question) = payload.question.as_deref().filter(|q| !q.trim().is_empty()) {
@@ -572,7 +591,7 @@ impl Engine {
     /// task goes to a person with the reason. The usual case: a rework that
     /// changed nothing, handing the reviewer the head it already judged.
     /// Records the work a turn published as the task's newest head.
-    async fn publish_head(
+    pub(super) async fn publish_head(
         &self,
         issue: &Issue,
         run: &Run,
@@ -613,7 +632,12 @@ impl Engine {
         Ok(())
     }
 
-    async fn block_if_stalled(&self, issue_id: Uuid, agent_id: Uuid, next: &str) -> Result<()> {
+    pub(super) async fn block_if_stalled(
+        &self,
+        issue_id: Uuid,
+        agent_id: Uuid,
+        next: &str,
+    ) -> Result<()> {
         let issue = IssueService::new(&self.db).get(issue_id).await?;
         if issue.status_enum() == IssueStatus::Blocked || issue.status_enum().is_terminal() {
             return Ok(());

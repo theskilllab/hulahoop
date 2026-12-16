@@ -1187,7 +1187,8 @@ impl Executor {
             }
         };
         let given = |value: &Option<String>| value.as_deref().is_some_and(|v| !v.trim().is_empty());
-        let owes_result = !given(&recorded.verdict) && !given(&recorded.question);
+        let owes_result =
+            !given(&recorded.verdict) && !given(&recorded.question) && !given(&recorded.return_to);
         let owes_title = pass.changed && !given(&recorded.commit_title);
         if !owes_result && !owes_title {
             return;

@@ -54,6 +54,7 @@ mod missing_key;
 mod part_of;
 mod refused_report;
 mod repository;
+pub(crate) mod returned;
 mod sub_tasks_input;
 mod update;
 
@@ -814,6 +815,7 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
         parent,
         previous_review: previous_review(engine, run).await?,
         blocked_answer,
+        returned: returned::run_returned(engine, issue.id, run).await?,
         limits: Limits::default(),
         skills,
         memories: memory.notes.clone(),
