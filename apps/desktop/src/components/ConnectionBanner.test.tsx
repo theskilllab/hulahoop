@@ -14,7 +14,8 @@ import { offerRetry, publishConnection } from "../connection";
 import { clearOutdated, reportOutdated } from "../serverAge";
 import globalCss from "../styles.css?raw";
 import css from "./ConnectionBanner.css?raw";
-import { ConnectionBanner } from "./ConnectionBanner";
+import { atPhoneWidth, resetWidth } from "../test/device";
+import { affected, ConnectionBanner } from "./ConnectionBanner";
 
 /** The declarations of every rule whose selector list is exactly `selector`. */
 function rulesFor(sheet: string, selector: string): string[] {
@@ -240,5 +241,175 @@ describe("ConnectionBanner.css", () => {
   it("has the Lumi pill's footprint as a token in styles.css", () => {
     const root = rulesFor(globalCss, ":root").join("\n");
     expect(root).toMatch(/--lumi-clear:\s*\d+px\s*;/);
+  });
+});
+
+// The phone's banner: one short line along the bottom edge that opens a sheet
+// with the whole sentence, the screens affected and the one thing to do.
+describe("ConnectionBanner on a phone", () => {
+  const banner = () => document.querySelector<HTMLElement>(".conn-banner");
+  const line = () => document.querySelector<HTMLButtonElement>(".conn-banner .conn-banner-line");
+  const sheet = () => document.querySelector<HTMLDialogElement>("dialog.bottom-sheet");
+
+  beforeEach(() => {
+    // jsdom has no modal dialogs; these stand in as the Sheet tests do.
+    HTMLDialogElement.prototype.showModal = function showModal(this: HTMLDialogElement) {
+      this.setAttribute("open", "");
+    };
+    HTMLDialogElement.prototype.close = function close(this: HTMLDialogElement) {
+      this.removeAttribute("open");
+    };
+    atPhoneWidth();
+  });
+  afterEach(() => resetWidth());
+
+  interface PhoneState {
+    name: string;
+    raise: () => void;
+    answer?: string;
+    line: string;
+    sentence: string;
+    action: string | null;
+    affected: boolean;
+  }
+
+  const SCREENS = ["Inbox", "Tasks", "Cost control", "Agents", "Settings"];
+  const STATES: PhoneState[] = [
+    {
+      name: "the server is older (update answer none)",
+      raise: () => reportOutdated(SCREENS),
+      answer: "none",
+      line: "Server is older than the app",
+      sentence: "This server is older than the app needs. Update the server.",
+      action: null,
+      affected: true,
+    },
+    {
+      name: "the server is older (update answer unasked)",
+      raise: () => reportOutdated(SCREENS),
+      answer: "unasked",
+      line: "Server is older than the app",
+      sentence: "This server is older than the app needs. Update the server.",
+      action: null,
+      affected: true,
+    },
+    {
+      name: "the versions differ",
+      raise: () => reportOutdated(SCREENS),
+      answer: "failed",
+      line: "App and server versions differ",
+      sentence: "The app and the server are not the same version. They should match.",
+      action: null,
+      affected: true,
+    },
+    {
+      name: "the server refused",
+      raise: () => publishConnection("refused"),
+      line: "Signed out of the server",
+      sentence: "Signed out of the server.",
+      action: "Sign in",
+      affected: false,
+    },
+    {
+      name: "the connection is down",
+      raise: () => publishConnection("down"),
+      line: "Reconnecting…",
+      sentence: "Connection to the server lost. Reconnecting…",
+      action: "Retry now",
+      affected: false,
+    },
+  ];
+
+  it.each(STATES)("$name: one line at the bottom with the short wording, no longer than 32 characters", (state) => {
+    if (state.answer) update.useUpdateAnswer.mockReturnValue(state.answer);
+    render(<ConnectionBanner onSignIn={() => {}} />);
+    act(() => state.raise());
+    expect(banner()?.getAttribute("role")).toBe("status");
+    const button = line();
+    expect(button, "a .conn-banner-line button").toBeTruthy();
+    expect(button!.getAttribute("type")).toBe("button");
+    expect(button!.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(button!.querySelector("span")?.textContent).toBe(state.line);
+    expect(banner()!.textContent).toBe(state.line);
+    expect(state.line.length).toBeLessThanOrEqual(32);
+    // Nothing but the line: the action waits in the sheet.
+    expect(banner()!.querySelectorAll("button")).toHaveLength(1);
+    expect(sheet()).toBeNull();
+  });
+
+  it.each(STATES)("$name: a press opens the sheet with the sentence, the screens affected and its button", async (state) => {
+    if (state.answer) update.useUpdateAnswer.mockReturnValue(state.answer);
+    render(<ConnectionBanner onSignIn={() => {}} />);
+    act(() => state.raise());
+    fireEvent.click(line()!);
+    const dialog = screen.getByRole("dialog", { name: state.line });
+    expect(dialog.textContent).toContain(state.sentence);
+    const paragraphs = [...dialog.querySelectorAll("p")].map((p) => p.textContent);
+    expect(paragraphs).toContain(state.sentence);
+    if (state.affected) expect(paragraphs).toContain("Affected: Inbox, Tasks, Cost control, Agents, Settings.");
+    else expect(dialog.textContent).not.toContain("Affected");
+    const buttons = [...dialog.querySelectorAll("button")].map((b) => b.textContent);
+    if (state.action) {
+      const action = screen.getByRole("button", { name: state.action });
+      expect(action.classList.contains("primary")).toBe(true);
+      expect(dialog.contains(action)).toBe(true);
+    } else {
+      expect(buttons).toEqual(["Done"]);
+    }
+  });
+
+  it("leaves out the affected paragraph when no screen is known", () => {
+    render(<ConnectionBanner onSignIn={() => {}} />);
+    act(() => reportOutdated([]));
+    fireEvent.click(line()!);
+    const dialog = screen.getByRole("dialog", { name: "Server is older than the app" });
+    expect(dialog.textContent).not.toContain("Affected");
+  });
+
+  it("signs in from the sheet and closes it", () => {
+    const signIn = vi.fn();
+    render(<ConnectionBanner onSignIn={signIn} />);
+    act(() => publishConnection("refused"));
+    fireEvent.click(line()!);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(signIn).toHaveBeenCalledOnce();
+    expect(sheet()).toBeNull();
+  });
+
+  it("retries from the sheet and closes it", () => {
+    const retry = vi.fn();
+    offerRetry(retry);
+    render(<ConnectionBanner onSignIn={() => {}} />);
+    act(() => publishConnection("down"));
+    fireEvent.click(line()!);
+    fireEvent.click(screen.getByRole("button", { name: "Retry now" }));
+    expect(retry).toHaveBeenCalledOnce();
+    expect(sheet()).toBeNull();
+  });
+
+  it("shows the current state while open, and goes when the state goes", () => {
+    render(<ConnectionBanner onSignIn={() => {}} />);
+    act(() => publishConnection("down"));
+    fireEvent.click(line()!);
+    expect(screen.getByRole("dialog", { name: "Reconnecting…" })).toBeTruthy();
+    act(() => publishConnection("refused"));
+    const dialog = screen.getByRole("dialog", { name: "Signed out of the server" });
+    expect(dialog.textContent).toContain("Signed out of the server.");
+    expect(dialog.textContent).not.toContain("Reconnecting");
+    act(() => publishConnection("ok"));
+    expect(sheet()).toBeNull();
+    expect(banner()).toBeNull();
+  });
+});
+
+describe("affected", () => {
+  it("names three screens and counts the rest by default, as the Mac's line does", () => {
+    expect(affected(["Tasks", "Agents", "Cost", "Inbox", "Settings"])).toBe(" Affected: Tasks, Agents, Cost and 2 more.");
+  });
+
+  it("names every screen when given no limit", () => {
+    expect(affected(["Tasks", "Agents", "Cost", "Inbox", "Settings"], Infinity)).toBe(
+      " Affected: Tasks, Agents, Cost, Inbox, Settings.",
+    );
   });
 });
