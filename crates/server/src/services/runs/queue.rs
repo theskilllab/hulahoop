@@ -34,6 +34,11 @@ pub struct QueuedTask {
     pub parent_priority: Option<String>,
     /// Whether the family the task is a sub-task of is underway.
     pub family_underway: bool,
+    /// When the task's piece of work entered the line: the parent's place
+    /// for a sub-task, the task's own otherwise (RFC 3339).
+    pub line_entered_at: Option<String>,
+    /// The target date of the parent's milestone, for a sub-task.
+    pub parent_target_date: Option<String>,
 }
 
 /// What a runner measured of a run that finished.
@@ -68,17 +73,20 @@ impl RunService<'_> {
     }
 
     /// The task of every queued run, with its milestone's date, its place
-    /// among its parent's sub-tasks, the parent's priority and whether the
-    /// family is underway.
+    /// among its parent's sub-tasks, the parent's priority and date, whether
+    /// the family is underway and the piece's place in the line.
     pub async fn queued_tasks(&self) -> Result<Vec<QueuedTask>> {
         Ok(sqlx::query_as::<_, QueuedTask>(&format!(
             "select r.id as run_id, i.issue_key, i.status, i.priority, m.target_date,
                     l.linked_id as parent_id, l.position, p.priority as parent_priority,
-                    (p.id is not null and {FAMILY_UNDERWAY}) as family_underway
+                    (p.id is not null and {FAMILY_UNDERWAY}) as family_underway,
+                    coalesce(p.line_entered_at, i.line_entered_at) as line_entered_at,
+                    pm.target_date as parent_target_date
                from runs r join issues i on i.id = r.issue_id
                left join milestones m on m.id = i.milestone_id
                left join issue_links l on l.issue_id = i.id and l.kind = 'part_of'
                left join issues p on p.id = l.linked_id
+               left join milestones pm on pm.id = p.milestone_id
               where r.status = 'queued'"
         ))
         .fetch_all(&self.db.pool)

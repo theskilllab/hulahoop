@@ -49,12 +49,6 @@ const TYPICAL: f64 = 50.0;
 /// Disk and CPU keep the cautious figure: a full disk fails every run on the
 /// host, and CPU is shared out by the runner whatever is predicted.
 const CAUTIOUS: f64 = 90.0;
-/// A run that has waited this long for room stops newer, smaller runs from
-/// jumping ahead of it; otherwise a big run could wait forever.
-const FAIRNESS_SECS: i64 = 10 * 60;
-/// A run that has waited this long goes before every other, whatever their
-/// rank, so low-ranked work is never starved.
-const AGEING_SECS: i64 = 60 * 60;
 /// A runner reports its capacity with every claim; an older report says
 /// nothing about the host now.
 const REPORT_FRESH_SECS: i64 = 30;
@@ -292,16 +286,6 @@ impl Capacity {
             (Some(max), Some(running)) if running >= max => Some((running, max)),
             _ => None,
         }
-    }
-
-    /// Whether `need` fits the room the runner has when nothing of its own
-    /// runs; a runner that does not say is taken to have it.
-    fn fits_idle(&self, need: &Need) -> bool {
-        self.idle_memory_bytes
-            .is_none_or(|room| need.memory_bytes <= room)
-            && self
-                .idle_disk_bytes
-                .is_none_or(|room| need.disk_bytes <= room)
     }
 }
 
@@ -621,14 +605,11 @@ impl Engine {
     /// Hands a queued run to the runner, with the need it was admitted on so
     /// the runner keeps that much room for it. Without a capacity (an older
     /// runner) the oldest queued run goes, as it always did. With one, queued
-    /// runs are tried best-ranked first (see [`rank`]) and the first that fits
-    /// goes; every run passed over is told why it waits. To do runs are not
-    /// tried while the run of a task that is further along waits. A run that
-    /// has waited longer than ten minutes holds the queue, so nothing ranked
-    /// below it starts before it, as long as it fits an idle runner at all:
-    /// one that never fits beside others would hold it for nothing, and starts
-    /// once the runner is idle instead. A light turn may still start past a
-    /// run that waits for memory, within the cap in [`light`].
+    /// runs are tried in the line's order (see [`rank`]) and the first that
+    /// fits goes; every run passed over is told why it waits. The first run
+    /// refused for room holds the line at once: after it only a light turn
+    /// may start, within the cap in [`light`]. It holds even when it fits no
+    /// runner beside others: the runner drains, and an idle runner takes it.
     #[expect(
         clippy::too_many_lines,
         reason = "longer than the limit when it was set; split it"
@@ -664,17 +645,11 @@ impl Engine {
             .into_iter()
             .collect();
         let now = Utc::now();
-        let queued = rank::in_parent_order(rank::order(
-            self.queued_with_standing().await?,
-            now,
-            AGEING_SECS,
-        ));
+        let queued = rank::order(self.queued_with_standing().await?);
         let mut predicted = Predicted::new();
-        // The reason every later run waits, once a run that waited too long
-        // holds the queue; and the task whose started work waits, which holds
-        // back every To do run after it.
-        let mut held: Option<Reason> = None;
-        let mut further_along: Option<String> = None;
+        // The reason every later run waits, once a run refused for room holds
+        // the line.
+        let mut waiting: Option<Reason> = None;
         let mut passing = Passing::default();
         let mut position = 0;
         // What the first run tried lacks, for the Tasks page.
@@ -696,13 +671,7 @@ impl Engine {
                 .need_of(&run, &mut predicted)
                 .await
                 .at_least(run.memory_floor_bytes);
-            let hold = match (&held, &further_along) {
-                (Some(reason), _) => Some(reason.clone()),
-                (None, Some(key)) if !standing.is_underway() => {
-                    Some(Reason::FurtherAlong { key: key.clone() })
-                }
-                _ => None,
-            };
+            let hold = waiting.clone();
             let passed = hold.is_some();
             if let Some(hold) = hold {
                 let past = self
@@ -766,16 +735,9 @@ impl Engine {
                         continue;
                     }
                     passing.refused(&standing.key, &reason);
-                    if standing.is_underway() && further_along.is_none() {
-                        further_along = Some(standing.key.clone());
-                    }
-                    if (now - run.created_at).num_seconds() > FAIRNESS_SECS
-                        && capacity.fits_idle(&need)
-                    {
-                        held = Some(Reason::Behind {
-                            key: standing.key.clone(),
-                        });
-                    }
+                    waiting = Some(Reason::Behind {
+                        key: standing.key.clone(),
+                    });
                 }
             }
         }
@@ -809,14 +771,32 @@ impl Engine {
             .filter_map(|run| {
                 let task = tasks.remove(&run.id)?;
                 let status = IssueStatus::parse(&task.status).unwrap_or(IssueStatus::Backlog);
-                let due = task
-                    .target_date
-                    .and_then(|due| NaiveDate::parse_from_str(&due, "%Y-%m-%d").ok());
-                // A sub-task ranks by its parent's priority: the one dial a
-                // person turns to speed a family up or let it yield.
+                // A sub-task ranks by its parent's date and priority, the dials
+                // a person turns to speed a family up or let it yield: its own
+                // would split the piece.
+                let due = if task.parent_id.is_some() {
+                    task.parent_target_date
+                } else {
+                    task.target_date
+                }
+                .and_then(|due| NaiveDate::parse_from_str(&due, "%Y-%m-%d").ok());
                 let priority = task.parent_priority.as_deref().unwrap_or(&task.priority);
-                let mut standing =
-                    Standing::new(status, priority, due, run.created_at, task.issue_key);
+                // A task linked under a parent while its run waited has no
+                // place yet; the run's own time stands in.
+                let entered_at = task
+                    .line_entered_at
+                    .and_then(|at| DateTime::parse_from_rfc3339(&at).ok())
+                    .map_or(run.created_at, |at| at.with_timezone(&Utc));
+                let piece = task.parent_id.unwrap_or(run.issue_id);
+                let mut standing = Standing::new(
+                    status,
+                    priority,
+                    due,
+                    run.created_at,
+                    task.issue_key,
+                    piece,
+                    entered_at,
+                );
                 standing.part_of = task.parent_id.zip(task.position);
                 standing.family_underway = task.family_underway;
                 Some((standing, run))

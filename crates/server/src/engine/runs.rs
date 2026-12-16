@@ -1,6 +1,7 @@
 //! Starting, cancelling and reading runs.
 
 use super::*;
+use crate::db::now_rfc3339;
 use crate::models;
 use crate::services::runs::{Hold, NewRun};
 use crate::services::{AgentService, IssueService, RepoService, RunService, RunnerJobService};
@@ -216,6 +217,7 @@ impl Engine {
             },
         )
         .await?;
+        IssueService::enter_line(&mut write, issue_id, &now_rfc3339()).await?;
 
         // The agent that picks a task up assigns itself, so the board shows who
         // has it. This is a label for people: dispatch reads WORKFLOWS.md, never

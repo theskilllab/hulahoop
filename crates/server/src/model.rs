@@ -307,6 +307,11 @@ pub struct Issue {
     /// Read through the `lumiQuestion` resolver.
     #[graphql(skip)]
     pub lumi_question_id: Option<Uuid>,
+    /// When the piece of work this task heads entered the queue's line (RFC
+    /// 3339); `None` for a sub-task, which stands at its parent's place, and
+    /// for a task with no run since it was last put in Backlog.
+    #[graphql(skip)]
+    pub line_entered_at: Option<String>,
 }
 
 impl Issue {

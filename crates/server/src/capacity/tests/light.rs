@@ -40,14 +40,16 @@ fn standard() -> Capacity {
     }
 }
 
-async fn heavy(world: &World, number: i64, minutes: i64) -> Run {
+/// A heavy run, queued now: the place in the line is the order of the
+/// calls, and the run's age plays no part.
+async fn heavy(world: &World, number: i64) -> Run {
     let issue = task(world, number, true).await;
-    queued_ago(world, issue, minutes).await
+    queued(world, issue, world.developer).await
 }
 
-async fn light(world: &World, number: i64, minutes: i64) -> Run {
+async fn light(world: &World, number: i64) -> Run {
     let issue = task(world, number, false).await;
-    queued_ago(world, issue, minutes).await
+    queued(world, issue, world.developer).await
 }
 
 async fn wait_of(world: &World, run: Uuid) -> (String, Option<String>) {
@@ -73,9 +75,9 @@ async fn need_of(world: &World, run: &Run) -> u64 {
 async fn a_light_turn_starts_beside_a_run_that_waits_for_memory() {
     let world = world("light-starts").await;
     heavy_and_light(&world).await;
-    let waiting = heavy(&world, 1, 20).await;
-    let behind = heavy(&world, 2, 5).await;
-    let small = light(&world, 3, 1).await;
+    let waiting = heavy(&world, 1).await;
+    let behind = heavy(&world, 2).await;
+    let small = light(&world, 3).await;
 
     assert_eq!(claimed_with(&world, standard()).await, Some(small.id));
     let reason = reason_of(&world, waiting.id).await;
@@ -87,9 +89,9 @@ async fn a_light_turn_starts_beside_a_run_that_waits_for_memory() {
     // the hold but does not fit, and says so in its own words.
     let world = self::world("light-does-not-fit").await;
     heavy_and_light(&world).await;
-    let waiting = heavy(&world, 1, 20).await;
-    let behind = heavy(&world, 2, 5).await;
-    let small = light(&world, 3, 1).await;
+    let waiting = heavy(&world, 1).await;
+    let behind = heavy(&world, 2).await;
+    let small = light(&world, 3).await;
     let short = Capacity {
         memory_bytes: 50_000_000,
         ..standard()
@@ -110,11 +112,11 @@ async fn a_light_turn_starts_beside_a_run_that_waits_for_memory() {
 async fn light_turns_start_up_to_the_cap_and_the_waiting_run_goes_when_its_room_is_free() {
     let world = world("light-cap").await;
     heavy_and_light(&world).await;
-    let waiting = heavy(&world, 1, 20).await;
+    let waiting = heavy(&world, 1).await;
     let needs = need_of(&world, &waiting).await;
     let mut lights = Vec::new();
-    for (number, minutes) in [(2, 15), (3, 14), (4, 13), (5, 12)] {
-        lights.push(light(&world, number, minutes).await);
+    for number in 2..6 {
+        lights.push(light(&world, number).await);
     }
     // Room for three light turns beside the waiting run on an idle runner.
     let roomy = |running: u32| Capacity {
@@ -184,9 +186,9 @@ async fn no_light_turn_passes_when_the_cap_is_nought() {
     // and holds the queue, and the cap is 0.
     let world = world("light-no-idle").await;
     heavy_and_light(&world).await;
-    let waiting = heavy(&world, 1, 20).await;
-    let behind = heavy(&world, 2, 5).await;
-    let small = light(&world, 3, 1).await;
+    let waiting = heavy(&world, 1).await;
+    let behind = heavy(&world, 2).await;
+    let small = light(&world, 3).await;
     let unreported = Capacity {
         idle_memory_bytes: None,
         ..standard()
@@ -205,10 +207,10 @@ async fn no_light_turn_passes_when_the_cap_is_nought() {
     // An idle runner with room for one light turn beside the waiting run.
     let world = self::world("light-cap-one").await;
     heavy_and_light(&world).await;
-    let waiting = heavy(&world, 1, 20).await;
+    let waiting = heavy(&world, 1).await;
     let needs = need_of(&world, &waiting).await;
-    let first = light(&world, 2, 15).await;
-    let second = light(&world, 3, 14).await;
+    let first = light(&world, 2).await;
+    let second = light(&world, 3).await;
     let one = |running: u32| Capacity {
         running: Some(running),
         idle_memory_bytes: Some(needs + GIB),
@@ -229,9 +231,9 @@ async fn no_light_turn_passes_when_the_cap_is_nought() {
     // turn: the cap is 0 and the light turn is kept back.
     let world = self::world("light-cap-short").await;
     heavy_and_light(&world).await;
-    let waiting = heavy(&world, 1, 20).await;
+    let waiting = heavy(&world, 1).await;
     let needs = need_of(&world, &waiting).await;
-    let small = light(&world, 2, 15).await;
+    let small = light(&world, 2).await;
     let tight = Capacity {
         idle_memory_bytes: Some(needs + GIB - 1),
         ..standard()
@@ -269,8 +271,8 @@ async fn nothing_passes_a_run_that_waits_for_disk() {
         )
         .await;
     }
-    let waiting = heavy(&world, 1, 20).await;
-    let small = light(&world, 2, 1).await;
+    let waiting = heavy(&world, 1).await;
+    let small = light(&world, 2).await;
     let disk_short = Capacity {
         idle_memory_bytes: Some(64 * GIB),
         idle_disk_bytes: Some(500 * GIB),
@@ -292,9 +294,9 @@ async fn nothing_passes_a_run_that_waits_for_disk() {
 async fn a_light_turn_let_through_does_not_hold_the_queue() {
     let world = world("light-no-hold").await;
     heavy_and_light(&world).await;
-    let waiting = heavy(&world, 1, 20).await;
-    let small = light(&world, 2, 15).await;
-    let behind = heavy(&world, 3, 5).await;
+    let waiting = heavy(&world, 1).await;
+    let small = light(&world, 2).await;
+    let behind = heavy(&world, 3).await;
     let short = Capacity {
         memory_bytes: 50_000_000,
         ..standard()

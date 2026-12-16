@@ -34,10 +34,8 @@ pub enum Reason {
     Pressure,
     /// The run's task already has a run going.
     OtherRun,
-    /// A higher-ranked run that has waited past the fairness window.
+    /// A run ahead in the line waits for room, and holds the line.
     Behind { key: String },
-    /// A started task's run waits, and this To do run lets it go first.
-    FurtherAlong { key: String },
     /// A light turn that would start past the run of `key`, which waits for
     /// memory, were not as many light turns running as leave that run its room.
     KeptFor { key: String },
@@ -82,7 +80,6 @@ impl Reason {
             Reason::Pressure => "The host is low on memory".to_string(),
             Reason::OtherRun => "Waiting for this task's other run to finish".to_string(),
             Reason::Behind { key } => format!("Behind {key} in the queue"),
-            Reason::FurtherAlong { key } => format!("{key} goes first, as it is further along"),
             Reason::KeptFor { key } => format!("The room left is kept for {key}"),
         }
     }
