@@ -31,6 +31,21 @@ pub struct Mention {
     pub name: String,
 }
 
+/// Who writes a comment through the app or a person tool.
+pub(crate) enum Commenter {
+    /// A person; `None` is the local user of a comment with no author.
+    Person(Option<Uuid>),
+    /// Lumi, acting for this person: the one a resume that follows the
+    /// comment is made for. Storing and acting on mentions do not read it.
+    Lumi { acts_for: Uuid },
+}
+
+/// A comment as stored: its id and the mentions kept on it.
+pub(crate) struct Stored {
+    pub id: Uuid,
+    pub mentions: Vec<Mention>,
+}
+
 /// How many words after an `@` may make up one name. `@Test Author` is how
 /// people write an agent called "Test Author"; three words covers every name a
 /// team picks without swallowing the rest of the sentence.
@@ -188,35 +203,11 @@ impl Engine {
         answers: Option<Uuid>,
     ) -> Result<Uuid> {
         let issue = IssueService::new(&self.db).get(issue_id).await?;
-        let mentions = self.parse_mentions(issue.workspace_id, body).await?;
-        let author_id = author.map(|id| id.to_string());
-        let id = CommentService::new(&self.db)
-            .add(NewComment {
-                issue_id,
-                author_type: AuthorType::Human.as_str(),
-                author_id: author_id.as_deref(),
-                body,
-                pinned: false,
-                run_id: None,
-                answers,
-            })
+        let by = Commenter::Person(author);
+        let stored = self.store_comment(&issue, &by, body, answers).await?;
+        self.act_on_mentions(&issue, &by, body, &stored.mentions)
             .await?;
-        if !mentions.is_empty() {
-            CommentService::new(&self.db)
-                .set_mentions(id, &serde_json::to_string(&mentions)?)
-                .await?;
-        }
-        for mention in &mentions {
-            let note = match mention.kind.as_str() {
-                "lumi" => self.mention_lumi(&issue, body, author).await,
-                _ => self.mention_agent(issue_id, mention).await?,
-            };
-            if let Some(note) = note {
-                self.comment(issue_id, AuthorType::Server, None, &note, false)
-                    .await?;
-            }
-        }
-        Ok(id)
+        Ok(stored.id)
     }
 
     /// A comment Lumi writes through its `comment` tool, stored as Lumi's.
@@ -224,23 +215,78 @@ impl Engine {
     /// so Lumi never asks itself a question.
     pub async fn lumi_comment(&self, issue_id: Uuid, body: &str) -> Result<Uuid> {
         let issue = IssueService::new(&self.db).get(issue_id).await?;
-        let mut mentions = self.parse_mentions(issue.workspace_id, body).await?;
-        mentions.retain(|mention| mention.kind != "lumi");
-        let id = self
-            .comment(issue_id, AuthorType::Server, Some("lumi"), body, false)
+        let by = Commenter::Lumi {
+            acts_for: self.db.local_user_id().await?,
+        };
+        let stored = self.store_comment(&issue, &by, body, None).await?;
+        self.act_on_mentions(&issue, &by, body, &stored.mentions)
             .await?;
+        Ok(stored.id)
+    }
+
+    /// Stores a comment with the mentions it carries, acting on none of them.
+    /// A person's comment is a human one that may answer `answers`; Lumi's is
+    /// a server comment by `lumi`, which drops `@Lumi` and answers nothing.
+    pub(crate) async fn store_comment(
+        &self,
+        issue: &Issue,
+        by: &Commenter,
+        body: &str,
+        answers: Option<Uuid>,
+    ) -> Result<Stored> {
+        let mut mentions = self.parse_mentions(issue.workspace_id, body).await?;
+        let id = match by {
+            Commenter::Person(author) => {
+                let author_id = author.map(|id| id.to_string());
+                CommentService::new(&self.db)
+                    .add(NewComment {
+                        issue_id: issue.id,
+                        author_type: AuthorType::Human.as_str(),
+                        author_id: author_id.as_deref(),
+                        body,
+                        pinned: false,
+                        run_id: None,
+                        answers,
+                    })
+                    .await?
+            }
+            Commenter::Lumi { .. } => {
+                mentions.retain(|mention| mention.kind != "lumi");
+                self.comment(issue.id, AuthorType::Server, Some("lumi"), body, false)
+                    .await?
+            }
+        };
         if !mentions.is_empty() {
             CommentService::new(&self.db)
                 .set_mentions(id, &serde_json::to_string(&mentions)?)
                 .await?;
         }
-        for mention in &mentions {
-            if let Some(note) = self.mention_agent(issue_id, mention).await? {
-                self.comment(issue_id, AuthorType::Server, None, &note, false)
+        Ok(Stored { id, mentions })
+    }
+
+    /// Acts on each mention of a stored comment and explains it in a server
+    /// note. `@Lumi` asks as the person; a comment of Lumi's carries none.
+    pub(crate) async fn act_on_mentions(
+        &self,
+        issue: &Issue,
+        by: &Commenter,
+        body: &str,
+        mentions: &[Mention],
+    ) -> Result<()> {
+        for mention in mentions {
+            let note = match (mention.kind.as_str(), by) {
+                ("lumi", Commenter::Person(author)) => {
+                    self.mention_lumi(issue, body, *author).await
+                }
+                ("lumi", Commenter::Lumi { .. }) => None,
+                _ => self.mention_agent(issue.id, mention).await?,
+            };
+            if let Some(note) = note {
+                self.comment(issue.id, AuthorType::Server, None, &note, false)
                     .await?;
             }
         }
-        Ok(id)
+        Ok(())
     }
 
     /// `@Lumi`: queue the question with the task attached. When Lumi cannot

@@ -19,6 +19,7 @@ use uuid::Uuid;
 
 mod abandon;
 mod answer_route;
+mod comment_resume;
 mod connectors;
 mod diff_size;
 mod empty_repo;
@@ -47,6 +48,7 @@ mod update_hold;
 
 pub use crate::decision::STOP_THRESHOLD;
 pub(crate) use answer_route::AnswerReading;
+pub use comment_resume::CommentResumed;
 use null_default::null_as_default;
 pub use send_on::SendOnOffer;
 pub use turn_reading::StoppedTurn;

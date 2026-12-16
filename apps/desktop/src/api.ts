@@ -233,6 +233,8 @@ export interface Issue {
   waitsOnSubTasks?: boolean;
   /** What answering without a turn would do; null when the task cannot be sent on. Detail query only. */
   sendOn?: SendOnOffer | null;
+  /** Whether the comment box offers "Comment and resume": where the plain Resume is. Detail query only. */
+  resumeOffered?: boolean;
   /** Marked Ready by a person; only read for a task in Backlog. Detail query only. */
   ready?: boolean;
   /** The turn the current status is on; null when no turn line applies. */
@@ -689,7 +691,7 @@ export const ISSUE_DETAIL_FIELDS = `
   blockedBy projectName prUrl prNumber fileCount
   pullRequest { id repoId repoName number url state merged headSha baseRef ciState mergeable behindBy canRerunChecks canUpdateBranch upkeepBlockedReason }
   mergeAfter mergeBefore
-  parent { id key title priority } waitsOnSubTasks sendOn { asker nextAgent status } ready
+  parent { id key title priority } waitsOnSubTasks sendOn { asker nextAgent status } resumeOffered ready
   proposedFrom { proposedBy reason fromTask { id key title } }
   subTasks { id key title status assignee { type id name } currentRun { id agentId status waitReason } }
   assignee { type id name }

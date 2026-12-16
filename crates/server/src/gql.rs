@@ -2299,6 +2299,18 @@ impl Mutation {
         send_on::send(ctx, issue_id, answer).await
     }
 
+    /// Comment on a Blocked task and resume it as Resume would, so the
+    /// agent that starts reads the comment. Refused, writing nothing, where
+    /// the plain Resume is not offered.
+    async fn comment_and_resume(
+        &self,
+        ctx: &Context<'_>,
+        issue_id: Uuid,
+        body: String,
+    ) -> async_graphql::Result<comment_resume::CommentSent> {
+        comment_resume::send(ctx, issue_id, body).await
+    }
+
     /// Answer the question Lumi left on a task: the answer becomes the
     /// person's comment on it and the question leaves the Inbox.
     async fn answer_lumi_question(
@@ -2653,6 +2665,12 @@ impl Issue {
     /// for the agent that asked. None when the task cannot be sent on.
     async fn send_on(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<SendOnOffer>> {
         send_on::offer(ctx, self).await
+    }
+
+    /// Whether the comment box offers "Comment and resume": where the plain
+    /// Resume is offered.
+    async fn resume_offered(&self, ctx: &Context<'_>) -> async_graphql::Result<bool> {
+        comment_resume::offered(ctx, self).await
     }
 
     /// Blocked only because every unfinished sub-task is; nothing on this
@@ -3111,6 +3129,7 @@ async fn set_issue_project(
 
 mod access;
 mod agent_activity;
+mod comment_resume;
 mod link_loader;
 mod links;
 mod lumi;

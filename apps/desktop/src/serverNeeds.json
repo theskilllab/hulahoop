@@ -333,6 +333,29 @@
         "UUID"
       ]
     },
+    "commentAndResume": {
+      "args": {
+        "body": {},
+        "issueId": {}
+      },
+      "fields": {
+        "comment": {
+          "fields": {
+            "id": {}
+          }
+        },
+        "note": {},
+        "resumed": {}
+      },
+      "screens": [
+        "Issue detail",
+        "Tasks"
+      ],
+      "types": [
+        "String",
+        "UUID"
+      ]
+    },
     "createAgent": {
       "args": {
         "adapter": {},
@@ -2890,6 +2913,7 @@
           }
         },
         "ready": {},
+        "resumeOffered": {},
         "reviews": {
           "fields": {
             "body": {},

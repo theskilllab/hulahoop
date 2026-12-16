@@ -3,6 +3,7 @@
 use super::*;
 
 mod agent_activity;
+mod comment_resume;
 mod empty_repo;
 mod lumi_sources;
 mod releases;

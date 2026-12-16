@@ -1,12 +1,14 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { addComment, gql, type Agent, type Comment, type Issue, type Run } from "../api";
+import { gql, type Agent, type Comment, type Issue, type Run } from "../api";
 import type { LumiAction } from "../lumiApi";
 import { shownRuns, taskOfRun, useRollMode } from "../effortRoll";
 import { answerText, commentRoles, type CommentRole } from "../questionAnswer";
+import { sendComment } from "../commentResumeApi";
 import { sendOnIssue } from "../sendOnApi";
 import { useSplitProposal } from "../splitApi";
 import { useStoppedTurn } from "../turnApi";
 import AnswerActions from "./AnswerActions";
+import ComposerFoot from "./ComposerFoot";
 import EffortRoll from "./EffortRoll";
 import LumiActivityRow from "./LumiActivityRow";
 import type { MentionCandidate } from "./MentionEditor";
@@ -420,16 +422,17 @@ export default function Activity({
     }
   }
 
-  async function send() {
+  async function send(resume = false) {
     const sent = draft;
     const body = sent.trim();
     if (!body || sending) return;
     setSending(true);
     try {
-      await addComment(issue.id, body);
+      const note = await sendComment(issue.id, body, resume);
       // Only clear what was sent: text typed while the comment was on its way stays.
       onDraft((current) => (current === sent ? "" : current));
       await onChanged();
+      if (note) onError(note);
     } catch (cause) {
       onError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -463,12 +466,7 @@ export default function Activity({
       {issue.status === "blocked" && !issue.waitsOnSubTasks ? <BlockedQuestion issue={issue} question={question} onChanged={onChanged} onError={onError} /> : null}
       <div className="composer">
         <MentionEditor value={draft} onChange={(value) => onDraft(() => value)} candidates={candidates} onSubmit={() => void send()} />
-        <div className="composer-foot">
-          <span className="dim small">⌘↵ to send · @ to mention an agent or Lumi</span>
-          <button type="button" className="primary" disabled={sending || !draft.trim()} onClick={() => void send()}>
-            Comment
-          </button>
-        </div>
+        <ComposerFoot blocked={issue.status === "blocked"} asked={question?.authorType === "agent" && !issue.waitsOnSubTasks} resumeOffered={!!issue.resumeOffered} disabled={sending || !draft.trim()} onSend={(resume) => void send(resume)} />
       </div>
       {entries.length ? (
         <ol className="act-list">

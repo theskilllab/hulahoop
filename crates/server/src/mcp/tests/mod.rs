@@ -1,4 +1,5 @@
 mod activity;
+mod comment_resume;
 mod effects;
 mod marker;
 mod notes;
