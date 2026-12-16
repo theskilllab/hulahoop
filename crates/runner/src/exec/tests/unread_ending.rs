@@ -1,6 +1,8 @@
 //! What a turn does when jj cannot read what the agent left: the run fails
 //! with jj's message, publishes no head and abandons no commit, so the work
-//! stays in its commit for a person.
+//! stays in its commit for a person. The same holds for the readings taken
+//! once the tree is formatted (the commit id, its author, its patch) and for
+//! a head bookmark jj refuses to set.
 //!
 //! Each test runs one real turn of the fake agent against a fake server, in
 //! a repository whose origin has only `main`. jj is made to fail by a
@@ -25,6 +27,14 @@ const BROKEN: &str = "the operation log is broken";
 /// The words that pick one of jj's readings out of the calls the runner makes.
 const CHANGES: &str = "--name-only";
 const CONFLICTS: &str = "resolve";
+/// `jj log -r @`, the reading that names the turn's commit.
+const REVISION: &str = "@";
+/// The template that reads the commit's author, as `Vcs` passes it.
+const AUTHOR: &str = "author.name() ++ \"\\n\" ++ author.email()";
+/// `jj diff --git`, the reading that takes the turn's patch.
+const PATCH: &str = "--git";
+/// `jj bookmark set .. --allow-backwards`, which sets the turn's head.
+const BOOKMARK: &str = "--allow-backwards";
 
 /// Who makes the marker that turns the wrapper on.
 #[derive(Clone, Copy)]
@@ -270,5 +280,46 @@ async fn a_turn_that_left_conflicts_still_fails_with_the_same_sentence() {
     assert_eq!(completion["commit"], Value::Null, "{completion}");
     let head = format!("issue/{}/head/", turn.issue);
     assert!(!turn.bookmarks.contains(&head), "{}", turn.bookmarks);
+    work_kept(&turn);
+}
+
+/// Done when: jj fails to name the turn's commit after the agent's change;
+/// the run fails, `commit` is null and no head bookmark is set.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_jj_error_naming_the_commit_fails_the_run_and_publishes_no_head() {
+    let turn = turn("unread-revision", Marker::Agent, REVISION, FAIL).await;
+    failed_and_unpublished(&turn);
+    work_kept(&turn);
+}
+
+/// jj fails to read the commit's author; nothing is posted beside an empty
+/// name, the run fails and no head is set.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_jj_error_reading_the_author_fails_the_run_and_publishes_no_head() {
+    let turn = turn("unread-author", Marker::Agent, AUTHOR, FAIL).await;
+    failed_and_unpublished(&turn);
+    work_kept(&turn);
+}
+
+/// jj fails to give the turn's patch; an empty diff is not posted beside a
+/// real head, the run fails and no head is set.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_jj_error_reading_the_patch_fails_the_run_and_publishes_no_head() {
+    let turn = turn("unread-patch", Marker::Agent, PATCH, FAIL).await;
+    failed_and_unpublished(&turn);
+    work_kept(&turn);
+}
+
+/// jj refuses the head bookmark; the completion names no head the server
+/// cannot resolve, and the error says the bookmark was not set.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_head_bookmark_fails_the_run_and_publishes_no_head() {
+    let turn = turn("refused-bookmark", Marker::Agent, BOOKMARK, FAIL).await;
+    failed_and_unpublished(&turn);
+    let error = turn.completion["error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("could not set the turn's head bookmark"),
+        "names the refused bookmark: {error}"
+    );
     work_kept(&turn);
 }
