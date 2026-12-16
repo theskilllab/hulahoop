@@ -106,6 +106,12 @@ above. In `apps/desktop`, move `src-tauri/gen/apple` aside, run
 `Externals/`, `Pods/` or `xcuserdata/`. It must name `dev.hulahoop.ui` and
 `92UMMZW83F`.
 
+Then create `src-tauri/gen/apple/assets/.gitkeep` again, as an empty file,
+and check it in. `tauri ios init` leaves `assets/` empty, git stores no empty
+folder, and the Xcode project copies `assets` into the app, so a clone
+without the file does not build. `just test` fails when it is missing
+(`crates/cli/tests/ios_assets_folder.rs`).
+
 ## What the iOS app does not have
 
 The mobile shell (`src-tauri/src/mobile`) registers one command, `shell_info`.
