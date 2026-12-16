@@ -1,29 +1,30 @@
-//! A started family goes first within a priority: after the tier, the
-//! milestone date and the priority, a task whose family is underway goes
-//! before one whose family is not, and only then the older run. Ageing still
-//! goes before everything.
+//! A family ranks as one piece of work: by its milestone date, its
+//! priority and when it entered the line. Whether the family is underway
+//! takes no part in the line; it is still sent to the runner in the rank.
 
 use chrono::{DateTime, Duration, Utc};
 use hulahoop_core::IssueStatus;
 use hulahoop_server::rank::{self, Standing};
 use uuid::Uuid;
 
-const AGEING: i64 = 3600;
-
 struct Task<'a> {
     key: &'a str,
     priority: &'a str,
-    minutes_ago: i64,
+    entered_minutes_ago: i64,
     family: Option<(Uuid, bool)>,
 }
 
 fn standing(task: Task, now: DateTime<Utc>) -> Standing {
+    let entered_at = now - Duration::minutes(task.entered_minutes_ago);
+    let piece = task.family.map_or_else(Uuid::now_v7, |(parent, _)| parent);
     let mut standing = Standing::new(
         IssueStatus::Todo,
         task.priority,
         Some("2027-03-01".parse().unwrap()),
-        now - Duration::minutes(task.minutes_ago),
+        now,
         task.key.to_string(),
+        piece,
+        entered_at,
     );
     if let Some((parent, underway)) = task.family {
         standing.part_of = Some((parent, 2));
@@ -32,103 +33,76 @@ fn standing(task: Task, now: DateTime<Utc>) -> Standing {
     standing
 }
 
-fn keys(tasks: Vec<Task>) -> Vec<String> {
-    let now = Utc::now();
-    let items = tasks
+fn keys(standings: Vec<Standing>) -> Vec<String> {
+    let items = standings
         .into_iter()
-        .map(|task| (standing(task, now), ()))
+        .map(|standing| (standing, ()))
         .collect();
-    rank::order(items, now, AGEING)
+    rank::order(items)
         .into_iter()
         .map(|(standing, ())| standing.key)
         .collect()
 }
 
-fn loose<'a>(key: &'a str, priority: &'a str, minutes_ago: i64) -> Task<'a> {
+fn ranked(tasks: Vec<Task>) -> Vec<String> {
+    let now = Utc::now();
+    keys(tasks.into_iter().map(|task| standing(task, now)).collect())
+}
+
+fn loose<'a>(key: &'a str, priority: &'a str, entered_minutes_ago: i64) -> Task<'a> {
     Task {
         key,
         priority,
-        minutes_ago,
+        entered_minutes_ago,
         family: None,
     }
 }
 
-fn sub_task<'a>(key: &'a str, priority: &'a str, minutes_ago: i64, underway: bool) -> Task<'a> {
+fn sub_task<'a>(
+    key: &'a str,
+    priority: &'a str,
+    entered_minutes_ago: i64,
+    underway: bool,
+) -> Task<'a> {
     Task {
         key,
         priority,
-        minutes_ago,
+        entered_minutes_ago,
         family: Some((Uuid::now_v7(), underway)),
     }
 }
 
-/// Done when 2.
+/// An underway family does not pass a piece that entered the line before it.
 #[test]
-fn an_underway_familys_next_sub_task_goes_before_an_older_task_of_the_same_priority() {
-    let order = keys(vec![
-        loose("OLDER", "medium", 30),
+fn an_underway_family_waits_its_turn_behind_a_piece_that_entered_earlier() {
+    let order = ranked(vec![
         sub_task("NEXT", "medium", 5, true),
+        loose("EARLIER", "medium", 30),
     ]);
-    assert_eq!(order, ["NEXT", "OLDER"]);
+    assert_eq!(order, ["EARLIER", "NEXT"]);
 }
 
-/// Done when 3.
 #[test]
-fn an_underway_familys_next_sub_task_goes_after_a_task_of_higher_priority() {
-    let order = keys(vec![
+fn a_higher_priority_goes_before_a_family_that_entered_earlier() {
+    let order = ranked(vec![
         sub_task("NEXT", "medium", 30, true),
         loose("HIGHER", "high", 5),
     ]);
     assert_eq!(order, ["HIGHER", "NEXT"]);
 }
 
-/// Done when 4: a family where nothing has started gets nothing from the
-/// step, so age alone decides, both ways round.
 #[test]
-fn a_family_that_has_not_started_ranks_as_an_unrelated_task() {
-    assert_eq!(
-        keys(vec![
-            sub_task("FIRST", "medium", 5, false),
-            loose("OLDER", "medium", 30),
-        ]),
-        ["OLDER", "FIRST"]
-    );
-    assert_eq!(
-        keys(vec![
-            loose("NEWER", "medium", 5),
-            sub_task("FIRST", "medium", 30, false),
-        ]),
-        ["FIRST", "NEWER"]
-    );
-}
-
-/// Done when 5.
-#[test]
-fn an_aged_run_goes_before_an_underway_familys_next_sub_task() {
-    let order = keys(vec![
-        sub_task("NEXT", "urgent", 5, true),
-        loose("AGED", "low", 61),
-    ]);
-    assert_eq!(order, ["AGED", "NEXT"]);
-}
-
-/// The step sits after priority and the date, never before them.
-#[test]
-fn an_earlier_milestone_date_still_goes_before_an_underway_family() {
+fn an_earlier_milestone_date_goes_before_a_family_that_entered_earlier() {
     let now = Utc::now();
     let mut next = standing(sub_task("NEXT", "medium", 30, true), now);
     next.due = Some("2027-06-01".parse().unwrap());
     let earlier = standing(loose("EARLIER", "medium", 5), now);
-    let order: Vec<String> = rank::order(vec![(next, ()), (earlier, ())], now, AGEING)
-        .into_iter()
-        .map(|(standing, ())| standing.key)
-        .collect();
-    assert_eq!(order, ["EARLIER", "NEXT"]);
+    assert_eq!(keys(vec![next, earlier]), ["EARLIER", "NEXT"]);
 }
 
 /// The same key reaches the runner: 0 underway, 1 not, always sent.
 #[test]
-fn the_rank_sent_to_the_runner_says_whether_the_family_is_underway() {
+fn the_rank_sent_to_the_runner_carries_the_family_underway_flag() {
     let now = Utc::now();
     let underway = standing(sub_task("NEXT", "medium", 5, true), now).to_rank();
     let not_started = standing(sub_task("FIRST", "medium", 5, false), now).to_rank();
@@ -144,12 +118,15 @@ fn the_rank_sent_to_the_runner_says_whether_the_family_is_underway() {
 /// `Standing::new` leaves the step off: the caller sets it, as `part_of`.
 #[test]
 fn a_new_standing_has_no_family_underway() {
+    let now = Utc::now();
     let standing = Standing::new(
         IssueStatus::Todo,
         "medium",
         None,
-        Utc::now(),
+        now,
         "T-1".to_string(),
+        Uuid::now_v7(),
+        now,
     );
     assert!(!standing.family_underway);
 }

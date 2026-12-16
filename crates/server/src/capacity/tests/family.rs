@@ -1,6 +1,5 @@
-//! A sub-task ranks by its parent's priority, and an underway family's next
-//! sub-task goes before older work of the same priority, through real rows
-//! and a real claim.
+//! A sub-task ranks by its parent's priority, date and place in the line,
+//! through real rows and a real claim.
 
 use super::*;
 use crate::services::IssueLinkService;
@@ -65,11 +64,11 @@ async fn a_sub_task_is_ranked_by_its_parents_priority() {
     assert_eq!(priority_of(&world, sub_task).await, "high");
 }
 
-/// Done when 2, with rows: once a sibling is Done, the family's next To do
-/// sub-task goes before an older unrelated To do task of the same priority.
+/// A family's next sub-task stands at the place its piece took, ahead of
+/// a piece that entered later, though that piece's run is older.
 #[tokio::test]
-async fn an_underway_familys_next_sub_task_is_claimed_before_an_older_task() {
-    let world = world("family-underway").await;
+async fn a_pieces_next_sub_task_goes_before_a_piece_entered_later() {
+    let world = world("family-place").await;
     let parent = task(&world, 1, true).await;
     let first = task(&world, 2, true).await;
     let next = task(&world, 3, true).await;
@@ -82,29 +81,29 @@ async fn an_underway_familys_next_sub_task_is_claimed_before_an_older_task() {
     standing(&world, first, "done", "medium", None).await;
     standing(&world, next, "todo", "medium", None).await;
     standing(&world, other, "todo", "medium", None).await;
-    queued_ago(&world, other, 30).await;
     let next_run = queued_ago(&world, next, 5).await;
+    queued_ago(&world, other, 30).await;
 
     assert_eq!(claimed_with(&world, one_slot()).await, Some(next_run.id));
 }
 
-/// Done when 4, with rows: the first sub-task of a family where nothing has
-/// started (its own queued run does not count) waits behind an older task.
+/// A sub-task ranks by its parent's milestone date, not its own: with an
+/// undated parent it goes after a dated piece, whatever its own date.
 #[tokio::test]
-async fn a_family_that_has_not_started_gets_no_head_start() {
-    let world = world("family-not-started").await;
+async fn a_sub_task_is_ranked_by_its_parents_date() {
+    let world = world("family-date").await;
     let parent = task(&world, 1, true).await;
-    let first = task(&world, 2, true).await;
-    let other = task(&world, 3, true).await;
+    let sub_task = task(&world, 2, true).await;
+    let dated = task(&world, 3, true).await;
     IssueLinkService::new(&world.engine.db)
-        .place_under(first, parent, AT)
+        .place_under(sub_task, parent, AT)
         .await
         .unwrap();
-    standing(&world, parent, "todo", "medium", None).await;
-    standing(&world, first, "todo", "medium", None).await;
-    standing(&world, other, "todo", "medium", None).await;
-    let other_run = queued_ago(&world, other, 30).await;
-    queued_ago(&world, first, 5).await;
+    standing(&world, parent, "in_progress", "medium", None).await;
+    standing(&world, sub_task, "todo", "medium", Some("2026-01-01")).await;
+    standing(&world, dated, "todo", "medium", Some("2026-09-01")).await;
+    queued_ago(&world, sub_task, 9).await;
+    let dated_run = queued_ago(&world, dated, 5).await;
 
-    assert_eq!(claimed_with(&world, one_slot()).await, Some(other_run.id));
+    assert_eq!(claimed_with(&world, one_slot()).await, Some(dated_run.id));
 }

@@ -180,37 +180,58 @@ the list, the panel, the Inbox, `move_task` and Lumi):
 
 ## Which queued run goes first
 
-When queued runs compete for the machine, the server ranks them in this order:
+> Queued runs stand in one line: by piece of work (earliest milestone date,
+> then priority, then when the piece entered the line), and inside a piece by
+> the sub-task furthest along, then the earliest. Runs are tried in that
+> order; once one waits for room, only light turns start past it.
 
-1. a run that has waited longer than the ageing limit, the longest first, so
-   nothing starves, inside or outside a family;
-2. the task closest to done: In review, then In progress, then To do;
-3. the earliest milestone date, a task without one last;
-4. the priority: urgent, high, medium, low;
-5. a task whose family is underway;
-6. the oldest run.
+A **piece of work** is a parent with its sub-tasks, or a task with no parent.
+Sub-tasks are one level deep, so every task belongs to exactly one piece.
 
-A **sub-task ranks by its parent's priority**, not its own; its own status and
-milestone date still count at steps 2 and 3. A family is **underway** when the
-parent has not finished (not merged, Done or Cancelled) and one of its
-sub-tasks was worked on: it had a run that a runner claimed, or it is merged or
-Done. A queued run alone does not count. A family that has not started gets
-nothing from step 5, and the sub-tasks of one parent still run in their order.
+**The order of pieces**: the earliest milestone date, a piece without one last;
+then the priority (urgent, high, medium, low); then when the piece entered the
+line. A sub-task takes all three from its parent: its own priority and
+milestone do not move the queue, as reading them would split the piece. The
+place in the line (`issues.line_entered_at`, see
+[DATA-MODEL.md](DATA-MODEL.md)) is written by the piece's first run and kept
+through every later turn, through Blocked and an answer, and through a review
+that sends the work back. A task's next agent therefore stands where the task
+stood, ahead of pieces that entered later, however long ago their runs were
+queued. Moving the task (or the parent) to Backlog takes it out of the line:
+next time it enters at the back.
 
-The parent's priority is the one dial for a family: raise it to have the family
-finished before lower work, lower it to let the family yield to other work and
-fill the gaps. At the same priority, the family's next sub-task goes before
-other tasks, so a started family is finished rather than overtaken by newer
-tasks. A sub-task's own priority does not move the queue. A change takes effect
-on runs already queued, at the next ranking. The runner orders its live runs by
-the same key, without step 1.
+**Inside a piece**: the task closest to done (In review, then In progress,
+then To do), then the sub-task's position under the parent, a parent's own
+run before its sub-tasks, then the run queued first.
 
-A run that has waited more than ten minutes for room **holds the queue**: runs
-ranked below it wait behind it. When it waits for memory, a **light turn**, one
-predicted from the same history to need 1 GB or less, may still start beside
-it, if it fits what is spare now. No more light turns run at once than
+**The hold.** The runs are tried in that order. The first run refused for room
+holds the line at once, whatever its age: every later run that is not light
+waits "Behind KEY". So the first piece gets every opening it can use, and a
+later piece gets a heavy opening only when no run ahead of it waits for room.
+A run that needs more than the runner has when idle holds the line too: the
+runner drains, and once it is idle it takes that run whatever its need. A
+piece with nothing queued (it waits for a person, CI or a merge) holds nothing
+back; neither does a run whose task has a run going, nor a run held until
+later.
+
+When the waiting run waits for memory, a **light turn**, one predicted from the
+same history to need 1 GB or less, may still start beside it, if it fits what
+is spare now. No more light turns run at once than
 `(the runner's memory when idle - the waiting run's need) / 1 GB`, worked out
 at every claim, so the waiting run's room is there once the heavy runs end. A
 light turn stopped by that limit says "The room left is kept for KEY". Nothing
 passes a run that waits for disk or cores: a light turn takes disk too, and
 disk does not come back when a run ends.
+
+The parent's priority and date are the dials for a family: raise them to have
+the family finished before other work, lower them to let it yield. A change
+takes effect on runs already queued, at the next ranking.
+
+**No ageing.** A run does not jump the line for having waited long. Inside a
+priority the line is first come, first served, so nothing there starves. A
+lower priority waits for a heavy opening only while a higher one has a heavy
+run waiting; its light turns still run.
+
+The runner orders its live runs by the milestone date, the priority, the
+piece's place in the line, then the tier and whether the family is underway;
+when the host is short, the run last in the line gives way first.

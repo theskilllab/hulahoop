@@ -29,6 +29,7 @@ its project.
 | projectless issue | planning that has no project yet, named by the workspace prefix | `issues.project_id` null, `workspaces.default_prefix` (`LOC` for a workspace named `Local`) |
 | milestone | a name, a date and a body for a body of work | `milestones`, `issues.milestone_id` |
 | Ready marker | a person's judgement that a task in Backlog is described well enough to work from; 0 (Unplanned) for every task until a person marks it, never cleared by a move, read by nothing that starts work | `issues.ready` |
+| place in the line | when a piece of work (a parent with its sub-tasks, or a task with no parent) entered the queue's line, RFC 3339, on the piece's head only. **Written** by the piece's first run, in the transaction that creates it, where empty; **kept** through every later turn, Blocked and a review that sends work back; **cleared** when that task's status is written as Backlog. A sub-task in Backlog does not clear its parent's | `issues.line_entered_at` |
 | Lumi question | a question Lumi left on a task for a person; open while the task names it, answered by a comment whose `answers_comment_id` names it | `issues.lumi_question_id` (a `comments` row by `server`/`lumi`) |
 | artifact | an index row (title, type, text) that owns files; filed under a task or a milestone | `artifacts` and `artifact_files` tables, `$DATA/artifacts/<artifact id>/<filename>` on disk |
 

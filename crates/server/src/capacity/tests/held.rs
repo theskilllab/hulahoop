@@ -66,6 +66,20 @@ async fn a_held_run_does_not_stop_a_later_run_from_starting() {
     assert_eq!(claimed.id, later.id);
 }
 
+/// First in the line, a run held until later is skipped and holds nothing:
+/// the run after it starts.
+#[tokio::test]
+async fn a_held_run_does_not_hold_the_line() {
+    let world = world("held-line").await;
+    let first = task(&world, 1, true).await;
+    let second = task(&world, 2, true).await;
+    let held = queued(&world, first, world.developer).await;
+    let later = queued(&world, second, world.developer).await;
+    hold_until(&world, held.id, Utc::now() + Duration::minutes(10)).await;
+
+    assert_eq!(claimed_with(&world, one_slot()).await, Some(later.id));
+}
+
 #[tokio::test]
 async fn a_held_run_keeps_its_reason_when_the_runner_is_full() {
     let world = world("held-full").await;

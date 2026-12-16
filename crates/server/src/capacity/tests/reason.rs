@@ -123,10 +123,10 @@ fn the_reasons_without_figures_have_a_sentence_and_no_detail() {
             "Behind HUL-184 in the queue",
         ),
         (
-            Reason::FurtherAlong {
+            Reason::KeptFor {
                 key: "HUL-184".to_string(),
             },
-            "HUL-184 goes first, as it is further along",
+            "The room left is kept for HUL-184",
         ),
     ];
     for (reason, sentence) in rows {

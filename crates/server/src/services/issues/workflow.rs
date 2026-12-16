@@ -11,6 +11,8 @@ use uuid::Uuid;
 impl IssueService<'_> {
     /// Put a task in `status` at the time `at`. `before_blocked` is the
     /// status to return to when the new one is Blocked, and `None` otherwise.
+    /// A task put in Backlog leaves the queue's line: it enters at the back
+    /// the next time it runs.
     pub async fn set_status(
         &self,
         id: Uuid,
@@ -19,7 +21,9 @@ impl IssueService<'_> {
         at: &str,
     ) -> Result<()> {
         sqlx::query(
-            "update issues set status = ?, status_before_blocked = ?, updated_at = ? where id = ?",
+            "update issues set status = ?1, status_before_blocked = ?2, updated_at = ?3,
+                    line_entered_at = case when ?1 = 'backlog' then null else line_entered_at end
+              where id = ?4",
         )
         .bind(status)
         .bind(before_blocked)
@@ -133,6 +137,28 @@ impl IssueService<'_> {
             .bind(id)
             .execute(connection)
             .await?;
+        Ok(())
+    }
+
+    /// Give the piece of work `issue_id` belongs to its place in the queue's
+    /// line, in the transaction that creates a run. The place is the head's
+    /// (the parent of a sub-task, or the task itself) and the first one
+    /// stays: a task's later turns keep the place its first run took.
+    pub async fn enter_line(
+        connection: &mut SqliteConnection,
+        issue_id: Uuid,
+        at: &str,
+    ) -> Result<()> {
+        sqlx::query(
+            "update issues set line_entered_at = ?2
+              where line_entered_at is null
+                and id = coalesce((select linked_id from issue_links
+                                    where issue_id = ?1 and kind = 'part_of'), ?1)",
+        )
+        .bind(issue_id)
+        .bind(at)
+        .execute(connection)
+        .await?;
         Ok(())
     }
 
