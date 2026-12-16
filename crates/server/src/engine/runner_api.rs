@@ -499,6 +499,7 @@ impl Engine {
     /// A review asked for changes: everybody in the status is owed a turn again,
     /// in the document's order, and the first of them starts now.
     pub(super) async fn hand_back_for_rework(&self, issue_id: Uuid) -> Result<()> {
+        self.restore_turn_order(issue_id).await?;
         IssueService::new(&self.db)
             .clear_turn_served(issue_id)
             .await?;

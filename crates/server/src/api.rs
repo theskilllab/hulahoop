@@ -33,12 +33,10 @@ use axum::{Json, Router};
 use hulahoop_core::contract;
 use hulahoop_core::memory::MEMORY_INDEX_BUDGET_TOKENS;
 use hulahoop_core::runspec::{
-    BlockedAnswer, PullRequestInput, RepoInput, MAX_RUN_COMMENTS, OWN_QUESTION_NOTE,
-};
-use hulahoop_core::runspec::{
     CheckoutInput, CommentInput, FileInput, IssueInput, Limits, ParentInput, PlanInput,
     PreviousReview, ProjectRepoInput, RunSpec,
 };
+use hulahoop_core::runspec::{PullRequestInput, RepoInput, MAX_RUN_COMMENTS};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -50,6 +48,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use uuid::Uuid;
 
+pub(crate) mod blocked_answer;
 mod login_sync;
 mod missing_key;
 mod part_of;
@@ -759,50 +758,7 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
         None => None,
     };
 
-    // A question stays pinned until a run carries it. The status a task returns to
-    // after an answer is the one it left, so the pin — not the status — is what
-    // says this turn has a question and an answer to read.
-    let blocked_answer = if let Some(pinned) = issue.pinned_comment_id {
-        // The id is bound as a uuid, not as its text: sqlite stores these as blobs,
-        // so a string never matches and the question reads as missing.
-        let question = CommentService::new(&engine.db)
-            .find(pinned)
-            .await?
-            .map(|comment| (comment.body, comment.run_id));
-        // The agent that asked is told so: it stopped part-way, and the answer
-        // is its cue to carry on, not to begin the turn again.
-        let asker = match question.as_ref().and_then(|(_, run)| *run) {
-            Some(asking_run) => RunService::new(&engine.db).find(asking_run).await?,
-            None => None,
-        };
-        let own_question = asker.is_some_and(|asker| asker.agent_id == run.agent_id);
-        let answer = CommentService::new(&engine.db)
-            .latest_from_a_person(issue.id)
-            .await?;
-        match (question, answer) {
-            (Some((question, _)), Some(answer)) => Some(BlockedAnswer {
-                question,
-                answer,
-                note: if own_question {
-                    OWN_QUESTION_NOTE.to_string()
-                } else {
-                    String::new()
-                },
-            }),
-            _ => None,
-        }
-    } else {
-        None
-    };
-
-    // The pair is handed over once. A run that re-reads its spec after a runner
-    // restart is rebuilt without it, which is the price of keeping the question in
-    // the comments a person reads rather than on the run row.
-    if blocked_answer.is_some() {
-        IssueService::new(&engine.db)
-            .unpin_comment(issue.id)
-            .await?;
-    }
+    let blocked_answer = blocked_answer::hand_over(engine, &issue, run).await?;
 
     // Committing is the app's act, so the run gets the app's token. An agent that
     // cannot log in produces nothing, so the adapter's own credential always

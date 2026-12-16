@@ -43,7 +43,7 @@ impl Engine {
             .filter(|asked| asked.asked_by_run == Some(run_id))
             .map(|asked| format!("`{}`: {}", asked.path, asked.state))
             .collect();
-        self.resume_issue_as(issue_id, &decided.join("\n"), Some(user_id))
+        self.resume_worded_by_server(issue_id, &decided.join("\n"), Some(user_id))
             .await?;
         Ok(())
     }

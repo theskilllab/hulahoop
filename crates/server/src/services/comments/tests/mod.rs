@@ -196,4 +196,5 @@ async fn mentions_are_stored_as_given() {
     assert!(CommentService::new(&db).get(Uuid::now_v7()).await.is_err());
 }
 
+mod answer_to;
 mod backfill;
