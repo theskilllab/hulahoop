@@ -53,15 +53,7 @@ impl Engine {
             return Ok(None);
         }
         let workspace = issue.workspace_id;
-        let mut served: Vec<String> = serde_json::from_str(&issue.turn_served).unwrap_or_default();
-        if !served.contains(&finished.to_string()) {
-            served.push(finished.to_string());
-        }
-        let after = Issue {
-            status: status.as_str().to_string(),
-            turn_served: serde_json::json!(served).to_string(),
-            ..issue.clone()
-        };
+        let after = issue_after_turn(issue, status, finished);
         let name = match self.next_turn_agent(&after).await? {
             Some(name) => Some(name),
             None => self.first_agent_after_handover(workspace, status).await?,
@@ -70,6 +62,27 @@ impl Engine {
             return Ok(None);
         };
         Ok(Some(AgentService::new(&self.db).get(id).await?))
+    }
+
+    /// The status a task (not a parent) is in once `finished` has had its turn
+    /// in `status`: `status` while it still owes someone a turn, else the
+    /// status it hands over to. Writes nothing.
+    ///
+    /// Like [`Self::agent_after_turn`], it predicts `advance_after_turn`.
+    pub(crate) async fn status_after_turn(
+        &self,
+        issue: &Issue,
+        status: IssueStatus,
+        finished: Uuid,
+    ) -> Result<IssueStatus> {
+        let after = issue_after_turn(issue, status, finished);
+        if self.next_turn_agent(&after).await?.is_some() {
+            return Ok(status);
+        }
+        Ok(self
+            .workflow_handoff(issue.workspace_id, status)
+            .await?
+            .unwrap_or(IssueStatus::InReview))
     }
 
     /// The first name the status after `status` gives a turn to, when an
@@ -92,5 +105,18 @@ impl Engine {
             }
         }
         Ok(None)
+    }
+}
+
+/// The task as it stands once `finished` has had its turn in `status`.
+fn issue_after_turn(issue: &Issue, status: IssueStatus, finished: Uuid) -> Issue {
+    let mut served: Vec<String> = serde_json::from_str(&issue.turn_served).unwrap_or_default();
+    if !served.contains(&finished.to_string()) {
+        served.push(finished.to_string());
+    }
+    Issue {
+        status: status.as_str().to_string(),
+        turn_served: serde_json::json!(served).to_string(),
+        ..issue.clone()
     }
 }

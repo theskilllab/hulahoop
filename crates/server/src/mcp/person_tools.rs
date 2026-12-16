@@ -300,6 +300,10 @@ async fn answer_question(
     if answer.is_empty() {
         bail!("an answer needs words");
     }
+    if args.flag("send_on", false) {
+        let sent = engine.send_on_as(issue.id, answer, Some(user)).await?;
+        return Ok(json!({ "key": sent.issue_key, "status": sent.status, "sent_on": true }));
+    }
     let answered = engine.answer_as(issue.id, answer, Some(user)).await?;
     let mut result = json!({ "key": answered.issue.issue_key, "status": answered.issue.status });
     if let Some(split) = answered.split {

@@ -266,8 +266,8 @@ static TOOLS: &[Tool] = &[
         name: "answer_question",
         kind: Kind::Person,
         when: When::Always,
-        about: "Answer the question a blocked task waits on, which resumes it. On a task that waits on a proposed split, the answer is read for what it decides: `split` says whether it was accepted, rejected (the answer is the reason the next planning turn reads) or unclear (nothing changed), and `note` says what the person is told.",
-        params: &[TASK, required("answer", Type::Text, "The answer.")],
+        about: "Answer the question a blocked task waits on, which resumes it. On a task that waits on a proposed split, the answer is read for what it decides: `split` says whether it was accepted, rejected (the answer is the reason the next planning turn reads) or unclear (nothing changed), and `note` says what the person is told. With send_on, the answer is kept on the task for the next agent and the agent that asked gets no turn; refused unless the task waits on an agent's question.",
+        params: &[TASK, required("answer", Type::Text, "The answer."), optional("send_on", Type::Flag, "True to answer without a turn: the agent that asked does not run and the task goes where its finished turn would have sent it.")],
     },
     Tool {
         name: "list_notes",

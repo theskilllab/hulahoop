@@ -48,13 +48,14 @@ pub(crate) async fn hand_over(
     let Some(answer) = answer else {
         return Ok(None);
     };
-    let note = note_for(engine, asker, answered.as_ref(), run.agent_id).await?;
+    let owed = asker_owed(engine, issue, asker).await?;
+    let note = note_for(engine, asker, owed, answered.as_ref(), run.agent_id).await?;
     let own_question = asker == Some(run.agent_id);
     // The pair is handed over once to each agent it concerns. A run that
     // re-reads its spec after a runner restart is rebuilt without it, which is
     // the price of keeping the question in the comments a person reads rather
     // than on the run row.
-    if own_question || !asker_owed(engine, issue, asker).await? {
+    if own_question || !owed {
         IssueService::new(&engine.db)
             .unpin_comment(issue.id)
             .await?;
@@ -67,10 +68,13 @@ pub(crate) async fn hand_over(
 }
 
 /// How the pair concerns the agent reading it: the asker is told to carry on
-/// from where it stopped, an agent the answer names that it goes first.
+/// from where it stopped, an agent the answer names that it goes first. The
+/// second note is only true while the asker still has a turn coming: an answer
+/// sent on without a turn served the asker, and promises it nothing.
 async fn note_for(
     engine: &Engine,
     asker: Option<Uuid>,
+    asker_owed: bool,
     answer: Option<&Comment>,
     reader: Uuid,
 ) -> anyhow::Result<String> {
@@ -81,7 +85,8 @@ async fn note_for(
         return Ok(OWN_QUESTION_NOTE.to_string());
     }
     let reader_id = reader.to_string();
-    let named = answer.is_some_and(|comment| mentions_agent(&comment.mentions, &reader_id));
+    let named =
+        asker_owed && answer.is_some_and(|comment| mentions_agent(&comment.mentions, &reader_id));
     if !named {
         return Ok(String::new());
     }

@@ -13,7 +13,7 @@ Six statuses, and nothing else:
 | Backlog | person | ideas you have not committed to. Nothing is dispatched |
 | To do | agent | entering this column **is** the dispatch: an agent starts |
 | In progress | agent | the agent works, opens a pull request, and hands over |
-| Blocked | person | the agent asked a question; answer it and the task resumes. An answer that mentions an agent the status the task returns to names (`@Architect`) gives that agent the next turn, and the agent that asked follows. A turn recorded as done that the decision model read as unable to go on without you, or as having made a choice you may want to overrule, also waits here: send the agent an answer to give it another turn, or continue to send the task on |
+| Blocked | person | the agent asked a question; answer it and the task resumes, or answer without a turn, which keeps the answer on the task and sends the task where the agent's finished turn would have. An answer that mentions an agent the status the task returns to names (`@Architect`) gives that agent the next turn, and the agent that asked follows. A turn recorded as done that the decision model read as unable to go on without you, or as having made a choice you may want to overrule, also waits here: send the agent an answer to give it another turn, or continue to send the task on |
 | In review | person | the pull request is open and its checks have run |
 | Done | person | the pull request merged |
 
@@ -100,6 +100,18 @@ The order an answer sets lasts one round: a request for changes starts the
 status from its first agent again. Answers the server words itself (a tool
 folder's paths, a split it filed) are not read for mentions. Due date and assignee are for people: an agent becomes the
 assignee when it starts a turn, and neither field decides who works.
+
+**Answer without a turn** is for a question whose answer leaves the agent that
+asked nothing to do. The answer is kept on the task, the asker's turn counts as
+taken and it gets no run, and the task goes where that turn, had it finished,
+would have sent it: to the next agent the status still owes a turn, or on to the
+status the document hands over to. A server comment says the asker did not run.
+The next run built reads the question and the answer as `blocked_answer`, then
+the question is unpinned. Mentions in such an answer are kept on the comment and
+start nobody. It is offered only on an agent's question, and refused on a
+server's note, on a question that proposes a split (accept or reject the split),
+on a task whose repository is still to choose, on a parent waiting on its
+sub-tasks and on a task that sets up a repository.
 
 ## How a status runs its team
 

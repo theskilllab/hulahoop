@@ -6,6 +6,7 @@ import type { ToolFolder } from "./toolFolders";
 import type { LumiAction, LumiSkipped } from "./lumiApi";
 import type { ProposalTask } from "./proposals";
 import type { CreatedRoutine } from "./routineApi";
+import type { SendOnOffer } from "./sendOnApi";
 
 /** The six columns of the board, plus the states a task can leave it through. */
 export type IssueStatus =
@@ -230,6 +231,8 @@ export interface Issue {
   proposedFrom?: { proposedBy: string | null; reason: string; fromTask: ProposalTask | null } | null;
   /** Blocked only because every unfinished sub-task is: nothing on it can be answered or resumed. */
   waitsOnSubTasks?: boolean;
+  /** What answering without a turn would do; null when the task cannot be sent on. Detail query only. */
+  sendOn?: SendOnOffer | null;
   /** Marked Ready by a person; only read for a task in Backlog. Detail query only. */
   ready?: boolean;
   /** The turn the current status is on; null when no turn line applies. */
@@ -686,7 +689,7 @@ export const ISSUE_DETAIL_FIELDS = `
   blockedBy projectName prUrl prNumber fileCount
   pullRequest { id repoId repoName number url state merged headSha baseRef ciState mergeable behindBy canRerunChecks canUpdateBranch upkeepBlockedReason }
   mergeAfter mergeBefore
-  parent { id key title priority } waitsOnSubTasks ready
+  parent { id key title priority } waitsOnSubTasks sendOn { asker nextAgent status } ready
   proposedFrom { proposedBy reason fromTask { id key title } }
   subTasks { id key title status assignee { type id name } currentRun { id agentId status waitReason } }
   assignee { type id name }
