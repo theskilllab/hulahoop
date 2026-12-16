@@ -565,15 +565,18 @@ and `needs_person` are recorded since every succeeded turn is read
 ### E3. The runner's check watch
 
 - **Place:** `crates/runner/src/exec/github.rs`, `job_watch_checks` and
-  `open_change_requests`.
-- **Today:** failing = `failure`, `timed_out`, `cancelled`,
-  `action_required`; it polls every 20 s for at most 45 minutes.
-  A refused reviews request fails the job.
+  `open_change_requests`; `failing_checks` in
+  `crates/runner/src/exec/github/checks.rs`.
+- **Today:** failing = `failure`, `cancelled`, `timed_out`,
+  `action_required`, `startup_failure`, `stale`: the one list in
+  `crates/core/src/checks.rs` (`FAILING_CONCLUSIONS`) that the server's merge
+  gate (E1) reads too. It polls every 20 s for at most 45 minutes. A refused
+  reviews request fails the job.
 - **Wrong how often:** not recorded: nothing stores this reading.
-- **A wrong answer costs:** "success" reported for a check that ended `stale`
-  or `startup_failure`, which the server counts as failing.
-- **Ruling:** Keep, with a defect (F5): the server counts `stale` and
-  `startup_failure` as failing, the runner does not.
+- **A wrong answer costs:** "success" reported for a pull request with a
+  failing check, or a failure reported for one that passed.
+- **Ruling:** Keep: a structured field, and one list shared with the server
+  (F5, fixed).
 
 ### E4. Whom to ask for a review again
 
@@ -815,7 +818,7 @@ Fixed code, none of them for the model.
 |---|---|---|
 | F3 | The runner tells the server why a run stopped in sentences the server matches (`host_lost`, `persist_run_metrics`, `setup_output`): the lone-run memory stop is filed `runner`; the runner's "the server refused this run's report" never matches the server's `refused the runner's report`; a signal reads "the agent exited with None" (A5, A9, H1). | The kind of failure should be a field of the completion; a reworded sentence silently changes retries and the run cap. Fixed: the completion carries `stop_kind`, stored in `runs.stop_kind`, and `failures/kind.rs` decides from it. |
 | F4 | `is_any` is a prefix match (D5). | An agent named "Anya" makes a status "any agent". |
-| F5 | `stale` and `startup_failure` fail a check on the server and pass in the runner (E3). | Two answers for one pull request. |
+| F5 | `stale` and `startup_failure` failed a check on the server and passed in the runner (E3). | Two answers for one pull request. Fixed: both read `FAILING_CONCLUSIONS` in `crates/core/src/checks.rs`. |
 | F6 | A dismissed proposal refuses the same title for good (F-1). | A silent loss. |
 | F7 | `legacy_marker_run` is dead after the cutover (B2). | Remove it. |
 | F8 | `hulahoop-extensions`' `CONTRACT.md` still says Hulahoop reads its text markers. | Out of date; to be fixed in that repository. |
