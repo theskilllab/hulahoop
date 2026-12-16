@@ -55,4 +55,16 @@ describe("Sheet", () => {
     fireEvent.click(sheet);
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("names its closing button by `close`, with no Done, and closes from it", async () => {
+    const onClose = vi.fn();
+    render(
+      <Sheet title="Workspace settings" close="Cancel" onClose={onClose}>
+        <p>Form</p>
+      </Sheet>,
+    );
+    expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });

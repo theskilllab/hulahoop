@@ -165,6 +165,13 @@ export const read = {
     if (!found) return null;
     return { overflowX: getComputedStyle(found).overflowX, scrollWidth: found.scrollWidth, clientWidth: found.clientWidth };
   },
+  /** For every visible match, the widest of its four computed borders in px. */
+  borderWidths(selector: string): number[] {
+    return all(selector).map((element) => {
+      const style = getComputedStyle(element);
+      return Math.max(...["top", "right", "bottom", "left"].map((side) => parseFloat(style.getPropertyValue(`border-${side}-width`)) || 0));
+    });
+  },
   /** The names of every visible match. */
   names(selector: string): string[] {
     return all(selector).map(nameOf);

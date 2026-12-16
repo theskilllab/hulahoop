@@ -312,4 +312,16 @@ export const FIXTURES: Record<string, Fixture> = {
   models: [],
   costReport: COST_REPORT,
   memories: MEMORIES,
+  me: { id: "u-1", name: "Reza Northwind", email: "reza@northwind.example", role: "owner" },
+  workspaceMembers: [
+    { userId: "u-1", name: "Reza Northwind", email: "reza@northwind.example", role: "owner" },
+    { userId: "u-2", name: "Ada Lovelace", email: "ada@northwind.example", role: "member" },
+    {
+      userId: "u-3",
+      name: "Maximiliane Eleonora von Hohenzollern-Sigmaringen",
+      email: "maximiliane.eleonora.von.hohenzollern-sigmaringen@accounts.northwind.example",
+      role: "member",
+    },
+  ],
+  registration: "invite",
 };
