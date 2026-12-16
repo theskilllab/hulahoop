@@ -821,34 +821,28 @@ impl Executor {
         watch.go_on()?;
         meter.disk_after(dir_size(&checkout));
         let turn = mirror_turn.lock().await;
-        let (commit_name, commit_email) = vcs.working_copy_author(&checkout).unwrap_or_default();
-
-        let diff = vcs.diff_from(&checkout, &base).unwrap_or_default();
-        let size = diff::summarize(&diff);
-        let changed_paths = match vcs.changed_paths(&checkout, &base) {
-            Ok(paths) => paths,
-            Err(error) => {
-                if changed {
-                    outcome.stopped(StopKind::RunnerError, ending::unread(&format!("{error:#}")));
-                    changed = false;
-                }
-                Vec::new()
+        let (told, error) = ending::told(&vcs, &checkout, &base);
+        if let Some(error) = error {
+            if changed {
+                outcome.stopped(StopKind::RunnerError, ending::unread(&error));
+                changed = false;
+            } else {
+                tracing::warn!(run_id, %error, "could not read the turn's commit");
             }
-        };
-        let commit = vcs.working_copy_revision(&checkout).unwrap_or_default();
+        }
+        let size = diff::summarize(&told.diff);
 
         // The bookmark the server will resolve later. It is created here because
-        // only the checkout knows the commit id.
-        let published: Vec<String> = if changed {
+        // only the checkout knows the commit id. A workspace shares the mirror's
+        // repository, so the bookmark is already in the mirror; a pull request
+        // job pushes it from there.
+        if changed {
             let name = format!("issue/{issue_id}/head/{attempt}");
-            let _ = vcs.set_bookmark_here(&checkout, &name);
-            vec![name]
-        } else {
-            Vec::new()
-        };
-        // A workspace shares the mirror's repository, so the bookmark set above is
-        // already in the mirror; a pull request job pushes it from there.
-        let _ = &published;
+            if let Err(error) = vcs.set_bookmark_here(&checkout, &name) {
+                outcome.stopped(StopKind::RunnerError, ending::unset(&format!("{error:#}")));
+                changed = false;
+            }
+        }
 
         // The checkout stays: the task's next turn reuses it, build outputs and
         // all, and it goes when the task is merged, closed or cancelled.
@@ -860,8 +854,10 @@ impl Executor {
         // either, but its work stays in its commit for a person to look at. Both go before the run is reported:
         // the server starts the task's next turn the moment it hears, and that
         // turn must find the mirror as this one leaves it.
-        if !touched && !commit.is_empty() {
-            let _ = mirror.abandon(&commit);
+        if !touched {
+            if let Some(commit) = &told.commit {
+                let _ = mirror.abandon(commit);
+            }
         }
         if let Some(merge) = scaffold.take() {
             let _ = mirror.abandon(&merge);
@@ -879,17 +875,17 @@ impl Executor {
                 "exit_code": outcome.exit_code,
                 "error": outcome.error,
                 "stop_kind": outcome.stop.map(StopKind::as_str),
-                "diff": diff,
-                "changed_paths": changed_paths,
-                "commit": if changed { Some(commit.clone()) } else { None },
+                "diff": told.diff,
+                "changed_paths": told.paths,
+                "commit": if changed { told.commit } else { None },
                 "body": outcome.final_text,
                 "reminded": outcome.reminded,
                 "tried_again": outcome.tried_again,
                 "session_expired": outcome.session_expired,
                 "plan": read_plan(&artifact_dir),
                 "artifact_limit_hit": artifact_limit_hit,
-                "commit_name": commit_name,
-                "commit_email": commit_email,
+                "commit_name": told.author.0,
+                "commit_email": told.author.1,
                 "transcript": transcript_tail(&outcome),
                 "sandbox": sandbox_report(confine.as_ref()),
                 "environment_files": tree_env.defining_files(),

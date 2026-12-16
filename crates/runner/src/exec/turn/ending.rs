@@ -7,6 +7,7 @@
 //! a head nobody can merge.
 
 use crate::vcs::Vcs;
+use anyhow::{anyhow, Error};
 use hulahoop_core::StopKind;
 #[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
@@ -75,6 +76,66 @@ impl Left {
 pub(super) fn unread(message: &str) -> String {
     format!(
         "jj could not read what the turn left, so its work was not published and stays in its commit: {message}"
+    )
+}
+
+/// What the turn's commit says of itself once the tree is formatted.
+#[derive(Default)]
+pub(super) struct Told {
+    /// The commit id; none when jj could not name it.
+    pub(super) commit: Option<String>,
+    /// The commit's author, as name and email.
+    pub(super) author: (String, String),
+    /// The commit's patch against the turn's base.
+    pub(super) diff: String,
+    /// The paths the commit changes against the turn's base.
+    pub(super) paths: Vec<String>,
+}
+
+/// Reads the working-copy commit in `checkout` against `base`: its id, its
+/// author, its patch and the paths it changes. Every reading is tried; the
+/// second value is the first jj error, when any failed.
+pub(super) fn told(vcs: &Vcs, checkout: &Path, base: &str) -> (Told, Option<String>) {
+    let mut first: Option<String> = None;
+    let mut note = |error: Error| {
+        first.get_or_insert_with(|| format!("{error:#}"));
+    };
+    let commit = match vcs.working_copy_revision(checkout) {
+        Ok(id) if id.is_empty() => {
+            note(anyhow!("jj named no commit for the working copy"));
+            None
+        }
+        Ok(id) => Some(id),
+        Err(error) => {
+            note(error);
+            None
+        }
+    };
+    let author = vcs.working_copy_author(checkout).unwrap_or_else(|error| {
+        note(error);
+        Default::default()
+    });
+    let diff = vcs.diff_from(checkout, base).unwrap_or_else(|error| {
+        note(error);
+        String::new()
+    });
+    let paths = vcs.changed_paths(checkout, base).unwrap_or_else(|error| {
+        note(error);
+        Vec::new()
+    });
+    let told = Told {
+        commit,
+        author,
+        diff,
+        paths,
+    };
+    (told, first)
+}
+
+/// The run's error when jj refused the head bookmark.
+pub(super) fn unset(message: &str) -> String {
+    format!(
+        "jj could not set the turn's head bookmark, so its work was not published and stays in its commit: {message}"
     )
 }
 

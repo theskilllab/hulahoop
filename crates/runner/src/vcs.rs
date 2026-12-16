@@ -466,18 +466,14 @@ impl Vcs {
         Ok(())
     }
 
-    pub fn set_bookmark_here(&self, checkout: &Path, name: &str) -> Result<String> {
-        let output = self.run(
+    /// Points `name` at the working-copy commit of `checkout`, backwards too.
+    pub fn set_bookmark_here(&self, checkout: &Path, name: &str) -> Result<()> {
+        self.run(
             checkout,
             "jj",
             &["bookmark", "set", name, "-r", "@", "--allow-backwards"],
         )?;
-        let _ = output;
-        self.run(
-            checkout,
-            "jj",
-            &["log", "-r", name, "--no-graph", "-T", "commit_id"],
-        )
+        Ok(())
     }
 
     pub fn set_bookmark(&self, name: &str, revision: &str) -> Result<String> {
