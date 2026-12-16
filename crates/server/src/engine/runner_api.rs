@@ -284,6 +284,7 @@ impl Engine {
         // Whoever watches the run live sees the diff it finished with, and
         // learns from `live: false` that nothing more is coming.
         self.publish_diff(run_id);
+        self.room_granted.notify_waiters();
         persist_run_metrics(&self.db, &run, &usage, stop, error.as_deref()).await?;
         // Why it failed: Hulahoop's own reading, or a decision model's when
         // one is connected and sure. A cancelled run never gets here.

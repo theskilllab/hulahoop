@@ -2,8 +2,9 @@
 //! what the server writes on a run from queue to end, `queue.rs` holds what
 //! the scheduler reads and writes, `turn.rs` holds what a run says while it
 //! works, `reports.rs` holds the lists and sums screens read,
-//! `archive.rs` moves an ended run's events out of the table, and
-//! `active.rs` holds what an update reads before it takes the queue.
+//! `archive.rs` moves an ended run's events out of the table,
+//! `active.rs` holds what an update reads before it takes the queue,
+//! and `rooms.rs` what a run started light does to get build room.
 
 use crate::db::Db;
 use crate::model::Run;
@@ -198,6 +199,7 @@ mod archive;
 mod life;
 mod queue;
 mod reports;
+mod rooms;
 mod turn;
 
 pub use active::ActiveRun;

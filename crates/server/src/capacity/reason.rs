@@ -1,6 +1,7 @@
-//! Why a queued run waits, in the words its task shows: a short sentence
-//! that says what is missing, and, where there are figures, a breakdown for
-//! the tooltip. Every wait reason the claim loop writes is worded here.
+//! Why a queued run waits, or a running one waits for build room, in the
+//! words its task shows: a short sentence that says what is missing, and,
+//! where there are figures, a breakdown for the tooltip. Every wait reason
+//! the claim loop writes is worded here.
 
 use super::{gb, ShortOf};
 
@@ -11,6 +12,16 @@ pub enum Reason {
     /// bytes; `reserve` and `host_free` are said when the runner reports
     /// them, and `cores` when the run would start too narrow.
     Memory {
+        needs: u64,
+        left: u64,
+        reserve: Option<u64>,
+        host_free: Option<u64>,
+        cores: Option<Cores>,
+    },
+    /// A run started light asked for build room, and too little memory is
+    /// left for it: `left` counts the room the run already holds. The
+    /// figures are those of [`Reason::Memory`].
+    BuildRoom {
         needs: u64,
         left: u64,
         reserve: Option<u64>,
@@ -65,6 +76,9 @@ impl Reason {
             Reason::Memory { needs, left, .. } => {
                 format!("Needs {} more memory to start", gb(missing(*needs, *left)))
             }
+            Reason::BuildRoom { needs, left, .. } => {
+                format!("Needs {} more memory to build", gb(missing(*needs, *left)))
+            }
             Reason::Disk { needs, left, .. } => {
                 format!(
                     "Needs {} more disk space to start",
@@ -89,6 +103,13 @@ impl Reason {
     pub fn detail(&self) -> Option<String> {
         match self {
             Reason::Memory {
+                needs,
+                left,
+                reserve,
+                host_free,
+                cores,
+            }
+            | Reason::BuildRoom {
                 needs,
                 left,
                 reserve,
@@ -127,7 +148,9 @@ impl Reason {
     /// none when it waits for something other than room.
     pub fn short(&self) -> Option<(ShortOf, u64)> {
         match self {
-            Reason::Memory { needs, left, .. } => Some((ShortOf::Memory, missing(*needs, *left))),
+            Reason::Memory { needs, left, .. } | Reason::BuildRoom { needs, left, .. } => {
+                Some((ShortOf::Memory, missing(*needs, *left)))
+            }
             Reason::Disk { needs, left, .. } => Some((ShortOf::Disk, missing(*needs, *left))),
             _ => None,
         }

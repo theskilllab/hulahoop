@@ -16,6 +16,7 @@ mod held;
 mod light;
 mod line;
 mod reason;
+mod rooms;
 
 /// The sentence a refused admission says, or none when the run may start.
 fn refusal(admitted: Result<(), Reason>) -> Option<String> {
@@ -43,6 +44,7 @@ fn need(memory: u64, disk: u64, cpu: f64) -> Need {
         measured_cores: None,
         max_cores: None,
         rank: None,
+        light: false,
     }
 }
 
@@ -62,6 +64,7 @@ fn room(memory: u64, disk: u64, cpu: f64) -> Capacity {
         host_disk_bytes: None,
         memory_reserve_bytes: None,
         disk_reserve_bytes: None,
+        heavy: None,
     }
 }
 

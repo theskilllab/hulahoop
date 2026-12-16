@@ -9,6 +9,7 @@ use hulahoop_core::StopKind;
 use uuid::Uuid;
 
 mod repo_names;
+mod room;
 
 #[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]
 pub struct Workspace {
@@ -446,6 +447,18 @@ pub struct Run {
     /// succeeded, was cancelled, or ended for a reason no kind names.
     #[graphql(skip)]
     pub stop_kind: Option<String>,
+    /// The memory a run started light reserves until it is given build room;
+    /// null for a run that started with its whole predicted need.
+    #[graphql(skip)]
+    pub allowance_bytes: Option<i64>,
+    /// When the light run asked for build room.
+    #[graphql(skip)]
+    pub room_asked_at: Option<DateTime<Utc>>,
+    /// When the claim granted it, and how much memory it granted.
+    #[graphql(skip)]
+    pub room_granted_at: Option<DateTime<Utc>>,
+    #[graphql(skip)]
+    pub room_memory_bytes: Option<i64>,
     pub created_at: DateTime<Utc>,
 }
 

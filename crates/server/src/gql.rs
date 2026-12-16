@@ -2962,6 +2962,11 @@ impl Run {
         Some(at.with_timezone(&Utc))
     }
 
+    /// Whether the run is running and waits for the build room it asked for.
+    async fn waiting_for_room(&self) -> bool {
+        self.waits_for_room()
+    }
+
     async fn flags(&self) -> Vec<String> {
         self.flags_enum()
             .iter()

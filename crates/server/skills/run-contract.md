@@ -87,6 +87,14 @@ second message, no waiting for an answer.
   agent process included. Wait for a long command to finish rather than killing
   it; if one hangs, say so in your final message.
 
+## Build room
+
+A turn starts with about 1 GB of memory, enough to read, edit and answer.
+Before a build, a test run or anything else heavy, call `ask_for_build_room`
+and wait: it answers `granted`, or `waiting` with the reason, and then you
+call it again at once. Do not ask for reading, editing or answering. A turn
+that goes over without having asked is stopped.
+
 ## No repository
 
 A task that belongs to no project has no repository. Then there is no checkout,

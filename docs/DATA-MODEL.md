@@ -261,6 +261,15 @@ What Hulahoop does about a failed run by itself, by its reading
 - `runs.not_before`: no runner claims the queued run before this time.
 - `runs.memory_floor_bytes`: the queued run is admitted with at least this
   much memory, above its prediction.
+- `runs.allowance_bytes`: the memory a run started light reserves (1 GiB)
+  until it is given build room; null for a run claimed with its whole
+  predicted need (a runner that does not speak rooms).
+- `runs.room_asked_at`: when the light run asked for build room through
+  `ask_for_build_room`. A run that is running, has asked and has no
+  `room_granted_at` **waits for room**: the claim writes its `wait_reason`
+  and `wait_detail`, and it counts as waiting, not running.
+- `runs.room_granted_at`, `runs.room_memory_bytes`: when the claim granted the
+  room, in the queue's order, and how much memory it granted.
 - `runs.stop_kind`: why the run stopped, a `hulahoop_core::StopKind` name
   (`host_lost`, `memory_lone`, `setup` and the rest in `docs/DECISIONS.md`);
   null for a run that succeeded or was cancelled. Its `failure_category`, the

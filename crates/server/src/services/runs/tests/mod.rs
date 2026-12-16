@@ -5,6 +5,7 @@ mod active;
 mod life;
 mod queue;
 mod reports;
+mod rooms;
 mod turn;
 
 /// A database with one agent and one task that has no repository.

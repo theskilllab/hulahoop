@@ -36,7 +36,8 @@ const WORKFLOW: &str = "# Workflows\n\nTurns: 6\n\n## Backlog\n\nUsers: human\n\
 /// A change to either list breaks the contract `docs/MCP.md` publishes and the
 /// settings in `hulahoop-extensions` depend on: tools may be added, never
 /// renamed or removed.
-const RUN_TOOLS: [&str; 21] = [
+const RUN_TOOLS: [&str; 22] = [
+    "ask_for_build_room",
     "ask_for_folder",
     "ask_question",
     "check_item",

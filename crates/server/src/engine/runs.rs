@@ -268,6 +268,7 @@ impl Engine {
             .await?;
         persist_run_metrics(&self.db, &run, &usage, None, Some("cancelled by a human")).await?;
         self.publish_diff(run_id);
+        self.room_granted.notify_waiters();
         // Cancelling a run leaves the issue where it was: a misclick costs one
         // run, never the issue.
         self.transition(run.issue_id, IssueEvent::CancelRun)

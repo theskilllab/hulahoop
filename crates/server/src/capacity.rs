@@ -4,8 +4,10 @@
 //! person can read, and starts by itself once room frees up.
 
 use crate::capacity::light::Passing;
+use crate::capacity::memory::memory_of;
 use crate::capacity::predicted::Predicted;
 use crate::capacity::reason::{Cores, Reason};
+use crate::capacity::standing::standing_of;
 use crate::engine::Engine;
 use crate::model::Run;
 use crate::rank::{self, Rank, Standing};
@@ -14,15 +16,17 @@ use crate::services::IssueService;
 use crate::services::{RunService, RunnerJobService};
 use anyhow::Result;
 use async_graphql::SimpleObject;
-use chrono::{DateTime, NaiveDate, Utc};
-use hulahoop_core::IssueStatus;
+use chrono::{DateTime, Utc};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 pub mod light;
+mod memory;
 mod predicted;
 pub mod reason;
+pub mod rooms;
+mod standing;
 
 const GIB: u64 = 1 << 30;
 const MIB: u64 = 1 << 20;
@@ -80,6 +84,14 @@ pub struct Need {
     /// without ranking (an older runner).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rank: Option<Rank>,
+    /// The run starts light: it reserves [`light::LIGHT_MEMORY`], which is
+    /// `memory_bytes`, until it is given build room.
+    #[serde(skip_serializing_if = "is_false")]
+    pub light: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 impl Need {
@@ -278,6 +290,10 @@ pub struct Capacity {
     pub memory_reserve_bytes: Option<u64>,
     #[serde(default)]
     pub disk_reserve_bytes: Option<u64>,
+    /// How many of the live runs hold their whole need: started with it, or
+    /// given build room. None from a runner that does not say.
+    #[serde(default)]
+    pub heavy: Option<u32>,
 }
 
 impl Capacity {
@@ -415,6 +431,7 @@ fn default_need(repo_less: bool, later_turn: bool) -> Need {
         measured_cores: None,
         max_cores: None,
         rank: None,
+        light: false,
     }
 }
 
@@ -425,15 +442,17 @@ type Measure = Measured;
 impl Engine {
     /// Measured runs, newest first: on `repo` (none means repo-less runs),
     /// by `agent` when one is named. `later_turns_only` keeps the runs that
-    /// were not their task's first, whose checkout already existed.
+    /// were not their task's first, whose checkout already existed;
+    /// `given_room_only` the runs given build room.
     async fn measured_history(
         &self,
         repo: Option<Uuid>,
         agent: Option<Uuid>,
         later_turns_only: bool,
+        given_room_only: bool,
     ) -> Result<Vec<Measure>> {
         RunService::new(&self.db)
-            .measured_history(repo, agent, later_turns_only, HISTORY)
+            .measured_history(repo, agent, later_turns_only, given_room_only, HISTORY)
             .await
     }
 
@@ -442,10 +461,11 @@ impl Engine {
         &self,
         tiers: &[(Option<Uuid>, Option<Uuid>, &'static str)],
         later_turns_only: bool,
+        given_room_only: bool,
     ) -> Result<Option<(Vec<Measure>, &'static str)>> {
         for (repo, agent, basis) in tiers {
             let history = self
-                .measured_history(*repo, *agent, later_turns_only)
+                .measured_history(*repo, *agent, later_turns_only, given_room_only)
                 .await?;
             if history.len() >= MIN_HISTORY {
                 return Ok(Some((history, basis)));
@@ -495,52 +515,26 @@ impl Engine {
             ],
             None => vec![(None, Some(agent), "agent")],
         };
-        let found = self.history_from(&tiers, false).await?;
+        let found = self.history_from(&tiers, false, false).await?;
         let (history, basis) = match &found {
             Some((history, basis)) => (history.as_slice(), *basis),
             None => (&[][..], "defaults"),
         };
-        let memory: Vec<u64> = history.iter().map(|m| m.0.max(0) as u64).collect();
+        // Memory reads the runs given build room when there are enough of
+        // them: a run that only read never asked, and would pull the figure
+        // for a build down to what reading takes.
+        let roomed = self.history_from(&tiers, false, true).await?;
+        let (memory_bytes, floor_bytes, measured_cores) =
+            memory_of(roomed.as_ref().map_or(history, |(roomed, _)| roomed));
         let cpu: Vec<f64> = history.iter().map(|m| m.1.max(0.0)).collect();
         let disk: Vec<u64> = history.iter().map(|m| m.2.max(0) as u64).collect();
-        let floor: Vec<u64> = history
-            .iter()
-            .filter_map(|m| m.3)
-            .map(|bytes| bytes.max(0) as u64)
-            .collect();
-        let allowed: Vec<f64> = history
-            .iter()
-            .filter_map(|m| m.4)
-            .filter(|cores| *cores >= 1.0)
-            .collect();
-        let floor_bytes = percentile(&floor, TYPICAL).unwrap_or(0);
-        let measured_cores = percentile(&allowed, 50.0);
-        // Runs are measured with whatever share of the cores they had, so
-        // their peaks are not compared as they are: each says what one core
-        // added above its largest process, and the prediction is that, for
-        // the cores the history was typically given.
-        let per_core: Vec<f64> = history
-            .iter()
-            .filter_map(|m| {
-                let cores = m.4.filter(|cores| *cores >= 1.0)?;
-                let above = (m.0.max(0) as u64).saturating_sub(m.3?.max(0) as u64);
-                Some(above as f64 / cores)
-            })
-            .collect();
-        let every_run_said = per_core.len() == history.len();
-        let memory_bytes = match (percentile(&per_core, TYPICAL), measured_cores) {
-            (Some(per_core), Some(cores)) if every_run_said => {
-                floor_bytes.saturating_add((per_core * cores) as u64)
-            }
-            _ => percentile(&memory, TYPICAL).unwrap_or(DEFAULT_MEMORY),
-        };
 
         let disk_bytes = if repo.is_none() {
             percentile(&disk, CAUTIOUS).unwrap_or(REPO_LESS_DISK)
         } else if later_turn {
             // A later turn adds to a checkout that is already there, so only
             // what later turns added says anything about it.
-            match self.history_from(&tiers, true).await? {
+            match self.history_from(&tiers, true, false).await? {
                 Some((later, _)) => {
                     let growth: Vec<u64> = later.iter().map(|m| m.2.max(0) as u64).collect();
                     percentile(&growth, CAUTIOUS).unwrap_or(LATER_TURN_DISK)
@@ -561,6 +555,7 @@ impl Engine {
             measured_cores,
             max_cores: None,
             rank: None,
+            light: false,
         })
     }
 
@@ -770,36 +765,7 @@ impl Engine {
             .into_iter()
             .filter_map(|run| {
                 let task = tasks.remove(&run.id)?;
-                let status = IssueStatus::parse(&task.status).unwrap_or(IssueStatus::Backlog);
-                // A sub-task ranks by its parent's date and priority, the dials
-                // a person turns to speed a family up or let it yield: its own
-                // would split the piece.
-                let due = if task.parent_id.is_some() {
-                    task.parent_target_date
-                } else {
-                    task.target_date
-                }
-                .and_then(|due| NaiveDate::parse_from_str(&due, "%Y-%m-%d").ok());
-                let priority = task.parent_priority.as_deref().unwrap_or(&task.priority);
-                // A task linked under a parent while its run waited has no
-                // place yet; the run's own time stands in.
-                let entered_at = task
-                    .line_entered_at
-                    .and_then(|at| DateTime::parse_from_rfc3339(&at).ok())
-                    .map_or(run.created_at, |at| at.with_timezone(&Utc));
-                let piece = task.parent_id.unwrap_or(run.issue_id);
-                let mut standing = Standing::new(
-                    status,
-                    priority,
-                    due,
-                    run.created_at,
-                    task.issue_key,
-                    piece,
-                    entered_at,
-                );
-                standing.part_of = task.parent_id.zip(task.position);
-                standing.family_underway = task.family_underway;
-                Some((standing, run))
+                Some((standing_of(task, &run), run))
             })
             .collect())
     }

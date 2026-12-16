@@ -4,6 +4,7 @@
 use crate::auth;
 use crate::auth::Authenticator;
 use crate::branches;
+use crate::capacity::rooms::Claimed;
 use crate::capacity::{Capacity, Need};
 use crate::connectors::Credential;
 use crate::engine::Engine;
@@ -37,6 +38,7 @@ use hulahoop_core::runspec::{
     PreviousReview, ProjectRepoInput, RunSpec,
 };
 use hulahoop_core::runspec::{PullRequestInput, RepoInput, MAX_RUN_COMMENTS};
+use room::{heartbeat_room, ClaimAnswer, RoomGrant};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -55,6 +57,7 @@ mod part_of;
 mod refused_report;
 mod repository;
 pub(crate) mod returned;
+pub(crate) mod room;
 mod sub_tasks_input;
 mod update;
 
@@ -223,6 +226,10 @@ struct ClaimRequest {
     /// takes the oldest queued run, as before runs shared the host.
     #[serde(default)]
     capacity: Option<Capacity>,
+    /// The runner starts runs light and asks for build room on their behalf;
+    /// a runner that does not say is served as before.
+    #[serde(default)]
+    rooms: bool,
 }
 
 #[derive(Serialize)]
@@ -264,7 +271,7 @@ async fn claim_run(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
     Json(body): Json<ClaimRequest>,
-) -> ApiResult<Option<RunEnvelope>> {
+) -> ApiResult<Option<ClaimAnswer>> {
     authorize(&state, &headers).map_err(|s| fail(s, "bad token"))?;
     let Some(_claiming) = state.engine.claiming().await else {
         return Ok(Json(None));
@@ -272,13 +279,18 @@ async fn claim_run(
     let runner_id = body
         .runner_id
         .unwrap_or_else(|| state.runner_id_default.clone());
-    let run = state
+    let claimed = state
         .engine
-        .claim_run(&runner_id, body.capacity)
+        .claim(&runner_id, body.capacity, body.rooms)
         .await
         .map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let Some((run, need)) = run else {
-        return Ok(Json(None));
+    let (run, need) = match claimed {
+        None => return Ok(Json(None)),
+        Some(Claimed::Room { run_id, need }) => {
+            let room = RoomGrant { run_id, need };
+            return Ok(Json(Some(ClaimAnswer::Room { room })));
+        }
+        Some(Claimed::Run(run, need)) => (run, need),
     };
     let (spec, memory) = match build_spec(&state.engine, &run).await {
         Ok(built) => built,
@@ -299,7 +311,8 @@ async fn claim_run(
         .record_use(&memory)
         .await
         .map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    Ok(Json(Some(RunEnvelope { run, spec, need })))
+    let envelope = RunEnvelope { run, spec, need };
+    Ok(Json(Some(ClaimAnswer::Run(Box::new(envelope)))))
 }
 
 async fn get_spec(
@@ -341,7 +354,14 @@ async fn heartbeat(
         .heartbeat(id, body.pid, body.pgid)
         .await
         .map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    Ok(Json(json!({ "ok": true, "status": status })))
+    let mut reply = json!({ "ok": true, "status": status });
+    if let Some(room) = heartbeat_room(&state.engine, id)
+        .await
+        .map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e))?
+    {
+        reply["room"] = room;
+    }
+    Ok(Json(reply))
 }
 
 /// What the run recorded through MCP's turn-result tools, read by the runner
