@@ -3,6 +3,7 @@
 //! Which run goes next and what it is expected to need is decided in
 //! `capacity.rs`.
 
+use super::rooms::WAITS_FOR_ROOM;
 use super::RunService;
 use crate::capacity::reason::Wait;
 use crate::model::Run;
@@ -76,21 +77,11 @@ impl RunService<'_> {
     /// among its parent's sub-tasks, the parent's priority and date, whether
     /// the family is underway and the piece's place in the line.
     pub async fn queued_tasks(&self) -> Result<Vec<QueuedTask>> {
-        Ok(sqlx::query_as::<_, QueuedTask>(&format!(
-            "select r.id as run_id, i.issue_key, i.status, i.priority, m.target_date,
-                    l.linked_id as parent_id, l.position, p.priority as parent_priority,
-                    (p.id is not null and {FAMILY_UNDERWAY}) as family_underway,
-                    coalesce(p.line_entered_at, i.line_entered_at) as line_entered_at,
-                    pm.target_date as parent_target_date
-               from runs r join issues i on i.id = r.issue_id
-               left join milestones m on m.id = i.milestone_id
-               left join issue_links l on l.issue_id = i.id and l.kind = 'part_of'
-               left join issues p on p.id = l.linked_id
-               left join milestones pm on pm.id = p.milestone_id
-              where r.status = 'queued'"
-        ))
-        .fetch_all(&self.db.pool)
-        .await?)
+        Ok(
+            sqlx::query_as::<_, QueuedTask>(&tasks_sql("r.status = 'queued'"))
+                .fetch_all(&self.db.pool)
+                .await?,
+        )
     }
 
     /// How many runs a runner has going, by the table.
@@ -122,11 +113,13 @@ impl RunService<'_> {
         )
     }
 
-    /// How many runs are going and how many wait: `(running, queued)`.
+    /// How many runs are going and how many wait: `(running, waiting)`. A
+    /// run that waits for build room waits, though it is running.
     pub async fn going_and_waiting(&self) -> Result<(i64, i64)> {
-        Ok(sqlx::query_as(
-            "select coalesce(sum(status = 'running'), 0), coalesce(sum(status = 'queued'), 0) from runs",
-        )
+        Ok(sqlx::query_as(&format!(
+            "select coalesce(sum(status = 'running' and not ({WAITS_FOR_ROOM})), 0),
+                    coalesce(sum(status = 'queued' or ({WAITS_FOR_ROOM})), 0) from runs"
+        ))
         .fetch_one(&self.db.pool)
         .await?)
     }
@@ -134,14 +127,26 @@ impl RunService<'_> {
     /// Hand a queued run to a runner. `false` when it was no longer queued:
     /// of two runners that try at once, one gets it.
     pub async fn claim(&self, id: Uuid, runner_id: &str) -> Result<bool> {
+        self.claim_with(id, runner_id, None).await
+    }
+
+    /// [`RunService::claim`], reserving `allowance` bytes for a run started
+    /// light, none for one started with its whole need.
+    pub(super) async fn claim_with(
+        &self,
+        id: Uuid,
+        runner_id: &str,
+        allowance: Option<i64>,
+    ) -> Result<bool> {
         let now = Utc::now().to_rfc3339();
         let updated = sqlx::query(
-            "update runs set status = 'running', runner_id = ?, claimed_at = ?, started_at = ?, last_heartbeat_at = ?, wait_reason = null, wait_detail = null where id = ? and status = 'queued'",
+            "update runs set status = 'running', runner_id = ?, claimed_at = ?, started_at = ?, last_heartbeat_at = ?, wait_reason = null, wait_detail = null, allowance_bytes = ? where id = ? and status = 'queued'",
         )
         .bind(runner_id)
         .bind(&now)
         .bind(&now)
         .bind(&now)
+        .bind(allowance)
         .bind(id)
         .execute(&self.db.pool)
         .await?;
@@ -220,12 +225,13 @@ impl RunService<'_> {
     /// What the newest `limit` fully measured runs used, in a repository (or
     /// with `None`, in none), by `agent` when one is named. `later_turns_only`
     /// keeps the runs that were not their task's first, whose checkout
-    /// already existed.
+    /// already existed; `given_room_only` the runs given build room.
     pub async fn measured_history(
         &self,
         repo_id: Option<Uuid>,
         agent_id: Option<Uuid>,
         later_turns_only: bool,
+        given_room_only: bool,
         limit: i64,
     ) -> Result<Vec<Measured>> {
         let mut sql = String::from(
@@ -247,6 +253,9 @@ impl RunService<'_> {
             sql.push_str(
                 " and exists (select 1 from runs p where p.issue_id = r.issue_id and p.created_at < r.created_at)",
             );
+        }
+        if given_room_only {
+            sql.push_str(" and r.room_granted_at is not null");
         }
         sql.push_str(" order by r.finished_at desc limit ?");
         let mut query = sqlx::query_as::<_, Measured>(&sql);
@@ -291,4 +300,22 @@ impl RunService<'_> {
         .fetch_one(&self.db.pool)
         .await?)
     }
+}
+
+/// The select and joins that read where the task of a run stands, for the
+/// runs that meet `condition` (on `r`, the run).
+pub(super) fn tasks_sql(condition: &str) -> String {
+    format!(
+        "select r.id as run_id, i.issue_key, i.status, i.priority, m.target_date,
+                l.linked_id as parent_id, l.position, p.priority as parent_priority,
+                (p.id is not null and {FAMILY_UNDERWAY}) as family_underway,
+                coalesce(p.line_entered_at, i.line_entered_at) as line_entered_at,
+                pm.target_date as parent_target_date
+           from runs r join issues i on i.id = r.issue_id
+           left join milestones m on m.id = i.milestone_id
+           left join issue_links l on l.issue_id = i.id and l.kind = 'part_of'
+           left join issues p on p.id = l.linked_id
+           left join milestones pm on pm.id = p.milestone_id
+          where {condition}"
+    )
 }

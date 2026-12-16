@@ -6,7 +6,7 @@ use super::marker_tools::add_ready;
 use super::tools::{Args, VERDICTS};
 use super::{
     ask_tools, branch_tools, checklist_tools, folder_tools, link_tools, proposal_tools,
-    pull_request_tools, release_tools, repository_tools, return_tools, split_tools,
+    pull_request_tools, release_tools, repository_tools, return_tools, room_tools, split_tools,
 };
 use crate::api;
 use crate::engine::Engine;
@@ -50,6 +50,7 @@ pub(super) async fn call(
         "record_verdict" => record_verdict(engine, run, args.given("verdict")).await,
         "ask_question" => ask_question(engine, run, args.given("question")).await,
         "return_task" => return_tools::record(engine, run, issue, args).await,
+        "ask_for_build_room" => room_tools::ask(engine, run).await,
         "ask_for_folder" => folder_tools::ask(engine, run, args).await,
         "record_repository" => repository_tools::record(engine, run, args).await,
         "name_commit" => name_commit(engine, run, args.given("title")).await,

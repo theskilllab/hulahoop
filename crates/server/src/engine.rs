@@ -37,6 +37,7 @@ mod onboarding;
 mod pi_key;
 mod ready;
 mod returns;
+mod rooms;
 mod runner_api;
 mod runs;
 mod send_on;
@@ -50,6 +51,7 @@ pub use crate::decision::STOP_THRESHOLD;
 pub(crate) use answer_route::AnswerReading;
 pub use comment_resume::CommentResumed;
 use null_default::null_as_default;
+pub use rooms::RoomState;
 pub use send_on::SendOnOffer;
 pub use turn_reading::StoppedTurn;
 pub use update_hold::{Active, UpdateStatus};
@@ -84,7 +86,7 @@ use tokio::fs;
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::Sender;
 use tokio::sync::Mutex as AsyncMutex;
-use tokio::sync::RwLock;
+use tokio::sync::{Notify, RwLock};
 use tokio::{sync, task};
 
 /// The provider's own refusal, when the adapter recorded one. pi reports a rejected
@@ -290,6 +292,9 @@ pub struct Engine {
     /// side for its whole length and the hold takes the write side, so no run
     /// starts between the look at what is active and the hold.
     pub(crate) update_hold: RwLock<Option<DateTime<Utc>>>,
+    /// Wakes every `ask_for_build_room` call that waits, when a claim grants
+    /// room or a run ends; each reads its own run again.
+    pub(crate) room_granted: Notify,
 }
 
 /// A stored OAuth login closer than this to expiring is refreshed before a run
@@ -337,6 +342,7 @@ impl Engine {
             archive_skips: Mutex::default(),
             release: release::version(),
             update_hold: RwLock::default(),
+            room_granted: Notify::new(),
         }
     }
 

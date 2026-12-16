@@ -149,7 +149,7 @@ async fn measures_are_cleaned_as_they_are_stored_and_read_back_newest_first() {
     measure(&db, second, 200, 2).await;
 
     let history = runs
-        .measured_history(None, Some(agent), false, 20)
+        .measured_history(None, Some(agent), false, false, 20)
         .await
         .unwrap();
     assert_eq!(history.len(), 2);
@@ -159,7 +159,7 @@ async fn measures_are_cleaned_as_they_are_stored_and_read_back_newest_first() {
         "growth below zero is none, and half a core is no allowance"
     );
     assert_eq!(
-        runs.measured_history(None, None, true, 20)
+        runs.measured_history(None, None, true, false, 20)
             .await
             .unwrap()
             .len(),
@@ -167,14 +167,14 @@ async fn measures_are_cleaned_as_they_are_stored_and_read_back_newest_first() {
         "only the task's later turn"
     );
     assert_eq!(
-        runs.measured_history(None, None, false, 1)
+        runs.measured_history(None, None, false, false, 1)
             .await
             .unwrap()
             .len(),
         1
     );
     assert!(runs
-        .measured_history(Some(Uuid::now_v7()), None, false, 20)
+        .measured_history(Some(Uuid::now_v7()), None, false, false, 20)
         .await
         .unwrap()
         .is_empty());
@@ -209,7 +209,7 @@ async fn a_measure_with_an_unknown_scope_is_not_history() {
     .unwrap();
 
     assert!(runs
-        .measured_history(None, None, false, 20)
+        .measured_history(None, None, false, false, 20)
         .await
         .unwrap()
         .is_empty());

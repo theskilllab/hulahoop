@@ -28,6 +28,7 @@ mod release_tools;
 mod report_tools;
 mod repository_tools;
 mod return_tools;
+pub(crate) mod room_tools;
 mod routine_tools;
 mod run_tools;
 mod split_tools;

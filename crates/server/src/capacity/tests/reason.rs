@@ -224,3 +224,27 @@ fn needing_raises_a_memory_reason_and_leaves_the_others() {
         "Needs 8.0 GB more disk space to start"
     );
 }
+
+/// A light run waiting for build room says what it lacks to build, with the
+/// tooltip and the Tasks bar figure of a wait for memory.
+#[test]
+fn a_wait_for_build_room_says_build_with_the_memory_detail() {
+    let reason = Reason::BuildRoom {
+        needs: 4_500_000_000,
+        left: 1_400_000_000,
+        reserve: Some(2_500_000_000),
+        host_free: Some(6_700_000_000),
+        cores: None,
+    };
+    assert_eq!(reason.sentence(), "Needs 3.1 GB more memory to build");
+    assert_eq!(
+        reason.detail(),
+        memory(
+            4_500_000_000,
+            1_400_000_000,
+            Some((2_500_000_000, 6_700_000_000))
+        )
+        .detail()
+    );
+    assert_eq!(reason.short(), Some((ShortOf::Memory, 3_100_000_000)));
+}

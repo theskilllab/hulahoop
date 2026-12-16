@@ -11,6 +11,7 @@ These are this workspace's rules. A person can change them in the app.
   finishes, and the checks the repository's own instructions declare: all must
   pass. Run the whole suite rather than a subset; a passing subset says little.
   Quote the final result in your closing message.
+  Call ask_for_build_room and wait for granted before you run it.
 - A turn that only judges work, such as a review, does not run the whole suite
   again. The turn before it reported its result (see `parent` in the input) and
   the pull request's checks run it once more. Read those. Run a test yourself

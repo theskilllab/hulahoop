@@ -284,6 +284,25 @@ order, recording nothing:
 `{names}` lists the agents before the caller, or says `nobody comes before
 you`.
 
+### ask_for_build_room
+
+No arguments. A run claimed by a runner that speaks rooms starts light: it
+reserves 1 GiB (`runs.allowance_bytes`). Before a build, a test run or anything
+else heavy the agent calls this tool, which asks once (`runs.room_asked_at`)
+and holds the call for at most 240 s while the request waits in the queue's
+line beside the queued runs. A later claim grants it (`runs.room_granted_at`,
+`runs.room_memory_bytes`); every waiting call is woken by a grant or a run's
+end and reads its run again, and reads it every 2 s regardless.
+
+| Answer | When |
+| --- | --- |
+| `{"room": "granted", "memory_bytes": …}` | granted; `memory_bytes` is what the grant gave |
+| `{"room": "granted"}` | at once, for a run that did not start light (a runner that does not speak rooms) |
+| `{"room": "waiting", "reason": …, "next": "Call ask_for_build_room again now, and do nothing else until it answers granted."}` | the hold ran out; `reason` is the run's wait reason, or `Waiting for room` before a claim wrote one |
+
+A call made again keeps the request's place in the line. Refused with `the run
+is no longer running` once the run has ended.
+
 ### `ask_for_folder`
 
 | Argument | Type | Required | Meaning |
@@ -1115,6 +1134,8 @@ What a task and its sub-tasks took, the figures of the task's Activity. An
   the status any more blocks the task with a pinned note and the reason. A
   task a person moved to Blocked or a terminal status meanwhile gets only the
   `Returned to` comment.
+- `ask_for_build_room` changes nothing when the turn ends: its grant takes
+  effect while the turn runs.
 - `propose_split` (and `choose_repository` with `others`) only records too: the
   split becomes a proposal when the turn ends with a verdict and a `plan.md`,
   and the task then waits for a person instead of being handed on.
