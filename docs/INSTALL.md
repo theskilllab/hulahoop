@@ -224,14 +224,21 @@ from then on. A build without the updater's public key (`just bundle`,
 
 For the maintainer: the updater signs each release with its own key pair,
 separate from Apple's. Make one with
-`pnpm --prefix apps/desktop tauri signer generate -w <file>`, then add to the
-repository the secrets `UPDATER_PRIVATE_KEY` (the content of the key file) and
-`UPDATER_PRIVATE_KEY_PASSWORD`, and the variable `UPDATER_PUBLIC_KEY` (the
-public key). Set both halves or neither: the release fails when only one is
-set. Keep the private key safe: if it is lost, installed apps can no longer
-update, and every one of them needs a manual reinstall. The releases must be
-public, since the app reads `latest.json` from the latest release without a
-token. To stop offering a release, delete `latest.json` from it.
+`pnpm --prefix apps/desktop tauri signer generate -w <file>`, which writes the
+private key to `<file>` and the public key to `<file>.pub`, each as one base64
+line. Then add to the repository the secrets `UPDATER_PRIVATE_KEY` (the whole
+content of `<file>`) and `UPDATER_PRIVATE_KEY_PASSWORD` (the password given to
+that command), and the variable `UPDATER_PUBLIC_KEY` (the whole content of
+`<file>.pub`, copied as it is). That line decodes to
+`untrusted comment: minisign public key …` followed by the key line; the
+variable takes the encoded line, not that two-line text and not the key line
+alone. A value in another form fails the release, which then publishes no
+`latest.json`, rather than shipping an app that cannot update. Set both halves
+or neither: the release fails when only one is set. Keep the private key safe:
+if it is lost, installed apps can no longer update, and every one of them needs
+a manual reinstall. The releases must be public, since the app reads
+`latest.json` from the latest release without a token. To stop offering a
+release, delete `latest.json` from it.
 
 The release workflow runs on every pushed `v*` tag. When the release's page
 already exists (a release made in Hulahoop), it adds its files to that page and
