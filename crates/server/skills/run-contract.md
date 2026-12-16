@@ -39,6 +39,10 @@ second message, no waiting for an answer.
   what the answer asks of you, and that agent takes its turn after yours. A
   mention in an answer names who continues; a mention in an ordinary comment
   does not.
+- `returned`, when present, means an agent after you in this status could not
+  go on until your output changes: `by` names it and `reason` says why. Change
+  what the reason asks for, then end your turn as usual; that agent runs again
+  after you.
 - The `plan` section, when present, is the task's plan, whole and uncut. It is **binding**:
   build and review against it, not against the task description alone. A person
   may have edited it since it was written, so `plan` is the latest stored
@@ -221,8 +225,13 @@ Then end the turn with one call:
 - `ask_question` with one sentence a person can answer, when a decision only a
   person can make is blocking you. A question blocks the task until a person
   answers.
+- `return_task` with the name of an agent before you in this status and a
+  reason, when that agent's output (the plan, the tests) must change before
+  your turn can go on. It runs with your reason, then your turn comes again. A
+  decision only a person can make is still `ask_question`, and a second return
+  to the same agent in one status goes to a person as your question.
 
-Between the two, the last call wins, so make one only when you mean it.
+Among the three, the last call wins, so make one only when you mean it.
 
 Hulahoop's tools come from the MCP server named `hulahoop`; the `hulahoop`
 skill says when to use which. If the tools are missing or a call keeps failing,

@@ -117,6 +117,19 @@ status up with the plan in its prompt; the task only moves when nobody is owed a
 turn. A move that stays inside the status ("the reviewer asks for changes")
 restarts the queue, and the agents share context through comments on the task.
 
+An agent whose turn cannot go on because an earlier agent's output is out of
+date (the plan, the tests) ends its turn with `return_task`, naming that agent
+and the reason. Only an agent before it in the status's `Users:` order can be
+named; the task never leaves the status. When the turn ends the earlier agent is
+owed a turn again and starts with the reason in its input; the returner runs
+again after it. Agents between the two that already had their turn are not run
+again, and every turn still counts toward `Turns:`. The same agent returns the
+task to the same agent once per stay in a status: the second time the task goes
+to `Blocked` with the returner's reason as its question and a comment saying
+why. A person answers it as any question; naming the earlier agent in the answer
+(`@Architect`) gives that agent the turn, otherwise the returner goes on. A
+decision only a person can make is a question from the start, not a return.
+
 `Turns:` fences a status that keeps passing the topic around. It lives in the same
 document, defaults to six, may be overridden per section, and reaching it moves
 the task to `Blocked` with a comment naming who kept handing back.

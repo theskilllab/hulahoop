@@ -196,6 +196,18 @@ The engine decides this in `waits.rs`; the reads are in
 - A sub-task's run input carries the parent's key, title, description and
   plan as `part_of`.
 
+## A turn returned to an earlier agent
+
+A turn that ends with the MCP tool `return_task` keeps the agent it returned
+the task to on `run_turn_results.return_to` (`on delete set null`) and why on
+`run_turn_results.return_reason`; a turn ends with a return exactly when the
+reason is set, and recording one clears `verdict` and `question` (and they
+clear it). When the return is carried out, the pair `"<from agent id>><to agent
+id>"` is added to `issues.turn_returns`, a JSON list (`'[]'` by default) that is
+emptied wherever a status's queue starts again, so a move to another status
+forgets it. A pair already in the list is not carried out a second time: the
+task goes to a person instead.
+
 ## A task's merge record
 
 `issues.merged_at` dates a finished task's work, and the cost screen and a

@@ -18,8 +18,13 @@ pub(super) struct Transcript {
 
 /// The tools that only record how a turn ends. Calling them is not work, so
 /// a handover written before them still closes the turn.
-pub(super) const RESULT_TOOLS: [&str; 4] =
-    ["record_verdict", "ask_question", "name_commit", "save_note"];
+pub(super) const RESULT_TOOLS: [&str; 5] = [
+    "record_verdict",
+    "ask_question",
+    "return_task",
+    "name_commit",
+    "save_note",
+];
 
 /// Whether a tool call named `name` did work, rather than record the turn's
 /// result. Harnesses prefix MCP tools with their server's name.

@@ -25,6 +25,19 @@ pub struct TurnResult {
     /// The checklist items the turn ticked through `check_item`, as JSON;
     /// applied when the turn ends with a verdict (see `checklists.rs`).
     pub checks: Option<String>,
+    /// The earlier agent the turn returned its task to through
+    /// `return_task`; `None` with a reason when that agent was removed.
+    pub return_to: Option<Uuid>,
+    /// Why the turn returned its task; set exactly when the turn ends with a
+    /// return.
+    pub return_reason: Option<String>,
+}
+
+/// A return an earlier run made to an agent: who made it and why.
+#[derive(Debug, Clone)]
+pub struct Returned {
+    pub by: Uuid,
+    pub reason: String,
 }
 
 impl RunService<'_> {
@@ -76,19 +89,20 @@ impl RunService<'_> {
     /// What a run recorded, or `None` when it recorded nothing.
     pub async fn turn_result(&self, id: Uuid) -> Result<Option<TurnResult>> {
         Ok(sqlx::query_as::<_, TurnResult>(
-            "select verdict, question, commit_title, repo_id, repo_reason, split, checks from run_turn_results where run_id = ?",
+            "select verdict, question, commit_title, repo_id, repo_reason, split, checks, return_to, return_reason from run_turn_results where run_id = ?",
         )
         .bind(id)
         .fetch_optional(&self.db.pool)
         .await?)
     }
 
-    /// Record a run's verdict. A turn ends one way, so a question it had
-    /// recorded is withdrawn.
+    /// Record a run's verdict. A turn ends one way, so a question or a return
+    /// it had recorded is withdrawn.
     pub async fn record_verdict(&self, id: Uuid, verdict: &str) -> Result<()> {
         sqlx::query(
             "insert into run_turn_results (run_id, verdict, updated_at) values (?, ?, ?)
-             on conflict(run_id) do update set verdict = excluded.verdict, question = null, updated_at = excluded.updated_at",
+             on conflict(run_id) do update set verdict = excluded.verdict, question = null,
+               return_to = null, return_reason = null, updated_at = excluded.updated_at",
         )
         .bind(id)
         .bind(verdict)
@@ -98,12 +112,13 @@ impl RunService<'_> {
         Ok(())
     }
 
-    /// Record a run's question for a person. A verdict it had recorded is
-    /// withdrawn.
+    /// Record a run's question for a person. A verdict or a return it had
+    /// recorded is withdrawn.
     pub async fn record_question(&self, id: Uuid, question: &str) -> Result<()> {
         sqlx::query(
             "insert into run_turn_results (run_id, question, updated_at) values (?, ?, ?)
-             on conflict(run_id) do update set question = excluded.question, verdict = null, updated_at = excluded.updated_at",
+             on conflict(run_id) do update set question = excluded.question, verdict = null,
+               return_to = null, return_reason = null, updated_at = excluded.updated_at",
         )
         .bind(id)
         .bind(question)
@@ -111,6 +126,50 @@ impl RunService<'_> {
         .execute(&self.db.pool)
         .await?;
         Ok(())
+    }
+
+    /// Record that a run's turn ends by returning its task to the agent `to`,
+    /// and why. A verdict or a question it had recorded is withdrawn.
+    pub async fn record_return(&self, id: Uuid, to: Uuid, reason: &str) -> Result<()> {
+        sqlx::query(
+            "insert into run_turn_results (run_id, return_to, return_reason, updated_at) values (?, ?, ?, ?)
+             on conflict(run_id) do update set return_to = excluded.return_to,
+               return_reason = excluded.return_reason, verdict = null, question = null,
+               updated_at = excluded.updated_at",
+        )
+        .bind(id)
+        .bind(to)
+        .bind(reason)
+        .bind(now_rfc3339())
+        .execute(&self.db.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The return the newest succeeded run on the task before `run` made to
+    /// `agent`, if that run made one. Only that one run counts, so a retried
+    /// target still reads the return and a later round does not.
+    pub async fn returned_before(
+        &self,
+        issue_id: Uuid,
+        run_id: Uuid,
+        agent_id: Uuid,
+    ) -> Result<Option<Returned>> {
+        let row: Option<(Uuid, String)> = sqlx::query_as(
+            "select r.agent_id, t.return_reason
+               from runs r join run_turn_results t on t.run_id = r.id
+              where r.id = (select p.id from runs p
+                             where p.issue_id = ? and p.status = 'succeeded'
+                               and p.created_at < (select created_at from runs where id = ?)
+                             order by p.created_at desc limit 1)
+                and t.return_to = ? and t.return_reason is not null",
+        )
+        .bind(issue_id)
+        .bind(run_id)
+        .bind(agent_id)
+        .fetch_optional(&self.db.pool)
+        .await?;
+        Ok(row.map(|(by, reason)| Returned { by, reason }))
     }
 
     /// Record the title a run wants on its commit.

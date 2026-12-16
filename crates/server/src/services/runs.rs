@@ -205,7 +205,7 @@ pub use archive::{delete_events_batch, mark_events_archived, Unarchived};
 pub use life::{DiffSize, Finished, Hold, NewRun, RunMetrics};
 pub use queue::{Measured, QueuedTask, Resources};
 pub use reports::{Ended, Listed, RunEvent, Sums};
-pub use turn::TurnResult;
+pub use turn::{Returned, TurnResult};
 
 #[cfg(test)]
 mod tests;
