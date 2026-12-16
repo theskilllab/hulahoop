@@ -31,10 +31,14 @@ second message, no waiting for an answer.
 - `comments` holds what people (and Lumi) wrote on the task since the previous
   turn started, oldest first. A comment can change the brief; read them all.
 - `blocked_answer`, when present, is a `question` an agent asked on this task
-  and the `answer` a person gave. When it also carries a `note`, the question
-  was yours: you stopped your previous turn to ask it. Act on the answer and
-  finish; do not repeat the work and checks you did before asking unless the
-  answer changes what they covered.
+  and the `answer` a person gave. Its `note`, when present, says how the pair
+  concerns you. When the question was yours, you stopped your previous turn to
+  ask it: act on the answer and finish; do not repeat the work and checks you
+  did before asking unless the answer changes what they covered. When the
+  answer named you, a person gave you the turn before the agent that asked: do
+  what the answer asks of you, and that agent takes its turn after yours. A
+  mention in an answer names who continues; a mention in an ordinary comment
+  does not.
 - The `plan` section, when present, is the task's plan, whole and uncut. It is **binding**:
   build and review against it, not against the task description alone. A person
   may have edited it since it was written, so `plan` is the latest stored

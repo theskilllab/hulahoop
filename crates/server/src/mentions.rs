@@ -336,7 +336,7 @@ impl Engine {
     /// Whether the task's current status lists this agent in `Users:`. The
     /// queue the status was entered with wins; a task that predates the queue
     /// reads the document.
-    async fn status_names_agent(&self, issue: &Issue, agent_id: Uuid) -> Result<bool> {
+    pub(crate) async fn status_names_agent(&self, issue: &Issue, agent_id: Uuid) -> Result<bool> {
         let mut names: Vec<String> = serde_json::from_str(&issue.turn_queue).unwrap_or_default();
         if names.is_empty() {
             names = self

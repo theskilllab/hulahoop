@@ -13,7 +13,7 @@ Six statuses, and nothing else:
 | Backlog | person | ideas you have not committed to. Nothing is dispatched |
 | To do | agent | entering this column **is** the dispatch: an agent starts |
 | In progress | agent | the agent works, opens a pull request, and hands over |
-| Blocked | person | the agent asked a question; answer it and the task resumes. A turn recorded as done that the decision model read as unable to go on without you, or as having made a choice you may want to overrule, also waits here: send the agent an answer to give it another turn, or continue to send the task on |
+| Blocked | person | the agent asked a question; answer it and the task resumes. An answer that mentions an agent the status the task returns to names (`@Architect`) gives that agent the next turn, and the agent that asked follows. A turn recorded as done that the decision model read as unable to go on without you, or as having made a choice you may want to overrule, also waits here: send the agent an answer to give it another turn, or continue to send the task on |
 | In review | person | the pull request is open and its checks have run |
 | Done | person | the pull request merged |
 
@@ -87,7 +87,18 @@ files attached to it, and what people and Lumi said since the previous turn
 started. A comment can mention `@Agent` or `@Lumi`; an agent mention never goes
 around `WORKFLOWS.md` — it starts a turn only when the current status already
 owes that agent one and nothing is in flight, and otherwise it is a note the agent
-reads next time. Due date and assignee are for people: an agent becomes the
+reads next time. On a Blocked task a comment's mention starts nothing: a task can
+be blocked for reasons a comment must not override. A mention in a person's
+**answer** to an agent's question is different: it names who continues. The
+first agent it mentions that the status the task returns to names takes the
+next turn, and the agent that asked follows in the document's order; both are
+handed the question and the answer. An answer that mentions only the agent that
+asked, or no agent, resumes the asker. An agent the status does not name gets a
+note saying it has no turn there, and the asker resumes. An agent named that has
+already judged the task's current work does not run again; the asker continues.
+The order an answer sets lasts one round: a request for changes starts the
+status from its first agent again. Answers the server words itself (a tool
+folder's paths, a split it filed) are not read for mentions. Due date and assignee are for people: an agent becomes the
 assignee when it starts a turn, and neither field decides who works.
 
 ## How a status runs its team

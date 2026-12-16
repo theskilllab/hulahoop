@@ -138,6 +138,18 @@ impl<'a> CommentService<'a> {
         .await?)
     }
 
+    /// The newest comment that answers `question`, with the mentions it
+    /// carries. A comment written after it that answers nothing does not
+    /// replace it.
+    pub async fn answer_to(&self, question: Uuid) -> Result<Option<Comment>> {
+        Ok(sqlx::query_as::<_, Comment>(
+            "select * from comments where answers_comment_id = ? order by created_at desc, rowid desc limit 1",
+        )
+        .bind(question)
+        .fetch_optional(&self.db.pool)
+        .await?)
+    }
+
     /// The newest thing a person wrote on a task.
     pub async fn latest_from_a_person(&self, issue_id: Uuid) -> Result<Option<String>> {
         Ok(sqlx::query_scalar(

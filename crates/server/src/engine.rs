@@ -18,6 +18,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 mod abandon;
+mod answer_route;
 mod connectors;
 mod diff_size;
 mod empty_repo;
@@ -43,6 +44,7 @@ mod turn_reading;
 mod update_hold;
 
 pub use crate::decision::STOP_THRESHOLD;
+pub(crate) use answer_route::AnswerReading;
 use null_default::null_as_default;
 pub use turn_reading::StoppedTurn;
 pub use update_hold::{Active, UpdateStatus};

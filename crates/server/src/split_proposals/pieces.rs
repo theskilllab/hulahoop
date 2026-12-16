@@ -5,7 +5,7 @@
 
 use super::{AcceptedSplit, Entry};
 use crate::db;
-use crate::engine::Engine;
+use crate::engine::{AnswerReading, Engine};
 use crate::model::Issue;
 use crate::services::issues::TextField;
 use crate::services::split_proposals::SplitProposal;
@@ -122,8 +122,13 @@ impl Engine {
         for piece in &new {
             self.move_to(piece.id, pieces.status).await?;
         }
-        self.resume_answered_with(task.id, &planner_answer(&filed), Some(by), false)
-            .await?;
+        self.resume_answered_with(
+            task.id,
+            &planner_answer(&filed),
+            Some(by),
+            AnswerReading::UNREMEMBERED,
+        )
+        .await?;
         self.follow_family(task.id).await;
         if chose {
             self.start_if_free(&links.released_by(task.id).await?).await;

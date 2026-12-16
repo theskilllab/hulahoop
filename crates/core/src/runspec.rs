@@ -267,15 +267,22 @@ pub struct PreviousReview {
 pub struct BlockedAnswer {
     pub question: String,
     pub answer: String,
-    /// Set when the agent reading this is the one that asked: it says the
-    /// work done before the question stands, so the turn acts on the answer
-    /// and does not start over. Empty for any other agent.
+    /// How the pair concerns the agent reading it: for the one that asked, that
+    /// the work done before the question stands, so the turn acts on the answer
+    /// and does not start over; for an agent the answer names, that it goes
+    /// first and the asker follows. Empty for any other agent.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
 }
 
 /// What an agent is told when it gets the answer to its own question.
 pub const OWN_QUESTION_NOTE: &str = "You asked this question at the end of your previous turn on this task, and a person has answered it. Continue from where you stopped: act on the answer and finish the turn. The work and checks you did before asking still stand, so do not repeat them unless the answer changes what they covered.";
+
+/// What an agent is told when a person's answer to `asker`'s question names
+/// it to take the next turn: the work is its own, and the asker follows.
+pub fn named_in_answer_note(asker: &str) -> String {
+    format!("A person answered this question, which {asker} asked, and named you to take the next turn. Do what the answer asks of you; {asker} takes its turn after yours.")
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Limits {

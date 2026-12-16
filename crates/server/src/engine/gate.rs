@@ -1,5 +1,6 @@
 //! A blocked task: the answer to its question, and where the task resumes.
 
+use super::answer_route::AnswerReading;
 use super::*;
 use crate::db;
 use crate::services::comments::NewComment;
@@ -31,7 +32,8 @@ impl Engine {
     }
 
     /// A person's answer to a blocked task. An answer to a proposed split is
-    /// read first: it can accept the split, reject it, or leave it open.
+    /// read first: it can accept the split, reject it, or leave it open. An
+    /// agent the answer mentions, and the status names, takes the next turn.
     pub async fn answer_as(
         &self,
         issue_id: Uuid,
@@ -45,9 +47,25 @@ impl Engine {
         };
         let issue = match split {
             Some(_) => IssueService::new(&self.db).get(issue_id).await?,
-            None => self.resume_answered(issue_id, answer, actor).await?,
+            None => {
+                self.resume_answered_with(issue_id, answer, actor, AnswerReading::PERSON)
+                    .await?
+            }
         };
         Ok(Answered { issue, split })
+    }
+
+    /// Resumes a blocked task with an answer the server worded for a person,
+    /// such as the paths a tool folder approved: an `@` in it is not a
+    /// mention, so the agent that asked continues.
+    pub async fn resume_worded_by_server(
+        &self,
+        issue_id: Uuid,
+        answer: &str,
+        actor: Option<Uuid>,
+    ) -> Result<Issue> {
+        self.resume_answered_with(issue_id, answer, actor, AnswerReading::WORDED)
+            .await
     }
 
     /// Resumes a blocked task with `answer`, which is not read for meaning:
@@ -58,18 +76,19 @@ impl Engine {
         answer: &str,
         actor: Option<Uuid>,
     ) -> Result<Issue> {
-        self.resume_answered_with(issue_id, answer, actor, true)
+        self.resume_answered_with(issue_id, answer, actor, AnswerReading::WORDED)
             .await
     }
 
-    /// [`Self::resume_answered`]; an answer to an agent's question is saved
-    /// as a memory only when `remember`.
+    /// [`Self::resume_answered`], read as `reading` says: whether an answer to
+    /// an agent's question is saved as a memory, and whether its mentions name
+    /// who continues.
     pub(crate) async fn resume_answered_with(
         &self,
         issue_id: Uuid,
         answer: &str,
         actor: Option<Uuid>,
-        remember: bool,
+        reading: AnswerReading,
     ) -> Result<Issue> {
         let issue = IssueService::new(&self.db).get(issue_id).await?;
         if issue.status_enum() != IssueStatus::Blocked {
@@ -134,6 +153,7 @@ impl Engine {
                 return Err(error);
             }
         }
+        let mut answer_comment = None;
         if answer.is_empty() {
             // Nothing was asked and nothing was said, so there is no pair for the
             // next turn to read. The pin goes now: left in place, the next run
@@ -143,7 +163,8 @@ impl Engine {
             let comment = self
                 .write_answer(issue_id, &question, answer, actor, answers)
                 .await?;
-            if asked && remember {
+            answer_comment = Some(comment);
+            if asked && reading.remember {
                 // Saving a memory never blocks the answer: the task must move.
                 if let Err(error) = MemoryService::new(&self.db)
                     .remember_answer(&issue, comment, &question, answer)
@@ -163,28 +184,11 @@ impl Engine {
         if failed_run.is_some() {
             return IssueService::new(&self.db).get(issue_id).await;
         }
-        // An answer resumes the status where it stopped: only the asker needs
-        // it, so agents that had their turn before the question stay served.
-        // Anything else that unblocks a task starts the status again.
-        if let Err(error) = self
-            .resume_turns(issue_id, restored, asked, asking_run)
+        let routed = answer_comment
+            .filter(|_| asked && reading.route_mentions)
+            .map(|comment| (comment, answer));
+        self.continue_after_answer(issue_id, restored, asked, asking_run, routed)
             .await
-        {
-            tracing::warn!(%issue_id, "resuming the turns of the status: {error:#}");
-        }
-        let issue = IssueService::new(&self.db).get(issue_id).await?;
-        if let Err(error) = Box::pin(self.dispatch_if_agent_owns(&issue)).await {
-            let _ = self
-                .comment(
-                    issue_id,
-                    hulahoop_core::AuthorType::Server,
-                    None,
-                    &format!("the answered turn could not start: {error}"),
-                    false,
-                )
-                .await;
-        }
-        IssueService::new(&self.db).get(issue_id).await
     }
 
     /// Refuses to resume a parent whose Blocked is derived from its
@@ -244,7 +248,7 @@ impl Engine {
     /// again with a fresh count: after a turn limit or a stalled handover the
     /// kept state would only block the task again or start nobody. A kept queue
     /// that is empty predates keeping it, and starts again too.
-    async fn resume_turns(
+    pub(super) async fn resume_turns(
         &self,
         issue_id: Uuid,
         restored: IssueStatus,
@@ -256,42 +260,46 @@ impl Engine {
         if !asked || queue.is_empty() {
             self.reset_turns(issue_id, restored).await?;
         }
-        if let Some(run) = asking_run {
-            self.owe_the_asker_a_turn(issue_id, run).await?;
+        let asker = match asking_run {
+            Some(run) => RunService::new(&self.db)
+                .find(run)
+                .await?
+                .map(|run| run.agent_id),
+            None => None,
+        };
+        if let Some(asker) = asker {
+            self.owe_a_turn(issue_id, asker).await?;
         }
         // An answer nobody is left to read would be lost: start the status
         // again so it is read.
         let issue = IssueService::new(&self.db).get(issue_id).await?;
         if asked && self.next_turn_agent(&issue).await?.is_none() {
             self.reset_turns(issue_id, restored).await?;
-            if let Some(run) = asking_run {
-                self.owe_the_asker_a_turn(issue_id, run).await?;
+            if let Some(asker) = asker {
+                self.owe_a_turn(issue_id, asker).await?;
             }
         }
         Ok(())
     }
 
-    /// Owe the agent behind `asking_run` the next turn.
+    /// Owe `agent` the next turn: the agent that asked, or one an answer names.
     ///
     /// The queue is only turned when someone else would go first (a person
-    /// started an agent out of order): left in the document's order, a later
-    /// request for changes restarts from the first agent rather than from the
-    /// reviewer who has judged that head. An agent the status no longer names
-    /// changes nothing: the document's order stands.
-    async fn owe_the_asker_a_turn(&self, issue_id: Uuid, asking_run: Uuid) -> Result<()> {
-        let Some(asking) = RunService::new(&self.db).find(asking_run).await? else {
-            return Ok(());
-        };
-        let asker = asking.agent_id;
+    /// started an agent out of order, or an answer named an agent after the
+    /// one that asked); a request for changes puts the document's order back
+    /// (`hand_back_for_rework`), so it restarts from the first agent rather
+    /// than from the reviewer who has judged that head. An agent the status no
+    /// longer names changes nothing: the document's order stands.
+    pub(super) async fn owe_a_turn(&self, issue_id: Uuid, agent: Uuid) -> Result<()> {
         let issue = IssueService::new(&self.db).get(issue_id).await?;
         let mut queue: Vec<String> = serde_json::from_str(&issue.turn_queue).unwrap_or_default();
-        let Some(place) = self.place_in_queue(&issue, &queue, asker).await? else {
+        let Some(place) = self.place_in_queue(&issue, &queue, agent).await? else {
             return Ok(());
         };
         let mut served: Vec<String> = serde_json::from_str(&issue.turn_served).unwrap_or_default();
-        let asker_id = asker.to_string();
-        if served.contains(&asker_id) {
-            served.retain(|id| *id != asker_id);
+        let agent_id = agent.to_string();
+        if served.contains(&agent_id) {
+            served.retain(|id| *id != agent_id);
             IssueService::new(&self.db)
                 .set_turn_served(issue_id, &serde_json::json!(served).to_string())
                 .await?;
@@ -300,7 +308,7 @@ impl Engine {
         let Some(next) = self.next_turn_agent(&issue).await? else {
             return Ok(());
         };
-        if self.agent_for_name(issue.workspace_id, Some(&next)).await? == Some(asker) {
+        if self.agent_for_name(issue.workspace_id, Some(&next)).await? == Some(agent) {
             return Ok(());
         }
         queue.rotate_left(place);
