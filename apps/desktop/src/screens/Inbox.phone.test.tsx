@@ -302,3 +302,26 @@ describe("work to review on a phone", () => {
     expect(api.mergePullRequest).toHaveBeenCalledWith("repo1", 12, "SQUASH", "abc");
   });
 });
+
+describe("Back on a phone stays outside what scrolls", () => {
+  const scroller = () => pushed()?.querySelector<HTMLElement>(":scope > .split-pane-scroll") ?? null;
+
+  it("for a task's pane", async () => {
+    render(<Inbox {...props([asking, stopped])} />);
+    await userEvent.click(rowFor("HUL-1"));
+    expect(back()).toBeTruthy();
+    expect(scroller(), "a .split-pane-scroll in the pushed detail").toBeTruthy();
+    expect(scroller()!.textContent).toContain("Postgres or SQLite?");
+    expect(scroller()!.contains(back())).toBe(false);
+  });
+
+  it("for a pull request's pane", async () => {
+    render(<Inbox {...props([asking, reviewing])} />);
+    await userEvent.click(rowFor("HUL-7"));
+    await screen.findByText("src/deliver.ts");
+    expect(back()).toBeTruthy();
+    expect(scroller(), "a .split-pane-scroll in the pushed detail").toBeTruthy();
+    expect(scroller()!.textContent).toContain("src/deliver.ts");
+    expect(scroller()!.contains(back())).toBe(false);
+  });
+});

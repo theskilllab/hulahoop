@@ -2,8 +2,10 @@
  * Invented content for the measuring check (see fixtures.ts), shaped to stress
  * the layout: a 120-character title, a parent with seven sub-tasks, a question
  * and three proposals in the Inbox, thirty tasks so lists scroll, six pull
- * requests, cost for three agents and a long reply from Lumi.
+ * requests, cost for three agents and a long reply from Lumi. The long
+ * question, description and diff are in details.ts.
  */
+import { LONG_BODY, LONG_QUESTION, pullRequestDetail } from "./details";
 import type { Fixture } from "./fixtures";
 
 const NOW = "2026-12-15T09:00:00Z";
@@ -84,7 +86,7 @@ const QUESTION = {
   id: "c-question",
   author: "Builder",
   authorType: "agent",
-  body: "Should the statement show amounts in the customer's currency, or always in euros with the customer's currency beside it?",
+  body: LONG_QUESTION,
   pinned: true,
   createdAt: NOW,
 };
@@ -255,7 +257,7 @@ function issueDetail(variables: Record<string, unknown>) {
   if (!summary) return null;
   return {
     ...summary,
-    body: "The printed statement must match the screen. ".repeat(8),
+    body: LONG_BODY,
     pullRequest: null,
     parent: null,
     ready: false,
@@ -274,6 +276,12 @@ function issueDetail(variables: Record<string, unknown>) {
     runsExcludedFromCap: 0,
     runLimit: null,
   };
+}
+
+/** A pull request's detail, found by its repository and number. */
+function pullRequest(variables: Record<string, unknown>) {
+  const row = PULL_REQUESTS.find((pr) => pr.repoId === variables.repoId && pr.number === variables.number);
+  return row ? pullRequestDetail(row) : null;
 }
 
 /** Every top-level field the measured screens ask for. */
@@ -296,6 +304,7 @@ export const FIXTURES: Record<string, Fixture> = {
   taskProposals: PROPOSALS,
   lumiMessages: LUMI_MESSAGES,
   pullRequests: PULL_REQUESTS,
+  pullRequest,
   pullRequestsSyncedAt: NOW,
   pullRequestSyncProblems: [],
   githubAccount: null,

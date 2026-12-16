@@ -327,6 +327,7 @@ describe("the pushed Inbox detail", () => {
     const bodies = bodiesFor(splitPaneCss, `${PHONE} .split-pane-detail.pushed`).join(";");
     expect(bodies).toMatch(/position:\s*fixed/);
     expect(bodies).toMatch(/var\(--safe-top\)/);
-    expect(bodies).toMatch(/var\(--safe-bottom\)/);
+    // What scrolls inside it ends clear of the home indicator.
+    expect(bodiesFor(splitPaneCss, ".split-pane-scroll").join(";")).toMatch(/var\(--safe-bottom\)/);
   });
 });

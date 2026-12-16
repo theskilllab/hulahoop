@@ -129,6 +129,16 @@ export const read = {
         bottom: round(Math.max(...[...element.querySelectorAll("*")].filter(visible).map((child) => child.getBoundingClientRect().bottom))),
       }));
   },
+  /** Each element that scrolls vertically now, and its box. */
+  scrollerBoxes(): { name: string; box: Box }[] {
+    return all("body *")
+      .filter(scrollsVertically)
+      .map((element) => ({ name: named(element), box: boxOf(element) }));
+  },
+  /** True once a screen's title or Settings' title starts with `prefix`. */
+  titled(prefix: string): boolean {
+    return [...document.querySelectorAll(".page-head h1, #settings-title")].some((heading) => (heading.textContent ?? "").startsWith(prefix));
+  },
   /** Scrolls every vertical scroller to its end. */
   scrollToEnd(): void {
     for (const element of all("body *").filter(scrollsVertically)) element.scrollTop = element.scrollHeight;

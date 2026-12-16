@@ -52,7 +52,7 @@ function Pushed({ back, onBack, children }: { back: string; onBack: () => void; 
           <Icon name="back" /> {back}
         </button>
       </header>
-      {children}
+      <div className="split-pane-scroll">{children}</div>
     </div>
   );
 }

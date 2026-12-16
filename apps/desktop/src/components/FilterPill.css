@@ -28,3 +28,6 @@
   scrollbar-width: none;
 }
 .fpill-row::-webkit-scrollbar { display: none; }
+
+/* A long project name is cut rather than pushing the other pills off the row. */
+[data-device="phone"] .fpill .sel-value { max-width: 140px; }

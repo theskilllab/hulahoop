@@ -70,3 +70,24 @@ describe("SplitPane on a phone", () => {
     expect(onBack).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("a pushed detail on a phone keeps Back out of what scrolls", () => {
+  it("wraps the detail in `.split-pane-scroll`, with Back's header beside it", () => {
+    atPhoneWidth();
+    setup(true);
+    const pushedDetail = document.querySelector(".split-pane-detail.pushed");
+    const scroll = pushedDetail?.querySelector(":scope > .split-pane-scroll");
+    expect(scroll, "a .split-pane-scroll inside the pushed detail").toBeTruthy();
+    expect(scroll?.textContent).toContain("The detail");
+    const back = screen.getByRole("button", { name: /Inbox/ });
+    expect(scroll?.contains(back)).toBe(false);
+    const nav = back.closest(".split-pane-nav");
+    expect(nav?.parentElement).toBe(pushedDetail);
+    expect(nav?.nextElementSibling).toBe(scroll);
+  });
+
+  it("adds no `.split-pane-scroll` at the Mac width", () => {
+    setup(true);
+    expect(document.querySelector(".split-pane-scroll")).toBeNull();
+  });
+});

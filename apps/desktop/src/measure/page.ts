@@ -65,9 +65,24 @@ export const H = 844;
 export const SAFE_TOP = 47;
 export const SAFE_BOTTOM = 34;
 
-/** One of the readings in inPage.ts, run in the app's frame. */
+/** One of the readings in inPage.ts, run in the app's frame; the name and every value go in as arguments. */
 export function read<T>(page: Session, name: string, ...args: unknown[]): Promise<T> {
-  return page.run<T>(`return window.__measure.read[${JSON.stringify(name)}](...arguments)`, ...args);
+  return page.run<T>("return window.__measure.read[arguments[0]].apply(null, Array.prototype.slice.call(arguments, 1))", name, ...args);
+}
+
+/** Puts the app in a state through one of its own stores (`__measure.stage` in boot.ts). */
+export async function stage(page: Session, name: string, ...args: unknown[]): Promise<void> {
+  await page.run("window.__measure.stage[arguments[0]].apply(null, Array.prototype.slice.call(arguments, 1))", name, ...args);
+}
+
+/** Polls a reading until it answers true. */
+async function waitForReading(page: Session, name: string, ...args: unknown[]): Promise<void> {
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) {
+    if (await read<boolean>(page, name, ...args)) return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`timed out waiting for the reading ${name}`);
 }
 
 /** The GraphQL fields the app asked that no fixture answers; the check fails on any. */
@@ -81,10 +96,7 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 700));
 export async function showTab(page: Session, label: string, title: string): Promise<void> {
   const clicked = await read<boolean>(page, "click", ".tab-bar-tab", label);
   if (!clicked) throw new Error(`no tab labelled "${label}"`);
-  await waitFor(
-    page,
-    `return [...document.querySelectorAll(".page-head h1, #settings-title")].some((h) => h.textContent.startsWith(${JSON.stringify(title)}))`,
-  );
+  await waitForReading(page, "titled", title);
   await settle();
 }
 

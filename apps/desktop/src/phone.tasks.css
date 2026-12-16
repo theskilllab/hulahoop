@@ -4,7 +4,7 @@
 [data-device="phone"] .task-board {
   display: flex;
   gap: var(--s3);
-  padding: var(--s2) var(--s4) var(--tabbar-clear);
+  padding: var(--s2) var(--s4) 0;
   overflow-x: auto;
   scroll-snap-type: x mandatory;
   scroll-padding-inline: var(--s4);
@@ -15,10 +15,13 @@
 [data-device="phone"] .task-col {
   flex: 0 0 min(82%, 320px);
   scroll-snap-align: start;
-  border-radius: var(--r-lg);
+  border-radius: var(--r-lg) var(--r-lg) 0 0;
 }
-/* The card area clips to the column's rounder corners. */
-[data-device="phone"] .task-col-body { border-radius: 0 0 var(--r-lg) var(--r-lg); }
+/* The column runs under the floating bar to the bottom edge; its cards scroll clear of it. */
+[data-device="phone"] .task-col-body {
+  border-radius: 0;
+  padding-bottom: var(--tabbar-clear);
+}
 
 /* The list is two lines a row: the title over the key, the status at the right. */
 [data-device="phone"] .task-list-head { display: none; }

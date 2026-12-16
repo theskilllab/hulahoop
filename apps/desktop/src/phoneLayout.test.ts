@@ -193,3 +193,124 @@ describe("the new components' phone sheets", () => {
     }
   });
 });
+
+/** Bodies of the rules in `text` that list exactly `selector` (whitespace folded). */
+const exactBodies = (text: string, selector: string) => bodiesFor(text, selector.replace(/\s+/g, " "));
+/** The whole text of every `@media (prefers-reduced-motion: reduce)` block. */
+const reducedMotion = (text: string) =>
+  [...text.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/@media\s*\(\s*prefers-reduced-motion:\s*reduce\s*\)\s*\{((?:[^{}]*\{[^{}]*\})*)[^{}]*\}/g)]
+    .map((match) => match[1])
+    .join("\n");
+
+describe("the tab bar and the Lumi button sit 16 points from the bottom edge, above a banner", () => {
+  it("defines --banner-h, --tabbar-bottom and --tabbar-clear on the phone, the safe area left out", () => {
+    const root = exactBodies(phoneCss, PHONE);
+    expect(anyDeclares(root, "--banner-h", "0px")).toBe(true);
+    expect(anyDeclares(root, "--tabbar-bottom", "calc(var(--s4) + var(--banner-h))")).toBe(true);
+    expect(anyDeclares(root, "--tabbar-clear", "calc(var(--tabbar-h) + 2 * var(--s4) + var(--banner-h))")).toBe(true);
+    expect(anyMatches(root, /--tabbar-clear:[^;]*--safe-bottom/)).toBe(false);
+  });
+
+  it("raises --banner-h while a banner shows and the keyboard is down", () => {
+    const raised = exactBodies(phoneCss, `${PHONE}:not([data-keyboard]):has(.conn-banner)`);
+    expect(anyDeclares(raised, "--banner-h", "max(var(--h-tap), calc(var(--h-compact) + var(--safe-bottom)))")).toBe(true);
+  });
+
+  it("puts the tab bar and the Lumi button at --tabbar-bottom, moving with a transition", () => {
+    const bar = bodiesFor(sheet("TabBar"), ".tab-bar");
+    expect(anyDeclares(bar, "bottom", "var(--tabbar-bottom)")).toBe(true);
+    expect(anyDeclares(bar, "transition", "bottom var(--t-med) ease")).toBe(true);
+    const pill = phoneBodies(".as-pill");
+    expect(anyDeclares(pill, "bottom", "var(--tabbar-bottom)")).toBe(true);
+    expect(anyDeclares(pill, "transition", "bottom var(--t-med) ease")).toBe(true);
+    for (const body of [...bar, ...pill]) expect(body).not.toMatch(/bottom:[^;]*--safe-bottom/);
+  });
+
+  it("turns the transition off for reduced motion", () => {
+    expect(reducedMotion(sheet("TabBar"))).toMatch(/\.tab-bar\s*\{[^}]*transition:\s*none/);
+    expect(reducedMotion(phoneCss)).toMatch(/\.as-pill\s*\{[^}]*transition:\s*none/);
+  });
+
+  it("hides the banner with the bar and the Lumi button while the keyboard is up", () => {
+    const hidden = rules(phoneCss).filter((rule) => rule.selectors.includes(`${PHONE}[data-keyboard] .tab-bar`));
+    expect(hidden.length).toBeGreaterThan(0);
+    for (const tail of [".tab-bar", ".as-pill", ".conn-banner"]) {
+      expect(hidden.some((rule) => rule.selectors.includes(`${PHONE}[data-keyboard] ${tail}`) && declares(rule.body, "display", "none")), tail).toBe(true);
+    }
+  });
+});
+
+describe("the connection banner on a phone", () => {
+  const banner = () => sheet("ConnectionBanner");
+
+  it("is one fixed line at the bottom edge, as tall as --banner-h, under the full-screen covers", () => {
+    const box = exactBodies(banner(), `${PHONE} .conn-banner`);
+    expect(anyDeclares(box, "position", "fixed")).toBe(true);
+    expect(anyDeclares(box, "inset", "auto 0 0 0")).toBe(true);
+    expect(anyDeclares(box, "z-index", "10")).toBe(true);
+    expect(anyDeclares(box, "height", "var(--banner-h)")).toBe(true);
+    expect(anyDeclares(box, "padding", "0 var(--s4) var(--safe-bottom)")).toBe(true);
+  });
+
+  it("is a line button with no border or background whose text is cut with an ellipsis", () => {
+    const line = bodiesFor(banner(), ".conn-banner-line");
+    expect(line.length).toBeGreaterThan(0);
+    expect(anyMatches(line, /(^|[;\s])border:\s*0/)).toBe(true);
+    expect(anyMatches(line, /(^|[;\s])background:\s*(none|transparent)/)).toBe(true);
+    expect(anyDeclares(line, "font-size", "var(--fs-sm)")).toBe(true);
+    const text = bodiesFor(banner(), ".conn-banner-line span").concat(bodiesFor(banner(), ".conn-banner-line > span"));
+    expect(anyDeclares(text, "white-space", "nowrap")).toBe(true);
+    expect(anyDeclares(text, "overflow", "hidden")).toBe(true);
+    expect(anyDeclares(text, "text-overflow", "ellipsis")).toBe(true);
+  });
+
+  it("leaves the shell one row on the phone", () => {
+    const shell = exactBodies(banner(), `${PHONE} .shell:has(> .conn-banner)`);
+    expect(anyMatches(shell, /grid-template-rows:\s*(minmax\(0,\s*1fr\)|1fr)\s*(;|$)/)).toBe(true);
+  });
+});
+
+describe("the board runs under the tab bar to the bottom edge", () => {
+  it("leaves no clearance on the board, and gives it to each column's scroller", () => {
+    expect(anyDeclares(phoneBodies(".task-board"), "padding", "var(--s2) var(--s4) 0")).toBe(true);
+    expect(anyMatches(phoneBodies(".task-board"), /--tabbar-clear/)).toBe(false);
+    const body = phoneBodies(".task-col-body");
+    expect(anyDeclares(body, "padding-bottom", "var(--tabbar-clear)")).toBe(true);
+    expect(anyMatches(body, /border-radius:\s*var\(--r-lg\)/)).toBe(false);
+    expect(anyDeclares(phoneBodies(".task-col"), "border-radius", "var(--r-lg) var(--r-lg) 0 0")).toBe(true);
+  });
+});
+
+describe("the project pill on a phone", () => {
+  it("caps the chosen value at 140 points", () => {
+    const pill = sheet("FilterPill");
+    const capped = exactBodies(pill, `${PHONE} .fpill .sel-value`);
+    const named = /--pill-max:\s*140px/.test(phoneCss) ? "var(--pill-max)" : "140px";
+    expect(anyDeclares(capped, "max-width", named), `max-width: ${named}`).toBe(true);
+  });
+});
+
+describe("a pushed detail keeps Back above what scrolls", () => {
+  const split = () => sheet("SplitPane");
+
+  it("does not scroll itself, and keeps only the safe top as padding", () => {
+    const pushed = exactBodies(split(), `${PHONE} .split-pane-detail.pushed`);
+    expect(anyDeclares(pushed, "overflow", "hidden")).toBe(true);
+    expect(anyMatches(pushed, /overflow-y:\s*auto/)).toBe(false);
+    expect(anyDeclares(pushed, "padding", "var(--safe-top) 0 0")).toBe(true);
+  });
+
+  it("keeps Back's row its own height", () => {
+    expect(anyDeclares(exactBodies(split(), `${PHONE} .split-pane-nav`), "flex", "none")).toBe(true);
+  });
+
+  it("scrolls the detail in `.split-pane-scroll`, clear of the home indicator", () => {
+    const scroll = bodiesFor(split(), ".split-pane-scroll").concat(exactBodies(split(), `${PHONE} .split-pane-scroll`));
+    expect(anyDeclares(scroll, "display", "flex")).toBe(true);
+    expect(anyDeclares(scroll, "flex-direction", "column")).toBe(true);
+    expect(anyDeclares(scroll, "flex", "1 1 0")).toBe(true);
+    expect(anyDeclares(scroll, "min-height", "0")).toBe(true);
+    expect(anyDeclares(scroll, "overflow-y", "auto")).toBe(true);
+    expect(anyDeclares(scroll, "padding-bottom", "var(--safe-bottom)")).toBe(true);
+  });
+});
