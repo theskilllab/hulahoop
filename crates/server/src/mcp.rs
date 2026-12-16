@@ -12,6 +12,7 @@ mod ask_tools;
 mod branch_tools;
 mod change_tools;
 mod checklist_tools;
+mod comment_resume_tools;
 pub(crate) mod effects;
 mod folder_tools;
 mod link_tools;

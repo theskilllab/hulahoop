@@ -7,6 +7,7 @@ mod agent_token;
 mod answer;
 mod answer_route;
 mod checkout_lifecycle;
+mod comment_resume;
 mod cost_counting;
 mod credential;
 mod diff_size;

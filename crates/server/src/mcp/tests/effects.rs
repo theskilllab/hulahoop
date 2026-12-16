@@ -60,9 +60,10 @@ const FALLBACK_VERB: &str = "made a change to";
 
 /// Each changing tool's verb, rest and whether it can be undone (the plan's
 /// table P4, placeholders named as the tool's own required arguments).
-const CHANGES: [(&str, &str, &str, bool); 42] = [
+const CHANGES: [(&str, &str, &str, bool); 43] = [
     ("create_task", "created", "", true),
     ("comment", "commented on", "", true),
+    ("comment_and_resume", "commented on and resumed", "", false),
     ("answer_question", "answered the question on", "", false),
     ("archive_note", "archived a note", "", true),
     ("move_task", "moved", " to {status}", true),

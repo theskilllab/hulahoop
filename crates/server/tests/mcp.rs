@@ -59,7 +59,7 @@ const RUN_TOOLS: [&str; 21] = [
     "save_note",
     "search_notes",
 ];
-const PERSON_TOOLS: [&str; 65] = [
+const PERSON_TOOLS: [&str; 66] = [
     "abandon_task",
     "accept_proposal",
     "accept_split",
@@ -70,6 +70,7 @@ const PERSON_TOOLS: [&str; 65] = [
     "ask_person",
     "cancel_run",
     "comment",
+    "comment_and_resume",
     "create_routine",
     "create_sub_task",
     "create_task",

@@ -7,9 +7,9 @@ use super::project_repositories::project_repositories;
 use super::run_tools::{comments_json, task_json};
 use super::tools::Args;
 use super::{
-    activity_tools, artifact_tools, ask_tools, change_tools, checklist_tools, link_tools,
-    marker_tools, note_tools, proposal_tools, pull_action_tools, report_tools, routine_tools,
-    split_tools, turn_tools, updates_tools,
+    activity_tools, artifact_tools, ask_tools, change_tools, checklist_tools, comment_resume_tools,
+    link_tools, marker_tools, note_tools, proposal_tools, pull_action_tools, report_tools,
+    routine_tools, split_tools, turn_tools, updates_tools,
 };
 use super::{undo, Touched};
 use crate::auth;
@@ -85,6 +85,9 @@ pub(super) async fn call(
         }
         other if split_tools::offers(other) => {
             split_tools::call(engine, user, other, args, touched).await
+        }
+        other if comment_resume_tools::offers(other) => {
+            comment_resume_tools::call(engine, actor, other, args, touched).await
         }
         other if turn_tools::offers(other) => {
             turn_tools::call(engine, user, other, args, touched).await

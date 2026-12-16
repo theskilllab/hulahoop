@@ -13,7 +13,7 @@ Six statuses, and nothing else:
 | Backlog | person | ideas you have not committed to. Nothing is dispatched |
 | To do | agent | entering this column **is** the dispatch: an agent starts |
 | In progress | agent | the agent works, opens a pull request, and hands over |
-| Blocked | person | the agent asked a question; answer it and the task resumes, or answer without a turn, which keeps the answer on the task and sends the task where the agent's finished turn would have. An answer that mentions an agent the status the task returns to names (`@Architect`) gives that agent the next turn, and the agent that asked follows. A turn recorded as done that the decision model read as unable to go on without you, or as having made a choice you may want to overrule, also waits here: send the agent an answer to give it another turn, or continue to send the task on |
+| Blocked | person | the agent asked a question; answer it and the task resumes, or answer without a turn, which keeps the answer on the task and sends the task where the agent's finished turn would have. An answer that mentions an agent the status the task returns to names (`@Architect`) gives that agent the next turn, and the agent that asked follows. A turn recorded as done that the decision model read as unable to go on without you, or as having made a choice you may want to overrule, also waits here: send the agent an answer to give it another turn, or continue to send the task on. A plain comment on a Blocked task starts nothing, and the comment box says so; where Resume is offered, **Comment and resume** sends the comment and resumes the task, so the agent that starts reads it |
 | In review | person | the pull request is open and its checks have run |
 | Done | person | the pull request merged |
 
@@ -88,7 +88,13 @@ started. A comment can mention `@Agent` or `@Lumi`; an agent mention never goes
 around `WORKFLOWS.md` — it starts a turn only when the current status already
 owes that agent one and nothing is in flight, and otherwise it is a note the agent
 reads next time. On a Blocked task a comment's mention starts nothing: a task can
-be blocked for reasons a comment must not override. A mention in a person's
+be blocked for reasons a comment must not override, and the comment box says so
+before the comment is sent. Where the plain Resume is offered (not on an agent's
+question, a turn a reading stopped, or a parent waiting on its sub-tasks) the box
+also offers **Comment and resume**: the comment is stored, then the task does
+what Resume does, so the agent Resume starts (after a failed run, the agent that
+failed) reads the comment in its input. When the resume cannot start, the
+comment is kept and a note on the task says why. A mention in a person's
 **answer** to an agent's question is different: it names who continues. The
 first agent it mentions that the status the task returns to names takes the
 next turn, and the agent that asked follows in the document's order; both are
