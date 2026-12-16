@@ -3,6 +3,8 @@
 //! says there is room for it. A run that does not fit waits with a reason a
 //! person can read, and starts by itself once room frees up.
 
+use crate::capacity::light::Passing;
+use crate::capacity::predicted::Predicted;
 use crate::capacity::reason::{Cores, Reason};
 use crate::engine::Engine;
 use crate::model::Run;
@@ -18,6 +20,8 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
+pub mod light;
+mod predicted;
 pub mod reason;
 
 const GIB: u64 = 1 << 30;
@@ -623,7 +627,8 @@ impl Engine {
     /// has waited longer than ten minutes holds the queue, so nothing ranked
     /// below it starts before it, as long as it fits an idle runner at all:
     /// one that never fits beside others would hold it for nothing, and starts
-    /// once the runner is idle instead.
+    /// once the runner is idle instead. A light turn may still start past a
+    /// run that waits for memory, within the cap in [`light`].
     #[expect(
         clippy::too_many_lines,
         reason = "longer than the limit when it was set; split it"
@@ -664,14 +669,13 @@ impl Engine {
             now,
             AGEING_SECS,
         ));
-        // Runs of one repository by one agent at the same stage of their task
-        // are predicted alike, so a long queue reads each history once.
-        let mut predicted: HashMap<(Option<Uuid>, Uuid, bool), Need> = HashMap::new();
+        let mut predicted = Predicted::new();
         // The reason every later run waits, once a run that waited too long
         // holds the queue; and the task whose started work waits, which holds
         // back every To do run after it.
         let mut held: Option<Reason> = None;
         let mut further_along: Option<String> = None;
+        let mut passing = Passing::default();
         let mut position = 0;
         // What the first run tried lacks, for the Tasks page.
         let mut short: Option<Short> = None;
@@ -688,6 +692,10 @@ impl Engine {
                 continue;
             }
             position += 1;
+            let predicted_need = self
+                .need_of(&run, &mut predicted)
+                .await
+                .at_least(run.memory_floor_bytes);
             let hold = match (&held, &further_along) {
                 (Some(reason), _) => Some(reason.clone()),
                 (None, Some(key)) if !standing.is_underway() => {
@@ -695,39 +703,26 @@ impl Engine {
                 }
                 _ => None,
             };
-            if let Some(reason) = hold {
-                RunService::new(&self.db)
-                    .set_wait(run.id, &reason.said(position))
+            let passed = hold.is_some();
+            if let Some(hold) = hold {
+                let past = self
+                    .past_hold(
+                        hold,
+                        &predicted_need,
+                        runner_id,
+                        &capacity,
+                        &mut passing,
+                        &mut predicted,
+                    )
                     .await?;
-                continue;
+                if let Some(reason) = past {
+                    RunService::new(&self.db)
+                        .set_wait(run.id, &reason.said(position))
+                        .await?;
+                    continue;
+                }
             }
-            let later_turn = match self.checkout_exists(&run).await {
-                Ok(exists) => exists,
-                Err(error) => {
-                    tracing::warn!(run_id = %run.id, %error, "could not tell whether a run's checkout exists");
-                    false
-                }
-            };
-            let key = (run.repo_id, run.agent_id, later_turn);
-            let need = match predicted.get(&key) {
-                Some(need) => *need,
-                None => {
-                    let need = match self
-                        .predict_for(run.repo_id, run.agent_id, later_turn)
-                        .await
-                    {
-                        Ok(need) => need,
-                        Err(error) => {
-                            tracing::warn!(run_id = %run.id, %error, "could not predict a run's need; assuming the defaults");
-                            default_need(run.repo_id.is_none(), later_turn)
-                        }
-                    };
-                    predicted.insert(key, need);
-                    need
-                }
-            };
             // What it needs with the cores it would get here.
-            let predicted_need = need.at_least(run.memory_floor_bytes);
             let (mut need, narrow) = fit(predicted_need, &capacity, live_on_runner);
             need.rank = Some(standing.to_rank());
             match admit(&need, &capacity, live_on_runner).and_then(|()| narrow.map_or(Ok(()), Err))
@@ -766,6 +761,11 @@ impl Engine {
                     RunService::new(&self.db)
                         .set_wait(run.id, &reason.said(position))
                         .await?;
+                    // A run let through a hold holds back nothing behind it.
+                    if passed {
+                        continue;
+                    }
+                    passing.refused(&standing.key, &reason);
                     if standing.is_underway() && further_along.is_none() {
                         further_along = Some(standing.key.clone());
                     }

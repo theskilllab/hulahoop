@@ -38,6 +38,9 @@ pub enum Reason {
     Behind { key: String },
     /// A started task's run waits, and this To do run lets it go first.
     FurtherAlong { key: String },
+    /// A light turn that would start past the run of `key`, which waits for
+    /// memory, were not as many light turns running as leave that run its room.
+    KeptFor { key: String },
 }
 
 /// The cores a run too narrow to start would get: it starts on `start` of
@@ -80,6 +83,7 @@ impl Reason {
             Reason::OtherRun => "Waiting for this task's other run to finish".to_string(),
             Reason::Behind { key } => format!("Behind {key} in the queue"),
             Reason::FurtherAlong { key } => format!("{key} goes first, as it is further along"),
+            Reason::KeptFor { key } => format!("The room left is kept for {key}"),
         }
     }
 

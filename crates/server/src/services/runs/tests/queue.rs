@@ -68,6 +68,39 @@ async fn a_queued_run_is_claimed_once() {
     assert_eq!(runs.going_and_waiting().await.unwrap(), (1, 1));
 }
 
+/// The runs a runner has going, by the table: not another runner's, and not
+/// a queued one.
+#[tokio::test]
+async fn running_on_runner_lists_the_runs_a_runner_has_going() {
+    let (db, issue, agent) = task().await;
+    let runs = RunService::new(&db);
+    let on_a = run(&db, issue, agent, 1, "queued", None).await;
+    let other = another_task(&db, issue).await;
+    let on_b = run(&db, other, agent, 2, "queued", None).await;
+    let third = Uuid::now_v7();
+    sqlx::query("insert into issues (id, workspace_id, issue_key, number, title, status, created_at, updated_at) select ?, workspace_id, 'TSK-3', 3, 'Third', status, created_at, updated_at from issues where id = ?")
+        .bind(third)
+        .bind(issue)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let waiting = run(&db, third, agent, 3, "queued", None).await;
+    assert!(runs.claim(on_a, "runner-a").await.unwrap());
+    assert!(runs.claim(on_b, "runner-b").await.unwrap());
+
+    let ids = |list: Vec<Run>| list.into_iter().map(|run| run.id).collect::<Vec<_>>();
+    assert_eq!(
+        ids(runs.running_on_runner("runner-a").await.unwrap()),
+        [on_a]
+    );
+    assert_eq!(
+        ids(runs.running_on_runner("runner-b").await.unwrap()),
+        [on_b]
+    );
+    assert!(runs.running_on_runner("runner-c").await.unwrap().is_empty());
+    assert_eq!(runs.get(waiting).await.unwrap().status, "queued");
+}
+
 #[tokio::test]
 async fn a_wait_reason_is_only_for_queued_runs_and_a_claim_clears_it() {
     let (db, issue, agent) = task().await;
