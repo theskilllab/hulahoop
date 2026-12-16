@@ -74,8 +74,8 @@ events leave the database for `events.jsonl.gz` in the run's folder and its
 from there.
 
 What the loop keeps from its original design: the house
-rules (`just fmt-check`, `just lint`) checked at the same revision as the suite,
-the pull-request check gate, and the transcripts. What it dropped: the separate
+rules (a turn that changed files runs the repository's whole suite and the
+checks its own instructions declare), the pull-request check gate, and the transcripts. What it dropped: the separate
 Test Author, frozen test files, replays, the diff-hash approval, and the per-project
 agent bindings — a run says what it did by what it left behind, so nothing has to
 record what kind of turn it was.

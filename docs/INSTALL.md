@@ -9,11 +9,12 @@ agent CLI only once an agent or Lumi uses it. The desktop app needs none of thes
 ## One host, and an app that connects to it
 
 The desktop is a client in the strict sense: it holds no state. One machine does the
-work — the one with `nix`, `direnv`, `jj`, and the agent CLIs — and it runs two
-processes there. The server owns the database, the state machine, and the artifacts;
-the runner owns the mirrors, the checkouts, and the agent processes. They stay separate
-so a crashed agent cannot take the server with it, and so each run is killed by process
-group. The laptop only needs the app.
+work — the one with `jj` and the agent CLIs, and `nix` and `direnv` when a
+repository uses a flake — and it runs two processes there. The server owns the
+database, the state machine, and the artifacts; the runner owns the mirrors, the
+checkouts, and the agent processes. They stay separate so a crashed agent cannot
+take the server with it, and so each run is killed by process group. The laptop
+only needs the app.
 
 One command starts both:
 
