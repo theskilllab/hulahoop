@@ -125,6 +125,13 @@ with two questions (code: `crates/server/src/decision/turn.rs`). Both answers
 are stored with `marker`, what the turn recorded itself: its verdict,
 `question` when it filed one, `none` when it recorded nothing.
 
+The `ending` question is also told what the server knows about the turn
+(`TurnFacts`): the first paragraph of the agent's instructions, as what the
+turn is for (`purpose_of`, cut to 400 characters; left out for a repository's
+onboarding turn and when the instructions have no text), whether the turn
+changed files or left a plan, and, when the task has no repository, that the
+closing message is the turn's result. `needs_person` is told none of this.
+
 `ending`, how the turn ended:
 
 | Answer | Means |
@@ -132,7 +139,7 @@ are stored with `marker`, what the turn recorded itself: its verdict,
 | `done` | The agent says its own work is complete; a caveat does not change this. |
 | `handing_over` | It did part and passes the rest to the next agent. |
 | `asking_a_person` | It puts a question to a person and will not go on until it is answered. |
-| `could_not_do` | It did not do the work this turn was for, or cannot go on. |
+| `could_not_do` | It did not do the work this turn was for, or cannot go on. What the turn was for is what its instructions say: a turn whose work is a plan, a review or an answer is not this for writing no code or running nothing. Nor is work done with one part left out or passed on. |
 | `approved` | It reviewed someone else's work and accepts it. |
 | `changes_requested` | It reviewed someone else's work and wants it changed. |
 
