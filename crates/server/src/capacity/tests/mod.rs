@@ -16,6 +16,7 @@ mod held;
 mod light;
 mod line;
 mod reason;
+mod rooms;
 
 /// The sentence a refused admission says, or none when the run may start.
 fn refusal(admitted: Result<(), Reason>) -> Option<String> {
