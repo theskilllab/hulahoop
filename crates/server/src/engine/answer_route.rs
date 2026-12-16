@@ -10,6 +10,7 @@ use crate::mentions::Mention;
 use crate::model::Issue;
 use crate::services::{AgentService, CommentService, IssueService, ReviewService, RunService};
 use anyhow::Result;
+use hulahoop_core::workflow::Owner;
 use hulahoop_core::{AuthorType, IssueStatus};
 use uuid::Uuid;
 
@@ -98,6 +99,9 @@ impl Engine {
         let agents = self
             .turn_agents(issue.workspace_id, issue.status_enum())
             .await?;
+        if agents.is_empty() {
+            return Ok(());
+        }
         IssueService::new(&self.db)
             .set_turn_queue(issue_id, &serde_json::json!(agents).to_string())
             .await
@@ -141,11 +145,14 @@ impl Engine {
         let Some(asking) = RunService::new(&self.db).find(asking_run).await? else {
             return Ok(None);
         };
-        let asker = AgentService::new(&self.db)
+        // An asker that is gone is owed nothing to follow, so nobody is routed.
+        let Some(asker) = AgentService::new(&self.db)
             .find(asking.agent_id)
             .await?
             .map(|agent| agent.name)
-            .unwrap_or_else(|| "the agent that asked".into());
+        else {
+            return Ok(None);
+        };
         let (named, notes) = self
             .sort_mentions(&issue, asking.agent_id, &asker, &mentions)
             .await?;
@@ -218,6 +225,9 @@ impl Engine {
         let Some(head) = issue.current_run_id else {
             return Ok(());
         };
+        if !self.next_to_start(&issue, named.agent).await? {
+            return Ok(());
+        }
         if !ReviewService::new(&self.db)
             .judged(head, Some(named.agent))
             .await?
@@ -232,5 +242,23 @@ impl Engine {
         self.comment(issue_id, AuthorType::Server, None, &note, false)
             .await?;
         self.dispatch_answered(issue_id).await
+    }
+
+    /// Whether a dispatch would start `agent` but for a verdict on the head:
+    /// a hold, a parent, an onboarding task or a status a person owns stops
+    /// the start too, and then passing the agent over would say something
+    /// continues when nothing does.
+    async fn next_to_start(&self, issue: &Issue, agent: Uuid) -> Result<bool> {
+        let workspace = issue.workspace_id;
+        if issue.onboards_repo_id.is_some()
+            || self.workflow_owner(workspace, issue.status_enum()).await? != Owner::Agent
+            || self.is_parent(issue.id).await?
+            || self.held_by(issue).await?.is_some()
+        {
+            return Ok(false);
+        }
+        let next = self.next_turn_agent(issue).await?;
+        let next = self.agent_for_name(workspace, next.as_deref()).await?;
+        Ok(next == Some(agent))
     }
 }

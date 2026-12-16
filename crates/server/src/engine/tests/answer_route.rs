@@ -488,3 +488,71 @@ async fn a_server_worded_answer_is_not_read_for_mentions() {
     );
     task.clean_up();
 }
+
+/// A tool folder's answer to a question that proposed a split is still read
+/// for the split: with nothing to read it, the proposal stays open and the
+/// task stays blocked, where taking it as a rejection would lose the split.
+#[tokio::test]
+async fn a_server_worded_answer_leaves_an_open_split_open() {
+    let task = in_to_do("route-split", TWO, &["Architect"]).await;
+    task.ask(task.tester).await;
+    let question = task.issue().await.pinned_comment_id.expect("a pin");
+    let workspace = task.issue().await.workspace_id;
+    sqlx::query("insert into split_proposals (id, workspace_id, issue_id, comment_id, reason, entries, created_at) values (?,?,?,?, 'The parts ship apart.', '[]', ?)")
+        .bind(Uuid::now_v7()).bind(workspace).bind(task.issue).bind(question).bind(task.now)
+        .execute(&task.engine.db.pool).await.unwrap();
+    task.engine
+        .resume_worded_by_server(task.issue, "`/opt/go`: approved", None)
+        .await
+        .unwrap();
+
+    let state: String = sqlx::query_scalar("select state from split_proposals where issue_id = ?")
+        .bind(task.issue)
+        .fetch_one(&task.engine.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "open");
+    assert_eq!(task.issue().await.status, "blocked");
+    assert_eq!(task.live_agent().await, None);
+    task.clean_up();
+}
+
+/// A held task starts nobody, whoever judged its head: the named agent is not
+/// passed over and nothing says the asker continues.
+#[tokio::test]
+async fn a_named_judge_on_a_held_task_is_not_passed_over() {
+    let task = in_to_do("route-held", TWO, &[]).await;
+    let (earlier, workspace) = (Uuid::now_v7(), task.issue().await.workspace_id);
+    let project = task.issue().await.project_id;
+    sqlx::query("insert into issues (id, workspace_id, project_id, repo_id, issue_key, number, title, status, created_at, updated_at) values (?,?,?,?, 'EX-6',6,'Schema','todo',?,?)")
+        .bind(earlier).bind(workspace).bind(project).bind(task.repo).bind(task.now).bind(task.now)
+        .execute(&task.engine.db.pool).await.unwrap();
+    sqlx::query(
+        "insert into issue_links (issue_id, linked_id, kind, created_at) values (?,?, 'after', ?)",
+    )
+    .bind(task.issue)
+    .bind(earlier)
+    .bind(task.now)
+    .execute(&task.engine.db.pool)
+    .await
+    .unwrap();
+    task.judge_head(task.tester).await;
+    task.ask(task.architect).await;
+    task.answer("@Test Author check the new case.").await;
+
+    assert_eq!(task.live_agent().await, None);
+    let notes = task.notes().await;
+    assert!(
+        !notes.iter().any(|note| note.contains("already judged")),
+        "{notes:?}"
+    );
+    assert!(
+        !task
+            .issue()
+            .await
+            .turn_served
+            .contains(&task.tester.to_string()),
+        "the Test Author still owes its turn"
+    );
+    task.clean_up();
+}

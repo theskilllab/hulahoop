@@ -40,6 +40,34 @@ impl Engine {
         answer: &str,
         actor: Option<Uuid>,
     ) -> Result<Answered> {
+        self.answer_with(issue_id, answer, actor, AnswerReading::PERSON)
+            .await
+    }
+
+    /// Resumes a blocked task with an answer the server worded for a person,
+    /// such as the paths a tool folder approved: an open split still reads
+    /// it, but an `@` in it is not a mention, so the agent that asked
+    /// continues.
+    pub(crate) async fn resume_worded_by_server(
+        &self,
+        issue_id: Uuid,
+        answer: &str,
+        actor: Option<Uuid>,
+    ) -> Result<Issue> {
+        self.answer_with(issue_id, answer, actor, AnswerReading::WORDED)
+            .await
+            .map(|answered| answered.issue)
+    }
+
+    /// An answer read first for a proposed split, then, when it did not settle
+    /// the split, resumed as `reading` says.
+    async fn answer_with(
+        &self,
+        issue_id: Uuid,
+        answer: &str,
+        actor: Option<Uuid>,
+        reading: AnswerReading,
+    ) -> Result<Answered> {
         let issue = IssueService::new(&self.db).get(issue_id).await?;
         let split = match answer.trim() {
             "" => None,
@@ -48,24 +76,11 @@ impl Engine {
         let issue = match split {
             Some(_) => IssueService::new(&self.db).get(issue_id).await?,
             None => {
-                self.resume_answered_with(issue_id, answer, actor, AnswerReading::PERSON)
+                self.resume_answered_with(issue_id, answer, actor, reading)
                     .await?
             }
         };
         Ok(Answered { issue, split })
-    }
-
-    /// Resumes a blocked task with an answer the server worded for a person,
-    /// such as the paths a tool folder approved: an `@` in it is not a
-    /// mention, so the agent that asked continues.
-    pub async fn resume_worded_by_server(
-        &self,
-        issue_id: Uuid,
-        answer: &str,
-        actor: Option<Uuid>,
-    ) -> Result<Issue> {
-        self.resume_answered_with(issue_id, answer, actor, AnswerReading::WORDED)
-            .await
     }
 
     /// Resumes a blocked task with `answer`, which is not read for meaning:
