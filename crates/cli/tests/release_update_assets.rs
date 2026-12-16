@@ -62,7 +62,10 @@ fn promote_lists_version_then_signs_checks_the_key_and_then_uploads() {
     let job = promote(&text);
     let version = at(job, "> release/VERSION");
     let listed = at(job, "sha256sum -- VERSION");
-    let sign = at(job, "tauri signer sign release/SHA256SUMS");
+    let sign = at(
+        job,
+        "tauri signer sign \"$GITHUB_WORKSPACE/release/SHA256SUMS\"",
+    );
     let key = at(job, "release.mjs same-key");
     let upload = at(job, "gh release upload");
     assert!(version < sign, "VERSION is written before signing");
@@ -97,7 +100,10 @@ fn signing_runs_only_with_the_key_and_has_the_private_key() {
         job.contains("TAURI_SIGNING_PRIVATE_KEY"),
         "the signing step gets the private key:\n{job}"
     );
-    let sign = at(job, "tauri signer sign release/SHA256SUMS");
+    let sign = at(
+        job,
+        "tauri signer sign \"$GITHUB_WORKSPACE/release/SHA256SUMS\"",
+    );
     let step = job[..sign]
         .rfind("\n      - ")
         .expect("the signing command is in a step");
