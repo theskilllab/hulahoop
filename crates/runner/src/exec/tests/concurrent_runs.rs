@@ -1150,12 +1150,17 @@ async fn the_task_message_is_posted_as_a_prompt_event_before_any_output() {
         text.contains(&input.display().to_string()),
         "the message names the input file: {text}"
     );
-    // The run's own `checkout` event may come first; the prompt precedes
-    // everything the agent printed.
+    // The run's own `checkout` and `prepared` events and its `Prepared in`
+    // line may come first; the prompt precedes everything the agent printed.
     let prompt_at = events.iter().position(|event| event["kind"] == "prompt");
     let output_at = events
         .iter()
-        .position(|event| event["kind"] == "stdout" || event["kind"] == "stderr")
+        .position(|event| {
+            let runner_line = event["payload"]["line"]
+                .as_str()
+                .is_some_and(|line| line.starts_with("Prepared in "));
+            (event["kind"] == "stdout" || event["kind"] == "stderr") && !runner_line
+        })
         .expect("the agent's line was forwarded");
     assert!(prompt_at < Some(output_at), "{events:?}");
     drop(test_env);

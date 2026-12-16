@@ -18,6 +18,7 @@ mod lumi_tools;
 mod memory_guard;
 mod own_files;
 mod plan_file;
+mod prepared;
 mod pull_text;
 mod reclaim;
 mod recorded_commands;

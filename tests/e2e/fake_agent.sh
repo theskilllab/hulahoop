@@ -97,6 +97,16 @@ fi
 # agent's name because that is what the server hands it; there is no role to read.
 case "$AGENT" in
   ada)
+    # A heavy run in progress: it sleeps, then finishes. The length comes from
+    # the body's `sleep seconds:` line because the runner clears the agent's
+    # environment, so a variable set for the runner never reaches this script.
+    if titled '^sleep on'; then
+      seconds="$(jq -r '.issue.body' "$HULAHOOP_INPUT" | sed -n 's/^sleep seconds: //p' | head -1)"
+      echo '{"type":"message","text":"Working on something heavy."}'
+      sleep "${seconds:-120}"
+      tool record_verdict '{"verdict":"done"}'
+      exit 0
+    fi
     # A question is a turn that asks through `ask_question` and nothing else.
     # The answer arrives as `blocked_answer` in the input of the turn that resumes
     # the work, so asking again after it is how the test learns the answer was lost.

@@ -18,10 +18,12 @@ use tokio::{task, time};
 
 mod again;
 mod ending;
+mod prepared;
 mod setup;
 mod start;
 
 use ending::harness_ending;
+use prepared::{has_references, Prepared, Step};
 use setup::SetupTurn;
 
 /// The turn's plan: `plan.md` in the artifact directory, when it is there, not
@@ -162,6 +164,7 @@ impl Executor {
         spec: &Value,
         watch: &RunWatch,
     ) -> Result<()> {
+        let mut prepared = Prepared::start();
         let meter = &watch.meter;
         let adapter = Adapter::parse(spec["adapter"].as_str().unwrap_or_default())
             .ok_or_else(|| anyhow!("unknown adapter in spec"))?;
@@ -187,6 +190,9 @@ impl Executor {
             .ok();
 
         self.prepare_references(run_id, spec).await;
+        if has_references(spec) {
+            prepared.lap(Step::References);
+        }
         // The run has a home of its own, gone with the run; its login files
         // go however this function ends, after the hand-back has read them.
         let home = run_home(&self.data_dir, run_id)?;
@@ -206,6 +212,7 @@ impl Executor {
             tree_env,
             &Recorded::default(),
         )?;
+        prepared.lap(Step::Environment);
         let login = LoginFiles::new(spec, &home);
         let env = agent_env(
             spec,
@@ -254,6 +261,8 @@ impl Executor {
             run_tools.as_ref().map(|_| &session),
         )?;
         let (invocation, confine) = confine_invocation(invocation, confine)?;
+        prepared.lap(Step::Home);
+        self.say_prepared(run_id, &prepared).await;
         let started = Instant::now();
         let mut outcome = self
             .spawn_and_stream(
@@ -344,8 +353,13 @@ impl Executor {
         if is_repo_less(spec) {
             return self.execute_scratch_run(run_id, spec, watch).await;
         }
+        let mut prepared = Prepared::start();
         let repo_path = host_repository(spec).await?;
+        prepared.lap(Step::Fetch);
         self.prepare_references(run_id, spec).await;
+        if has_references(spec) {
+            prepared.lap(Step::References);
+        }
         let checkout = owned_checkout(
             &self.data_dir,
             &spec["checkout_project_id"],
@@ -364,7 +378,15 @@ impl Executor {
         watch.go_on()?;
         let mut scaffold = None;
         let result = self
-            .turn_in_checkout(run_id, spec, watch, &repo_path, &checkout, &mut scaffold)
+            .turn_in_checkout(
+                run_id,
+                spec,
+                watch,
+                &repo_path,
+                &checkout,
+                &mut scaffold,
+                &mut prepared,
+            )
             .await;
         // A turn that failed on the way still leaves its scaffolding merge
         // behind; it goes before the run is reported failed.
@@ -385,6 +407,10 @@ impl Executor {
         clippy::too_many_lines,
         reason = "longer than the limit when it was set; split it"
     )]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the timer runs across execute_run and this turn; it is not part of RunWatch"
+    )]
     pub(super) async fn turn_in_checkout(
         &self,
         run_id: &str,
@@ -393,6 +419,7 @@ impl Executor {
         repo_path: &Path,
         checkout: &Path,
         scaffold: &mut Option<String>,
+        prepared: &mut Prepared,
     ) -> Result<()> {
         let meter = &watch.meter;
         let (repo_path, checkout) = (repo_path.to_path_buf(), checkout.to_path_buf());
@@ -549,6 +576,7 @@ impl Executor {
             )
             .await
             .ok();
+        prepared.lap(Step::Checkout);
 
         // The run has a home of its own, gone with the run. It and the sandbox come
         // before the first command that runs the checkout's code, setup included.
@@ -567,6 +595,7 @@ impl Executor {
             tree_env,
             &recorded,
         )?;
+        prepared.lap(Step::Environment);
         let vcs = vcs.confined(confine.clone());
         let in_tree = InTree {
             checkout: &checkout,
@@ -592,6 +621,9 @@ impl Executor {
         let Some(setup_note) = self.run_setup(&in_tree, setup_turn).await? else {
             return Ok(());
         };
+        if !recorded.setup.trim().is_empty() {
+            prepared.lap(Step::Setup);
+        }
 
         // Its login files go however this function ends, after the hand-back has
         // read them.
@@ -684,6 +716,8 @@ impl Executor {
         if live_diff.is_none() {
             tracing::info!(run_id, checkout = %checkout.display(), "git cannot read this checkout; no live diff for this run");
         }
+        prepared.lap(Step::Home);
+        self.say_prepared(run_id, prepared).await;
         let started = Instant::now();
         let mut outcome = self
             .spawn_and_stream(
