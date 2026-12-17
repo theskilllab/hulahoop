@@ -89,6 +89,7 @@ export function StatusIcon({ status, size = 16 }: { status: string; size?: numbe
 
 const RUN_STATUS: Record<string, { label: string; tone: string }> = {
   queued: { label: "Queued", tone: "" },
+  waiting: { label: "Waiting for room", tone: "warn" },
   running: { label: "Working now", tone: "info" },
   succeeded: { label: "Completed", tone: "ok" },
   failed: { label: "Failed", tone: "bad" },
@@ -106,13 +107,19 @@ export function RunStatusChip({ status }: { status: string }) {
   );
 }
 
+/** The status a run's chip shows: `waiting` for a running run that waits for
+ *  build room, since "Working now" would contradict its reason. */
+export function shownStatus(run: { status: string; waitingForRoom?: boolean }): string {
+  return run.status === "running" && run.waitingForRoom ? "waiting" : run.status;
+}
+
 export function isLiveRun(status: string | null | undefined): boolean {
   return status === "running" || status === "queued";
 }
 
 /** The dot beside a task with a live run: blue and pulsing while an agent
- *  works, amber and still while its run is queued. Why it is queued is the
- *  dot's tooltip; the task's own page says it in full. */
+ *  works, amber and still while its run waits, queued or for build room. Why
+ *  it waits is the dot's tooltip; the task's own page says it in full. */
 export function RunDot({
   run,
   runnerOnline,
@@ -121,21 +128,40 @@ export function RunDot({
   runnerOnline: boolean;
 }) {
   if (!isLiveRun(run?.status)) return null;
-  if (run?.status === "queued") {
-    return <span className="queued-dot" title={waitingFor(run, runnerOnline) ?? "Queued"} aria-label="Agent queued" />;
+  if (isWaiting(run)) {
+    const queued = run?.status === "queued";
+    return (
+      <span
+        className="queued-dot"
+        title={waitingFor(run, runnerOnline) ?? (queued ? "Queued" : "Waiting for build room")}
+        aria-label={queued ? "Agent queued" : "Agent waiting for build room"}
+      />
+    );
   }
   return <span className="pulse running-dot" title="An agent is working on this" aria-label="Agent working" />;
 }
 
-type Waiting = { status: string; waitReason?: string | null; waitDetail?: string | null; waitUntil?: string | null };
+type Waiting = {
+  status: string;
+  waitReason?: string | null;
+  waitDetail?: string | null;
+  waitUntil?: string | null;
+  waitingForRoom?: boolean;
+};
 
-/** Why a queued run has not started yet, when the server said; nothing for a
+/** True while a run waits: queued, or running and waiting for build room. The
+ *  server sets `waitingForRoom` only on a running run. */
+export function isWaiting(run: Waiting | null | undefined): boolean {
+  return run?.status === "queued" || run?.waitingForRoom === true;
+}
+
+/** Why a waiting run has not started yet, when the server said; nothing for a
  *  run that is going or over, nor while no runner reports (`runnerOnline`
  *  false), since only a polling runner keeps the reason fresh. A run held
  *  until a retry says when, in the person's own time: the server cannot know
  *  their time zone. */
 export function waitingFor(run: Waiting | null | undefined, runnerOnline: boolean, now = Date.now()): string | null {
-  if (!runnerOnline || run?.status !== "queued") return null;
+  if (!runnerOnline || !run || !isWaiting(run)) return null;
   const retry = retryAt(run, now);
   if (retry) return `Tries again at ${retry.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}`;
   return run.waitReason || null;
@@ -144,7 +170,7 @@ export function waitingFor(run: Waiting | null | undefined, runnerOnline: boolea
 /** The figures behind `waitingFor`'s sentence, for its tooltip; nothing when
  *  that sentence is a retry time or is not shown. */
 export function waitDetail(run: Waiting | null | undefined, runnerOnline: boolean, now = Date.now()): string | null {
-  if (!runnerOnline || run?.status !== "queued" || retryAt(run, now)) return null;
+  if (!runnerOnline || !run || !isWaiting(run) || retryAt(run, now)) return null;
   return run.waitDetail || null;
 }
 

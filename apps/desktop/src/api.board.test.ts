@@ -46,7 +46,7 @@ describe("ISSUE_SUMMARY_FIELDS", () => {
   it("asks for the parent and the nested sub-tasks the marker reads", () => {
     expect(flat(ISSUE_SUMMARY_FIELDS)).toContain("parent { id key priority }");
     expect(flat(ISSUE_SUMMARY_FIELDS)).toMatch(
-      /subTasks \{ id key title status assignee \{ type id name \} currentRun \{ id agentId status waitReason \} \}/,
+      /subTasks \{ id key title status assignee \{ type id name \} currentRun \{ id agentId status waitReason waitingForRoom \} \}/,
     );
   });
 });
