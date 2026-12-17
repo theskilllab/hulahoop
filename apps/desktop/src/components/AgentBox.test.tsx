@@ -133,6 +133,39 @@ describe("AgentBox while a run is queued", () => {
   });
 });
 
+// Done when 2: a running run that waits for build room says why, like a queued one.
+describe("AgentBox while a run waits for build room", () => {
+  const reason = "Needs 3.1 GB more memory to build";
+  const detail = "Needs about 4.5 GB. 1.4 GB is left after the 2.5 GB reserve and running builds.";
+
+  it("shows the reason, not that it is working, with the figures as its tooltip", () => {
+    act(() => publishRunnerCapacity(room));
+    show(issue({ status: "in_progress", currentRun: live("running", { waitingForRoom: true, waitReason: reason, waitDetail: detail }) }));
+    const text = box()!.textContent ?? "";
+    expect(text).not.toContain("Working on this now.");
+    expect(text).not.toContain("Working now");
+    expect(text).toContain("Waiting for room");
+    const line = screen.getByText(reason);
+    expect(box()!.contains(line)).toBe(true);
+    expect(line.getAttribute("title")).toBe(detail);
+    expect(screen.getByRole("button", { name: /Open live view/ })).toBeTruthy();
+  });
+
+  it("says it waits for build room when it has no reason yet", () => {
+    act(() => publishRunnerCapacity(room));
+    show(issue({ status: "in_progress", currentRun: live("running", { waitingForRoom: true }) }));
+    const text = box()!.textContent ?? "";
+    expect(text).toContain("Waiting for build room.");
+    expect(text).not.toContain("Queued. It starts when the runner has room.");
+    expect(text).not.toContain("Working on this now.");
+  });
+
+  it("says it waits for build room while no runner reports", () => {
+    show(issue({ status: "in_progress", currentRun: live("running", { waitingForRoom: true, waitReason: reason }) }));
+    expect(box()!.textContent).toContain("Waiting for build room.");
+  });
+});
+
 describe("AgentBox with no live run", () => {
   it("offers to start the agent the workflow names next", async () => {
     const { onStart } = show(issue());

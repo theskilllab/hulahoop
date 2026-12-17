@@ -30,6 +30,7 @@ import { useFileDragOver } from "../components/useFileDragOver";
 import { type Column } from "../components/TaskBoard";
 import {
   RunStatusChip,
+  shownStatus,
   TurnLine,
   assigneeChoices,
   assigneeKey,
@@ -583,7 +584,7 @@ function Properties({
         <>
           <dt>Run</dt>
           <dd className="props-text">
-            <RunStatusChip status={issue.currentRun.status} />
+            <RunStatusChip status={shownStatus(issue.currentRun)} />
           </dd>
         </>
       ) : null}

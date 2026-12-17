@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import type { Agent, Issue } from "../api";
 import Icon from "../Icon";
 import { useRunnerOnline } from "../runnerCapacity";
-import { Avatar, BotIcon, isLiveRun, RunStatusChip, waitDetail, waitingFor } from "./TaskBits";
+import { Avatar, BotIcon, isLiveRun, isWaiting, RunStatusChip, shownStatus, waitDetail, waitingFor } from "./TaskBits";
 import "./AgentBox.css";
 
 type Props = {
@@ -28,14 +28,11 @@ export default function AgentBox({ issue, agents, busy, onStart, onOpenLiveView 
 
   if (live) {
     const name = agents.find((agent) => agent.id === live.agentId)?.name ?? "Agent";
-    const line =
-      live.status === "running"
-        ? "Working on this now."
-        : (waitingFor(live, runnerOnline) ?? "Queued. It starts when the runner has room.");
+    const line = isWaiting(live) ? (waitingFor(live, runnerOnline) ?? waitFallback(live.status)) : "Working on this now.";
     return (
       <Frame
         name={name}
-        chip={<RunStatusChip status={live.status} />}
+        chip={<RunStatusChip status={shownStatus(live)} />}
         line={line}
         hint={waitDetail(live, runnerOnline)}
       >
@@ -61,6 +58,11 @@ export default function AgentBox({ issue, agents, busy, onStart, onOpenLiveView 
   );
 }
 
+/** What a waiting run's line says before the server has given a reason. */
+function waitFallback(status: string): string {
+  return status === "queued" ? "Queued. It starts when the runner has room." : "Waiting for build room.";
+}
+
 /** At the run cap no agent starts until a person allows more; the panel's
  *  actions explain that. */
 function isCapped(issue: Issue): boolean {
@@ -69,7 +71,7 @@ function isCapped(issue: Issue): boolean {
 }
 
 /** The box itself: who, how it stands, one line and the button. `hint` is the
- *  line's tooltip: the figures behind why a queued run waits. */
+ *  line's tooltip: the figures behind why a waiting run waits. */
 function Frame({
   name,
   chip,

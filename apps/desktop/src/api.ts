@@ -95,6 +95,9 @@ export interface Run {
   waitReason?: string | null;
   /** The figures behind `waitReason`, for its tooltip; null when it has none. */
   waitDetail?: string | null;
+  /** True while the run is running and waits for the build room it asked
+   *  for; `waitReason` then says why it waits. */
+  waitingForRoom?: boolean;
   /** When a run held in the queue tries again; the app words it in local
    *  time. Null unless the run is queued and held. */
   waitUntil?: string | null;
@@ -281,7 +284,7 @@ export type IssueSummary = Omit<
   | "parent"
   | "subTasks"
 > & {
-  currentRun: Pick<Run, "id" | "agentId" | "status" | "waitReason" | "waitUntil"> | null;
+  currentRun: Pick<Run, "id" | "agentId" | "status" | "waitReason" | "waitUntil" | "waitingForRoom"> | null;
   /** The task this one is a sub-task of, with the priority it ranks by; null
    *  for a top-level task. */
   parent: { id: string; key: string; priority?: string } | null;
@@ -296,7 +299,7 @@ export interface SubTaskSummary {
   title: string;
   status: IssueStatus;
   assignee: Assignee | null;
-  currentRun: Pick<Run, "id" | "agentId" | "status" | "waitReason"> | null;
+  currentRun: Pick<Run, "id" | "agentId" | "status" | "waitReason" | "waitingForRoom"> | null;
 }
 
 export interface Repo {
@@ -657,7 +660,7 @@ export async function gql<T>(query: string, variables?: Record<string, unknown>)
   }
 }
 
-const RUN_FIELDS = `id agentId status attempt adapter flags headBookmark headRevision diffSha commitName commitEmail prUrl prNumber error tokensIn tokensOut startedAt finishedAt credentialSource sandbox waitReason peakMemoryBytes cpuCores diskGrowthBytes`;
+const RUN_FIELDS = `id agentId status attempt adapter flags headBookmark headRevision diffSha commitName commitEmail prUrl prNumber error tokensIn tokensOut startedAt finishedAt credentialSource sandbox waitReason waitingForRoom peakMemoryBytes cpuCores diskGrowthBytes`;
 
 /** The light shape every list of tasks asks for, every few seconds: no body,
  *  no turn queue, no nested runs or comments. */
@@ -670,9 +673,9 @@ export const ISSUE_SUMMARY_FIELDS = `
   pinnedComment { id author authorType body pinned createdAt }
   lumiQuestion { id body createdAt }
   stuckReason { text quote reader } waitsOnSubTasks
-  currentRun { id agentId status waitReason waitUntil }
+  currentRun { id agentId status waitReason waitUntil waitingForRoom }
   parent { id key priority }
-  subTasks { id key title status assignee { type id name } currentRun { id agentId status waitReason } }
+  subTasks { id key title status assignee { type id name } currentRun { id agentId status waitReason waitingForRoom } }
 `;
 
 const STATS_FIELDS = `runs failedRuns turns toolCalls tokens apiEquivalentUsd activeMinutes`;
@@ -693,7 +696,7 @@ export const ISSUE_DETAIL_FIELDS = `
   mergeAfter mergeBefore
   parent { id key title priority } waitsOnSubTasks sendOn { asker nextAgent status } resumeOffered ready
   proposedFrom { proposedBy reason fromTask { id key title } }
-  subTasks { id key title status assignee { type id name } currentRun { id agentId status waitReason } }
+  subTasks { id key title status assignee { type id name } currentRun { id agentId status waitReason waitingForRoom } }
   assignee { type id name }
   stats { ${STATS_FIELDS} }
   effort { total { ${STATS_FIELDS} } tasks { issue { id key title status } stats { ${STATS_FIELDS} } } }
