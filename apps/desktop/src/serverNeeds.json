@@ -1040,6 +1040,7 @@
         "id": {}
       },
       "screens": [
+        "Phone settings",
         "Settings"
       ],
       "types": [
@@ -1315,7 +1316,10 @@
       },
       "screens": [
         "Members",
-        "Settings"
+        "Phone settings",
+        "Settings",
+        "Workspace sheet",
+        "workspace form"
       ],
       "types": [
         "UUID"
@@ -1899,7 +1903,10 @@
       },
       "screens": [
         "Members",
-        "Settings"
+        "Phone settings",
+        "Settings",
+        "Workspace sheet",
+        "workspace form"
       ],
       "types": [
         "String",
@@ -1928,7 +1935,10 @@
       },
       "screens": [
         "Members",
-        "Settings"
+        "Phone settings",
+        "Settings",
+        "Workspace sheet",
+        "workspace form"
       ],
       "types": [
         "String"
@@ -1990,7 +2000,10 @@
         "timeZone": {}
       },
       "screens": [
-        "Settings"
+        "Phone settings",
+        "Settings",
+        "Workspace sheet",
+        "workspace form"
       ],
       "types": [
         "String",
@@ -2007,7 +2020,10 @@
         "timeZone": {}
       },
       "screens": [
-        "Settings"
+        "Phone settings",
+        "Settings",
+        "Workspace sheet",
+        "workspace form"
       ],
       "types": [
         "String",
@@ -2444,7 +2460,10 @@
         "slug": {}
       },
       "screens": [
-        "Settings"
+        "Phone settings",
+        "Settings",
+        "Workspace sheet",
+        "workspace form"
       ],
       "types": [
         "String",
@@ -3319,7 +3338,10 @@
       },
       "screens": [
         "Members",
-        "Settings"
+        "Phone settings",
+        "Settings",
+        "Workspace sheet",
+        "workspace form"
       ],
       "types": []
     },
@@ -3338,6 +3360,7 @@
         "updatedAt": {}
       },
       "screens": [
+        "Phone settings",
         "Settings"
       ],
       "types": [
@@ -3377,7 +3400,10 @@
       "screens": [
         "Agent dialog",
         "Agents",
-        "Settings"
+        "Phone settings",
+        "Settings",
+        "Workspace sheet",
+        "workspace form"
       ],
       "types": [
         "String"
@@ -3666,7 +3692,10 @@
     "registration": {
       "screens": [
         "Members",
-        "Settings"
+        "Phone settings",
+        "Settings",
+        "Workspace sheet",
+        "workspace form"
       ],
       "types": []
     },
@@ -4087,7 +4116,10 @@
       },
       "screens": [
         "Members",
-        "Settings"
+        "Phone settings",
+        "Settings",
+        "Workspace sheet",
+        "workspace form"
       ],
       "types": [
         "UUID"

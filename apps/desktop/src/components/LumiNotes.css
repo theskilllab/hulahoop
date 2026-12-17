@@ -33,3 +33,13 @@
 .lumi-note-meta {
   font-size: var(--fs-xs);
 }
+
+/* In a group of the phone's Settings the list runs edge to edge with the rows. */
+.group .mem-list {
+  border: 0;
+  border-radius: 0;
+}
+
+.group .lumi-note {
+  padding: var(--s3) var(--s4);
+}

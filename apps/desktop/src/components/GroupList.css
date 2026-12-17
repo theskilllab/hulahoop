@@ -1,0 +1,63 @@
+.group-title {
+  padding: var(--s4) var(--s4) var(--s2);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.group-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  width: 100%;
+  min-height: var(--h-opt);
+  padding: 0 var(--s4);
+  border: 0;
+  border-radius: 0;
+  background: none;
+  text-align: left;
+  font-size: var(--fs-body);
+}
+
+/* The hairline starts under the text, as an iOS list's does, and runs to the edge. */
+.group-row::after {
+  content: "";
+  position: absolute;
+  left: var(--s4);
+  right: 0;
+  bottom: 0;
+  border-bottom: 0.5px solid var(--line);
+}
+
+.group-row-lead {
+  display: inline-flex;
+  flex: none;
+}
+
+.group-row-text {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: var(--s2) 0;
+  overflow-wrap: anywhere;
+}
+
+.group-row-sub {
+  display: block;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+
+.group-row-trail {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--s2);
+  color: var(--accent-text);
+}
+
+.group-note {
+  padding: var(--s3) var(--s4);
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}

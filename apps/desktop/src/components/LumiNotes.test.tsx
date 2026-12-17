@@ -84,4 +84,23 @@ describe("LumiNotes", () => {
     expect(matches(change(["memories"]))).toBe(true);
     expect(matches(change(["issues"]))).toBe(false);
   });
+
+  it("grouped, is a group headed by an h3, with its notes and their Remove", async () => {
+    notesApi.loadMyNotes.mockResolvedValue([note("m1", "Short answers", "lumi")]);
+    render(<LumiNotes workspaceId="w1" grouped />);
+    const heading = await screen.findByRole("heading", { name: "What Lumi remembers about you" });
+    expect(heading.tagName).toBe("H3");
+    expect(heading.closest("section.group")).toBeTruthy();
+    const list = await screen.findByRole("list", { name: "What Lumi remembers about you" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Remove Short answers" })).toBeTruthy();
+  });
+
+  it("grouped and empty, says so in a group note", async () => {
+    notesApi.loadMyNotes.mockResolvedValue([]);
+    render(<LumiNotes workspaceId="w1" grouped />);
+    const empty = await screen.findByText("Nothing yet. Tell Lumi how you like things done and it will remember.");
+    expect(empty.classList.contains("group-note")).toBe(true);
+  });
 });
+

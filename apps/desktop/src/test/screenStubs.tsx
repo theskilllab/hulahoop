@@ -41,6 +41,15 @@ export function SettingsProbe({ initialTab, workspaceTab }: { initialTab: string
   return <div data-testid="screen-settings" data-initial-tab={initialTab} data-workspace-tab={workspaceTab === false ? "no" : "yes"} />;
 }
 
+/** A stand-in for the phone's Settings screen, with its Sign out. */
+export function PhoneSettingsProbe({ onSignOut }: { onSignOut: () => void }) {
+  return (
+    <div data-testid="screen-settings" data-phone-settings="yes">
+      <button type="button" onClick={onSignOut}>Sign out</button>
+    </div>
+  );
+}
+
 /**
  * A stand-in Lumi panel whose first button asks for Workspace settings, as
  * Lumi's own settings link does. It shows whether it is open and the screen

@@ -1,6 +1,6 @@
 /**
  * App at a phone's width and at the Mac's: the phone shows a tab bar with five
- * tabs and no rail, cannot reach Workspace settings, and falls back to Tasks
+ * tabs and no rail, opens its own Settings screen, and falls back to Tasks
  * for a screen it does not have; the Mac width keeps the rail as it is today.
  * Screens are stand-ins, as in App.rail.test.tsx.
  */
@@ -46,6 +46,7 @@ vi.mock("./screens/Cost", async () => ({ default: (await import("./test/screenSt
 vi.mock("./screens/PullRequests", async () => ({ default: (await import("./test/screenStubs")).stub("prs") }));
 vi.mock("./screens/Connect", async () => ({ default: (await import("./test/screenStubs")).stub("connect") }));
 vi.mock("./screens/Settings", async () => ({ default: (await import("./test/screenStubs")).SettingsProbe }));
+vi.mock("./screens/PhoneSettings", async () => ({ default: (await import("./test/screenStubs")).PhoneSettingsProbe }));
 vi.mock("./screens/Palette", async () => ({ default: (await import("./test/screenStubs")).stub("palette") }));
 vi.mock("./screens/CreateWorkspace", async () => ({ default: (await import("./test/screenStubs")).stub("create-workspace") }));
 vi.mock("./screens/Lumi", async () => ({ default: (await import("./test/screenStubs")).LumiSettingsStub }));
@@ -171,12 +172,19 @@ describe("App on a phone", () => {
     expect(screen.getByTestId("lumi")).toBeTruthy();
   });
 
-  it("opens Settings from its tab on Personal, without the Workspace tab", async () => {
+  it("opens the phone's Settings screen from its tab", async () => {
     await boot();
     await userEvent.click(tab("Settings"));
-    expect(settings().dataset.initialTab).toBe("personal");
-    expect(settings().dataset.workspaceTab).toBe("no");
+    expect(settings().dataset.phoneSettings).toBe("yes");
     expect(tab("Settings").getAttribute("aria-current")).toBe("page");
+  });
+
+  it("signing out from Settings closes it and shows the connect screen", async () => {
+    await boot();
+    await userEvent.click(tab("Settings"));
+    await userEvent.click(within(settings()).getByRole("button", { name: "Sign out" }));
+    expect(await screen.findByTestId("screen-connect")).toBeTruthy();
+    expect(screen.queryByTestId("screen-settings")).toBeNull();
   });
 
   it("closes Settings when another tab is picked, and shows that tab", async () => {
@@ -197,11 +205,10 @@ describe("App on a phone", () => {
     expect(tab("Tasks").getAttribute("aria-current")).toBe("page");
   });
 
-  it("cannot reach Workspace settings, even from a link that asks for them", async () => {
+  it("a link that asks for Workspace settings opens the phone's Settings screen", async () => {
     await boot();
     await userEvent.click(screen.getByRole("button", { name: "Lumi settings" }));
-    expect(settings().dataset.initialTab).toBe("personal");
-    expect(settings().dataset.workspaceTab).toBe("no");
+    expect(settings().dataset.phoneSettings).toBe("yes");
   });
 
   it("goes to Tasks for a screen the phone does not have", async () => {
