@@ -63,10 +63,10 @@ describe.skipIf(!canMeasure).each([390, 420])("a pull request's detail at %ipt, 
     it("P4: the page does not scroll sideways; the detail scrolls up and down and the diff does not trap it", async () => {
       expect(await read<string[]>(page(), "outside", width)).toEqual([]);
       expect((await read<{ scrollX: number }>(page(), "page")).scrollX).toBe(0);
+      // Pushed rather than sized: at 420 the harness's 1.042 pixel ratio lays the
+      // screen out 420.3 wide, so any full-width box reports scrollWidth 421 on 420.
       for (const selector of [DETAIL, ".prsplit.showdetail .pr-body"]) {
-        const sideways = await read<{ scrollWidth: number; clientWidth: number } | null>(page(), "sideways", selector);
-        expect(sideways, selector).not.toBeNull();
-        expect(sideways!.scrollWidth, `${selector} is no wider than its box`).toBeLessThanOrEqual(sideways!.clientWidth);
+        expect(await scrollSideways(selector, 100_000), `${selector} cannot be scrolled sideways`).toBe(0);
       }
       const scrollers = await read<{ name: string }[]>(page(), "scrollers");
       expect(scrollers.some((scroller) => scroller.name.startsWith("div.pr-body")), "the detail's body scrolls vertically").toBe(true);

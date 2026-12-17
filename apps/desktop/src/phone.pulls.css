@@ -21,3 +21,8 @@
 }
 [data-device="phone"] .pr-actions { flex-wrap: wrap; }
 [data-device="phone"] .pr-actions > .prback { order: -1; }
+
+/* The prototype's badges are 24 tall; elsewhere on the phone a chip stays 20. */
+[data-device="phone"] .pr-head { --h-chip: 24px; }
+/* The prototype's `.btn.sm`: every button in the row at one size. */
+[data-device="phone"] .pr-actions .btn { font-size: var(--fs-md); }

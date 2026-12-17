@@ -37,8 +37,10 @@
    checkbox keep their own size, a group row is taller still, and a pill, a
    segment, a switch and the sub-task marker are drawn small with a tap area
    beyond their box. The banner's line fills the strip under the tab bar and
-   stays that short, so it does not take taps meant for the bar. */
-[data-device="phone"] :is(button):not(.linkbtn):not(.conn-banner-line):not(.fpill):not(.submark):not(.switch):not(.group-row):not(.seg *),
+   stays that short, so it does not take taps meant for the bar. A pull
+   request's task badge and buttons are drawn at the prototype's size with a
+   tap area beyond their box, and its diff rows stay 20 tall. */
+[data-device="phone"] :is(button):not(.linkbtn):not(.conn-banner-line):not(.fpill):not(.submark):not(.switch):not(.group-row):not(.seg *):not(.pr-cluster > .chip):not(.pr-actions .btn):not(.diff-show):not(.diff-fold):not(.diff-cbtn),
 [data-device="phone"] [role="tab"]:not(.seg *),
 [data-device="phone"] [role="option"],
 [data-device="phone"] .sel-btn,
@@ -49,11 +51,17 @@
 [data-device="phone"] .icon-btn { min-width: var(--h-tap); }
 [data-device="phone"] .fpill,
 [data-device="phone"] .seg button,
-[data-device="phone"] .submark { position: relative; }
+[data-device="phone"] .submark,
+[data-device="phone"] .pr-cluster > button.chip,
+[data-device="phone"] .pr-actions .btn,
+[data-device="phone"] .diff-show { position: relative; }
 [data-device="phone"] .fpill::before,
 [data-device="phone"] .seg button::before,
 [data-device="phone"] .switch::before,
-[data-device="phone"] .submark::before {
+[data-device="phone"] .submark::before,
+[data-device="phone"] .pr-cluster > button.chip::before,
+[data-device="phone"] .pr-actions .btn::before,
+[data-device="phone"] .diff-show::before {
   content: "";
   position: absolute;
   inset-inline: 0;
