@@ -1,6 +1,7 @@
 use super::*;
 use crate::db::now_rfc3339;
 use crate::services::testing::TestDb;
+use sea_orm::TransactionTrait;
 
 /// A second person on the server, in no workspace yet.
 async fn person(db: &Db, name: &str) -> Uuid {
@@ -19,8 +20,8 @@ async fn person(db: &Db, name: &str) -> Uuid {
 }
 
 async fn join(db: &Db, workspace: Uuid, user: Uuid, role: &str) {
-    let mut tx = db.pool.begin().await.unwrap();
-    MemberService::join_in(&mut tx, workspace, user, role)
+    let tx = db.orm.begin().await.unwrap();
+    MemberService::join_in(&tx, workspace, user, role)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -136,20 +137,17 @@ async fn membership_can_be_asked_on_a_connection_the_caller_holds() {
             .fetch_one(&db.pool)
             .await
             .unwrap();
-    let mut connection = db.pool.acquire().await.unwrap();
 
+    assert!(MemberService::is_member_in(&db.orm, workspace, member)
+        .await
+        .unwrap());
     assert!(
-        MemberService::is_member_in(&mut connection, workspace, member)
+        !MemberService::is_member_in(&db.orm, workspace, Uuid::now_v7())
             .await
             .unwrap()
     );
     assert!(
-        !MemberService::is_member_in(&mut connection, workspace, Uuid::now_v7())
-            .await
-            .unwrap()
-    );
-    assert!(
-        !MemberService::is_member_in(&mut connection, Uuid::now_v7(), member)
+        !MemberService::is_member_in(&db.orm, Uuid::now_v7(), member)
             .await
             .unwrap()
     );

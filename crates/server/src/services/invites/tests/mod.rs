@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::testing::TestDb;
+use sea_orm::TransactionTrait;
 
 #[tokio::test]
 async fn an_invite_is_spent_once_and_grants_its_role() {
@@ -10,20 +11,20 @@ async fn an_invite_is_spent_once_and_grants_its_role() {
         .await
         .unwrap();
 
-    let mut tx = db.pool.begin().await.unwrap();
+    let tx = db.orm.begin().await.unwrap();
     assert_eq!(
-        InviteService::spend_in(&mut tx, "wrong", 0).await.unwrap(),
+        InviteService::spend_in(&tx, "wrong", 0).await.unwrap(),
         None
     );
     assert_eq!(
-        InviteService::spend_in(&mut tx, "hash", 0)
+        InviteService::spend_in(&tx, "hash", 0)
             .await
             .unwrap()
             .as_deref(),
         Some("member")
     );
     assert_eq!(
-        InviteService::spend_in(&mut tx, "hash", 0).await.unwrap(),
+        InviteService::spend_in(&tx, "hash", 0).await.unwrap(),
         None,
         "used"
     );
@@ -41,22 +42,20 @@ async fn an_expired_invite_grants_nothing_and_a_rolled_back_one_is_still_good() 
         .await
         .unwrap();
 
-    let mut tx = db.pool.begin().await.unwrap();
+    let tx = db.orm.begin().await.unwrap();
     assert_eq!(
-        InviteService::spend_in(&mut tx, "old", 1_000)
-            .await
-            .unwrap(),
+        InviteService::spend_in(&tx, "old", 1_000).await.unwrap(),
         None
     );
-    assert!(InviteService::spend_in(&mut tx, "fresh", 1_000)
+    assert!(InviteService::spend_in(&tx, "fresh", 1_000)
         .await
         .unwrap()
         .is_some());
     tx.rollback().await.unwrap();
 
-    let mut tx = db.pool.begin().await.unwrap();
+    let tx = db.orm.begin().await.unwrap();
     assert_eq!(
-        InviteService::spend_in(&mut tx, "fresh", 1_000)
+        InviteService::spend_in(&tx, "fresh", 1_000)
             .await
             .unwrap()
             .as_deref(),
