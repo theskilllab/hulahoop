@@ -33,7 +33,7 @@ export default function ProposalPane({
   const [priority, setPriority] = useState("medium");
   const project = projects.find((each) => each.id === proposal.projectId);
   return (
-    <div className="inbox-task">
+    <div className="inbox-task proposal-pane">
       <div className="inbox-task-head">
         <span className="chip">Proposed task</span>
         <span className="muted proposal-pane-when">
@@ -43,10 +43,13 @@ export default function ProposalPane({
       </div>
       <h2>{proposal.title}</h2>
       <p className="proposal-pane-reason">{proposal.reason}</p>
-      <div className="crumb">
+      <div className="crumb proposal-pane-origin">
         <ProposalOrigin proposedBy={proposal.proposedBy} fromTask={proposal.fromTask} onOpenTask={onOpenTask} />
       </div>
-      <MarkdownView value={proposal.body} />
+      <section className="proposal-pane-desc">
+        <h3>Description</h3>
+        <MarkdownView value={proposal.body} />
+      </section>
       <div className="inbox-task-moves">
         <Select label="Priority" value={priority} options={priorityChoices} onChange={setPriority} disabled={busy} />
         <button type="button" className="primary" disabled={busy} onClick={() => onAccept(priority)}>

@@ -1,2 +1,21 @@
 .proposal-pane-when { font-size: var(--fs-xs); }
 .proposal-pane-reason { margin: 0; color: var(--muted); }
+/* The Description heading is the phone's (the v4 task-update item); elsewhere the body sits straight in the pane's grid. */
+.proposal-pane-desc { display: contents; }
+.proposal-pane-desc > h3 { display: none; }
+
+/* On the phone the meta line is one wrapping sentence under the title, as in v4. */
+[data-device="phone"] .proposal-pane-origin { display: block; }
+[data-device="phone"] .proposal-pane-origin .part-of { display: inline; }
+[data-device="phone"] .proposal-pane-origin .truncate { white-space: normal; overflow: visible; }
+[data-device="phone"] .proposal-pane-reason { order: 1; }
+[data-device="phone"] .proposal-pane-desc { order: 2; display: grid; gap: var(--s2); min-width: 0; }
+[data-device="phone"] .proposal-pane-desc > h3 {
+  display: block;
+  margin: 0;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--muted);
+}
+[data-device="phone"] .proposal-pane-desc .md { line-height: 1.55; }
+[data-device="phone"] .proposal-pane .inbox-task-moves { order: 3; }
