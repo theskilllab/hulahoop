@@ -4,6 +4,7 @@ use super::migrations;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use std::str::FromStr;
 
+mod seaorm;
 mod uuid_text;
 
 /// A file that starts with `-- no-transaction` must still run inside a

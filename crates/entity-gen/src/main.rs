@@ -6,18 +6,19 @@
 
 use anyhow::{anyhow, bail, Context, Result};
 use clap::Parser;
+use hulahoop_migration::{run, Migrator};
 use sea_orm_cli::{run_generate_command, Cli, Commands};
-use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 use std::{env, fs};
 
 /// The full-text index of memories and its shadow tables: virtual tables the
-/// tool cannot describe and nothing queries as rows. sqlx's own
-/// `_sqlx_migrations` is skipped by the tool, as every name starting with `_`.
-const IGNORED_TABLES: &str =
-    "memories_fts,memories_fts_data,memories_fts_idx,memories_fts_docsize,memories_fts_config";
+/// tool cannot describe and nothing queries as rows. SeaORM's bookkeeping
+/// `seaql_migrations` is named because passing the flag replaces the tool's
+/// default list. sqlx's own `_sqlx_migrations` is skipped by the tool, as
+/// every name starting with `_`.
+const IGNORED_TABLES: &str = "seaql_migrations,memories_fts,memories_fts_data,memories_fts_idx,memories_fts_docsize,memories_fts_config";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -63,11 +64,10 @@ async fn generate(database: &Path, out: &Path) -> Result<()> {
     format(out)
 }
 
-/// The server's migrations, run as `db::migrations()` runs them: every one in
-/// a transaction, foreign keys off. That function is not called because the
-/// server depends on the entity crate this writes, and a stale one must not
-/// stop the generator from building. SeaORM migrations join here when they
-/// exist.
+/// Both kinds of migration, in the order the server runs them, on one
+/// connection with foreign keys off as `run` asks. The server is not called
+/// because it depends on the entity crate this writes, and a stale one must
+/// not stop the generator from building.
 async fn migrate(database: &Path) -> Result<()> {
     let options = SqliteConnectOptions::new()
         .filename(database)
@@ -78,14 +78,7 @@ async fn migrate(database: &Path) -> Result<()> {
         .connect_with(options)
         .await
         .context("creating the scratch database")?;
-    let mut migrator: Migrator = sqlx::migrate!("../server/migrations");
-    for migration in migrator.migrations.to_mut() {
-        migration.no_tx = false;
-    }
-    migrator
-        .run(&pool)
-        .await
-        .context("running the migrations")?;
+    run::<Migrator>(&pool).await?;
     pool.close().await;
     Ok(())
 }

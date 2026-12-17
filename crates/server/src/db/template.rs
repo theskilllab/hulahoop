@@ -18,6 +18,7 @@
 
 use super::{migrate, migrations};
 use anyhow::Context;
+use hulahoop_migration::SOURCES;
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode};
 use sqlx::{ConnectOptions, Connection};
@@ -46,7 +47,7 @@ pub(super) async fn start(file: &Path) {
     if env::var_os("NEXTEST").is_none() {
         return;
     }
-    let copy = copy_for(&migrations());
+    let copy = copy_for(&migrations(), SOURCES);
     start_from(&copy, file).await;
 }
 
@@ -65,15 +66,16 @@ async fn start_from(copy: &Path, file: &Path) {
     }
 }
 
-/// Where the copy for these migrations is kept. The name carries every
-/// migration's version and checksum, so a checkout with other migrations
-/// uses another copy.
-fn copy_for(migrations: &Migrator) -> PathBuf {
+/// Where the copy for these migrations is kept. The name carries every SQL
+/// migration's version and checksum and the SeaORM migrations' `sources`
+/// hash, so a checkout with other migrations uses another copy.
+fn copy_for(migrations: &Migrator, sources: &str) -> PathBuf {
     let mut hasher = DefaultHasher::new();
     for migration in migrations.iter() {
         migration.version.hash(&mut hasher);
         migration.checksum.hash(&mut hasher);
     }
+    sources.hash(&mut hasher);
     Path::new(FOLDER).join(format!("{PREFIX}{:016x}.sqlite", hasher.finish()))
 }
 

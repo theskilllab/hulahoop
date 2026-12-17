@@ -428,7 +428,7 @@ async fn report_schema() -> Result<Result<()>> {
         println!("ok    schema   no database yet");
         return Ok(Ok(()));
     };
-    let newest_applied = schema.newest_applied.unwrap_or(0);
+    let newest_applied = schema.newest_applied.unwrap_or_else(|| "none".into());
     if schema.ahead {
         println!(
             "fail  schema   {} migrations applied, newest {newest_applied}; this binary knows up to {}",
@@ -440,6 +440,13 @@ async fn report_schema() -> Result<Result<()>> {
             schema.applied,
             schema.newest_known
         )));
+    }
+    if schema.waiting > 0 {
+        println!(
+            "ok    schema   {} migrations applied, {} waiting; newest migration known is {}",
+            schema.applied, schema.waiting, schema.newest_known
+        );
+        return Ok(Ok(()));
     }
     println!(
         "ok    schema   {} migrations applied; newest migration known is {}",

@@ -166,10 +166,12 @@ rule and the list of what stays on sqlx.
 
 ### Migrations
 
-Plain SQL, one new numbered file per change, never edited after merging: they
-have already run on real databases. At some point the migrations will be
-merged into a single baseline. That is when they move to SeaORM's migration
-DSL, together with the runner that applies them.
+A new change is a SeaORM migration in `crates/migration/src`, written in its
+DSL, with raw SQL only where the DSL cannot say it and a line saying why. A
+migration is never edited after merging: it has already run on real
+databases. The SQL files in `crates/server/migrations` are that history and
+run first; the folder takes no new file. [DATABASE.md](DATABASE.md),
+"Adding a migration", has the steps and the table-rebuild pattern.
 
 ### Modules
 

@@ -25,7 +25,8 @@ fn read(path: &Path) -> String {
 }
 
 /// Every table a database built by the migrations has, less the ones left out
-/// of generation: SQLite's own, sqlx's bookkeeping and the full-text index.
+/// of generation: SQLite's own, sqlx's and SeaORM's bookkeeping and the
+/// full-text index.
 async fn generated_tables() -> BTreeSet<String> {
     let dir = env::temp_dir().join(format!("hulahoop-entity-crate-{}", Uuid::now_v7()));
     let db = Db::open(&dir).await.unwrap();
@@ -33,7 +34,8 @@ async fn generated_tables() -> BTreeSet<String> {
         "select name from sqlite_schema where type = 'table'
            and name not like 'sqlite\\_%' escape '\\'
            and name not like '\\_%' escape '\\'
-           and name not like 'memories\\_fts%' escape '\\'",
+           and name not like 'memories\\_fts%' escape '\\'
+           and name != 'seaql_migrations'",
     )
     .fetch_all(&db.pool)
     .await
