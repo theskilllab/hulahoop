@@ -8,6 +8,7 @@ export type CommentRole =
   | { kind: "question"; state: AskState; answerId: string | null }
   | { kind: "reason"; state: AskState; answerId: string | null }
   | { kind: "answer"; question: Comment }
+  | { kind: "reply"; to: Comment }
   | { kind: "plain" };
 
 /**
@@ -28,6 +29,11 @@ export function commentRoles(issue: Pick<Issue, "status" | "pinnedCommentId" | "
 
   const roles = new Map<string, CommentRole>();
   for (const comment of issue.comments) {
+    const repliedTo = comment.repliesToCommentId ? byId.get(comment.repliesToCommentId) : undefined;
+    if (repliedTo) {
+      roles.set(comment.id, { kind: "reply", to: repliedTo });
+      continue;
+    }
     const asked = comment.answersCommentId ? byId.get(comment.answersCommentId) : undefined;
     if (asked) {
       roles.set(comment.id, { kind: "answer", question: asked });
@@ -44,6 +50,31 @@ export function commentRoles(issue: Pick<Issue, "status" | "pinnedCommentId" | "
     roles.set(comment.id, { kind, state, answerId: answer?.id ?? null });
   }
   return roles;
+}
+
+/**
+ * `entries`, newest first, with each reply moved to directly after the comment
+ * it answers, so it reads as part of that comment. Several replies to one
+ * comment keep their order; a reply whose comment is not in the list, and
+ * every other entry, keep their place. The list given is not changed.
+ */
+export function underTheirComments<E extends { comment?: Comment }>(entries: E[]): E[] {
+  const listed = new Set(entries.flatMap((entry) => (entry.comment ? [entry.comment.id] : [])));
+  const repliesTo = new Map<string, E[]>();
+  for (const entry of entries) {
+    const to = entry.comment?.repliesToCommentId;
+    if (to && listed.has(to)) repliesTo.set(to, [...(repliesTo.get(to) ?? []), entry]);
+  }
+  const placed: E[] = [];
+  const place = (entry: E) => {
+    placed.push(entry);
+    for (const reply of (entry.comment && repliesTo.get(entry.comment.id)) || []) place(reply);
+  };
+  for (const entry of entries) {
+    const to = entry.comment?.repliesToCommentId;
+    if (!(to && listed.has(to))) place(entry);
+  }
+  return placed;
 }
 
 function askKind(comment: Comment): "question" | "reason" | null {

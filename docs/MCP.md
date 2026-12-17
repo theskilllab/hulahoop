@@ -464,8 +464,10 @@ null when none waits or the task is finished.
 | `task` | string | no | the run's own task |
 | `since` | string (RFC 3339) | no | only comments after this time |
 
-Result: `{"comments": [{"id", "author", "author_type", "body", "pinned", "created_at"}]}`,
+Result: `{"comments": [{"id", "author", "author_type", "body", "pinned", "created_at", "replies_to"}]}`,
 every comment on the task, oldest first, each body cut to 4096 bytes.
+`replies_to` is the id of the comment this one replies to (an agent's first
+words of a turn that comment started), null for any other comment.
 
 ### `list_artifacts`
 

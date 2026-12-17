@@ -600,3 +600,52 @@ describe("a blocked parent's activity", () => {
     expect(screen.queryByText("Waiting on its sub-tasks")).toBeNull();
   });
 });
+
+// A turn a person's comment started opens with the agent's first words, shown
+// as a reply under that comment while the run is still running.
+describe("the agent's reply to the comment that started its turn", () => {
+  const agents = [{ id: "a1", name: "Developer" }] as Agent[];
+  const asked = comment({ id: "p1", author: "you", authorType: "human", body: "Use ISO dates in the export.", createdAt: "2026-03-01T10:00:00Z" });
+  const reply = comment({
+    id: "w1",
+    author: "Developer",
+    authorType: "agent",
+    body: "ISO dates it is. I will change the export first.",
+    createdAt: "2026-03-01T10:01:00Z",
+    runId: "r1",
+    repliesToCommentId: "p1",
+  });
+  const SUMMARY = "Changed the export to ISO dates; the tests pass.";
+  const closing = comment({ id: "s1", author: "Developer", authorType: "agent", body: SUMMARY, createdAt: "2026-03-01T10:20:00Z", runId: "r1" });
+  const turn = (over: Partial<Run>) => run({ id: "r1", agentId: "a1", startedAt: "2026-03-01T10:00:30Z", createdAt: "2026-03-01T10:00:30Z", ...over });
+  const task = (runs: Run[], comments: Comment[]) =>
+    ({ id: "i1", status: "in_progress", runs, comments, pinnedCommentId: null, blockedBy: null }) as unknown as Issue;
+  const show = (issue: Issue) =>
+    render(<Activity issue={issue} agents={agents} draft="" onDraft={vi.fn()} onOpenTranscript={vi.fn()} onOpenTask={vi.fn()} onChanged={vi.fn()} onError={vi.fn()} />);
+  const ids = () => [...document.querySelectorAll<HTMLElement>(".act-list > li")].map((row) => row.id);
+  const times = (text: string) => (document.body.textContent ?? "").split(text).length - 1;
+
+  beforeEach(() => cleanup());
+
+  it("is drawn directly under the comment it answers, headed with the agent's name", () => {
+    show(task([turn({ status: "running", finishedAt: null, summary: null })], [reply, asked]));
+    expect(ids()).toEqual(["run-r1", "comment-p1", "comment-w1"]);
+    const li = document.getElementById("comment-w1") as HTMLElement;
+    expect(li.classList.contains("qa-reply")).toBe(true);
+    expect(li.textContent).toContain("Developer replied");
+    expect(li.textContent).toContain("ISO dates it is. I will change the export first.");
+  });
+
+  it("leaves the closing message shown exactly once after the run ends with a summary comment", () => {
+    show(task([turn({ summary: SUMMARY })], [closing, reply, asked]));
+    expect(times(SUMMARY)).toBe(1);
+    expect(document.getElementById("comment-w1")?.classList.contains("qa-reply")).toBe(true);
+  });
+
+  it("still shows the run's summary on its card when the run left a reply and no summary comment", () => {
+    show(task([turn({ summary: SUMMARY })], [reply, asked]));
+    expect(times(SUMMARY)).toBe(1);
+    const card = document.getElementById("run-r1") as HTMLElement;
+    expect(card.textContent).toContain(SUMMARY);
+  });
+});

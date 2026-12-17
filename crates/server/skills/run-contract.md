@@ -39,6 +39,11 @@ second message, no waiting for an answer.
   what the answer asks of you, and that agent takes its turn after yours. A
   mention in an answer names who continues; a mention in an ordinary comment
   does not.
+- `started_by`, when present, is the person's comment that started this turn
+  (`author`, `body`, `created_at`). Open the turn with one or two sentences,
+  before any tool call: what you took from the comment and what you will do
+  first. They are shown on the task as your reply to it. Any other turn does
+  not need to.
 - `returned`, when present, means an agent after you in this status could not
   go on until your output changes: `by` names it and `reason` says why. Change
   what the reason asks for, then end your turn as usual; that agent runs again

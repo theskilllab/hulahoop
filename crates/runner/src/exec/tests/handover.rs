@@ -206,3 +206,29 @@ fn repeated_snapshots_do_not_cross_the_tool_boundary() {
     say(&mut t, "Report.");
     assert_eq!(t.final_text(), "Report.");
 }
+
+/// The first message the agent said is what a turn started by a comment
+/// sends as its first words; an echo of the prompt is not it, and a harness
+/// that prints only plain lines has none.
+#[test]
+fn first_text_is_the_first_kept_message() {
+    let mut transcript = Transcript {
+        forbidden: vec!["the prompt".into()],
+        ..Transcript::default()
+    };
+    assert_eq!(transcript.first_text(), None);
+    transcript.feed("plain output");
+    assert_eq!(
+        transcript.first_text(),
+        None,
+        "plain lines are not kept text"
+    );
+    say(&mut transcript, "the prompt");
+    assert_eq!(transcript.first_text(), None, "an echo is not kept");
+    say(&mut transcript, "I will start with the export.");
+    say(&mut transcript, "Done.");
+    assert_eq!(
+        transcript.first_text(),
+        Some("I will start with the export.")
+    );
+}

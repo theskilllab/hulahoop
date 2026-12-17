@@ -96,6 +96,10 @@ pub struct RunSpec {
     /// cut by `truncate_text`.
     #[serde(default)]
     pub sub_tasks: Vec<SubTaskInput>,
+    /// The person's comment that started this turn, when one did: the turn
+    /// opens with a reply to it.
+    #[serde(default)]
+    pub started_by: Option<CommentInput>,
 }
 
 /// The parent of a sub-task, as its run reads it.
@@ -340,6 +344,9 @@ impl RunSpec {
         if let Some(returned) = &mut self.returned {
             returned.reason = truncate(&returned.reason);
         }
+        if let Some(comment) = &mut self.started_by {
+            comment.body = truncate_to(&comment.body, MAX_COMMENT_BYTES);
+        }
         self
     }
 
@@ -447,6 +454,7 @@ mod tests {
             project_repos: vec![],
             part_of: None,
             sub_tasks: vec![],
+            started_by: None,
         }
     }
 

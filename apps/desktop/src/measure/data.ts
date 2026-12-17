@@ -268,7 +268,7 @@ function issueDetail(variables: Record<string, unknown>) {
     subTaskRuns: [],
     lumiActions: [],
     reviews: [],
-    comments: summary.pinnedComment ? [{ ...(summary.pinnedComment as Record<string, unknown>), runId: null, answersCommentId: null, mentions: [] }] : [],
+    comments: summary.pinnedComment ? [{ ...(summary.pinnedComment as Record<string, unknown>), runId: null, answersCommentId: null, repliesToCommentId: null, mentions: [] }] : [],
     turnNumber: 1,
     turnLimit: null,
     nextAgent: null,

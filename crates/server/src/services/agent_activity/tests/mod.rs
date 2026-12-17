@@ -556,3 +556,20 @@ async fn a_pull_request_belongs_to_the_agent_whose_run_was_pushed() {
         .collect();
     assert_eq!(other_texts[0], "Opened pull request #4");
 }
+
+/// The agent's first words of a turn, a reply to the comment that started
+/// it, are not its handover: a turn with no summary still finishes plainly.
+#[tokio::test]
+async fn a_reply_is_not_read_as_the_turn_s_note() {
+    let log = Log::new().await;
+    let asked = Uuid::now_v7();
+    sqlx::query("insert into comments (id, issue_id, author_type, body, pinned, created_at) values (?,?,'human','Use ISO dates.',0,?)")
+        .bind(asked).bind(log.task).bind(at(0).to_rfc3339())
+        .execute(&log.db.pool).await.unwrap();
+    let run = log.run(turn("succeeded", 0)).await;
+    sqlx::query("insert into comments (id, issue_id, author_type, body, pinned, created_at, run_id, replies_to_comment_id) values (?,?,'agent','ISO dates it is; the export first.',0,?,?,?)")
+        .bind(Uuid::now_v7()).bind(log.task).bind(at(1).to_rfc3339()).bind(run).bind(asked)
+        .execute(&log.db.pool).await.unwrap();
+
+    assert_eq!(log.texts().await, ["Finished.", PICKED_UP]);
+}

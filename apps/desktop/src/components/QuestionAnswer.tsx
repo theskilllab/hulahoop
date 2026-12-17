@@ -71,16 +71,16 @@ function StateChip({ kind, state, onJump }: { kind: "question" | "reason"; state
 }
 
 /**
- * A question, blocked reason or answer in the thread: its own colours, the
- * shared heading, and `children` as the body. It carries the `comment-<id>`
- * anchor the other half of the pair jumps to.
+ * A question, blocked reason, answer or an agent's reply in the thread: its
+ * own colours, its heading, and `children` as the body. It carries the
+ * `comment-<id>` anchor the other half of the pair jumps to.
  */
 export function QaComment({ comment, role, children }: {
   comment: Comment;
   role: Exclude<CommentRole, { kind: "plain" }>;
   children: ReactNode;
 }) {
-  const open = role.kind !== "answer" && role.state === "open";
+  const open = (role.kind === "question" || role.kind === "reason") && role.state === "open";
   return (
     <li className={`act qa qa-${role.kind}${open ? " qa-open" : ""}`} id={`comment-${comment.id}`} tabIndex={-1}>
       {role.kind === "reason" ? <span aria-hidden="true" /> : <Avatar name={displayName(comment)} kind={avatarKind(comment)} />}
@@ -93,6 +93,14 @@ export function QaComment({ comment, role, children }: {
 }
 
 function QaPairHead({ comment, role }: { comment: Comment; role: Exclude<CommentRole, { kind: "plain" }> }) {
+  if (role.kind === "reply") {
+    return (
+      <div className="act-head">
+        <strong>{comment.author} replied</strong>
+        <time className="dim">{fmtWhen(comment.createdAt)}</time>
+      </div>
+    );
+  }
   if (role.kind === "answer") {
     const asker = role.question.authorType === "agent" ? role.question.author : "";
     return <QaHead kind="answer" author={asker} when={comment.createdAt} onJump={() => jumpToComment(role.question.id)} />;

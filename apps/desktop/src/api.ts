@@ -147,6 +147,8 @@ export interface Comment {
   runId?: string | null;
   /** The question or blocked reason this comment answers. */
   answersCommentId?: string | null;
+  /** The comment this one replies to: an agent's first words of a turn that comment started. */
+  repliesToCommentId?: string | null;
   mentions?: Mention[];
 }
 
@@ -704,7 +706,7 @@ export const ISSUE_DETAIL_FIELDS = `
   subTaskRuns { ${RUN_DETAIL_FIELDS} }
   lumiActions { ${LUMI_ACTION_FIELDS} }
   reviews { id reviewedRunId reviewerRunId verdict body createdAt }
-  comments(newestFirst: true) { id author authorType body pinned createdAt runId answersCommentId mentions { type id name } }
+  comments(newestFirst: true) { id author authorType body pinned createdAt runId answersCommentId repliesToCommentId mentions { type id name } }
   turnNumber turnLimit nextAgent { id name } runsSinceCap runsExcludedFromCap runLimit moves
   currentRun { ${RUN_FIELDS} waitDetail waitUntil }
 `;

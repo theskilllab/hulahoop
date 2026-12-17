@@ -30,6 +30,7 @@ async fn say(
             pinned: false,
             run_id: None,
             answers: None,
+            replies: None,
         })
         .await
         .unwrap()
@@ -171,6 +172,7 @@ async fn a_comment_added_in_a_transaction_goes_with_it() {
             pinned: false,
             run_id: None,
             answers: None,
+            replies: None,
         },
     )
     .await

@@ -128,6 +128,12 @@ impl Transcript {
             .unwrap_or_default()
     }
 
+    /// The first message the agent said; a harness that prints only plain
+    /// lines has none.
+    pub(super) fn first_text(&self) -> Option<&str> {
+        self.texts.first().map(String::as_str)
+    }
+
     /// Everything the agent said, messages then plain lines.
     pub(super) fn haystack(&self) -> String {
         let mut all = self.texts.clone();

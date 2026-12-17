@@ -300,6 +300,7 @@ impl Engine {
                 pinned: false,
                 run_id: None,
                 answers: Some(note.id),
+                replies: None,
             })
             .await?;
         IssueService::new(&self.db).unpin_comment(issue_id).await?;

@@ -208,6 +208,18 @@ emptied wherever a status's queue starts again, so a move to another status
 forgets it. A pair already in the list is not carried out a second time: the
 task goes to a person instead.
 
+## A turn a person's comment started
+
+`runs.reply_to_comment_id` names the person's comment (or answer) that started
+the run, set right after the dispatch when the task's live run is no older than
+the comment and has no stamp yet; a run that was already live, a run the
+workflow started and a run Lumi's comment started have none. Such a run is
+handed the comment as `started_by` and its runner sends the agent's first text
+once, as a `first_words` event. The server stores that text as the agent's
+comment with `comments.replies_to_comment_id` naming the stamped comment, at
+most one per run. Both columns are `on delete set null`. A reply is not the
+run's closing message: that is posted at the end of the run as before.
+
 ## A task's merge record
 
 `issues.merged_at` dates a finished task's work, and the cost screen and a

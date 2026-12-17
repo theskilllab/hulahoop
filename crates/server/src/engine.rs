@@ -26,6 +26,7 @@ mod empty_repo;
 mod event_archive;
 mod failed_turn;
 mod fetch_history;
+mod first_words;
 mod gate;
 mod housekeeping;
 mod issues;

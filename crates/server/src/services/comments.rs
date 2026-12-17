@@ -18,6 +18,9 @@ pub struct NewComment<'a> {
     pub run_id: Option<Uuid>,
     /// The comment this one answers, when it resumes a blocked task.
     pub answers: Option<Uuid>,
+    /// The comment this one replies to, when it is an agent's first words of
+    /// a turn that comment started.
+    pub replies: Option<Uuid>,
 }
 
 /// A comment as it is handed to an agent or an MCP client. `created_at` is
@@ -31,9 +34,11 @@ pub struct Said {
     pub body: String,
     pub pinned: bool,
     pub created_at: String,
+    /// The comment this one replies to, when it is an agent's first words.
+    pub replies_to_comment_id: Option<Uuid>,
 }
 
-const SAID: &str = "id, author_type, author_id, body, pinned, created_at";
+const SAID: &str = "id, author_type, author_id, body, pinned, created_at, replies_to_comment_id";
 
 /// Every read and write of a comment. It holds the database; what it
 /// returns is plain data.
@@ -150,6 +155,16 @@ impl<'a> CommentService<'a> {
         .await?)
     }
 
+    /// The agent's reply a run has already posted, if any: a run replies once.
+    pub async fn reply_of_run(&self, run_id: Uuid) -> Result<Option<Uuid>> {
+        Ok(sqlx::query_scalar(
+            "select id from comments where run_id = ? and replies_to_comment_id is not null limit 1",
+        )
+        .bind(run_id)
+        .fetch_optional(&self.db.pool)
+        .await?)
+    }
+
     /// The newest thing a person wrote on a task.
     pub async fn latest_from_a_person(&self, issue_id: Uuid) -> Result<Option<String>> {
         Ok(sqlx::query_scalar(
@@ -195,7 +210,7 @@ impl<'a> CommentService<'a> {
     /// or dropped together with the caller's other writes.
     pub async fn add_in(connection: &mut SqliteConnection, new: NewComment<'_>) -> Result<Uuid> {
         let id = Uuid::now_v7();
-        sqlx::query("insert into comments (id, issue_id, author_type, author_id, body, pinned, run_id, answers_comment_id, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        sqlx::query("insert into comments (id, issue_id, author_type, author_id, body, pinned, run_id, answers_comment_id, replies_to_comment_id, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
         .bind(id)
         .bind(new.issue_id)
         .bind(new.author_type)
@@ -204,6 +219,7 @@ impl<'a> CommentService<'a> {
         .bind(new.pinned)
         .bind(new.run_id)
         .bind(new.answers)
+        .bind(new.replies)
         .bind(now_rfc3339())
         .execute(connection)
         .await?;

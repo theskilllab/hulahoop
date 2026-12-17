@@ -17,6 +17,7 @@ async fn answer(db: &Db, issue_id: Uuid, question: Uuid, body: &str) -> Uuid {
             pinned: false,
             run_id: None,
             answers: Some(question),
+            replies: None,
         })
         .await
         .unwrap()

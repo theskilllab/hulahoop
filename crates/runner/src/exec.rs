@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
+use turn::FirstWords;
 
 mod capacity;
 mod checkout;
@@ -104,6 +105,8 @@ pub struct RunWatch {
     memory_stop: OnceLock<(StopKind, String)>,
     /// The last heartbeat said the run waits for build room.
     waiting: AtomicBool,
+    /// The claim asked for the agent's first words and they are not sent yet.
+    first_words: FirstWords,
 }
 
 impl RunWatch {
@@ -115,6 +118,7 @@ impl RunWatch {
             disk_full: AtomicBool::new(false),
             memory_stop: OnceLock::new(),
             waiting: AtomicBool::new(false),
+            first_words: FirstWords::default(),
         })
     }
 

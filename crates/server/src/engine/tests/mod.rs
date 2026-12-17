@@ -13,6 +13,7 @@ mod credential;
 mod diff_size;
 mod empty_repo;
 mod failed_turn;
+mod first_words;
 mod gated_files;
 mod lumi_claim;
 mod next_agent;

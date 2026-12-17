@@ -459,6 +459,10 @@ pub struct Run {
     pub room_granted_at: Option<DateTime<Utc>>,
     #[graphql(skip)]
     pub room_memory_bytes: Option<i64>,
+    /// The person's comment that started this run, when one did: the agent's
+    /// first words are shown on the task as a reply to it.
+    #[graphql(skip)]
+    pub reply_to_comment_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -513,6 +517,9 @@ pub struct Comment {
     #[graphql(skip)]
     pub mentions: String,
     pub created_at: DateTime<Utc>,
+    /// The comment this one replies to: an agent's first words of a turn that
+    /// comment started.
+    pub replies_to_comment_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]

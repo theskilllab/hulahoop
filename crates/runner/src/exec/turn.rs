@@ -16,8 +16,11 @@ use std::thread;
 use tokio::task::JoinHandle;
 use tokio::{task, time};
 
+pub(super) use first_words::FirstWords;
+
 mod again;
 mod ending;
+mod first_words;
 mod prepared;
 mod room;
 mod setup;
@@ -96,6 +99,9 @@ impl Executor {
         // However the run ends, nothing of it is left in its control group.
         let _group = CloseGroupOnDrop(watch.meter.clone());
         let keepalive = AbortOnDrop(self.keepalive(&run_id, watch.clone()));
+        if spec["first_words"].as_bool() == Some(true) {
+            watch.first_words.expect();
+        }
         let result = self.execute_run(&run_id, spec, &watch).await;
         drop(keepalive);
         watch.meter.stopped();
@@ -1089,6 +1095,7 @@ impl Executor {
                             }
                             if stream == "stdout" {
                                 transcript.feed(&line);
+                                self.say_first_words(run_id, &watch.first_words, &transcript).await;
                             }
                             outcome.lines.push(line.clone());
                             let _ = self
@@ -1143,6 +1150,7 @@ impl Executor {
             }
         }
         meter.agent_runs(false);
+        watch.first_words.forget();
         outcome.waited = room.waited();
 
         if outcome.timed_out {

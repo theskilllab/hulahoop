@@ -153,7 +153,7 @@ impl<'a> AgentActivityService<'a> {
         }
         let mut query = QueryBuilder::<Sqlite>::new(
             "select run_id, pinned, body from comments
-              where author_type = 'agent' and run_id in ",
+              where author_type = 'agent' and replies_to_comment_id is null and run_id in ",
         );
         push_ids(&mut query, ids);
         query.push(" order by julianday(created_at), rowid");

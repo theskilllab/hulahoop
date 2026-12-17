@@ -326,6 +326,7 @@ pub(super) async fn comments_json(
         body,
         pinned,
         created_at,
+        replies_to_comment_id,
     } in rows
     {
         comments.push(json!({
@@ -335,6 +336,7 @@ pub(super) async fn comments_json(
             "body": cut(&body, MAX_COMMENT_BYTES),
             "pinned": pinned,
             "created_at": created_at,
+            "replies_to": replies_to_comment_id,
         }));
     }
     Ok(json!({ "comments": comments }))

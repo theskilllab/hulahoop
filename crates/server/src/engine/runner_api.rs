@@ -39,6 +39,8 @@ impl Engine {
             .map(|run| run.status))
     }
 
+    /// Store an event a runner streamed. A `first_words` event may also post
+    /// the agent's reply; a failure there is logged, never the runner's.
     pub async fn append_event(
         &self,
         run_id: Uuid,
@@ -47,7 +49,13 @@ impl Engine {
     ) -> Result<()> {
         RunService::new(&self.db)
             .append_event(run_id, kind, &payload.to_string())
-            .await
+            .await?;
+        if kind == "first_words" {
+            if let Err(error) = self.first_words_said(run_id, &payload).await {
+                tracing::warn!(%run_id, "posting the agent's first words: {error:#}");
+            }
+        }
+        Ok(())
     }
 
     /// Whether `run` was created before the server that dropped the text

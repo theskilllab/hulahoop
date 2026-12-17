@@ -52,15 +52,16 @@ struct Named {
 impl Engine {
     /// Everything after the answer is written and the status restored: the
     /// turns of the status, the agent the answer names, the notes, and the
-    /// dispatch. `routed` is the answer comment and its text when its
-    /// mentions are to be read.
+    /// dispatch. `said` is the answer comment and its text, when one was
+    /// written; `route` says whether its mentions are to be read.
     pub(super) async fn continue_after_answer(
         &self,
         issue_id: Uuid,
         restored: IssueStatus,
         asked: bool,
         asking_run: Option<Uuid>,
-        routed: Option<(Uuid, &str)>,
+        said: Option<(Uuid, &str)>,
+        route: bool,
     ) -> Result<Issue> {
         // An answer resumes the status where it stopped: only the asker needs
         // it, so agents that had their turn before the question stay served.
@@ -71,7 +72,7 @@ impl Engine {
         {
             tracing::warn!(%issue_id, "resuming the turns of the status: {error:#}");
         }
-        let named = match (routed, asking_run) {
+        let named = match (said.filter(|_| route), asking_run) {
             (Some((comment, answer)), Some(run)) => {
                 // A mention that cannot be acted on never holds the answer up:
                 // the asker resumes as it would with no mention.
@@ -86,6 +87,9 @@ impl Engine {
             _ => None,
         };
         self.dispatch_answered(issue_id).await?;
+        if let Some((comment, _)) = said {
+            self.started_by(issue_id, comment).await;
+        }
         if let Some(named) = named {
             self.pass_over_if_judged(issue_id, &named).await?;
         }
