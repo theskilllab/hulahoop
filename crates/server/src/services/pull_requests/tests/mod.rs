@@ -11,9 +11,8 @@ mod conflict_checks;
 pub(super) async fn repository() -> (TestDb, Uuid) {
     let (db, workspace_id) = TestDb::new("pulls").await;
     let project_id = Uuid::now_v7();
-    let mut tx = db.pool.begin().await.unwrap();
     ProjectService::create_in(
-        &mut tx,
+        &db.orm,
         NewProject {
             id: project_id,
             workspace_id,
@@ -25,7 +24,7 @@ pub(super) async fn repository() -> (TestDb, Uuid) {
     .await
     .unwrap();
     let repo = RepoService::create_in(
-        &mut tx,
+        &db.orm,
         NewRepo {
             project_id,
             name: "app",
@@ -36,7 +35,6 @@ pub(super) async fn repository() -> (TestDb, Uuid) {
     )
     .await
     .unwrap();
-    tx.commit().await.unwrap();
     (db, repo)
 }
 

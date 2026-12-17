@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::testing::TestDb;
+use sea_orm::TransactionTrait;
 
 async fn database() -> TestDb {
     let (db, _) = TestDb::new("connectors").await;
@@ -85,9 +86,9 @@ async fn a_secret_is_swapped_only_for_the_one_that_was_read() {
 async fn a_plan_and_a_label_belong_to_a_stored_row_and_go_with_it() {
     let db = database().await;
     let connectors = ConnectorService::new(&db);
-    let mut tx = db.pool.begin().await.unwrap();
+    let tx = db.orm.begin().await.unwrap();
     assert!(
-        !ConnectorService::set_plan_in(&mut tx, "opencode_go", "api_key", Some("pro"))
+        !ConnectorService::set_plan_in(&tx, "opencode_go", "api_key", Some("pro"))
             .await
             .unwrap(),
         "nothing is stored to take a plan"
@@ -98,9 +99,9 @@ async fn a_plan_and_a_label_belong_to_a_stored_row_and_go_with_it() {
         .store("opencode_go", "api_key", "sealed", None)
         .await
         .unwrap();
-    let mut tx = db.pool.begin().await.unwrap();
+    let tx = db.orm.begin().await.unwrap();
     assert!(
-        ConnectorService::set_plan_in(&mut tx, "opencode_go", "api_key", Some("pro"))
+        ConnectorService::set_plan_in(&tx, "opencode_go", "api_key", Some("pro"))
             .await
             .unwrap()
     );

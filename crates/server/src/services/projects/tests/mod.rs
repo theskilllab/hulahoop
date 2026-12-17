@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::testing::TestDb;
+use sea_orm::TransactionTrait;
 
 /// An empty database with its local workspace.
 async fn workspace() -> (TestDb, Uuid) {
@@ -9,9 +10,8 @@ async fn workspace() -> (TestDb, Uuid) {
 
 async fn make(db: &Db, workspace_id: Uuid, name: &str, prefix: &str, color: &str) -> Project {
     let id = Uuid::now_v7();
-    let mut tx = db.pool.begin().await.unwrap();
     ProjectService::create_in(
-        &mut tx,
+        &db.orm,
         NewProject {
             id,
             workspace_id,
@@ -22,7 +22,6 @@ async fn make(db: &Db, workspace_id: Uuid, name: &str, prefix: &str, color: &str
     )
     .await
     .unwrap();
-    tx.commit().await.unwrap();
     ProjectService::new(db).get(id).await.unwrap()
 }
 
@@ -67,9 +66,9 @@ async fn a_project_is_found_by_id_prefix_and_name() {
 async fn a_project_dropped_with_its_transaction_was_never_created() {
     let (db, workspace) = workspace().await;
     let id = Uuid::now_v7();
-    let mut tx = db.pool.begin().await.unwrap();
+    let tx = db.orm.begin().await.unwrap();
     ProjectService::create_in(
-        &mut tx,
+        &tx,
         NewProject {
             id,
             workspace_id: workspace,

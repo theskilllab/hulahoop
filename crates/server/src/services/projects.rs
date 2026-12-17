@@ -4,8 +4,14 @@ use crate::db::{now_rfc3339, Db};
 use crate::model::Project;
 use crate::tenancy::PROJECT_COLORS;
 use anyhow::{anyhow, bail, Result};
-use sqlx::SqliteConnection;
+use hulahoop_entity::prelude::Projects;
+use hulahoop_entity::projects::{ActiveModel, Column};
+use sea_orm::sea_query::Expr;
+use sea_orm::ActiveValue::Set;
+use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use uuid::Uuid;
+
+mod rows;
 
 /// A project to create. The caller has already settled its prefix and colour.
 pub struct NewProject<'a> {
@@ -29,12 +35,8 @@ impl<'a> ProjectService<'a> {
 
     /// One project by id, or `None` when there is none.
     pub async fn find(&self, id: Uuid) -> Result<Option<Project>> {
-        Ok(
-            sqlx::query_as::<_, Project>("select * from projects where id = ?")
-                .bind(id)
-                .fetch_optional(&self.db.pool)
-                .await?,
-        )
+        let row = Projects::find_by_id(id).one(&self.db.orm).await?;
+        row.map(Project::try_from).transpose()
     }
 
     /// One project by id. A missing one is an error.
@@ -46,12 +48,13 @@ impl<'a> ProjectService<'a> {
 
     /// A workspace's projects, oldest first.
     pub async fn list(&self, workspace_id: Uuid) -> Result<Vec<Project>> {
-        Ok(sqlx::query_as::<_, Project>(
-            "select * from projects where workspace_id = ? order by created_at, id",
-        )
-        .bind(workspace_id)
-        .fetch_all(&self.db.pool)
-        .await?)
+        let rows = Projects::find()
+            .filter(Column::WorkspaceId.eq(workspace_id))
+            .order_by_asc(Column::CreatedAt)
+            .order_by_asc(Column::Id)
+            .all(&self.db.orm)
+            .await?;
+        rows.into_iter().map(Project::try_from).collect()
     }
 
     /// The project in a workspace that uses `prefix`. A prefix names a set of
@@ -61,34 +64,35 @@ impl<'a> ProjectService<'a> {
         workspace_id: Uuid,
         prefix: &str,
     ) -> Result<Option<Project>> {
-        Ok(sqlx::query_as::<_, Project>(
-            "select * from projects where workspace_id = ? and prefix = ?",
-        )
-        .bind(workspace_id)
-        .bind(prefix)
-        .fetch_optional(&self.db.pool)
-        .await?)
+        self.find_where(workspace_id, Column::Prefix.eq(prefix))
+            .await
     }
 
     /// The project in a workspace with exactly this name.
     pub async fn find_by_name(&self, workspace_id: Uuid, name: &str) -> Result<Option<Project>> {
-        Ok(sqlx::query_as::<_, Project>(
-            "select * from projects where workspace_id = ? and name = ?",
-        )
-        .bind(workspace_id)
-        .bind(name)
-        .fetch_optional(&self.db.pool)
-        .await?)
+        self.find_where(workspace_id, Column::Name.eq(name)).await
+    }
+
+    /// The one project in a workspace that `condition` picks.
+    async fn find_where(&self, workspace_id: Uuid, condition: Expr) -> Result<Option<Project>> {
+        let row = Projects::find()
+            .filter(Column::WorkspaceId.eq(workspace_id))
+            .filter(condition)
+            .one(&self.db.orm)
+            .await?;
+        row.map(Project::try_from).transpose()
     }
 
     /// The first palette colour no project in the workspace wears, or the
     /// palette's next turn once every colour is taken.
     pub async fn next_color(&self, workspace_id: Uuid) -> Result<&'static str> {
-        let used: Vec<String> =
-            sqlx::query_scalar("select color from projects where workspace_id = ?")
-                .bind(workspace_id)
-                .fetch_all(&self.db.pool)
-                .await?;
+        let used: Vec<String> = Projects::find()
+            .select_only()
+            .column(Column::Color)
+            .filter(Column::WorkspaceId.eq(workspace_id))
+            .into_tuple()
+            .all(&self.db.orm)
+            .await?;
         Ok(PROJECT_COLORS
             .iter()
             .find(|color| !used.iter().any(|u| u == *color))
@@ -98,18 +102,18 @@ impl<'a> ProjectService<'a> {
 
     /// Store a project inside a transaction the caller holds, so it is kept
     /// or dropped together with the repositories created with it.
-    pub async fn create_in(connection: &mut SqliteConnection, new: NewProject<'_>) -> Result<()> {
-        sqlx::query(
-            "insert into projects (id, workspace_id, name, prefix, color, created_at) values (?, ?, ?, ?, ?, ?)",
-        )
-        .bind(new.id)
-        .bind(new.workspace_id)
-        .bind(new.name)
-        .bind(new.prefix)
-        .bind(new.color)
-        .bind(now_rfc3339())
-        .execute(connection)
-        .await?;
+    pub async fn create_in<C: ConnectionTrait>(connection: &C, new: NewProject<'_>) -> Result<()> {
+        let row = ActiveModel {
+            id: Set(new.id),
+            workspace_id: Set(new.workspace_id),
+            name: Set(new.name.to_string()),
+            prefix: Set(Some(new.prefix.to_string())),
+            color: Set(new.color.to_string()),
+            created_at: Set(now_rfc3339()),
+        };
+        Projects::insert(row)
+            .exec_without_returning(connection)
+            .await?;
         Ok(())
     }
 
@@ -128,11 +132,7 @@ impl<'a> ProjectService<'a> {
             self.rename(id, name).await?;
         }
         if let Some(color) = color {
-            sqlx::query("update projects set color = ? where id = ?")
-                .bind(color)
-                .bind(id)
-                .execute(&self.db.pool)
-                .await?;
+            self.set(id, Column::Color, color).await?;
         }
         self.get(id).await
     }
@@ -142,21 +142,22 @@ impl<'a> ProjectService<'a> {
         if name.len() < 2 {
             bail!("a project needs a name");
         }
-        sqlx::query("update projects set name = ? where id = ?")
-            .bind(name)
-            .bind(id)
-            .execute(&self.db.pool)
-            .await?;
+        self.set(id, Column::Name, name).await?;
         self.get(id).await
     }
 
     /// Store a new prefix. The caller has checked it is free and rewrites the
     /// task keys that carried the old one.
     pub async fn set_prefix(&self, id: Uuid, prefix: &str) -> Result<()> {
-        sqlx::query("update projects set prefix = ? where id = ?")
-            .bind(prefix)
-            .bind(id)
-            .execute(&self.db.pool)
+        self.set(id, Column::Prefix, prefix).await
+    }
+
+    /// Store one text column of a project. A missing project is left alone.
+    async fn set(&self, id: Uuid, column: Column, value: &str) -> Result<()> {
+        Projects::update_many()
+            .col_expr(column, Expr::val(value))
+            .filter(Column::Id.eq(id))
+            .exec(&self.db.orm)
             .await?;
         Ok(())
     }

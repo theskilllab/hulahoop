@@ -43,7 +43,6 @@ async fn world() -> World {
     let db = Db::open(&directory).await.unwrap();
     let workspace = db.seed_local().await.unwrap();
     let project = Uuid::now_v7();
-    let mut tx = db.pool.begin().await.unwrap();
     let new = NewProject {
         id: project,
         workspace_id: workspace,
@@ -51,8 +50,7 @@ async fn world() -> World {
         prefix: "BAL",
         color: PROJECT_COLORS[0],
     };
-    ProjectService::create_in(&mut tx, new).await.unwrap();
-    tx.commit().await.unwrap();
+    ProjectService::create_in(&db.orm, new).await.unwrap();
     let repo = RepoService::new(&db)
         .create(NewRepo {
             project_id: project,

@@ -13,7 +13,6 @@ use sea_orm::{
     ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, JoinType, QueryFilter, QueryOrder,
     QueryResult, QuerySelect, RelationTrait, Select, Statement,
 };
-use sqlx::SqliteConnection;
 use uuid::Uuid;
 
 mod rows;
@@ -59,12 +58,12 @@ impl<'a> WorkspaceService<'a> {
 
     /// The ids of every workspace, read through a transaction the caller
     /// holds: the pool would wait on the lock that transaction has.
-    ///
-    /// Stays on sqlx: it joins the sqlx transaction `engine/connectors.rs`
-    /// opens to set a plan. It moves with connectors (HUL-44 sub-task 5).
-    pub async fn ids_in(connection: &mut SqliteConnection) -> Result<Vec<Uuid>> {
-        Ok(sqlx::query_scalar("select id from workspaces")
-            .fetch_all(connection)
+    pub async fn ids_in<C: ConnectionTrait>(connection: &C) -> Result<Vec<Uuid>> {
+        Ok(Workspaces::find()
+            .select_only()
+            .column(Column::Id)
+            .into_tuple()
+            .all(connection)
             .await?)
     }
 

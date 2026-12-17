@@ -18,9 +18,8 @@ mod tool_folders_migration;
 async fn project() -> (TestDb, Uuid) {
     let (db, workspace_id) = TestDb::new("repos").await;
     let id = Uuid::now_v7();
-    let mut tx = db.pool.begin().await.unwrap();
     ProjectService::create_in(
-        &mut tx,
+        &db.orm,
         NewProject {
             id,
             workspace_id,
@@ -31,7 +30,6 @@ async fn project() -> (TestDb, Uuid) {
     )
     .await
     .unwrap();
-    tx.commit().await.unwrap();
     (db, id)
 }
 

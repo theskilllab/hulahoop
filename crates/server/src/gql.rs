@@ -6,6 +6,7 @@ use async_graphql::{
 };
 use chrono::{DateTime, Utc};
 use hulahoop_core::IssueStatus;
+use sea_orm::TransactionTrait;
 use uuid::Uuid;
 
 use crate::auth::{self, AuthError, CurrentUser};
@@ -1162,9 +1163,9 @@ impl Mutation {
             )));
         }
         // The project and its repositories save together or not at all.
-        let mut tx = engine.db.pool.begin().await?;
+        let tx = engine.db.orm.begin().await?;
         ProjectService::create_in(
-            &mut tx,
+            &tx,
             NewProject {
                 id,
                 workspace_id,
@@ -1177,7 +1178,7 @@ impl Mutation {
         let mut repo_ids = Vec::new();
         for (repo_name, remote_url, base_bookmark) in &repos {
             let repo_id = RepoService::create_in(
-                &mut tx,
+                &tx,
                 NewRepo {
                     project_id: id,
                     name: repo_name,

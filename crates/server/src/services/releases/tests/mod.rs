@@ -27,9 +27,8 @@ impl Fixture {
     async fn new() -> Fixture {
         let (db, workspace) = TestDb::new("releases").await;
         let project = Uuid::now_v7();
-        let mut tx = db.pool.begin().await.unwrap();
         ProjectService::create_in(
-            &mut tx,
+            &db.orm,
             NewProject {
                 id: project,
                 workspace_id: workspace,
@@ -40,7 +39,6 @@ impl Fixture {
         )
         .await
         .unwrap();
-        tx.commit().await.unwrap();
         let repo = RepoService::new(&db)
             .create(NewRepo {
                 project_id: project,

@@ -116,8 +116,13 @@ moves with Lumi's sub-task, while `add` inserts through the entity.
 `auth.rs`'s sign-up is a moved opener: it opens its transaction with
 `db.orm.begin()`, and `InviteService::spend_in`, `UserService::create_in` and
 `MemberService::join_in` take any `ConnectionTrait`, so the transaction and
-`&db.orm` both fit. `WorkspaceService::ids_in` waits for its caller: it joins
-the sqlx transaction `engine/connectors.rs` opens, and moves with connectors.
+`&db.orm` both fit.
+
+`Engine::set_connector_plan` and the `create_project` mutation are moved
+openers too. Each runs one statement from an area not yet moved:
+`CostService::save_plan_fee_in` and `RepoService::create_in` keep their SQL
+and run it through `execute_raw`, with a line naming the sub-task that will
+type it (costs, 9; repositories, 8).
 
 ## What stays on sqlx
 

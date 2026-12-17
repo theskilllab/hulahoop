@@ -12,6 +12,7 @@ use crate::vault::Vault;
 use crate::{github, signin};
 use hulahoop_core::credential;
 use hulahoop_core::credential::PI_AUTH_FILE;
+use sea_orm::TransactionTrait;
 use std::env;
 use std::fs::{DirBuilder, OpenOptions};
 use std::process::Stdio;
@@ -640,9 +641,9 @@ impl Engine {
             None => None,
         };
         // The plan and Cost control's copy of it change together or not at all.
-        let mut transaction = self.db.pool.begin().await?;
+        let transaction = self.db.orm.begin().await?;
         let updated = ConnectorService::set_plan_in(
-            &mut transaction,
+            &transaction,
             entry.provider,
             entry.kind,
             plan.map(|plan| plan.id),
@@ -653,9 +654,9 @@ impl Engine {
         }
         if let Some((plan, fee)) = plan.and_then(|plan| plan.fee.map(|fee| (plan, fee))) {
             let label = format!("{} · {}", entry.name, plan.name);
-            let workspaces = WorkspaceService::ids_in(&mut transaction).await?;
+            let workspaces = WorkspaceService::ids_in(&transaction).await?;
             for workspace in workspaces {
-                CostService::save_plan_fee_in(&mut transaction, workspace, entry.id, &label, fee)
+                CostService::save_plan_fee_in(&transaction, workspace, entry.id, &label, fee)
                     .await?;
             }
         }
