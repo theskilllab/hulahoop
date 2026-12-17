@@ -202,12 +202,14 @@ const reducedMotion = (text: string) =>
     .map((match) => match[1])
     .join("\n");
 
-describe("the tab bar and the Lumi button sit 16 points from the bottom edge, above a banner", () => {
-  it("defines --banner-h, --tabbar-bottom and --tabbar-clear on the phone, the safe area left out", () => {
+describe("the tab bar and the Lumi button sit 28 points from the bottom edge, above a banner", () => {
+  it("defines --banner-h, --tabbar-gap, --tabbar-bottom and --tabbar-clear on the phone, the safe area left out", () => {
     const root = exactBodies(phoneCss, PHONE);
     expect(anyDeclares(root, "--banner-h", "0px")).toBe(true);
-    expect(anyDeclares(root, "--tabbar-bottom", "calc(var(--s4) + var(--banner-h))")).toBe(true);
-    expect(anyDeclares(root, "--tabbar-clear", "calc(var(--tabbar-h) + 2 * var(--s4) + var(--banner-h))")).toBe(true);
+    expect(anyDeclares(root, "--tabbar-gap", "28px")).toBe(true);
+    expect(anyDeclares(root, "--tabbar-bottom", "calc(var(--tabbar-gap) + var(--banner-h))")).toBe(true);
+    expect(anyDeclares(root, "--tabbar-clear", "calc(var(--tabbar-h) + var(--tabbar-gap) + var(--s4) + var(--banner-h))")).toBe(true);
+    expect(anyMatches(root, /--tabbar-bottom:[^;]*--safe-bottom/)).toBe(false);
     expect(anyMatches(root, /--tabbar-clear:[^;]*--safe-bottom/)).toBe(false);
   });
 
