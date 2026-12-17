@@ -1,9 +1,10 @@
 /**
  * A pull request's detail on a phone, checked as stylesheet text: what the
  * measuring check in WebKitGTK cannot see. iOS enlarges text in blocks wider
- * than the screen, and WebKitGTK never does, so only this text check (and a
- * device) shows the diff is kept at its own size. Keeping every new rule
- * scoped to the phone is what leaves the desktop and iPad views as they are.
+ * than the screen, and WebKitGTK never does; the root rule in `phone.css`
+ * keeps the diff at its own size, and `phoneLayout.test.ts` asserts it.
+ * Keeping every new rule scoped to the phone is what leaves the desktop and
+ * iPad views as they are.
  */
 import { describe, expect, it } from "vitest";
 import css from "./styles.css?raw";
@@ -56,18 +57,10 @@ describe("the diff's phone sheet", () => {
     expect(unscoped).toEqual([]);
   });
 
-  it("keeps iOS from enlarging the diff's code", () => {
-    const bodies = rulesOf(diffViewCss)
-      .filter((rule) => rule.selectors.includes(`${PHONE} .diff-code`))
-      .map((rule) => rule.body);
-    expect(bodies.some((body) => declares(body, "-webkit-text-size-adjust", "100%")), "-webkit-text-size-adjust: 100%").toBe(true);
-    expect(bodies.some((body) => declares(body, "text-size-adjust", "100%")), "text-size-adjust: 100%").toBe(true);
-  });
-
-  it("switches inflation off nowhere else", () => {
+  it("leaves text-size-adjust to the phone's root rule", () => {
     for (const [name, text] of [
+      ["DiffView.css", diffViewCss],
       ["styles.css", css],
-      ["phone.css", phoneCss],
       ["phone.pulls.css", phonePullsCss],
     ]) {
       expect(text, name).not.toMatch(/text-size-adjust/);

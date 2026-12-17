@@ -320,3 +320,22 @@ describe("a pushed detail keeps Back above what scrolls", () => {
     expect(anyDeclares(scroll, "padding-bottom", "var(--safe-bottom)")).toBe(true);
   });
 });
+
+describe("iOS does not enlarge text on a phone", () => {
+  const rootBodies = () => rules(phoneCss).filter((rule) => rule.selectors.includes(PHONE)).map((rule) => rule.body);
+
+  it("the phone's root rule sets text-size-adjust to 100%, prefixed and not", () => {
+    expect(anyDeclares(rootBodies(), "-webkit-text-size-adjust", "100%"), "-webkit-text-size-adjust: 100%").toBe(true);
+    expect(anyDeclares(rootBodies(), "text-size-adjust", "100%"), "text-size-adjust: 100%").toBe(true);
+  });
+
+  it("no other rule sets it", () => {
+    expect(css, "styles.css").not.toMatch(/text-size-adjust/);
+    for (const [name, text] of Object.entries(componentSheets)) expect(text, name).not.toMatch(/text-size-adjust/);
+    const elsewhere = rules(phoneCss)
+      .filter((rule) => /text-size-adjust/.test(rule.body))
+      .filter((rule) => rule.selectors.length !== 1 || rule.selectors[0] !== PHONE)
+      .map((rule) => rule.selectors.join(", "));
+    expect(elsewhere).toEqual([]);
+  });
+});
