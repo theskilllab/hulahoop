@@ -33,6 +33,12 @@
   /* Set by keyboardInset.ts while the keyboard is up. */
   --keyboard-h: 0px;
 }
+/* iOS enlarges text in blocks wider than the screen (a diff, a code block, a
+   wide table). The phone's sizes are set on purpose, so that is off everywhere. */
+[data-device="phone"] {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
 /* Every control a finger presses is at least a tap tall; a text link and a
    checkbox keep their own size, a group row is taller still, and a pill, a
    segment, a switch and the sub-task marker are drawn small with a tap area
