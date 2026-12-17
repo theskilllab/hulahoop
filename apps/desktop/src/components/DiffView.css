@@ -4,9 +4,6 @@
   --diff-row: 20px;
   font-size: var(--fs-xs);
   line-height: var(--diff-row);
-  /* iOS enlarges text in blocks wider than the screen, which drew this 13px code at 20. */
-  -webkit-text-size-adjust: 100%;
-  text-size-adjust: 100%;
 }
 [data-device="phone"] .diff-line { position: relative; }
 [data-device="phone"] .diff-line.hunk { background: var(--hunk-bg); }
