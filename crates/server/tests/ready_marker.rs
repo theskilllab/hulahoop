@@ -13,7 +13,7 @@ use chrono::{Duration, Utc};
 use hulahoop_core::contract;
 use hulahoop_server::api::ApiState;
 use hulahoop_server::auth::{self, CurrentUser};
-use hulahoop_server::db::Db;
+use hulahoop_server::db::{migrations, Db};
 use hulahoop_server::engine::Engine;
 use hulahoop_server::gql;
 use hulahoop_server::services::task_proposals::NewTaskProposal;
@@ -598,7 +598,7 @@ async fn database_before(dir: &Path, version: i64) -> sqlx::SqlitePool {
         .connect_with(options)
         .await
         .unwrap();
-    let full = sqlx::migrate!("./migrations");
+    let full = migrations();
     let before = Migrator {
         migrations: Cow::Owned(
             full.iter()

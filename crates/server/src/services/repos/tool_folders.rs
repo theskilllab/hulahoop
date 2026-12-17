@@ -11,6 +11,7 @@ use anyhow::{anyhow, bail, Result};
 use async_graphql::SimpleObject;
 use chrono::{DateTime, Utc};
 use hulahoop_core::environment;
+use sqlx::AssertSqlSafe;
 use uuid::Uuid;
 
 /// The longest folder path, in bytes.
@@ -132,9 +133,9 @@ const SELECT: &str = "select f.id, f.repo_id, f.path, f.on_path, f.why, f.state,
 impl RepoService<'_> {
     /// Every folder a repository records, whatever its state, oldest first.
     pub async fn tool_folders(&self, repo_id: Uuid) -> Result<Vec<ToolFolder>> {
-        let rows = sqlx::query_as::<_, Row>(&format!(
+        let rows = sqlx::query_as::<_, Row>(AssertSqlSafe(format!(
             "{SELECT} where f.repo_id = ? order by f.created_at, f.id"
-        ))
+        )))
         .bind(repo_id)
         .fetch_all(&self.db.pool)
         .await?;
@@ -143,7 +144,7 @@ impl RepoService<'_> {
 
     /// The folder with that id.
     pub async fn tool_folder(&self, id: Uuid) -> Result<ToolFolder> {
-        let row = sqlx::query_as::<_, Row>(&format!("{SELECT} where f.id = ?"))
+        let row = sqlx::query_as::<_, Row>(AssertSqlSafe(format!("{SELECT} where f.id = ?")))
             .bind(id)
             .fetch_optional(&self.db.pool)
             .await?
@@ -153,10 +154,10 @@ impl RepoService<'_> {
 
     /// The folders run `run_id` asked for that nobody has decided yet.
     pub async fn pending_asked_by(&self, run_id: Uuid) -> Result<Vec<ToolFolder>> {
-        let rows = sqlx::query_as::<_, Row>(&format!(
+        let rows = sqlx::query_as::<_, Row>(AssertSqlSafe(format!(
             "{SELECT} where f.asked_by_run = ? and f.state = 'pending'
              order by f.created_at, f.id"
-        ))
+        )))
         .bind(run_id)
         .fetch_all(&self.db.pool)
         .await?;
@@ -282,11 +283,13 @@ impl RepoService<'_> {
     }
 
     async fn folder_at(&self, repo_id: Uuid, path: &str) -> Result<Option<ToolFolder>> {
-        let row = sqlx::query_as::<_, Row>(&format!("{SELECT} where f.repo_id = ? and f.path = ?"))
-            .bind(repo_id)
-            .bind(path)
-            .fetch_optional(&self.db.pool)
-            .await?;
+        let row = sqlx::query_as::<_, Row>(AssertSqlSafe(format!(
+            "{SELECT} where f.repo_id = ? and f.path = ?"
+        )))
+        .bind(repo_id)
+        .bind(path)
+        .fetch_optional(&self.db.pool)
+        .await?;
         Ok(row.map(ToolFolder::from))
     }
 

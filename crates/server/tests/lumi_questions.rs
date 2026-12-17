@@ -254,7 +254,7 @@ impl Fixture {
             .unwrap()
     }
 
-    async fn count(&self, sql: &str, task: Uuid) -> i64 {
+    async fn count(&self, sql: &'static str, task: Uuid) -> i64 {
         sqlx::query_scalar(sql)
             .bind(task)
             .fetch_one(&self.engine.db.pool)

@@ -5,6 +5,7 @@
 use super::{CachedPull, PullRequestService, LINKED_ONLY, SELECT};
 use anyhow::Result;
 use chrono::{DateTime, Utc};
+use sqlx::AssertSqlSafe;
 use uuid::Uuid;
 
 impl PullRequestService<'_> {
@@ -55,10 +56,10 @@ impl PullRequestService<'_> {
     /// Open pull requests of linked repositories whose conflict check is open
     /// and has been asked about fewer than `limit` extra times.
     pub async fn waiting_conflict_checks(&self, limit: i64) -> Result<Vec<CachedPull>> {
-        Ok(sqlx::query_as::<_, CachedPull>(&format!(
+        Ok(sqlx::query_as::<_, CachedPull>(AssertSqlSafe(format!(
             "{SELECT} where {LINKED_ONLY} and p.state = 'open'
                 and p.conflict_check_since is not null and p.conflict_check_asks < ?"
-        ))
+        )))
         .bind(limit)
         .fetch_all(&self.db.pool)
         .await?)

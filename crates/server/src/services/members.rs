@@ -7,7 +7,7 @@
 use crate::db::Db;
 use crate::model::WorkspaceMember;
 use anyhow::Result;
-use sqlx::SqliteConnection;
+use sqlx::{AssertSqlSafe, SqliteConnection};
 use uuid::Uuid;
 
 /// True for a row that is not the workspace's last owner. It is part of the
@@ -113,10 +113,10 @@ impl<'a> MemberService<'a> {
     /// person is not a member, or the change would leave the workspace with
     /// no owner. Making an owner an owner again counts as a change.
     pub async fn set_role(&self, workspace_id: Uuid, user_id: Uuid, role: &str) -> Result<bool> {
-        let changed = sqlx::query(&format!(
+        let changed = sqlx::query(AssertSqlSafe(format!(
             "update workspace_members set role = ? where workspace_id = ? and user_id = ? \
              and (? = 'owner' or {NOT_LAST_OWNER})"
-        ))
+        )))
         .bind(role)
         .bind(workspace_id)
         .bind(user_id)
@@ -131,9 +131,9 @@ impl<'a> MemberService<'a> {
     /// Take a person out of a workspace. Returns `false` when nothing
     /// changed: they are not a member, or they are its last owner.
     pub async fn remove(&self, workspace_id: Uuid, user_id: Uuid) -> Result<bool> {
-        let removed = sqlx::query(&format!(
+        let removed = sqlx::query(AssertSqlSafe(format!(
             "delete from workspace_members where workspace_id = ? and user_id = ? and {NOT_LAST_OWNER}"
-        ))
+        )))
         .bind(workspace_id)
         .bind(user_id)
         .bind(workspace_id)

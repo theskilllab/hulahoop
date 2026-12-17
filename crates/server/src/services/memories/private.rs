@@ -9,6 +9,7 @@ use anyhow::{bail, Result};
 use hulahoop_core::memory::{
     fts_query, normalize_tokens, similarity, MEMORY_DEDUPE_MIN, ONBOARDING,
 };
+use sqlx::AssertSqlSafe;
 use std::cmp::Reverse;
 use uuid::Uuid;
 
@@ -81,7 +82,7 @@ impl MemoryService<'_> {
         if !include_archived {
             sql.push_str(" and m.replaced_by is null and m.archived_at is null");
         }
-        let mut rows = sqlx::query_as::<_, Memory>(&sql)
+        let mut rows = sqlx::query_as::<_, Memory>(AssertSqlSafe(sql))
             .bind(workspace_id)
             .bind(user);
         if let Some(words) = words {

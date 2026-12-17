@@ -6,6 +6,7 @@ use super::ArtifactService;
 use anyhow::Result;
 use async_graphql::SimpleObject;
 use chrono::{DateTime, Utc};
+use sqlx::AssertSqlSafe;
 use std::path::PathBuf;
 use uuid::Uuid;
 
@@ -40,10 +41,10 @@ const TASK_FILE_COLUMNS: &str =
 impl ArtifactService<'_> {
     /// The files attached to one task, oldest first, the order they were added.
     pub async fn files_of_issue(&self, issue_id: Uuid) -> Result<Vec<TaskFile>> {
-        Ok(sqlx::query_as::<_, TaskFile>(&format!(
+        Ok(sqlx::query_as::<_, TaskFile>(AssertSqlSafe(format!(
             "select {TASK_FILE_COLUMNS} from artifact_files f join artifacts a on a.id = f.artifact_id
               where a.issue_id = ? order by f.created_at, f.id"
-        ))
+        )))
         .bind(issue_id)
         .fetch_all(&self.db.pool)
         .await?)

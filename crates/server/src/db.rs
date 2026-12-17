@@ -121,7 +121,7 @@ pub async fn schema_version(data_dir: &Path) -> anyhow::Result<Option<SchemaVers
     };
     pool.close().await;
 
-    let known: Vec<i64> = sqlx::migrate!("./migrations")
+    let known: Vec<i64> = migrations()
         .iter()
         .map(|migration| migration.version)
         .collect();
@@ -133,10 +133,11 @@ pub async fn schema_version(data_dir: &Path) -> anyhow::Result<Option<SchemaVers
     }))
 }
 
-/// Migrations run on their own connection with foreign keys off. sqlx wraps
-/// every SQLite migration in a transaction, where `PRAGMA foreign_keys = OFF`
-/// is ignored, so a migration that rebuilds a parent table (`drop table
-/// issues`) would otherwise either cascade-delete its children or fail on them.
+/// Migrations run on their own connection with foreign keys off. Every
+/// migration runs in a transaction ([`migrations`] says so), where
+/// `PRAGMA foreign_keys = OFF` is ignored, so a migration that rebuilds a
+/// parent table (`drop table issues`) would otherwise either cascade-delete
+/// its children or fail on them.
 /// The rebuilt schema is checked afterwards, so a migration that leaves a
 /// dangling reference still refuses to start.
 async fn migrate(options: &SqliteConnectOptions) -> anyhow::Result<()> {
@@ -146,7 +147,7 @@ async fn migrate(options: &SqliteConnectOptions) -> anyhow::Result<()> {
         .connect_with(options.clone().foreign_keys(false))
         .await
         .context("opening the SQLite database")?;
-    sqlx::migrate!("./migrations")
+    migrations()
         .run(&pool)
         .await
         .context("running migrations")?;
@@ -393,7 +394,7 @@ mod backup_tests {
             .connect_with(options)
             .await
             .expect("pool");
-        let full = sqlx::migrate!("./migrations");
+        let full = migrations();
         let before = Migrator {
             migrations: Cow::Owned(
                 full.iter()
@@ -485,7 +486,7 @@ mod backup_tests {
             .connect_with(options)
             .await
             .expect("pool");
-        let full = sqlx::migrate!("./migrations");
+        let full = migrations();
         let before = Migrator {
             migrations: Cow::Owned(
                 full.iter()
@@ -550,7 +551,7 @@ mod backup_tests {
             .connect_with(options)
             .await
             .expect("pool");
-        let full = sqlx::migrate!("./migrations");
+        let full = migrations();
         let before = Migrator {
             migrations: Cow::Owned(
                 full.iter()

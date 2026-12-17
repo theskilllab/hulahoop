@@ -9,7 +9,7 @@ use anyhow::Result;
 use chrono::Utc;
 use serde::Serialize;
 use sqlx::sqlite::SqliteRow;
-use sqlx::{FromRow, Row, SqliteConnection};
+use sqlx::{AssertSqlSafe, FromRow, Row, SqliteConnection};
 use uuid::Uuid;
 
 mod projects;
@@ -246,7 +246,7 @@ impl<'a> CostService<'a> {
         where i.workspace_id = ? and unixepoch(r.finished_at) >= ? and unixepoch(r.finished_at) < ?
         and (? is null or r.agent_id = ?) and (? is null or {MODEL} = ?)"
         );
-        Ok(sqlx::query_as(&sql)
+        Ok(sqlx::query_as(AssertSqlSafe(sql))
             .bind(scope.workspace_id)
             .bind(scope.start)
             .bind(scope.end)
@@ -270,7 +270,7 @@ impl<'a> CostService<'a> {
         where i.workspace_id = ? and unixepoch(r.finished_at) >= ? and unixepoch(r.finished_at) < ?
         and (? is null or r.agent_id = ?) and (? is null or {MODEL} = ?) {status}
         group by {dimension} order by equivalent_usd desc, runs desc");
-        Ok(sqlx::query_as(&sql)
+        Ok(sqlx::query_as(AssertSqlSafe(sql))
             .bind(scope.workspace_id)
             .bind(scope.start)
             .bind(scope.end)
@@ -284,13 +284,13 @@ impl<'a> CostService<'a> {
 
     /// The sums per day and model, in date order.
     pub async fn daily_models(&self, scope: Scope<'_>) -> Result<Vec<DailyModel>> {
-        Ok(sqlx::query_as(&format!(
+        Ok(sqlx::query_as(AssertSqlSafe(format!(
             "select date(r.finished_at) as day, {MODEL} as model, {TOTALS}
         from runs r join issues i on i.id = r.issue_id where i.workspace_id = ?
         and unixepoch(r.finished_at) >= ? and unixepoch(r.finished_at) < ?
         and (? is null or r.agent_id = ?) and (? is null or {MODEL} = ?)
         group by day, model order by day, model"
-        ))
+        )))
         .bind(scope.workspace_id)
         .bind(scope.start)
         .bind(scope.end)
@@ -304,24 +304,26 @@ impl<'a> CostService<'a> {
 
     /// What the tasks merged in scope took.
     pub async fn cohort(&self, scope: Scope<'_>) -> Result<Cohort> {
-        Ok(sqlx::query_as(&named(&format!("select {COHORT}")))
-            .bind(scope.workspace_id)
-            .bind(scope.start)
-            .bind(scope.end)
-            .bind(scope.agent_id)
-            .bind(scope.agent_id)
-            .bind(scope.model)
-            .bind(scope.model)
-            .fetch_one(&self.db.pool)
-            .await?)
+        Ok(
+            sqlx::query_as(AssertSqlSafe(named(&format!("select {COHORT}"))))
+                .bind(scope.workspace_id)
+                .bind(scope.start)
+                .bind(scope.end)
+                .bind(scope.agent_id)
+                .bind(scope.agent_id)
+                .bind(scope.model)
+                .bind(scope.model)
+                .fetch_one(&self.db.pool)
+                .await?,
+        )
     }
 
     /// The same cohort split by model: what each model spent on the merged
     /// tasks it worked on.
     pub async fn model_cohorts(&self, scope: Scope<'_>) -> Result<Vec<ModelCohort>> {
-        Ok(sqlx::query_as(&named(&format!(
+        Ok(sqlx::query_as(AssertSqlSafe(named(&format!(
             "select {MODEL} as label, {COHORT} group by label order by label"
-        )))
+        ))))
         .bind(scope.workspace_id)
         .bind(scope.start)
         .bind(scope.end)
@@ -335,12 +337,12 @@ impl<'a> CostService<'a> {
 
     /// Every agent and model that have finished a run together in a workspace.
     pub async fn pairs(&self, workspace_id: Uuid) -> Result<Vec<Pair>> {
-        Ok(sqlx::query_as(&named(
+        Ok(sqlx::query_as(AssertSqlSafe(named(
             "select distinct r.agent_id, {MODEL} as model
         from runs r join issues i on i.id = r.issue_id
         where i.workspace_id = ? and r.agent_id is not null and r.finished_at is not null
         order by model",
-        ))
+        )))
         .bind(workspace_id)
         .fetch_all(&self.db.pool)
         .await?)
@@ -349,12 +351,12 @@ impl<'a> CostService<'a> {
     /// How many open tasks had a failed or timed-out run in scope: not merged
     /// and not abandoned.
     pub async fn unsuccessful_tasks(&self, scope: Scope<'_>) -> Result<i64> {
-        Ok(sqlx::query_scalar(&named(
+        Ok(sqlx::query_scalar(AssertSqlSafe(named(
             "select count(distinct i.id) from issues i join runs r on r.issue_id = i.id
         where i.workspace_id = ? and i.merged_at is null and i.abandon_reason is null and r.status in ('failed', 'timed_out')
         and unixepoch(r.finished_at) >= ? and unixepoch(r.finished_at) < ?
         and (? is null or r.agent_id = ?) and (? is null or {MODEL} = ?)",
-        ))
+        )))
         .bind(scope.workspace_id)
         .bind(scope.start)
         .bind(scope.end)
@@ -368,7 +370,7 @@ impl<'a> CostService<'a> {
 
     /// The newest `limit` failed or timed-out runs in scope.
     pub async fn failures(&self, scope: Scope<'_>, limit: i64) -> Result<Vec<Failure>> {
-        Ok(sqlx::query_as(&named(
+        Ok(sqlx::query_as(AssertSqlSafe(named(
             "select r.id, i.id as issue_id,
         i.issue_key, i.title as issue_title,
         coalesce(a.name,'unknown') as agent, {MODEL} as model, coalesce(r.failure_category,'uncategorized') as reason,
@@ -379,7 +381,7 @@ impl<'a> CostService<'a> {
         and unixepoch(r.finished_at) >= ? and unixepoch(r.finished_at) < ?
         and (? is null or r.agent_id = ?) and (? is null or {MODEL} = ?)
         order by r.finished_at desc limit ?",
-        ))
+        )))
         .bind(scope.workspace_id)
         .bind(scope.start)
         .bind(scope.end)

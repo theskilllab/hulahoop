@@ -6,7 +6,7 @@ use super::{CostService, Scope, Totals, MODEL, TOTALS};
 use anyhow::Result;
 use serde::Serialize;
 use sqlx::sqlite::SqliteRow;
-use sqlx::{FromRow, Row};
+use sqlx::{AssertSqlSafe, FromRow, Row};
 use uuid::Uuid;
 
 /// What one project's runs used and cost.
@@ -68,7 +68,7 @@ impl CostService<'_> {
             {} group by i.project_id order by project, project_id",
             runs_in_scope()
         );
-        Ok(sqlx::query_as(&sql)
+        Ok(sqlx::query_as(AssertSqlSafe(sql))
             .bind(scope.workspace_id)
             .bind(scope.start)
             .bind(scope.end)
@@ -88,7 +88,7 @@ impl CostService<'_> {
             {} group by day, i.project_id order by day, project, project_id",
             runs_in_scope()
         );
-        Ok(sqlx::query_as(&sql)
+        Ok(sqlx::query_as(AssertSqlSafe(sql))
             .bind(scope.workspace_id)
             .bind(scope.start)
             .bind(scope.end)

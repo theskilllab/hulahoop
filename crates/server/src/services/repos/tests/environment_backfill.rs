@@ -2,7 +2,7 @@
 //! so it records the flake; its commands stay unrecorded until a run fills
 //! them.
 
-use crate::db::Db;
+use crate::db::{migrations, Db};
 use crate::services::RepoService;
 use hulahoop_core::contract;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
@@ -29,7 +29,7 @@ async fn a_repository_from_before_0050_records_the_flake_and_no_commands() {
         .connect_with(options)
         .await
         .unwrap();
-    let mut before = sqlx::migrate!("./migrations");
+    let mut before = migrations();
     before.migrations = before
         .migrations
         .iter()

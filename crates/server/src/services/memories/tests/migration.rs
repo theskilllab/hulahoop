@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::changes::Changes;
-use crate::db::Db;
+use crate::db::{migrations, Db};
 use chrono::Utc;
 use hulahoop_core::contract;
 use sqlx::migrate::Migrator;
@@ -38,7 +38,7 @@ async fn notes_written_before_the_rebuild_keep_their_rowid_and_stay_searchable()
         .connect_with(options)
         .await
         .unwrap();
-    let full = sqlx::migrate!("./migrations");
+    let full = migrations();
     let before = Migrator {
         migrations: Cow::Owned(
             full.iter()

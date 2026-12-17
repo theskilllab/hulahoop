@@ -8,7 +8,7 @@ use crate::db::{now_rfc3339, Db};
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use sqlx::FromRow;
+use sqlx::{AssertSqlSafe, FromRow};
 use uuid::Uuid;
 
 /// The states a proposal is in: waiting, turned into a task, or turned down.
@@ -112,10 +112,10 @@ impl<'a> TaskProposalService<'a> {
     /// A workspace's proposals in one state, newest first, with the names
     /// they are read by.
     pub async fn listed(&self, workspace_id: Uuid, state: &str) -> Result<Vec<Listed>> {
-        Ok(sqlx::query_as::<_, Listed>(&format!(
+        Ok(sqlx::query_as::<_, Listed>(AssertSqlSafe(format!(
             "{LISTED} where p.workspace_id = ? and p.state = ?
               order by p.created_at desc, p.id desc"
-        ))
+        )))
         .bind(workspace_id)
         .bind(state)
         .fetch_all(&self.db.pool)
@@ -125,12 +125,12 @@ impl<'a> TaskProposalService<'a> {
     /// The proposal a task was filed from, or `None` for a task no proposal
     /// became.
     pub async fn of_task(&self, task_id: Uuid) -> Result<Option<Listed>> {
-        Ok(
-            sqlx::query_as::<_, Listed>(&format!("{LISTED} where p.task_id = ? limit 1"))
-                .bind(task_id)
-                .fetch_optional(&self.db.pool)
-                .await?,
-        )
+        Ok(sqlx::query_as::<_, Listed>(AssertSqlSafe(format!(
+            "{LISTED} where p.task_id = ? limit 1"
+        )))
+        .bind(task_id)
+        .fetch_optional(&self.db.pool)
+        .await?)
     }
 
     /// File a proposal as open and return it.
@@ -174,10 +174,10 @@ impl<'a> TaskProposalService<'a> {
         project_id: Option<Uuid>,
         limit: i64,
     ) -> Result<Vec<Listed>> {
-        Ok(sqlx::query_as::<_, Listed>(&format!(
+        Ok(sqlx::query_as::<_, Listed>(AssertSqlSafe(format!(
             "{LISTED} where p.workspace_id = ? and p.project_id is ? and p.state = 'open'
               order by p.created_at desc, p.id desc limit ?"
-        ))
+        )))
         .bind(workspace_id)
         .bind(project_id)
         .bind(limit)

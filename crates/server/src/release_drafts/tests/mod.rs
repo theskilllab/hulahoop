@@ -25,6 +25,7 @@ use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use serde_json::{json, Value};
+use sqlx::AssertSqlSafe;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -486,12 +487,14 @@ impl World {
     /// Sets a publish column on a stored row directly, as HUL-252 will.
     pub(crate) async fn set_column(&self, id: &Value, column: &str, value: Option<&str>) {
         let id: Uuid = id.as_str().unwrap().parse().unwrap();
-        sqlx::query(&format!("update releases set {column} = ? where id = ?"))
-            .bind(value)
-            .bind(id)
-            .execute(&self.engine.db.pool)
-            .await
-            .unwrap();
+        sqlx::query(AssertSqlSafe(format!(
+            "update releases set {column} = ? where id = ?"
+        )))
+        .bind(value)
+        .bind(id)
+        .execute(&self.engine.db.pool)
+        .await
+        .unwrap();
     }
 }
 

@@ -1,7 +1,7 @@
 //! Migration 0051: what a repository recorded before recordings were kept
 //! is marked as recorded by the upgrade, naming nobody.
 
-use crate::db::Db;
+use crate::db::{migrations, Db};
 use crate::services::RepoService;
 use hulahoop_core::contract;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
@@ -29,7 +29,7 @@ async fn a_repository_recorded_before_0051_has_three_upgrade_recordings() {
         .connect_with(options)
         .await
         .unwrap();
-    let mut before = sqlx::migrate!("./migrations");
+    let mut before = migrations();
     before.migrations = before
         .migrations
         .iter()

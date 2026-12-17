@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::services::IssueLinkService;
+use sqlx::AssertSqlSafe;
 
 const AT: &str = "2026-12-01T12:00:00+00:00";
 
@@ -371,7 +372,7 @@ async fn the_migration_gives_each_piece_its_earliest_run_as_its_place() {
     old_run(&world, shelved, "2026-01-01T09:00:00+00:00").await;
     let fresh = task(&world, 5, true).await;
 
-    sqlx::query(&backfill_sql())
+    sqlx::query(AssertSqlSafe(backfill_sql()))
         .execute(&world.engine.db.pool)
         .await
         .unwrap();

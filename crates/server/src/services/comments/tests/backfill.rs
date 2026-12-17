@@ -5,6 +5,7 @@ use super::task;
 use crate::db::Db;
 use crate::services::CommentService;
 use serde_json::Value;
+use sqlx::AssertSqlSafe;
 use std::fs;
 use uuid::Uuid;
 
@@ -73,7 +74,7 @@ async fn the_backfill_links_an_old_answer_to_its_question() {
     )
     .await;
 
-    sqlx::query(&backfill_sql())
+    sqlx::query(AssertSqlSafe(backfill_sql()))
         .execute(&db.pool)
         .await
         .unwrap();
@@ -109,7 +110,10 @@ async fn the_backfill_leaves_a_comment_that_matches_no_question_unlinked() {
     .await;
 
     let sql = backfill_sql();
-    sqlx::query(&sql).execute(&db.pool).await.unwrap();
+    sqlx::query(AssertSqlSafe(sql))
+        .execute(&db.pool)
+        .await
+        .unwrap();
 
     assert_eq!(answers(&db, stray).await, Value::Null);
 }

@@ -1,7 +1,7 @@
 //! Migration 0049 drops the single-file columns from `artifacts`. A database
 //! that held its files on those columns before 0030 keeps every one of them.
 
-use crate::db::Db;
+use crate::db::{migrations, Db};
 use crate::services::ArtifactService;
 use hulahoop_core::contract;
 use serde_json::Value;
@@ -31,7 +31,7 @@ async fn before_documents(directory: &path::Path) -> SqlitePool {
         .connect_with(options)
         .await
         .unwrap();
-    let mut before = sqlx::migrate!("./migrations");
+    let mut before = migrations();
     before.migrations = before
         .migrations
         .iter()
@@ -169,7 +169,7 @@ async fn a_file_held_only_on_its_row_is_copied_before_the_drop() {
     let directory = env::temp_dir().join(format!("hulahoop-0049-orphan-{}", Uuid::now_v7()));
     let pool = before_documents(&directory).await;
     let Owners { workspace, .. } = owners(&pool).await;
-    let mut to_0048 = sqlx::migrate!("./migrations");
+    let mut to_0048 = migrations();
     to_0048.migrations = to_0048
         .migrations
         .iter()

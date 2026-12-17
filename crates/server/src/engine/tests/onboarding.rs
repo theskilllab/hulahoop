@@ -231,7 +231,7 @@ impl World {
             .unwrap()
     }
 
-    pub(super) async fn count(&self, sql: &str) -> i64 {
+    pub(super) async fn count(&self, sql: &'static str) -> i64 {
         sqlx::query_scalar(sql)
             .fetch_one(&self.engine.db.pool)
             .await

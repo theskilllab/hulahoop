@@ -2,7 +2,7 @@
 //! give, shares nothing with another, and never replaces one that exists.
 
 use super::{copy_for, start_from};
-use crate::db::{migrate, Db};
+use crate::db::{migrate, migrations, Db};
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode};
 use sqlx::{ConnectOptions, SqliteConnection};
@@ -69,10 +69,7 @@ async fn a_database_from_the_copy_holds_what_the_migrations_give() {
     start_from(&folder.file("copy.sqlite"), &fast).await;
 
     let (objects, versions) = schema(&fast).await;
-    assert_eq!(
-        versions.len(),
-        sqlx::migrate!("./migrations").iter().count()
-    );
+    assert_eq!(versions.len(), migrations().iter().count());
     assert_eq!((objects, versions), schema(&slow).await);
 }
 
@@ -129,20 +126,17 @@ async fn a_copy_that_cannot_be_made_leaves_a_first_start() {
         .fetch_one(&db.pool)
         .await
         .unwrap();
-    assert_eq!(
-        applied as usize,
-        sqlx::migrate!("./migrations").iter().count()
-    );
+    assert_eq!(applied as usize, migrations().iter().count());
 }
 
 #[test]
 fn other_migrations_get_another_copy() {
-    let full = sqlx::migrate!("./migrations");
+    let full = migrations();
     let fewer = Migrator {
         migrations: Cow::Owned(full.iter().skip(1).cloned().collect()),
-        ..sqlx::migrate!("./migrations")
+        ..migrations()
     };
 
     assert_ne!(copy_for(&full), copy_for(&fewer));
-    assert_eq!(copy_for(&full), copy_for(&sqlx::migrate!("./migrations")));
+    assert_eq!(copy_for(&full), copy_for(&migrations()));
 }

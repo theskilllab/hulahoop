@@ -4,7 +4,7 @@
 use super::*;
 
 /// Gives a task a repository, a run or `merged_at`, as the test needs.
-async fn set(db: &Db, sql: &str, id: Uuid) {
+async fn set(db: &Db, sql: &'static str, id: Uuid) {
     sqlx::query(sql).bind(id).execute(&db.pool).await.unwrap();
 }
 

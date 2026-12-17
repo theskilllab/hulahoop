@@ -50,9 +50,9 @@ an owner who removed it would leave the machine with no one to act as.
   SHA-256, one indexed lookup, an expiry for sessions. Every client sends
   `Authorization: Bearer`; the desktop webview cannot rely on third-party cookies.
 - **Not used:** `axum-login` / `tower-sessions` (browser cookies, a second credential
-  path). If cookie sessions are added later, use exactly `axum-login 0.18` +
-  `tower-sessions 0.14` + `tower-sessions-sqlx-store 0.15` (sqlite); newer versions
-  pull in sqlx 0.9, which cannot link beside our sqlx 0.8. Also not `password-auth`
+  path). If cookie sessions are added later, use `axum-login`, `tower-sessions` and
+  `tower-sessions-sqlx-store` (sqlite) versions built on our sqlx minor version; a
+  store on another sqlx minor cannot link beside ours. Also not `password-auth`
   2.0 (pulls `getrandom` 0.4 and `argon2` 0.6 for no gain) and not JWT (cannot be
   revoked without the same table).
 - SSO fits behind `resolve`: an OIDC callback (`oauth2`/`openidconnect`) would end by

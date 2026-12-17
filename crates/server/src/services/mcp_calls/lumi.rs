@@ -3,6 +3,7 @@
 
 use super::McpCallService;
 use anyhow::Result;
+use sqlx::AssertSqlSafe;
 use uuid::Uuid;
 
 /// A call by a Lumi job that named a task.
@@ -22,9 +23,9 @@ impl McpCallService<'_> {
     /// The calls of the Lumi job `job` that worked and named a task, oldest
     /// first.
     pub async fn touched_by_job(&self, job: Uuid) -> Result<Vec<Touch>> {
-        Ok(sqlx::query_as::<_, Touch>(&format!(
+        Ok(sqlx::query_as::<_, Touch>(AssertSqlSafe(format!(
             "{TOUCH_COLUMNS} and c.ok = 1 order by c.created_at, c.rowid"
-        ))
+        )))
         .bind(job)
         .fetch_all(&self.db.pool)
         .await?)
@@ -54,11 +55,11 @@ impl McpCallService<'_> {
     /// The task of the newest call of the Lumi job `job` that named one, while
     /// the job runs. A later call that names no task leaves this one showing.
     pub async fn reading_of_job(&self, job: Uuid) -> Result<Option<Touch>> {
-        Ok(sqlx::query_as::<_, Touch>(&format!(
+        Ok(sqlx::query_as::<_, Touch>(AssertSqlSafe(format!(
             "{TOUCH_COLUMNS}
                 and exists (select 1 from runner_jobs j where j.id = c.lumi_job_id and j.status = 'running')
               order by c.created_at desc, c.rowid desc limit 1"
-        ))
+        )))
         .bind(job)
         .fetch_optional(&self.db.pool)
         .await?)

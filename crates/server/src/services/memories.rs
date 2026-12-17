@@ -11,7 +11,7 @@ use hulahoop_core::memory::{
     MEMORY_DEDUPE_MIN, MEMORY_TITLE_MAX, ONBOARDING, SCOPES,
 };
 use repository::checked_body;
-use sqlx::SqliteConnection;
+use sqlx::{AssertSqlSafe, SqliteConnection};
 use uuid::Uuid;
 
 /// A memory to save, with whose it is and where it came from.
@@ -126,7 +126,7 @@ impl<'a> MemoryService<'a> {
             sql.push_str(" and m.replaced_by is null and m.archived_at is null");
         }
         sql.push_str(" order by m.updated_at desc");
-        let mut rows = sqlx::query_as::<_, Memory>(&sql).bind(workspace_id);
+        let mut rows = sqlx::query_as::<_, Memory>(AssertSqlSafe(sql)).bind(workspace_id);
         if let Some(scope) = scope {
             rows = rows.bind(scope);
         }
@@ -137,7 +137,7 @@ impl<'a> MemoryService<'a> {
     }
 
     pub async fn get(&self, id: Uuid) -> Result<Memory> {
-        sqlx::query_as::<_, Memory>(&format!("{SELECT} where m.id = ?"))
+        sqlx::query_as::<_, Memory>(AssertSqlSafe(format!("{SELECT} where m.id = ?")))
             .bind(id)
             .fetch_optional(&self.db.pool)
             .await?

@@ -5,7 +5,7 @@
 use super::IssueLinkService;
 use crate::model::Issue;
 use anyhow::Result;
-use sqlx::{FromRow, QueryBuilder, Sqlite};
+use sqlx::{AssertSqlSafe, FromRow, QueryBuilder, Sqlite};
 use uuid::Uuid;
 
 /// A task read with the id of the task it is linked to.
@@ -82,10 +82,10 @@ impl IssueLinkService<'_> {
         at: &str,
     ) -> Result<()> {
         let mut tx = self.db.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let mut order: Vec<Uuid> = sqlx::query_scalar(&format!(
+        let mut order: Vec<Uuid> = sqlx::query_scalar(AssertSqlSafe(format!(
             "select l.issue_id from issue_links l
               where l.linked_id = ? and l.kind = 'part_of' and l.issue_id != ? order by {ORDER}"
-        ))
+        )))
         .bind(parent)
         .bind(child)
         .fetch_all(&mut *tx)
@@ -152,10 +152,10 @@ impl IssueLinkService<'_> {
 
     /// The ids of `parent`'s sub-tasks, in order.
     pub async fn sub_task_ids(&self, parent: Uuid) -> Result<Vec<Uuid>> {
-        Ok(sqlx::query_scalar(&format!(
+        Ok(sqlx::query_scalar(AssertSqlSafe(format!(
             "select l.issue_id from issue_links l
               where l.linked_id = ? and l.kind = 'part_of' order by {ORDER}"
-        ))
+        )))
         .bind(parent)
         .fetch_all(&self.db.pool)
         .await?)
