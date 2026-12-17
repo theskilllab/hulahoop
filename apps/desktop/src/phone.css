@@ -23,27 +23,22 @@
   --switch-w: 51px;
   --switch-h: 31px;
   --tabbar-h: 52px;
-  /* The floating bar's distance from the bottom edge or the banner, where a thumb rests. */
+  /* The floating bar's distance from the bottom edge, where a thumb rests; the
+     connection banner fills this strip under the bar. */
   --tabbar-gap: 28px;
-  /* How tall the connection banner along the bottom edge is; 0 while none shows. */
-  --banner-h: 0px;
-  /* The floating bar sits over the home indicator, 28 above the edge or the banner. */
-  --tabbar-bottom: calc(var(--tabbar-gap) + var(--banner-h));
+  /* The floating bar sits over the home indicator, 28 above the edge. */
+  --tabbar-bottom: var(--tabbar-gap);
   /* What a list leaves free at its end to scroll its last row clear of the floating bar. */
-  --tabbar-clear: calc(var(--tabbar-h) + var(--tabbar-gap) + var(--s4) + var(--banner-h));
+  --tabbar-clear: calc(var(--tabbar-h) + var(--tabbar-gap) + var(--s4));
   /* Set by keyboardInset.ts while the keyboard is up. */
   --keyboard-h: 0px;
 }
-/* The banner is one line above the home indicator, never shorter than a tap. */
-[data-device="phone"]:not([data-keyboard]):has(.conn-banner) {
-  --banner-h: max(var(--h-tap), calc(var(--h-compact) + var(--safe-bottom)));
-}
-
 /* Every control a finger presses is at least a tap tall; a text link and a
    checkbox keep their own size, a group row is taller still, and a pill, a
    segment, a switch and the sub-task marker are drawn small with a tap area
-   beyond their box. */
-[data-device="phone"] :is(button):not(.linkbtn):not(.fpill):not(.submark):not(.switch):not(.group-row):not(.seg *),
+   beyond their box. The banner's line fills the strip under the tab bar and
+   stays that short, so it does not take taps meant for the bar. */
+[data-device="phone"] :is(button):not(.linkbtn):not(.conn-banner-line):not(.fpill):not(.submark):not(.switch):not(.group-row):not(.seg *),
 [data-device="phone"] [role="tab"]:not(.seg *),
 [data-device="phone"] [role="option"],
 [data-device="phone"] .sel-btn,
@@ -128,10 +123,6 @@
   background: color-mix(in srgb, var(--bg-2) 82%, transparent);
   -webkit-backdrop-filter: blur(24px) saturate(1.4);
   backdrop-filter: blur(24px) saturate(1.4);
-  transition: bottom var(--t-med) ease;
-}
-@media (prefers-reduced-motion: reduce) {
-  [data-device="phone"] .as-pill { transition: none; }
 }
 [data-device="phone"] .as-pill > span:not(.as-ic):not(.as-badge),
 [data-device="phone"] .as-pill kbd { display: none; }

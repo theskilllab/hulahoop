@@ -196,41 +196,32 @@ describe("the new components' phone sheets", () => {
 
 /** Bodies of the rules in `text` that list exactly `selector` (whitespace folded). */
 const exactBodies = (text: string, selector: string) => bodiesFor(text, selector.replace(/\s+/g, " "));
-/** The whole text of every `@media (prefers-reduced-motion: reduce)` block. */
-const reducedMotion = (text: string) =>
-  [...text.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/@media\s*\(\s*prefers-reduced-motion:\s*reduce\s*\)\s*\{((?:[^{}]*\{[^{}]*\})*)[^{}]*\}/g)]
-    .map((match) => match[1])
-    .join("\n");
 
-describe("the tab bar and the Lumi button sit 28 points from the bottom edge, above a banner", () => {
-  it("defines --banner-h, --tabbar-gap, --tabbar-bottom and --tabbar-clear on the phone, the safe area left out", () => {
+describe("the tab bar and the Lumi button stay 28 points from the bottom edge, banner or not", () => {
+  it("defines --tabbar-gap, --tabbar-bottom and --tabbar-clear on the phone with no banner term and no safe area", () => {
     const root = exactBodies(phoneCss, PHONE);
-    expect(anyDeclares(root, "--banner-h", "0px")).toBe(true);
     expect(anyDeclares(root, "--tabbar-gap", "28px")).toBe(true);
-    expect(anyDeclares(root, "--tabbar-bottom", "calc(var(--tabbar-gap) + var(--banner-h))")).toBe(true);
-    expect(anyDeclares(root, "--tabbar-clear", "calc(var(--tabbar-h) + var(--tabbar-gap) + var(--s4) + var(--banner-h))")).toBe(true);
+    expect(anyDeclares(root, "--tabbar-bottom", "var(--tabbar-gap)")).toBe(true);
+    expect(anyDeclares(root, "--tabbar-clear", "calc(var(--tabbar-h) + var(--tabbar-gap) + var(--s4))")).toBe(true);
     expect(anyMatches(root, /--tabbar-bottom:[^;]*--safe-bottom/)).toBe(false);
     expect(anyMatches(root, /--tabbar-clear:[^;]*--safe-bottom/)).toBe(false);
+    expect(phoneCss).not.toContain("--banner-h");
   });
 
-  it("raises --banner-h while a banner shows and the keyboard is down", () => {
-    const raised = exactBodies(phoneCss, `${PHONE}:not([data-keyboard]):has(.conn-banner)`);
-    expect(anyDeclares(raised, "--banner-h", "max(var(--h-tap), calc(var(--h-compact) + var(--safe-bottom)))")).toBe(true);
+  it("has no rule that changes anything when a banner shows", () => {
+    const raised = rules(phoneCss).filter((rule) => rule.selectors.some((selector) => selector.includes(":has(.conn-banner)")));
+    expect(raised.map((rule) => rule.selectors.join(", "))).toEqual([]);
   });
 
-  it("puts the tab bar and the Lumi button at --tabbar-bottom, moving with a transition", () => {
+  it("puts the tab bar and the Lumi button at --tabbar-bottom, with nothing to animate", () => {
     const bar = bodiesFor(sheet("TabBar"), ".tab-bar");
     expect(anyDeclares(bar, "bottom", "var(--tabbar-bottom)")).toBe(true);
-    expect(anyDeclares(bar, "transition", "bottom var(--t-med) ease")).toBe(true);
     const pill = phoneBodies(".as-pill");
     expect(anyDeclares(pill, "bottom", "var(--tabbar-bottom)")).toBe(true);
-    expect(anyDeclares(pill, "transition", "bottom var(--t-med) ease")).toBe(true);
-    for (const body of [...bar, ...pill]) expect(body).not.toMatch(/bottom:[^;]*--safe-bottom/);
-  });
-
-  it("turns the transition off for reduced motion", () => {
-    expect(reducedMotion(sheet("TabBar"))).toMatch(/\.tab-bar\s*\{[^}]*transition:\s*none/);
-    expect(reducedMotion(phoneCss)).toMatch(/\.as-pill\s*\{[^}]*transition:\s*none/);
+    for (const body of [...bar, ...pill]) {
+      expect(body).not.toMatch(/bottom:[^;]*--safe-bottom/);
+      expect(body).not.toMatch(/transition:[^;]*\bbottom\b/);
+    }
   });
 
   it("hides the banner with the bar and the Lumi button while the keyboard is up", () => {
@@ -245,13 +236,16 @@ describe("the tab bar and the Lumi button sit 28 points from the bottom edge, ab
 describe("the connection banner on a phone", () => {
   const banner = () => sheet("ConnectionBanner");
 
-  it("is one fixed line at the bottom edge, as tall as --banner-h, under the full-screen covers", () => {
+  it("is a fixed strip on the bottom edge, as tall as the gap under the bar, under the full-screen covers", () => {
     const box = exactBodies(banner(), `${PHONE} .conn-banner`);
     expect(anyDeclares(box, "position", "fixed")).toBe(true);
     expect(anyDeclares(box, "inset", "auto 0 0 0")).toBe(true);
     expect(anyDeclares(box, "z-index", "10")).toBe(true);
-    expect(anyDeclares(box, "height", "var(--banner-h)")).toBe(true);
-    expect(anyDeclares(box, "padding", "0 var(--s4) var(--safe-bottom)")).toBe(true);
+    expect(anyDeclares(box, "height", "var(--tabbar-gap)")).toBe(true);
+    expect(anyDeclares(box, "min-height", "0")).toBe(true);
+    expect(anyDeclares(box, "padding", "0 var(--s4)")).toBe(true);
+    expect(anyMatches(box, /--safe-bottom/)).toBe(false);
+    expect(banner()).not.toContain("--banner-h");
   });
 
   it("is a line button with no border or background whose text is cut with an ellipsis", () => {
@@ -264,6 +258,16 @@ describe("the connection banner on a phone", () => {
     expect(anyDeclares(text, "white-space", "nowrap")).toBe(true);
     expect(anyDeclares(text, "overflow", "hidden")).toBe(true);
     expect(anyDeclares(text, "text-overflow", "ellipsis")).toBe(true);
+  });
+
+  it("fills the strip with its line button, which is left out of the tap floor", () => {
+    expect(anyDeclares(exactBodies(banner(), `${PHONE} .conn-banner-line`), "height", "100%")).toBe(true);
+    const floor = rules(phoneCss).filter((rule) => declares(rule.body, "min-height", "var(--h-tap)") && rule.selectors.some((selector) => selector.startsWith(`${PHONE} :is(button)`)));
+    expect(floor.length, "the phone's tap-floor rule").toBeGreaterThan(0);
+    for (const rule of floor) {
+      const buttons = rule.selectors.find((selector) => selector.startsWith(`${PHONE} :is(button)`));
+      expect(buttons).toContain(":not(.conn-banner-line)");
+    }
   });
 
   it("leaves the shell one row on the phone", () => {

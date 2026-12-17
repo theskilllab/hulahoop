@@ -2,7 +2,7 @@
 /**
  * The iPhone's bottom edge, measured in WebKit at 390 by 844 with a 34pt home
  * indicator: the tab bar and Lumi button 28pt from the edge (B1); the banner
- * one line on the edge with the bar above it (B2, B3); the keyboard hiding all
+ * a one-line strip in the gap under the bar, the bar not moving (B2, B3); the keyboard hiding all
  * three (B4); the board's columns under the bar (B5); every tab's scroller to
  * the edge (B6); the project pill capped at 140 (B7); Back where a finger
  * finds it after a long detail is scrolled (B8).
@@ -10,17 +10,17 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Box } from "./inPage";
 import { canMeasure } from "./driver";
-import { expectNear, H, openApp, press, read, SAFE_BOTTOM, SAFE_TOP, showTab, stage, waitFor, type MeasuredApp } from "./page";
+import { expectNear, H, openApp, press, read, SAFE_TOP, showTab, stage, waitFor, type MeasuredApp } from "./page";
 
 /** The gap under the bar, matching TestFlight's search bar on the same iPhone. */
 const BAR_GAP = 28;
 /** The bar's bottom with no banner: 28 above the screen's edge, the safe area under it. */
 const BAR_BOTTOM = H - BAR_GAP;
-/** The banner's height: a 36pt line above the 34pt home indicator. */
-const BANNER_H = 36 + SAFE_BOTTOM;
+/** The banner fills the gap under the bar, so the two meet and never overlap. */
+const BANNER_H = BAR_GAP;
 const BANNER_TOP = H - BANNER_H;
-/** The bar's bottom with the banner: the same 28 above the banner's top. */
-const BAR_ABOVE_BANNER = BANNER_TOP - BAR_GAP;
+/** The screen's width. */
+const W = 390;
 
 /** The chosen value in the project picker's pill. */
 const PROJECT_VALUE = '.sel-pill[aria-label="Project"] .sel-value';
@@ -51,8 +51,6 @@ const BANNERS: Raised[] = [
 async function showBanner(state: Raised): Promise<void> {
   await state.raise();
   await waitFor(page(), "return !!document.querySelector('.conn-banner')");
-  // The bar and the Lumi button rise with a 130ms transition; read where they land.
-  await new Promise((resolve) => setTimeout(resolve, 300));
 }
 
 async function clearBanner(): Promise<void> {
@@ -144,26 +142,61 @@ describe.skipIf(!canMeasure)("the iPhone's bottom edge, laid out in WebKit at 39
       await clearBanner();
     });
 
-    it("B2: the banner is one line on the bottom edge, the bar and the Lumi button above it", async () => {
+    it("B2: the banner is one line in the strip under the bar, the bar and the Lumi button where they were", async () => {
       await showBanner(state);
       const banner = await box(".conn-banner");
+      expect(banner, "the banner").not.toBeNull();
       expectNear(banner?.top, BANNER_TOP, "banner top");
       expectNear(banner?.bottom, H, "banner bottom");
+      await expectBarBottom(BAR_BOTTOM);
+      const bar = await box(".tab-bar");
+      const pill = await box(".as-pill");
+      expect(banner!.top, "banner top against the tab bar's bottom").toBeGreaterThanOrEqual(bar!.bottom - 0.5);
+      expect(banner!.top, "banner top against the Lumi button's bottom").toBeGreaterThanOrEqual(pill!.bottom - 0.5);
+      const button = await box(".conn-banner-line");
+      expect(button, "the banner's line button").not.toBeNull();
+      expect(button!.top, "the line button's top").toBeGreaterThanOrEqual(BANNER_TOP - 0.5);
+      expect(button!.bottom, "the line button's bottom").toBeLessThanOrEqual(H + 0.5);
       const text = await box(".conn-banner-line span");
       expect(text, "the banner's line").not.toBeNull();
       expect(text!.height, "the line's height").toBeLessThanOrEqual(20);
-      expect(text!.bottom, "the line's bottom").toBeLessThanOrEqual(H - SAFE_BOTTOM);
-      await expectBarBottom(BAR_ABOVE_BANNER);
-      console.info(`B2 ${state.name}: banner ${banner!.top}–${banner!.bottom}, line ${text!.top}–${text!.bottom}, bar bottom ${(await box(".tab-bar"))?.bottom}`);
+      expect(text!.top, "the line's top").toBeGreaterThanOrEqual(banner!.top);
+      expect(text!.bottom, "the line's bottom").toBeLessThanOrEqual(banner!.bottom);
+      expect(text!.left, "the line's left").toBeGreaterThanOrEqual(0);
+      expect(text!.right, "the line's right").toBeLessThanOrEqual(W);
+      const middle = (text!.top + text!.bottom) / 2;
+      expect(Math.abs(middle - (banner!.top + banner!.bottom) / 2), "the line is centred in the strip").toBeLessThanOrEqual(1.5);
+      const sideways = await read<{ scrollWidth: number; clientWidth: number } | null>(page(), "sideways", ".conn-banner-line span");
+      expect(sideways, "the line's scroll widths").not.toBeNull();
+      expect(sideways!.scrollWidth, "the line is not cut").toBeLessThanOrEqual(sideways!.clientWidth);
+      console.info(`B2 ${state.name}: banner ${banner!.top}–${banner!.bottom}, line ${text!.top}–${text!.bottom}, bar bottom ${bar?.bottom}, Lumi button bottom ${pill?.bottom}`);
     });
 
     it("B3: at the end of each tab's scroller the last row is above the bar", async () => {
-      for (const tab of TABS.filter((tab) => tab.name !== "Settings")) {
+      for (const tab of TABS) {
         await openTab(tab);
         await showBanner(state);
         await expectEndsClearOfBar(`${tab.name}, banner ${state.name}`);
       }
     });
+  });
+
+  it("B2b: the tab bar and the Lumi button do not move when the banner shows or goes", async () => {
+    await showTab(page(), "Inbox", "Inbox");
+    const before = { bar: await box(".tab-bar"), pill: await box(".as-pill") };
+    expect(await box(".conn-banner"), "no banner to begin with").toBeNull();
+    await showBanner(BANNERS[0]);
+    const during = { bar: await box(".tab-bar"), pill: await box(".as-pill") };
+    await clearBanner();
+    const after = { bar: await box(".tab-bar"), pill: await box(".as-pill") };
+    for (const [name, reading] of [["with the banner", during], ["after the banner", after]] as const) {
+      for (const part of ["bar", "pill"] as const) {
+        expect(reading[part], `${part} ${name}`).not.toBeNull();
+        expectNear(reading[part]?.top, before[part]!.top, `${part} top ${name}`);
+        expectNear(reading[part]?.bottom, before[part]!.bottom, `${part} bottom ${name}`);
+      }
+    }
+    console.info(`B2b: bar ${before.bar?.top}–${before.bar?.bottom} / ${during.bar?.top}–${during.bar?.bottom} / ${after.bar?.top}–${after.bar?.bottom}; Lumi button bottom ${before.pill?.bottom} / ${during.pill?.bottom} / ${after.pill?.bottom}`);
   });
 
   it("B4: with the keyboard up there is no banner, no tab bar and no Lumi button", async () => {
