@@ -70,9 +70,13 @@ Find out which test failed, and with what message, before changing anything.
 - **After a migration, run `just entity`** to regenerate `crates/entity/src`
   and commit it with the migration; `just ci` fails when the crate differs.
   Never edit that folder by hand.
-- **Migrations are plain SQL**, one new numbered file per change. Never edit a
-  migration that has been merged. An id column is declared `uuid_text` and
-  holds 16 bytes; never `text` or `blob`.
+- **A migration is a SeaORM migration** in `crates/migration/src`, one file
+  per change, in its DSL; raw SQL only where the DSL cannot say it, with one
+  line saying why. `crates/server/migrations` is closed: its SQL files run
+  first and no file is added. Never edit a migration that has been merged.
+  An id column is declared with `.uuid()` (`uuid_text`) and holds 16 bytes;
+  never `text` or `blob`. [docs/DATABASE.md](docs/DATABASE.md), "Adding a
+  migration", has the steps.
 - **A module is a directory once it has parts.** Split by what the code is
   about, not by kind. Nested modules are fine.
 - **Tests sit in a `tests/` folder inside the module they test**, not at the

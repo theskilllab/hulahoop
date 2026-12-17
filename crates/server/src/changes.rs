@@ -48,6 +48,7 @@ const LATE_LOOKS: [u32; 3] = [2, 4, 8];
 /// (their sessions and tokens), which no other member should hear about.
 const SILENT: &[&str] = &[
     "_sqlx_migrations",
+    "seaql_migrations",
     "meta",
     "sessions",
     "api_tokens",

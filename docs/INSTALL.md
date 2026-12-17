@@ -116,6 +116,10 @@ A nix build is updated through its flake input: there `hulahoop update --check` 
 the latest release and says to run `nix flake update hulahoop`, and `hulahoop update`
 replaces nothing.
 
+However it is installed, the server brings its database up to date itself when
+it starts: it copies the database to `backups/` and applies every waiting
+migration. Nothing is run by hand.
+
 ```nix
 {
   inputs.hulahoop.url = "github:theskilllab/hulahoop/stable"; # or "github:theskilllab/hulahoop"

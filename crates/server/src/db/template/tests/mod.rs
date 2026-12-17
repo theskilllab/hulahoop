@@ -3,7 +3,7 @@
 
 use super::{copy_for, start_from};
 use crate::db::{migrate, migrations, Db};
-use hulahoop_migration::{names, Migrator, SOURCES};
+use hulahoop_migration::{names, Migrator as SeaMigrator, SOURCES};
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode};
 use sqlx::{ConnectOptions, SqliteConnection};
@@ -163,5 +163,5 @@ async fn a_database_from_the_copy_holds_both_kinds_of_migration() {
             .fetch_all(&mut connect(&fast).await)
             .await
             .expect("the copy has SeaORM's table");
-    assert_eq!(applied, names::<Migrator>());
+    assert_eq!(applied, names::<SeaMigrator>());
 }

@@ -1,6 +1,8 @@
 use crate::changes::Changes;
 use anyhow::Context;
 use hulahoop_core::contract;
+use hulahoop_migration::sea_orm_migration::MigratorTrait;
+use hulahoop_migration::{names, run, Migrator};
 use sea_orm::{DatabaseConnection, SqlxSqliteConnector};
 use sha2::{Digest, Sha256};
 use sqlx::sqlite::SqliteJournalMode;
@@ -86,16 +88,27 @@ fn prune_backups(dir: &Path, keep: usize) {
 }
 
 /// What a data directory's database says about its schema, next to what this
-/// binary ships.
+/// binary ships. Both kinds of migration count, in their one order: every
+/// SQL migration, then every SeaORM one. A label is a SQL migration's version
+/// (`90`) or a SeaORM migration's name.
 pub struct SchemaVersion {
     /// Migrations the database has applied.
     pub applied: i64,
-    /// The highest version among them, if any.
-    pub newest_applied: Option<i64>,
-    /// The highest migration this binary knows.
-    pub newest_known: i64,
+    /// The newest among them in the one order, if any.
+    pub newest_applied: Option<String>,
+    /// The newest migration this binary knows.
+    pub newest_known: String,
+    /// Migrations this binary knows that the database has not applied; the
+    /// server applies them at its next start.
+    pub waiting: i64,
     /// Whether the database holds a migration this binary does not have.
     pub ahead: bool,
+}
+
+/// The migrations a database records, read from both bookkeeping tables.
+struct Applied {
+    sql: Vec<i64>,
+    seaorm: Vec<String>,
 }
 
 /// Reads the schema version without opening the database for writing and without
@@ -111,49 +124,99 @@ pub async fn schema_version(data_dir: &Path) -> anyhow::Result<Option<SchemaVers
     let pool = SqlitePool::connect_with(options)
         .await
         .context("opening the SQLite database")?;
-    let table: Option<(String,)> =
-        sqlx::query_as("select name from sqlite_master where name = '_sqlx_migrations'")
-            .fetch_optional(&pool)
-            .await?;
-    let versions: Vec<i64> = if table.is_some() {
-        sqlx::query_scalar("select version from _sqlx_migrations")
-            .fetch_all(&pool)
+    let applied = read_applied(&pool).await;
+    pool.close().await;
+    Ok(Some(compare(&applied?)))
+}
+
+/// Every released version has no `seaql_migrations`, and a database
+/// another tool made may have neither table: a missing table records none.
+async fn read_applied(pool: &SqlitePool) -> anyhow::Result<Applied> {
+    let tables: Vec<String> = sqlx::query_scalar(
+        "select name from sqlite_master where name in ('_sqlx_migrations', 'seaql_migrations')",
+    )
+    .fetch_all(pool)
+    .await?;
+    let has = |name: &str| tables.iter().any(|table| table == name);
+    let sql = if has("_sqlx_migrations") {
+        sqlx::query_scalar("select version from _sqlx_migrations order by version")
+            .fetch_all(pool)
             .await?
     } else {
         Vec::new()
     };
-    pool.close().await;
+    let seaorm = if has("seaql_migrations") {
+        sqlx::query_scalar("select version from seaql_migrations order by version")
+            .fetch_all(pool)
+            .await?
+    } else {
+        Vec::new()
+    };
+    Ok(Applied { sql, seaorm })
+}
 
-    let known: Vec<i64> = migrations()
+/// Sets what the database records against what this binary knows.
+fn compare(applied: &Applied) -> SchemaVersion {
+    let known_sql: Vec<i64> = migrations()
         .iter()
         .map(|migration| migration.version)
         .collect();
-    Ok(Some(SchemaVersion {
-        applied: versions.len() as i64,
-        newest_applied: versions.iter().copied().max(),
-        newest_known: known.iter().copied().max().unwrap_or(0),
-        ahead: versions.iter().any(|version| !known.contains(version)),
-    }))
+    let known_seaorm = names::<Migrator>();
+    let newest = |sql: Option<i64>, seaorm: Option<&String>| {
+        seaorm
+            .cloned()
+            .or_else(|| sql.map(|version| version.to_string()))
+    };
+    let waiting = known_sql
+        .iter()
+        .filter(|version| !applied.sql.contains(version))
+        .count()
+        + known_seaorm
+            .iter()
+            .filter(|name| !applied.seaorm.contains(name))
+            .count();
+    SchemaVersion {
+        applied: (applied.sql.len() + applied.seaorm.len()) as i64,
+        newest_applied: newest(
+            applied.sql.iter().copied().max(),
+            applied.seaorm.iter().max(),
+        ),
+        newest_known: newest(known_sql.iter().copied().max(), known_seaorm.last())
+            .unwrap_or_default(),
+        waiting: waiting as i64,
+        ahead: applied
+            .sql
+            .iter()
+            .any(|version| !known_sql.contains(version))
+            || applied
+                .seaorm
+                .iter()
+                .any(|name| !known_seaorm.contains(name)),
+    }
 }
 
-/// Migrations run on their own connection with foreign keys off. Every
-/// migration runs in a transaction ([`migrations`] says so), where
+/// Runs every migration this binary has, as [`migrate_with`] says.
+async fn migrate(options: &SqliteConnectOptions) -> anyhow::Result<()> {
+    migrate_with::<Migrator>(options).await
+}
+
+/// Migrations run on their own connection with foreign keys off: the SQL
+/// ones, then `M`'s SeaORM ones, each in a transaction, where
 /// `PRAGMA foreign_keys = OFF` is ignored, so a migration that rebuilds a
 /// parent table (`drop table issues`) would otherwise either cascade-delete
 /// its children or fail on them.
 /// The rebuilt schema is checked afterwards, so a migration that leaves a
 /// dangling reference still refuses to start.
-async fn migrate(options: &SqliteConnectOptions) -> anyhow::Result<()> {
+pub(crate) async fn migrate_with<M: MigratorTrait>(
+    options: &SqliteConnectOptions,
+) -> anyhow::Result<()> {
     // One connection, so the pragma holds for every statement the migrator runs.
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect_with(options.clone().foreign_keys(false))
         .await
         .context("opening the SQLite database")?;
-    migrations()
-        .run(&pool)
-        .await
-        .context("running migrations")?;
+    run::<M>(&pool).await?;
     let dangling: Vec<(String, Option<i64>, String)> =
         sqlx::query_as("select \"table\", rowid, parent from pragma_foreign_key_check")
             .fetch_all(&pool)

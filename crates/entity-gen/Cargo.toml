@@ -16,6 +16,7 @@ workspace = true
 [dependencies]
 anyhow = { workspace = true }
 clap = "4"
+hulahoop-migration = { workspace = true }
 sea-orm-cli = { version = "=2.0.4", default-features = false, features = ["codegen", "sqlx-sqlite", "runtime-tokio"] }
 sqlx = { workspace = true }
 tokio = { workspace = true }
