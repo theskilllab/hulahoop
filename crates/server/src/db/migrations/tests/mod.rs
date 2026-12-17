@@ -4,6 +4,8 @@ use super::migrations;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use std::str::FromStr;
 
+mod uuid_text;
+
 /// A file that starts with `-- no-transaction` must still run inside a
 /// transaction: outside one, its closing `PRAGMA foreign_keys = ON` holds for
 /// the rest of the run and later table rebuilds cascade into their children.

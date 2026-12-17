@@ -62,7 +62,8 @@ Find out which test failed, and with what message, before changing anything.
   `services/milestones.rs`.
 - **Queries use `sqlx`.** SeaORM is planned and not adopted yet. Do not add it.
 - **Migrations are plain SQL**, one new numbered file per change. Never edit a
-  migration that has been merged.
+  migration that has been merged. An id column is declared `uuid_text` and
+  holds 16 bytes; never `text` or `blob`.
 - **A module is a directory once it has parts.** Split by what the code is
   about, not by kind. Nested modules are fine.
 - **Tests sit in a `tests/` folder inside the module they test**, not at the

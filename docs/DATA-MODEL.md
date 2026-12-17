@@ -450,3 +450,25 @@ carry its id, and a server can hold several.
   Settings creates them: name plus an optional prefix, defaulting from the name
   (`Bali` → `BAL`). Switching reloads projects, issues, milestones and artifacts, and
   the choice is remembered between reloads.
+
+## Id columns
+
+Every id is a 16-byte value, as sqlx's `Uuid` writes it, and every column that
+holds one is declared `uuid_text`, so that `sea-orm-cli` types it `Uuid`. A
+new id column is declared `uuid_text`, never `text` or `blob`; a test that runs
+every migration fails on one that is not.
+
+The declared type is only a name: `uuid_text` has TEXT affinity, which keeps a
+blob as it is. Migration 0090 redeclared the older `text` and `blob` id
+columns by editing the stored schema text, so no row was rewritten.
+
+Columns named like an id that hold something else, and stay as declared:
+
+| column | what it holds |
+| --- | --- |
+| `comments.author_id` | an id or a name such as `lumi`, written as text |
+| `issues.assignee_id` | the assignee, written as text |
+| `runs.runner_id`, `runs.connector_id`, `cost_plans.connector_id` | runner and connector names |
+| `releases.github_release_id` | GitHub's number for the release |
+| `repo_recordings.set_by` | `person`, `run` or `upgrade` |
+| `memories.scope_ref` | what a note's scope names, as text |
