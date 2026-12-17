@@ -5,6 +5,7 @@
 import { expect } from "vitest";
 import { createServer, type ViteDevServer } from "vite";
 import { freePort, startBrowser, type Browser, type Session } from "./driver";
+import type { Box } from "./inPage";
 
 /** The app laid out in a browser, and how to stop both. */
 export interface MeasuredApp {
@@ -24,14 +25,14 @@ async function startVite(): Promise<{ server: ViteDevServer; url: string }> {
   return { server, url: `http://127.0.0.1:${port}` };
 }
 
-/** Starts Vite and the browser and opens the app; the first tab screen is up when it resolves. */
-export async function openApp(): Promise<MeasuredApp> {
+/** Starts Vite and the browser and opens the app `width` wide; the first tab screen is up when it resolves. */
+export async function openApp(width = W): Promise<MeasuredApp> {
   const vite = await startVite();
   let browser: Browser | undefined;
   try {
     browser = await startBrowser();
     const page = browser.session;
-    await page.navigate(`${vite.url}/measure.html`);
+    await page.navigate(`${vite.url}/measure.html?w=${width}`);
     await page.enterFrame();
     await waitFor(page, "return !!document.querySelector('.tab-bar') || (window.__measure?.missing.length ?? 0) > 0");
     const started = browser;
@@ -116,4 +117,14 @@ export async function openLumi(page: Session): Promise<void> {
 export function expectNear(actual: number | undefined, expected: number, what: string): void {
   expect(actual, `${what} was not found`).not.toBeUndefined();
   expect(Math.abs(actual! - expected), `${what}: ${actual}, wanted ${expected}`).toBeLessThanOrEqual(1);
+}
+
+/** The drawn box of `selector` is `height`; points `reach` beyond it, above and below, still press it. */
+export async function expectTapArea(page: Session, selector: string, height: number, reach: number, text = ""): Promise<void> {
+  const found = await read<Box | null>(page, "box", selector, text);
+  expect(found, `${selector} "${text}"`).not.toBeNull();
+  expectNear(found!.height, height, `${selector} height`);
+  const x = (found!.left + found!.right) / 2;
+  expect(await read<boolean>(page, "hits", selector, x, found!.top - reach, text), `${reach}px above ${selector}`).toBe(true);
+  expect(await read<boolean>(page, "hits", selector, x, found!.bottom + reach, text), `${reach}px below ${selector}`).toBe(true);
 }

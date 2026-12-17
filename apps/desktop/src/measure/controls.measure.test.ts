@@ -8,23 +8,14 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Box } from "./inPage";
 import { canMeasure } from "./driver";
-import { expectNear, openApp, press, read, showTab, W, type MeasuredApp } from "./page";
+import { expectNear, expectTapArea as tapArea, openApp, press, read, showTab, W, type MeasuredApp } from "./page";
 
 let app: MeasuredApp;
 const page = () => app.page;
 const box = (selector: string, text = "") => read<Box | null>(page(), "box", selector, text);
 const hits = (selector: string, x: number, y: number, text = "") => read<boolean>(page(), "hits", selector, x, y, text);
 const centre = (found: Box) => (found.top + found.bottom) / 2;
-
-/** The drawn box is `height`; points `reach` beyond it, above and below, still press it. */
-async function expectTapArea(selector: string, height: number, reach: number, text = "") {
-  const found = await box(selector, text);
-  expect(found, `${selector} "${text}"`).not.toBeNull();
-  expectNear(found!.height, height, `${selector} height`);
-  const x = (found!.left + found!.right) / 2;
-  expect(await hits(selector, x, found!.top - reach, text), `${reach}px above ${selector}`).toBe(true);
-  expect(await hits(selector, x, found!.bottom + reach, text), `${reach}px below ${selector}`).toBe(true);
-}
+const expectTapArea = (selector: string, height: number, reach: number, text = "") => tapArea(page(), selector, height, reach, text);
 
 describe.skipIf(!canMeasure)("the phone's controls, laid out in WebKit", { timeout: 30_000 }, () => {
   beforeAll(async () => {

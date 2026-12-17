@@ -176,6 +176,27 @@ export const read = {
   names(selector: string): string[] {
     return all(selector).map(nameOf);
   },
+  /** Scrolls the first visible match sideways to `left` and answers where it ended up, or null. */
+  scrollSideways(selector: string, left: number): number | null {
+    const found = first(selector);
+    if (!found) return null;
+    found.scrollLeft = left;
+    return found.scrollLeft;
+  },
+  /** How far the first visible match is scrolled sideways, or null. */
+  scrollLeft(selector: string): number | null {
+    const found = first(selector);
+    return found ? found.scrollLeft : null;
+  },
+  /** The computed colour a background of `var(token)` paints, read from a probe in the body. */
+  tokenColour(token: string): string {
+    const probe = document.createElement("div");
+    probe.style.background = `var(${token})`;
+    document.body.append(probe);
+    const colour = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return colour;
+  },
   /** Clicks the first visible element matching `selector` whose text or label starts with `text`. */
   click(selector: string, text = ""): boolean {
     const target = first(selector, text);

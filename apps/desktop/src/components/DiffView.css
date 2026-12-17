@@ -1,0 +1,42 @@
+/* A diff on a phone at the mobile prototype's `.dl` and `.fh` sizes. Long lines
+   stay whole and scroll sideways inside their file. */
+[data-device="phone"] .diff-code {
+  --diff-row: 20px;
+  font-size: var(--fs-xs);
+  line-height: var(--diff-row);
+  /* iOS enlarges text in blocks wider than the screen, which drew this 13px code at 20. */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+[data-device="phone"] .diff-line { position: relative; }
+[data-device="phone"] .diff-line.hunk { background: var(--hunk-bg); }
+[data-device="phone"] .diff-text { padding-right: var(--s4); }
+/* The "+" stays a glyph; pressing anywhere on its row opens the comment box, as
+   in the prototype, so no row is stretched to a tap's height. */
+[data-device="phone"] .diff-cbtn { height: var(--diff-row); }
+[data-device="phone"] .diff-cbtn::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+[data-device="phone"] .diff-fold {
+  padding: var(--s2) var(--s4);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: 1.3;
+}
+/* Outranks the phone's body-size `button.secondary` rule, whatever the sheet order. */
+[data-device="phone"] .diff-file button.secondary.diff-show {
+  height: var(--h-control);
+  font-size: var(--fs-md);
+}
+/* A comment keeps to the visible width while its file is scrolled sideways. */
+[data-device="phone"] .diff-cmt {
+  position: sticky;
+  left: var(--s3);
+  justify-self: start;
+  /* The screen less the view's and the comment's side margins and the card's two 1px borders. */
+  width: calc(100vw - 4 * var(--s3) - 2px);
+  max-width: none;
+  margin: var(--s2) var(--s3);
+}

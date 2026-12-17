@@ -20,5 +20,10 @@
   </head>
   <body>
     <iframe width="390" height="844" src="/measure-frame.html"></iframe>
+    <script>
+      // `?w=420` lays the app out on a wider iPhone; the frame loads after this runs.
+      const width = Number(new URLSearchParams(location.search).get("w"));
+      if (width > 0) document.querySelector("iframe").width = String(width);
+    </script>
   </body>
 </html>

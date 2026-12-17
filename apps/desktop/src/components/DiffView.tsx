@@ -3,6 +3,7 @@ import { anchorOf, type DiffFile, type DiffLine, type DiffSide } from "./diff";
 import { MarkdownView } from "./prose";
 import { fmtWhen } from "./TaskBits";
 import Icon from "../Icon";
+import "./DiffView.css";
 
 /** A comment on one line of one file. `PullRequestComment` is one. */
 export interface DiffComment {
