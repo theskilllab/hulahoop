@@ -92,9 +92,10 @@ let milestone = MilestoneService::new(&db).get(id).await?;   // needs the databa
 let status = issue.status_enum();                             // needs only the row: the entity
 ```
 
-The split is what makes the later move to SeaORM cheap. The entity becomes a
-SeaORM model and the bodies of the service's methods change from SQL to SeaORM
-calls; nothing that calls the service changes. The service is also the one
+The split is what makes the move to SeaORM cheap. The row becomes the
+generated SeaORM model in `hulahoop-entity`, converted to the server's type
+inside the service, and the bodies of the service's methods change from SQL to
+SeaORM calls; nothing that calls the service changes. The service is also the one
 place that can later carry who is asking, so access to a workspace is checked
 once and not in every resolver.
 
@@ -155,12 +156,13 @@ written inside a resolver, it moves into the engine or a service first and
 both callers use it: `Engine::abandon_issue_as` serves the Abandon button and
 `abandon_task`.
 
-### Queries use sqlx for now
+### Queries use SeaORM
 
-SeaORM is planned. It comes after services exist, one service at a time,
-because converting a query and moving it in the same change cannot be reviewed.
-Hand-written SQL stays where SeaORM cannot express a query or would make it
-markedly slower, with a comment saying which.
+Areas move from sqlx to SeaORM one at a time, and both run on one pool until
+the move ends. A query a change adds is written with SeaORM over the generated
+entities; a statement stays raw only where SeaORM cannot express it, with a
+line saying why. [DATABASE.md](DATABASE.md) has the rules, the transaction
+rule and the list of what stays on sqlx.
 
 ### Migrations
 

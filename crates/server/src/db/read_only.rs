@@ -4,6 +4,7 @@ use super::Db;
 use crate::changes::Changes;
 use anyhow::Context;
 use hulahoop_core::contract;
+use sea_orm::SqlxSqliteConnector;
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::SqlitePool;
 use std::path::Path;
@@ -25,6 +26,7 @@ impl Db {
             .await
             .context("opening the SQLite database")?;
         Ok(Some(Db {
+            orm: SqlxSqliteConnector::from_sqlx_sqlite_pool(pool.clone()),
             pool,
             data_dir: data_dir.to_path_buf(),
             changes: Changes::detached(),

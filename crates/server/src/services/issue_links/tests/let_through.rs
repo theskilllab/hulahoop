@@ -6,6 +6,7 @@ use super::*;
 use crate::changes::Changes;
 use crate::db::migrations;
 use hulahoop_core::contract;
+use sea_orm::SqlxSqliteConnector;
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use std::borrow::Cow;
@@ -64,6 +65,7 @@ async fn tasks_that_ran_before_the_upgrade_are_let_through_from_their_first_run(
     };
     before.run(&pool).await.unwrap();
     let db = Db {
+        orm: SqlxSqliteConnector::from_sqlx_sqlite_pool(pool.clone()),
         pool,
         data_dir: dir.clone(),
         changes: Changes::detached(),

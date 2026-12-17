@@ -412,6 +412,10 @@ enum Placed {
 }
 
 #[cfg(test)]
+#[path = "changes/tests/orm.rs"]
+mod orm_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::auth::CurrentUser;
@@ -903,6 +907,7 @@ mod tests {
         f.db.changes.settled().await;
         let engine = Arc::new(Engine::new(Db {
             pool: f.db.pool.clone(),
+            orm: f.db.orm.clone(),
             data_dir: dir,
             changes: f.db.changes.clone(),
         }));
@@ -933,6 +938,7 @@ mod tests {
         let stranger = person(&f.db, "Eve").await;
         let engine = Arc::new(Engine::new(Db {
             pool: f.db.pool.clone(),
+            orm: f.db.orm.clone(),
             data_dir: f.dir.clone(),
             changes: f.db.changes.clone(),
         }));
@@ -953,6 +959,7 @@ mod tests {
         f.db.changes.settled().await;
         let engine = Arc::new(Engine::new(Db {
             pool: f.db.pool.clone(),
+            orm: f.db.orm.clone(),
             data_dir: f.dir.clone(),
             changes: f.db.changes.clone(),
         }));
