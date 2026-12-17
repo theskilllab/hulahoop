@@ -15,10 +15,6 @@
   box-shadow: var(--shadow);
   -webkit-backdrop-filter: blur(24px) saturate(1.4);
   backdrop-filter: blur(24px) saturate(1.4);
-  transition: bottom var(--t-med) ease;
-}
-@media (prefers-reduced-motion: reduce) {
-  .tab-bar { transition: none; }
 }
 
 .tab-bar-tab {

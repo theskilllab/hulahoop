@@ -32,15 +32,17 @@
   grid-template-rows: minmax(0, 1fr) auto;
 }
 
-/* On a phone the banner is one line fixed along the bottom edge, over the home
-   indicator; the tab bar and the Lumi button rise above it (`--banner-h` in
-   phone.css), and a full-screen cover hides it as it hides them. */
+/* On a phone the banner is one line in the strip under the tab bar, flush with
+   the bottom edge and over the home indicator, so the bar and the Lumi button
+   do not move when it shows; a full-screen cover hides it as it hides them.
+   `min-height: 0` lets the strip be shorter than the base rule's compact line. */
 [data-device="phone"] .conn-banner {
   position: fixed;
   inset: auto 0 0 0;
   z-index: 10;
-  height: var(--banner-h);
-  padding: 0 var(--s4) var(--safe-bottom);
+  height: var(--tabbar-gap);
+  min-height: 0;
+  padding: 0 var(--s4);
 }
 [data-device="phone"] .shell:has(> .conn-banner) {
   grid-template-rows: minmax(0, 1fr);
@@ -56,6 +58,7 @@
   color: inherit;
   font-size: var(--fs-sm);
 }
+[data-device="phone"] .conn-banner-line { height: 100%; }
 .conn-banner-line > span {
   display: block;
   white-space: nowrap;
