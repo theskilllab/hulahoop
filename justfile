@@ -83,10 +83,17 @@ ci: ci-rust ci-desktop
 ci-rust: fmt-check-rust entity-check lint test check-ui
 
 # Rewrite crates/entity/src from a database built by the migrations. Run it
-# after adding a migration; nothing else writes that folder.
+# after adding a migration; nothing else writes that folder. The new sources
+# are written aside and swapped in afterwards: without src/ the entity crate
+# has no target and cargo refuses to load the workspace.
 entity:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    out="$(mktemp -d)"
+    trap 'rm -rf "$out"' EXIT
+    cargo run -q -p hulahoop-entity-gen -- "$out/src" >/dev/null
     rm -rf crates/entity/src
-    cargo run -q -p hulahoop-entity-gen -- crates/entity/src
+    mv "$out/src" crates/entity/src
 
 # Fail when crates/entity/src is not what `just entity` writes.
 entity-check:
