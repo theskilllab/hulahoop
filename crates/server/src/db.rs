@@ -11,10 +11,13 @@ use std::time::Duration;
 use std::{fs, thread};
 
 mod backups;
+mod migrations;
 mod quiet;
 mod read_only;
 #[cfg(debug_assertions)]
 mod template;
+
+pub use migrations::migrations;
 
 /// Copies kept beside the data, so a migration that rebuilds a parent table
 /// cannot cost a workspace.
