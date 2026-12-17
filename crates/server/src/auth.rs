@@ -24,6 +24,7 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use rand::RngCore;
+use sea_orm::{DatabaseTransaction, TransactionTrait};
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::{Arc, LazyLock};
@@ -258,16 +259,15 @@ async fn complete_setup(
     }
     // Hash first: a failure here leaves the link unspent.
     let password_hash = hash_password_off_thread(person.password.clone()).await?;
-    let mut tx = db.pool.begin().await?;
+    let tx = db.orm.begin().await?;
     // Deleting the stored hash is the single-use latch: only one request wins it.
     // It shares a transaction with the update, so a failed update gives it back.
-    let spent =
-        SettingService::take_in(&mut tx, "setup_token", &sha256_hex(token.as_bytes())).await?;
+    let spent = SettingService::take_in(&tx, "setup_token", &sha256_hex(token.as_bytes())).await?;
     if !spent {
         return Err(AuthError::Forbidden("the setup link was just used".into()));
     }
     let user = db.local_user_id().await?;
-    UserService::set_profile_in(&mut tx, user, &person.name, &person.email, &password_hash).await?;
+    UserService::set_profile_in(&tx, user, &person.name, &person.email, &password_hash).await?;
     tx.commit().await?;
     let session = create_session(db, user).await?;
     Ok((user, session))
@@ -375,18 +375,18 @@ async fn signup(db: &Db, person: Profile, invite: Option<&str>) -> Result<String
     // Hashing takes a fraction of a second; doing it before the transaction keeps
     // the database's one writer free for runners in the meantime.
     let password_hash = hash_password_off_thread(person.password.clone()).await?;
-    let mut tx = db.pool.begin().await?;
+    let tx = db.orm.begin().await?;
     let role = match invite {
-        Some(invite) => spend_invite(&mut tx, invite).await?,
+        Some(invite) => spend_invite(&tx, invite).await?,
         None => "member".to_string(),
     };
     let id = match returning {
         Some(id) => id,
-        None => insert_user(&mut tx, &person, password_hash).await?,
+        None => insert_user(&tx, &person, password_hash).await?,
     };
     // An invite can promote a returning person but never lowers a role they
     // already hold; demotions go through `set_member_role` and its guards.
-    MemberService::join_in(&mut tx, workspace, id, &role).await?;
+    MemberService::join_in(&tx, workspace, id, &role).await?;
     tx.commit().await?;
     Ok(create_session(db, id).await?)
 }
@@ -419,7 +419,7 @@ fn taken_email() -> AuthError {
 }
 
 async fn insert_user(
-    tx: &mut sqlx::SqliteConnection,
+    tx: &DatabaseTransaction,
     person: &Profile,
     password_hash: String,
 ) -> Result<Uuid, AuthError> {
@@ -450,7 +450,7 @@ pub async fn create_invite(db: &Db, owner: Uuid, role: &str) -> Result<String, A
 
 /// Marks an invite used and returns the role it grants. The `used_at is null`
 /// condition makes the spend atomic, so two sign-ups cannot share one invite.
-async fn spend_invite(tx: &mut sqlx::SqliteConnection, invite: &str) -> Result<String, AuthError> {
+async fn spend_invite(tx: &DatabaseTransaction, invite: &str) -> Result<String, AuthError> {
     let hash = sha256_hex(invite.as_bytes());
     let role = InviteService::spend_in(tx, &hash, unix_now()).await?;
     role.ok_or_else(|| AuthError::Forbidden("the invite is invalid, used or expired".into()))

@@ -7,10 +7,16 @@
 use crate::db::Db;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
+use hulahoop_entity::personal_tokens::{ActiveModel, Column};
+use hulahoop_entity::prelude::PersonalTokens;
+use sea_orm::sea_query::OnConflict;
+use sea_orm::ActiveValue::Set;
+use sea_orm::{EntityTrait, QuerySelect};
 use uuid::Uuid;
 
+mod rows;
+
 /// A stored token with what the service said about its owner.
-#[derive(sqlx::FromRow)]
 pub struct PersonalToken {
     pub secret_ciphertext: String,
     pub login: String,
@@ -45,14 +51,10 @@ impl<'a> PersonalTokenService<'a> {
 
     /// A person's token for `provider`, or `None` when they have stored none.
     pub async fn find(&self, user_id: Uuid, provider: &str) -> Result<Option<PersonalToken>> {
-        Ok(sqlx::query_as::<_, PersonalToken>(
-            "select secret_ciphertext, login, name, avatar_url, token_hint, problems, validated_at
-               from personal_tokens where user_id = ? and provider = ?",
-        )
-        .bind(user_id)
-        .bind(provider)
-        .fetch_optional(&self.db.pool)
-        .await?)
+        let row = PersonalTokens::find_by_id((user_id, provider.to_string()))
+            .one(&self.db.orm)
+            .await?;
+        row.map(PersonalToken::try_from).transpose()
     }
 
     /// Store a person's token for `provider`, replacing the one they had.
@@ -62,48 +64,52 @@ impl<'a> PersonalTokenService<'a> {
         provider: &str,
         token: NewPersonalToken<'_>,
     ) -> Result<()> {
-        sqlx::query(
-            "insert into personal_tokens
-               (user_id, provider, secret_ciphertext, login, name, avatar_url, token_hint, problems, validated_at)
-             values (?, ?, ?, ?, ?, ?, ?, ?, ?)
-             on conflict (user_id, provider) do update set
-               secret_ciphertext = excluded.secret_ciphertext, login = excluded.login,
-               name = excluded.name, avatar_url = excluded.avatar_url,
-               token_hint = excluded.token_hint, problems = excluded.problems,
-               validated_at = excluded.validated_at",
-        )
-        .bind(user_id)
-        .bind(provider)
-        .bind(token.secret_ciphertext)
-        .bind(token.login)
-        .bind(token.name)
-        .bind(token.avatar_url)
-        .bind(token.token_hint)
-        .bind(token.problems)
-        .bind(token.validated_at)
-        .execute(&self.db.pool)
-        .await?;
+        let row = ActiveModel {
+            user_id: Set(user_id),
+            provider: Set(provider.to_string()),
+            secret_ciphertext: Set(token.secret_ciphertext.to_string()),
+            login: Set(token.login.to_string()),
+            name: Set(token.name.map(str::to_string)),
+            avatar_url: Set(token.avatar_url.map(str::to_string)),
+            token_hint: Set(token.token_hint.to_string()),
+            problems: Set(token.problems.to_string()),
+            validated_at: Set(token.validated_at.to_string()),
+        };
+        let replace = OnConflict::columns([Column::UserId, Column::Provider])
+            .update_columns([
+                Column::SecretCiphertext,
+                Column::Login,
+                Column::Name,
+                Column::AvatarUrl,
+                Column::TokenHint,
+                Column::Problems,
+                Column::ValidatedAt,
+            ])
+            .to_owned();
+        PersonalTokens::insert(row)
+            .on_conflict(replace)
+            .exec_without_returning(&self.db.orm)
+            .await?;
         Ok(())
     }
 
     /// Forget a person's token. Returns whether there was one.
     pub async fn delete(&self, user_id: Uuid, provider: &str) -> Result<bool> {
-        let done = sqlx::query("delete from personal_tokens where user_id = ? and provider = ?")
-            .bind(user_id)
-            .bind(provider)
-            .execute(&self.db.pool)
+        let done = PersonalTokens::delete_by_id((user_id, provider.to_string()))
+            .exec(&self.db.orm)
             .await?;
-        Ok(done.rows_affected() > 0)
+        Ok(done.rows_affected > 0)
     }
 
     /// Every stored token, sealed, whoever owns it: what must never be shown
     /// to anything outside.
     pub async fn all_sealed(&self) -> Result<Vec<String>> {
-        Ok(
-            sqlx::query_scalar("select secret_ciphertext from personal_tokens")
-                .fetch_all(&self.db.pool)
-                .await?,
-        )
+        Ok(PersonalTokens::find()
+            .select_only()
+            .column(Column::SecretCiphertext)
+            .into_tuple()
+            .all(&self.db.orm)
+            .await?)
     }
 }
 

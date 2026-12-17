@@ -21,6 +21,7 @@ pub mod heartbeat;
 use crate::services::changes::Plan;
 use crate::services::{ChangeService, MemberService};
 use futures::stream;
+use sea_orm::SqlxSqliteConnector;
 use sqlx::sqlite::{LockedSqliteHandle, SqliteOperation};
 use sqlx::SqlitePool;
 use std::mem;
@@ -286,11 +287,9 @@ pub fn watch_workspace(
 }
 
 async fn is_member(pool: &SqlitePool, workspace: Uuid, user: Uuid) -> bool {
-    let Ok(mut connection) = pool.acquire().await else {
-        return false;
-    };
+    let connection = SqlxSqliteConnector::from_sqlx_sqlite_pool(pool.clone());
     // A failed check is not a reason to keep sending.
-    MemberService::is_member_in(&mut connection, workspace, user)
+    MemberService::is_member_in(&connection, workspace, user)
         .await
         .unwrap_or(false)
 }
