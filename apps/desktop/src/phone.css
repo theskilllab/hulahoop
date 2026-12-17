@@ -89,6 +89,13 @@
   font-size: var(--fs-body);
 }
 
+/* v4's inline code: a size under the prose, on a tint. */
+[data-device="phone"] .richtext-prose :not(pre) > code {
+  font-size: var(--fs-md);
+  background: var(--bg-3);
+  border-radius: var(--r-xs);
+}
+
 /* The page never scrolls: only a screen's own list does, between the safe top
    and the keyboard, under a tab bar that floats over it. */
 [data-device="phone"] body {

@@ -15,7 +15,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Box } from "./inPage";
 import { canMeasure } from "./driver";
-import { expectNear, openApp, press, read, showTab, waitFor, type MeasuredApp } from "./page";
+import { expectNear, openApp, press, read, showTab, type MeasuredApp } from "./page";
 
 const SCROLLER = ".split-pane-detail.pushed .split-pane-scroll";
 const PROPOSAL = ".inbox-task.proposal-pane";
@@ -48,7 +48,16 @@ describe.skipIf(!canMeasure).each([390, 420])("the Inbox's details at %ipt, laid
     await showTab(page(), "Inbox", "Inbox");
     if (await box(".split-pane-back")) await press(page(), ".split-pane-back");
     await press(page(), row, text);
-    await waitFor(page(), `return !!document.querySelector(${JSON.stringify(`${SCROLLER} ${pane}`)})`);
+    await drawn(`${SCROLLER} ${pane}`);
+  }
+
+  /** Waits until `selector` is drawn; the selector reaches the page as an argument, never as script text. */
+  async function drawn(selector: string) {
+    const deadline = Date.now() + 20_000;
+    while (!(await box(selector))) {
+      if (Date.now() > deadline) throw new Error(`timed out waiting for ${selector}`);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
   }
 
   /** The box starts at the 16pt side and ends at or before the other one. */
@@ -144,7 +153,8 @@ describe.skipIf(!canMeasure).each([390, 420])("the Inbox's details at %ipt, laid
       expect(await style(HEADING, "font-weight")).toBe("600");
       expect(await style(HEADING, "color")).toBe(await mutedColour());
       expect(await style(BODY, "font-size")).toBe("16px");
-      expect(await style(BODY, "line-height")).toBe("24.8px");
+      // WebKit reports 16 × 1.55 as 24.799999px.
+      expect(parseFloat((await style(BODY, "line-height")) ?? ""), "the body's line height").toBeCloseTo(24.8, 2);
     });
 
     it("I6: inline code is 15px monospace on --bg-3 with small corners", async () => {

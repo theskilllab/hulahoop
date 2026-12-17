@@ -31,7 +31,8 @@ describe("ProposalPane", () => {
     const { container } = show();
     const body = container.querySelector(".proposal-pane-desc .md");
     expect(body, "the body sits in the Description section").not.toBeNull();
-    expect(body!.querySelectorAll("p")).toHaveLength(3);
+    // The editor's renderer wraps each list item in a p and ends with an empty one.
+    expect(body!.querySelectorAll(":scope > p:not(:empty)")).toHaveLength(3);
     expect([...body!.querySelectorAll("li")].map((item) => item.textContent)).toEqual(["a reply after the move is kept", "the developer reads it"]);
     expect(body!.querySelector("code")?.textContent).toBe("crates/server/src/engine/issues.rs::request_changes_as");
   });

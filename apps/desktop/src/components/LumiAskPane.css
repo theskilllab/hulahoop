@@ -17,3 +17,6 @@
   background: var(--accent-soft);
 }
 .lumi-ask-form { display: grid; gap: var(--s2); }
+/* A minmax track so no child (a code block in the question) can widen the pane past the phone. */
+[data-device="phone"] .lumi-ask { grid-template-columns: minmax(0, 1fr); padding: var(--s4); }
+[data-device="phone"] .lumi-ask h2 { font-size: var(--fs-title); font-weight: 700; line-height: 1.25; }

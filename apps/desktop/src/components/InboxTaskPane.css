@@ -9,3 +9,6 @@
 .inbox-task h2 { margin: 0; font-size: var(--fs-xl); }
 .inbox-task-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }
 .inbox-task-moves { display: flex; flex-wrap: wrap; gap: var(--s2); }
+/* A minmax track so no child (a long title, a code block) can widen the pane past the phone. */
+[data-device="phone"] .inbox-task { grid-template-columns: minmax(0, 1fr); padding: var(--s4); }
+[data-device="phone"] .inbox-task h2 { font-size: var(--fs-title); font-weight: 700; line-height: 1.25; }
