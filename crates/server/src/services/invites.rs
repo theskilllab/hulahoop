@@ -5,7 +5,11 @@
 
 use crate::db::{now_rfc3339, Db};
 use anyhow::Result;
-use sqlx::SqliteConnection;
+use hulahoop_entity::invites::{ActiveModel, Column};
+use hulahoop_entity::prelude::Invites;
+use sea_orm::sea_query::Expr;
+use sea_orm::ActiveValue::Set;
+use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryTrait};
 use uuid::Uuid;
 
 /// Every read and write of an invite. It holds the database.
@@ -27,16 +31,17 @@ impl<'a> InviteService<'a> {
         created_by: Uuid,
         expires_at: i64,
     ) -> Result<()> {
-        sqlx::query(
-            "insert into invites (token_hash, role, created_by, created_at, expires_at) values (?, ?, ?, ?, ?)",
-        )
-        .bind(token_hash)
-        .bind(role)
-        .bind(created_by)
-        .bind(now_rfc3339())
-        .bind(expires_at)
-        .execute(&self.db.pool)
-        .await?;
+        let row = ActiveModel {
+            token_hash: Set(token_hash.to_string()),
+            role: Set(role.to_string()),
+            created_by: Set(Some(created_by)),
+            created_at: Set(now_rfc3339()),
+            expires_at: Set(expires_at),
+            used_at: Set(None),
+        };
+        Invites::insert(row)
+            .exec_without_returning(&self.db.orm)
+            .await?;
         Ok(())
     }
 
@@ -44,19 +49,26 @@ impl<'a> InviteService<'a> {
     /// return the role it grants. `None` when it is unknown, used or expired
     /// at `now`. Marking it used is the same statement that reads it, so two
     /// sign-ups cannot share one invite.
-    pub async fn spend_in(
-        connection: &mut SqliteConnection,
+    pub async fn spend_in<C: ConnectionTrait>(
+        connection: &C,
         token_hash: &str,
         now: i64,
     ) -> Result<Option<String>> {
-        Ok(sqlx::query_scalar(
-            "update invites set used_at = ? where token_hash = ? and used_at is null and expires_at > ? returning role",
-        )
-        .bind(now_rfc3339())
-        .bind(token_hash)
-        .bind(now)
-        .fetch_optional(connection)
-        .await?)
+        // Built rather than executed by SeaORM: this build has no `RETURNING`
+        // support, and reading the role in a second statement would let two
+        // sign-ups spend one invite.
+        let spend = Invites::update_many()
+            .col_expr(Column::UsedAt, Expr::val(now_rfc3339()))
+            .filter(Column::TokenHash.eq(token_hash))
+            .filter(Column::UsedAt.is_null())
+            .filter(Column::ExpiresAt.gt(now))
+            .into_query()
+            .returning_col(Column::Role)
+            .to_owned();
+        let row = connection.query_one(&spend).await?;
+        Ok(row
+            .map(|row| row.try_get_by_index::<String>(0))
+            .transpose()?)
     }
 }
 

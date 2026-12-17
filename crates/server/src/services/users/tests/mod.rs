@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::testing::TestDb;
+use sea_orm::TransactionTrait;
 
 #[tokio::test]
 async fn a_server_waits_for_its_owner_until_someone_has_a_password() {
@@ -8,8 +9,8 @@ async fn a_server_waits_for_its_owner_until_someone_has_a_password() {
     let first = db.local_user_id().await.unwrap();
     assert!(!users.any_with_password().await.unwrap());
 
-    let mut tx = db.pool.begin().await.unwrap();
-    UserService::set_profile_in(&mut tx, first, "Amy", "amy@example.test", "hashed")
+    let tx = db.orm.begin().await.unwrap();
+    UserService::set_profile_in(&tx, first, "Amy", "amy@example.test", "hashed")
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -30,11 +31,11 @@ async fn a_server_waits_for_its_owner_until_someone_has_a_password() {
 #[tokio::test]
 async fn an_email_belongs_to_one_account() {
     let (db, _) = TestDb::new("users-email").await;
-    let mut tx = db.pool.begin().await.unwrap();
-    let amy = UserService::create_in(&mut tx, "Amy", "amy@example.test", "hashed")
+    let tx = db.orm.begin().await.unwrap();
+    let amy = UserService::create_in(&tx, "Amy", "amy@example.test", "hashed")
         .await
         .unwrap();
-    let again = UserService::create_in(&mut tx, "Imposter", "amy@example.test", "other")
+    let again = UserService::create_in(&tx, "Imposter", "amy@example.test", "other")
         .await
         .unwrap();
     tx.commit().await.unwrap();

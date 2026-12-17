@@ -77,6 +77,16 @@ The tool types a column by its declared type only:
   (`Statement::from_sql_and_values` with `execute_raw` / `query_all_raw`),
   not through `sqlx::query`, with one line beside it saying what could not be
   expressed.
+- **Inserts use `exec_without_returning`.** This build has no `RETURNING`
+  support (the `sqlite-use-returning-for-3_35` feature is off), so
+  `Insert::exec` reports an insert that wrote nothing, such as an ignored
+  conflict, as `RecordNotInserted`. `exec_without_returning` returns the row
+  count instead.
+- **An `update … returning` is built, not executed, by SeaORM:** take the
+  entity's `update_many()` with its filters, `.into_query()`, add
+  `.returning_col(…)`, and run it with `ConnectionTrait::query_one`.
+  `UpdateMany::exec_with_returning` is refused here. `InviteService::spend_in`
+  is the example: it marks an invite used and reads its role in one statement.
 - **Tests** may keep raw SQL to set up and inspect rows.
 
 ## One pool
@@ -102,6 +112,12 @@ keeps its connection private, and nothing adopts a sqlx transaction. So:
 `CommentService::add_in` is the example: it joins sqlx transactions opened by
 `lumi.rs` and `engine/lumi_questions.rs`, so it keeps its `sqlx::query` and
 moves with Lumi's sub-task, while `add` inserts through the entity.
+
+`auth.rs`'s sign-up is a moved opener: it opens its transaction with
+`db.orm.begin()`, and `InviteService::spend_in`, `UserService::create_in` and
+`MemberService::join_in` take any `ConnectionTrait`, so the transaction and
+`&db.orm` both fit. `WorkspaceService::ids_in` waits for its caller: it joins
+the sqlx transaction `engine/connectors.rs` opens, and moves with connectors.
 
 ## What stays on sqlx
 

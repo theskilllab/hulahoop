@@ -36,9 +36,12 @@ pub mod settings;
 pub mod skills;
 pub mod split_proposals;
 pub mod storage;
+pub(crate) mod stored;
 pub mod task_proposals;
 #[cfg(test)]
 pub mod testing;
+#[cfg(test)]
+mod tests;
 pub mod users;
 pub mod workflows;
 pub mod workspaces;
