@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Comment, Issue } from "./api";
-import { answerText, commentRoles } from "./questionAnswer";
+import { answerText, commentRoles, underTheirComments } from "./questionAnswer";
 
 const comment = (over: Partial<Comment> & { id: string }): Comment => ({
   author: "you",
@@ -100,5 +100,66 @@ describe("answerText", () => {
     expect(answerText(plain, question)).toBe("Spaces, four of them.");
     const other = comment({ id: "a6", body: 'Answer to "Something else?":\n\nYes.', answersCommentId: "q1" });
     expect(answerText(other, question)).toBe('Answer to "Something else?":\n\nYes.');
+  });
+});
+
+describe("the reply role", () => {
+  const asked = comment({ id: "p1", body: "Use ISO dates.", createdAt: "2026-03-01T10:00:00Z" });
+  const reply = comment({ id: "r1", author: "Developer", authorType: "agent", body: "ISO dates it is; the export first.", createdAt: "2026-03-01T10:01:00Z", repliesToCommentId: "p1" });
+
+  it("calls a comment that replies to a comment of the task a reply to it", () => {
+    const roles = commentRoles(thread([reply, asked]));
+    expect(roles.get("r1")).toEqual({ kind: "reply", to: asked });
+    expect(roles.get("p1")).toEqual({ kind: "plain" });
+  });
+
+  it("gives the reply role before the answer role", () => {
+    const both = comment({ id: "r2", author: "Developer", authorType: "agent", body: "On it.", repliesToCommentId: "a1", answersCommentId: "q1" });
+    expect(commentRoles(thread([both, answer, question])).get("r2")).toEqual({ kind: "reply", to: answer });
+  });
+
+  it("keeps the answer the reply answers an answer, and its question answered", () => {
+    const toAnswer = comment({ id: "r3", author: "Developer", authorType: "agent", body: "Spaces it is.", createdAt: "2026-03-01T11:01:00Z", repliesToCommentId: "a1" });
+    const roles = commentRoles(thread([toAnswer, answer, question]));
+    expect(roles.get("a1")).toEqual({ kind: "answer", question });
+    expect(roles.get("q1")).toEqual({ kind: "question", state: "answered", answerId: "a1" });
+  });
+
+  it("treats a reply to a comment that is not the task's as plain", () => {
+    const orphan = comment({ id: "r4", author: "Developer", authorType: "agent", body: "On it.", repliesToCommentId: "gone" });
+    expect(commentRoles(thread([orphan])).get("r4")).toEqual({ kind: "plain" });
+  });
+});
+
+describe("underTheirComments", () => {
+  type Entry = { key: string; comment?: Comment };
+  const of = (c: Comment): Entry => ({ key: c.id, comment: c });
+  const keys = (entries: Entry[]) => entries.map((entry) => entry.key);
+  const asked = comment({ id: "p1", body: "Use ISO dates.", createdAt: "2026-03-01T10:00:00Z" });
+  const reply = comment({ id: "r1", author: "Developer", authorType: "agent", body: "ISO dates it is.", createdAt: "2026-03-01T10:01:00Z", repliesToCommentId: "p1" });
+  const later = comment({ id: "c2", body: "Also the header.", createdAt: "2026-03-01T10:02:00Z" });
+  const run: Entry = { key: "run:1" };
+
+  it("moves a reply to directly after the comment it answers, in the newest-first list", () => {
+    const entries = [of(later), of(reply), run, of(asked)];
+    expect(keys(underTheirComments(entries))).toEqual(["c2", "run:1", "p1", "r1"]);
+  });
+
+  it("keeps several replies to one comment in their order", () => {
+    const second = comment({ id: "r2", author: "Reviewer", authorType: "agent", body: "Reviewing the dates.", createdAt: "2026-03-01T10:03:00Z", repliesToCommentId: "p1" });
+    const entries = [of(second), of(later), of(reply), of(asked)];
+    expect(keys(underTheirComments(entries))).toEqual(["c2", "p1", "r2", "r1"]);
+  });
+
+  it("leaves a reply whose comment is not in the list where it is, and everything else in place", () => {
+    const orphan = comment({ id: "r5", author: "Developer", authorType: "agent", body: "On it.", repliesToCommentId: "gone" });
+    const entries = [of(later), of(orphan), run, of(asked)];
+    expect(keys(underTheirComments(entries))).toEqual(["c2", "r5", "run:1", "p1"]);
+  });
+
+  it("does not change the list it is given", () => {
+    const entries = [of(reply), of(asked)];
+    underTheirComments(entries);
+    expect(keys(entries)).toEqual(["r1", "p1"]);
   });
 });

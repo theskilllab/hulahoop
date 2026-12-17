@@ -3,6 +3,7 @@
 use super::*;
 
 mod choosing;
+mod first_words_contract;
 mod project_repos_contract;
 mod pull_request_contract;
 mod return_contract;
