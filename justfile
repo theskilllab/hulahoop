@@ -80,7 +80,25 @@ lint-ui:
 ci: ci-rust ci-desktop
 
 # The Rust half of `ci`, with the check of the app's requests against a server.
-ci-rust: fmt-check-rust lint test check-ui
+ci-rust: fmt-check-rust entity-check lint test check-ui
+
+# Rewrite crates/entity/src from a database built by the migrations. Run it
+# after adding a migration; nothing else writes that folder.
+entity:
+    rm -rf crates/entity/src
+    cargo run -q -p hulahoop-entity-gen -- crates/entity/src
+
+# Fail when crates/entity/src is not what `just entity` writes.
+entity-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    out="$(mktemp -d)"
+    trap 'rm -rf "$out"' EXIT
+    cargo run -q -p hulahoop-entity-gen -- "$out/src" >/dev/null
+    if ! diff -r "$out/src" crates/entity/src; then
+      echo "crates/entity/src differs from what the generator writes: run \`just entity\`" >&2
+      exit 1
+    fi
 
 # The desktop app's half of `ci`. Nothing here compiles Rust.
 ci-desktop: types-ui lint-ui test-ui

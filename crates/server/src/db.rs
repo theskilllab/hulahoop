@@ -1,6 +1,7 @@
 use crate::changes::Changes;
 use anyhow::Context;
 use hulahoop_core::contract;
+use sea_orm::{DatabaseConnection, SqlxSqliteConnector};
 use sha2::{Digest, Sha256};
 use sqlx::sqlite::SqliteJournalMode;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
@@ -16,6 +17,8 @@ mod quiet;
 mod read_only;
 #[cfg(debug_assertions)]
 mod template;
+#[cfg(test)]
+mod tests;
 
 pub use migrations::migrations;
 
@@ -168,6 +171,9 @@ async fn migrate(options: &SqliteConnectOptions) -> anyhow::Result<()> {
 
 pub struct Db {
     pub pool: SqlitePool,
+    /// SeaORM over the same pool, so both sides share its connections, its
+    /// foreign keys and its change hooks.
+    pub orm: DatabaseConnection,
     pub data_dir: PathBuf,
     /// What the pool's connections report having written, for whoever watches
     /// a workspace.
@@ -216,6 +222,7 @@ impl Db {
         changes.publish_from(pool.clone(), inbox);
 
         Ok(Self {
+            orm: SqlxSqliteConnector::from_sqlx_sqlite_pool(pool.clone()),
             pool,
             data_dir: data_dir.to_path_buf(),
             changes,
@@ -406,6 +413,7 @@ mod backup_tests {
         };
         before.run(&pool).await.expect("migrations before 0023");
         let db = Db {
+            orm: SqlxSqliteConnector::from_sqlx_sqlite_pool(pool.clone()),
             pool,
             data_dir: dir.clone(),
             changes: Changes::detached(),
@@ -498,6 +506,7 @@ mod backup_tests {
         };
         before.run(&pool).await.expect("migrations before 0030");
         let db = Db {
+            orm: SqlxSqliteConnector::from_sqlx_sqlite_pool(pool.clone()),
             pool,
             data_dir: dir.clone(),
             changes: Changes::detached(),
@@ -563,6 +572,7 @@ mod backup_tests {
         };
         before.run(&pool).await.expect("migrations before 0041");
         let db = Db {
+            orm: SqlxSqliteConnector::from_sqlx_sqlite_pool(pool.clone()),
             pool,
             data_dir: dir.clone(),
             changes: Changes::detached(),

@@ -46,6 +46,7 @@ pub(super) async fn workspace() -> (TestDb, Engine, Uuid) {
     }
     let engine = Engine::new(Db {
         pool: db.pool.clone(),
+        orm: db.orm.clone(),
         data_dir: db.data_dir.clone(),
         changes: db.changes.clone(),
     });

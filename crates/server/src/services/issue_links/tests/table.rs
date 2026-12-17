@@ -5,6 +5,7 @@ use super::*;
 use crate::changes::Changes;
 use crate::db::migrations;
 use hulahoop_core::contract;
+use sea_orm::SqlxSqliteConnector;
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use std::borrow::Cow;
@@ -64,6 +65,7 @@ async fn before_sub_tasks(dir: &Path) -> Db {
     };
     before.run(&pool).await.unwrap();
     Db {
+        orm: SqlxSqliteConnector::from_sqlx_sqlite_pool(pool.clone()),
         pool,
         data_dir: dir.to_path_buf(),
         changes: Changes::detached(),

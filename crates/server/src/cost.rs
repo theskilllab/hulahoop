@@ -350,6 +350,7 @@ mod tests {
             .any(|row| row["label"] == "late-model"));
         let gql_db = Db {
             pool: db.pool.clone(),
+            orm: db.orm.clone(),
             data_dir: db.data_dir.clone(),
             changes: db.changes.clone(),
         };
@@ -408,6 +409,7 @@ mod tests {
             .bind(now).execute(&db.pool).await.unwrap();
         let engine = Engine::new(Db {
             pool: db.pool.clone(),
+            orm: db.orm.clone(),
             data_dir: directory.clone(),
             changes: db.changes.clone(),
         });

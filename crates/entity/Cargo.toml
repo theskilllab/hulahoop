@@ -1,0 +1,13 @@
+# The one hand-written file of this crate. Everything under `src/` is written
+# by `just entity` (sea-orm-cli) and by nothing else; `just entity-check` fails
+# when it differs. It holds no code of ours, so it does not take the
+# workspace's lints: generated code cannot carry an `#[allow]`.
+[package]
+name = "hulahoop-entity"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+sea-orm = { workspace = true }

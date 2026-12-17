@@ -55,12 +55,21 @@ Find out which test failed, and with what message, before changing anything.
   `crates/server/src/services/`, one module per domain (tasks, runs, workflow,
   pull requests and so on). GraphQL resolvers, the runner API, the MCP tools
   and the workflow engine call a service; they contain no SQL.
-- **An entity and its service.** The entity (`Milestone`) is the row, as plain
-  data; its methods need no database. The service (`MilestoneService`) holds
-  the database and does every read and write:
-  `MilestoneService::new(&db).get(id)`. Follow the shape of
-  `services/milestones.rs`.
-- **Queries use `sqlx`.** SeaORM is planned and not adopted yet. Do not add it.
+- **An entity and its service.** The entity is the row type the generator
+  writes in `hulahoop-entity` (`crates/entity`): `comments::Model`. Nothing
+  hand-written goes in that crate. The service (`CommentService`) holds the
+  database, does every read and write, and converts rows into the server's
+  types beside it (`services/comments/rows.rs`):
+  `CommentService::new(&db).get(id)`.
+- **Queries use SeaORM** in services, through `db.orm`, with its query builder
+  for joins, sub-queries and SQL functions. A statement stays raw only where
+  SeaORM cannot express it or would change what it does, through SeaORM's raw
+  interface with one line saying why, never a new `sqlx::query`. A
+  transaction belongs to the side that opens it. [docs/DATABASE.md](docs/DATABASE.md)
+  has the rules and what stays on sqlx.
+- **After a migration, run `just entity`** to regenerate `crates/entity/src`
+  and commit it with the migration; `just ci` fails when the crate differs.
+  Never edit that folder by hand.
 - **Migrations are plain SQL**, one new numbered file per change. Never edit a
   migration that has been merged. An id column is declared `uuid_text` and
   holds 16 bytes; never `text` or `blob`.

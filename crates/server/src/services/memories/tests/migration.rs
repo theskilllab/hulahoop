@@ -5,6 +5,7 @@ use crate::changes::Changes;
 use crate::db::{migrations, Db};
 use chrono::Utc;
 use hulahoop_core::contract;
+use sea_orm::SqlxSqliteConnector;
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use std::borrow::Cow;
@@ -50,6 +51,7 @@ async fn notes_written_before_the_rebuild_keep_their_rowid_and_stay_searchable()
     };
     before.run(&pool).await.unwrap();
     let db = Db {
+        orm: SqlxSqliteConnector::from_sqlx_sqlite_pool(pool.clone()),
         pool,
         data_dir: dir.clone(),
         changes: Changes::detached(),

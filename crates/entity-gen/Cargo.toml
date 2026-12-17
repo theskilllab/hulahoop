@@ -1,0 +1,21 @@
+# Writes `crates/entity/src` from a database built by the migrations. A binary
+# of the workspace rather than an installed tool, so Cargo.lock pins
+# sea-orm-cli to the SeaORM version and it builds with and without nix. It
+# depends on neither the server nor the entity crate: a stale entity crate must
+# not stop it from building.
+[package]
+name = "hulahoop-entity-gen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+clap = "4"
+sea-orm-cli = { version = "=2.0.4", default-features = false, features = ["codegen", "sqlx-sqlite", "runtime-tokio"] }
+sqlx = { workspace = true }
+tokio = { workspace = true }
