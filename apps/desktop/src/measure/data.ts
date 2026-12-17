@@ -1,11 +1,12 @@
 /**
  * Invented content for the measuring check (see fixtures.ts), shaped to stress
- * the layout: a 120-character title, a parent with seven sub-tasks, a question
- * and three proposals in the Inbox, thirty tasks so lists scroll, six pull
- * requests, cost for three agents and a long reply from Lumi. The long
- * question, description and diff are in details.ts.
+ * the layout: a 120-character title, a parent with seven sub-tasks, one Inbox
+ * item of each kind (question, Lumi ask, stopped, review, proposal), thirty
+ * tasks so lists scroll, six pull requests, cost for three agents and a long
+ * reply from Lumi. The long question, description, proposal and diff are in
+ * details.ts.
  */
-import { LONG_BODY, LONG_QUESTION, pullRequestDetail } from "./details";
+import { LONG_BODY, LONG_FROM_TITLE, LONG_PROPOSAL_BODY, LONG_QUESTION, LONG_REASON, pullRequestDetail } from "./details";
 import type { Fixture } from "./fixtures";
 
 const NOW = "2026-12-15T09:00:00Z";
@@ -91,23 +92,35 @@ const QUESTION = {
   createdAt: NOW,
 };
 
+/** Hulahoop's note on a task it stopped, so the Inbox lists it as stopped rather than as a question. */
+const STOPPED_NOTE = { ...QUESTION, id: "c-stopped", author: "Hulahoop", authorType: "server", body: LONG_QUESTION };
+
+const LUMI_QUESTION = { id: "c-lumi", body: LONG_QUESTION, createdAt: NOW };
+
+const STUCK_REASON = { text: "The build ran out of memory twice", quote: "error: could not compile `hulahoop-server` (signal: 9, SIGKILL)", reader: "Jev" };
+
 const ISSUES = [
   task(1, { status: "blocked", pinnedCommentId: QUESTION.id, pinnedComment: QUESTION }),
   // In the board's first column, so its sub-task marker is on the screen to be measured.
   task(2, { title: "Import the orchard plots from the old spreadsheet", status: "backlog", subTasks: SUB_TASKS }),
   ...Array.from({ length: 28 }, (_, index) => task(index + 3)),
-];
+].map((issue) => {
+  // One Inbox item of each kind: Lumi asks on task 6, Hulahoop stopped task 9.
+  if (issue.id === "t-6") return { ...issue, lumiQuestion: LUMI_QUESTION };
+  if (issue.id === "t-9") return { ...issue, status: "blocked", pinnedCommentId: STOPPED_NOTE.id, pinnedComment: STOPPED_NOTE, stuckReason: STUCK_REASON };
+  return issue;
+});
 
 const PROPOSALS = [1, 2, 3].map((index) => ({
   id: `prop-${index}`,
   title: index === 2 ? LONG_TITLE : `Add a test for the ledger's rounding, case ${index}`,
-  body: "Found while reading the ledger code.",
-  reason: "The rounding is untested.",
+  body: index === 2 ? LONG_PROPOSAL_BODY : "Found while reading the ledger code.",
+  reason: index === 2 ? LONG_REASON : "The rounding is untested.",
   state: "open",
   createdAt: NOW,
   projectId: PROJECTS[0].id,
   proposedBy: "Reviewer",
-  fromTask: { id: "t-5", key: "LAN-5", title: "Tidy the orchard map view, part 5" },
+  fromTask: { id: "t-5", key: "LAN-5", title: index === 2 ? LONG_FROM_TITLE : "Tidy the orchard map view, part 5" },
   task: null,
 }));
 

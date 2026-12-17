@@ -12,8 +12,27 @@ const PARAGRAPH =
 /** A task description of twelve paragraphs. */
 export const LONG_BODY = Array.from({ length: 12 }, () => PARAGRAPH.repeat(3)).join("\n\n");
 
-/** An agent's question long enough to fill a phone's screen several times. */
-export const LONG_QUESTION = `Should the statement show amounts in the customer's currency, or always in euros with the customer's currency beside it? ${PARAGRAPH.repeat(12)}`;
+/** A code path with no place to break: it must wrap inside a phone's width all the same. */
+export const LONG_PATH = "crates/server/src/engine/issues.rs::request_changes_as";
+
+/** A fenced block with one 160-character line, which scrolls inside its own box and not the page. */
+const LONG_FENCE = ["```", "renderRow({ label: \"Total\", amounts: columns.map((column) => sum(column.rows)), currency: statement.currency });".padEnd(160, " /").slice(0, 160), "```"].join("\n");
+
+/** An agent's question long enough to fill a phone's screen several times, with a long path and a wide code block. */
+export const LONG_QUESTION = `Should the statement show amounts in the customer's currency, or always in euros with the customer's currency beside it? The rule sits in \`${LONG_PATH}\`. ${PARAGRAPH.repeat(12)}\n\n${LONG_FENCE}`;
+
+/** A proposal shaped like the HUL-313 one: inline code with a long path, a three-item list and a wide code block. */
+export const LONG_PROPOSAL_BODY = [
+  `Where: \`${LONG_PATH}\` and \`crates/server/src/mcp/effects.rs\`. What: the reviewer's reply to a request for changes is dropped when the task has moved on, so the developer never reads it. ${PARAGRAPH}`,
+  "Done when:\n\n- a reply after the move is kept on the task\n- the developer's next turn reads it\n- a test pins both",
+  LONG_FENCE,
+].join("\n\n");
+
+/** A from-task title too long for one line on a phone, so the meta line must wrap. */
+export const LONG_FROM_TITLE = "Keep the reviewer's reply to a request for changes when the task has already moved on";
+
+/** Why a proposal was made, in two sentences. */
+export const LONG_REASON = "The reply is lost without a trace, and nobody notices until the developer repeats the same mistake. It was found while working on the request-changes path, not asked for.";
 
 /** A unified diff of `lines` added lines in one hunk. */
 function patch(lines: number): string {
