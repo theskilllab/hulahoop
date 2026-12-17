@@ -163,6 +163,35 @@ async fn create_project_links_its_repositories() {
     assert_eq!(bases[0].0, "trunk");
 }
 
+// The project and its repositories are saved through SeaORM in one
+// transaction; their ids are stored as 16 bytes, as every other id is.
+#[tokio::test]
+async fn a_new_project_and_its_repository_store_their_ids_as_sixteen_bytes() {
+    let f = fixture("pj-create-id-bytes").await;
+    let (project, repo) = one_repo(&f).await;
+    let stored: Vec<(String, String, i64)> = sqlx::query_as(
+        "select 'projects.id', typeof(id), length(id) from projects where id = ?1
+         union all select 'projects.workspace_id', typeof(workspace_id), length(workspace_id) from projects where id = ?1
+         union all select 'repos.id', typeof(id), length(id) from repos where id = ?2
+         union all select 'repos.project_id', typeof(project_id), length(project_id) from repos where id = ?2",
+    )
+    .bind(project)
+    .bind(repo)
+    .fetch_all(&f.engine.db.pool)
+    .await
+    .unwrap();
+    let expected: Vec<(String, String, i64)> = [
+        "projects.id",
+        "projects.workspace_id",
+        "repos.id",
+        "repos.project_id",
+    ]
+    .iter()
+    .map(|column| (column.to_string(), "blob".to_string(), 16))
+    .collect();
+    assert_eq!(stored, expected);
+}
+
 #[tokio::test]
 async fn a_bad_repository_url_creates_no_project() {
     let f = fixture("pj-create-bad-repo").await;
