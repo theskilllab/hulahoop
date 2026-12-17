@@ -4,7 +4,6 @@
 
 use super::*;
 use crate::services::IssueLinkService;
-use sqlx::AssertSqlSafe;
 
 const AT: &str = "2026-12-01T12:00:00+00:00";
 
@@ -336,16 +335,15 @@ async fn the_place_is_written_by_the_first_run_on_the_head_kept_and_cleared_by_b
 }
 
 /// The backfill statement of the migration that adds the place.
-fn backfill_sql() -> String {
-    let path = format!(
-        "{}/migrations/0086_line_entered_at.sql",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    let sql = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path}: {error}"));
+fn backfill_sql() -> &'static str {
+    let sql = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/migrations/0086_line_entered_at.sql"
+    ));
     let start = sql
         .find("update issues")
-        .unwrap_or_else(|| panic!("{path} has no backfill `update issues`"));
-    sql[start..].to_string()
+        .unwrap_or_else(|| panic!("0086_line_entered_at.sql has no backfill `update issues`"));
+    &sql[start..]
 }
 
 /// A finished run on `issue` created at `at`, as rows written before the
@@ -372,7 +370,7 @@ async fn the_migration_gives_each_piece_its_earliest_run_as_its_place() {
     old_run(&world, shelved, "2026-01-01T09:00:00+00:00").await;
     let fresh = task(&world, 5, true).await;
 
-    sqlx::query(AssertSqlSafe(backfill_sql()))
+    sqlx::query(backfill_sql())
         .execute(&world.engine.db.pool)
         .await
         .unwrap();

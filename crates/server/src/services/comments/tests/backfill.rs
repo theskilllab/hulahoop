@@ -5,21 +5,18 @@ use super::task;
 use crate::db::Db;
 use crate::services::CommentService;
 use serde_json::Value;
-use sqlx::AssertSqlSafe;
-use std::fs;
 use uuid::Uuid;
 
 /// The backfill statement of the migration that adds the link.
-fn backfill_sql() -> String {
-    let path = format!(
-        "{}/migrations/0053_comment_answers.sql",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    let sql = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path}: {error}"));
+fn backfill_sql() -> &'static str {
+    let sql = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/migrations/0053_comment_answers.sql"
+    ));
     let start = sql
         .find("update comments")
-        .unwrap_or_else(|| panic!("{path} has no backfill `update comments`"));
-    sql[start..].to_string()
+        .unwrap_or_else(|| panic!("0053_comment_answers.sql has no backfill `update comments`"));
+    &sql[start..]
 }
 
 /// A comment stored as it was before the link existed.
@@ -74,10 +71,7 @@ async fn the_backfill_links_an_old_answer_to_its_question() {
     )
     .await;
 
-    sqlx::query(AssertSqlSafe(backfill_sql()))
-        .execute(&db.pool)
-        .await
-        .unwrap();
+    sqlx::query(backfill_sql()).execute(&db.pool).await.unwrap();
 
     assert_eq!(
         answers(&db, answer).await,
@@ -110,10 +104,7 @@ async fn the_backfill_leaves_a_comment_that_matches_no_question_unlinked() {
     .await;
 
     let sql = backfill_sql();
-    sqlx::query(AssertSqlSafe(sql))
-        .execute(&db.pool)
-        .await
-        .unwrap();
+    sqlx::query(sql).execute(&db.pool).await.unwrap();
 
     assert_eq!(answers(&db, stray).await, Value::Null);
 }
