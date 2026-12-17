@@ -199,10 +199,9 @@ impl Engine {
         if failed_run.is_some() {
             return IssueService::new(&self.db).get(issue_id).await;
         }
-        let routed = answer_comment
-            .filter(|_| asked && reading.route_mentions)
-            .map(|comment| (comment, answer));
-        self.continue_after_answer(issue_id, restored, asked, asking_run, routed)
+        let said = answer_comment.map(|comment| (comment, answer));
+        let route = asked && reading.route_mentions;
+        self.continue_after_answer(issue_id, restored, asked, asking_run, said, route)
             .await
     }
 
@@ -252,6 +251,7 @@ impl Engine {
                 pinned: false,
                 run_id: None,
                 answers,
+                replies: None,
             })
             .await
     }

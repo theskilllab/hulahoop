@@ -159,6 +159,7 @@ async fn a_mention_on_a_task_does_not_send_that_task_twice() {
             pinned: false,
             run_id: None,
             answers: None,
+            replies: None,
         })
         .await
         .unwrap();

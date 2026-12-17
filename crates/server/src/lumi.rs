@@ -256,6 +256,7 @@ impl Engine {
                     pinned: false,
                     run_id: None,
                     answers: None,
+                    replies: None,
                 },
             )
             .await?;

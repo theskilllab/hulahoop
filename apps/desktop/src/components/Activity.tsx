@@ -2,7 +2,7 @@ import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { gql, type Agent, type Comment, type Issue, type Run } from "../api";
 import type { LumiAction } from "../lumiApi";
 import { shownRuns, taskOfRun, useRollMode } from "../effortRoll";
-import { answerText, commentRoles, type CommentRole } from "../questionAnswer";
+import { answerText, commentRoles, underTheirComments, type CommentRole } from "../questionAnswer";
 import { sendComment } from "../commentResumeApi";
 import { sendOnIssue } from "../sendOnApi";
 import { useSplitProposal } from "../splitApi";
@@ -371,7 +371,7 @@ export default function Activity({
     if (filter !== "runs") for (const comment of issue.comments) list.push({ at: comment.createdAt, comment });
     if (filter !== "runs") for (const action of issue.lumiActions ?? []) list.push({ at: action.createdAt, lumi: action });
     if (filter !== "comments") for (const run of runs) list.push({ at: run.startedAt ?? run.createdAt ?? "", run });
-    return list.sort((a, b) => b.at.localeCompare(a.at));
+    return underTheirComments(list.sort((a, b) => b.at.localeCompare(a.at)));
   }, [issue.comments, issue.lumiActions, runs, filter]);
   // Runs whose summary the agent also posted as a comment: the comment carries
   // the text — the run card only the run. A pinned question or a server note
@@ -380,7 +380,7 @@ export default function Activity({
     () =>
       new Set(
         issue.comments.flatMap((comment) =>
-          comment.runId && comment.authorType === "agent" && !comment.pinned ? [comment.runId] : [],
+          comment.runId && comment.authorType === "agent" && !comment.pinned && !comment.repliesToCommentId ? [comment.runId] : [],
         ),
       ),
     [issue.comments],

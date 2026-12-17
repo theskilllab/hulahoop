@@ -61,6 +61,9 @@ impl Engine {
         {
             tracing::warn!(%issue_id, "acting on a resumed comment's mentions: {error:#}");
         }
+        if matches!(by, Commenter::Person(_)) {
+            self.started_by(issue_id, stored.id).await;
+        }
         Ok(CommentResumed {
             comment: stored.id,
             resumed: note.is_none(),

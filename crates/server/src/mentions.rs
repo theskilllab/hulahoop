@@ -207,6 +207,15 @@ impl Engine {
         let stored = self.store_comment(&issue, &by, body, answers).await?;
         self.act_on_mentions(&issue, &by, body, &stored.mentions)
             .await?;
+        // A comment that names no agent starts no turn of its own: a run the
+        // workflow queued in the same instant is not its reply.
+        if stored
+            .mentions
+            .iter()
+            .any(|mention| mention.kind == "agent")
+        {
+            self.started_by(issue_id, stored.id).await;
+        }
         Ok(stored.id)
     }
 
@@ -247,6 +256,7 @@ impl Engine {
                         pinned: false,
                         run_id: None,
                         answers,
+                        replies: None,
                     })
                     .await?
             }

@@ -151,6 +151,7 @@ async fn a_question_is_pinned_and_unpinned_and_a_pull_request_recorded() {
             pinned: true,
             run_id: None,
             answers: None,
+            replies: None,
         })
         .await
         .unwrap();

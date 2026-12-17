@@ -58,6 +58,7 @@ mod refused_report;
 mod repository;
 pub(crate) mod returned;
 pub(crate) mod room;
+mod started_by;
 mod sub_tasks_input;
 mod update;
 
@@ -858,6 +859,7 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
             .collect(),
         part_of: part_of::run_part_of(engine, issue.id).await?,
         sub_tasks: sub_tasks_input::run_sub_tasks(engine, issue.id).await?,
+        started_by: started_by::run_started_by(engine, run).await?,
     }
     .truncate_text();
     // The run's own directory is already the run's to read; the artifact
@@ -887,6 +889,7 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
         )
         .await?;
     let prompt = engine.told_to_ask_first(prompt, run).await?;
+    let prompt = Engine::told_what_started_it(prompt, spec.started_by.as_ref());
     fs::write(&prompt_path, &prompt)?;
 
     // What the runner reads to find the repository. A repo-less run sends nulls
@@ -983,6 +986,9 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
     // copy of it holds commits on top of the head the turn starts from. Set
     // apart because the literal above is at `json!`'s recursion limit.
     envelope["pr_branch"] = json!(issue.pr_branch);
+    if spec.started_by.is_some() {
+        envelope["first_words"] = json!(true);
+    }
     Ok((envelope, memory))
 }
 

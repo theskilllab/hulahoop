@@ -67,6 +67,19 @@ impl RunService<'_> {
         Ok(())
     }
 
+    /// Stamp a run with the person's comment that started it. A run already
+    /// stamped keeps its stamp; true when this call stamped it.
+    pub async fn set_reply_to(&self, id: Uuid, comment_id: Uuid) -> Result<bool> {
+        let stamped = sqlx::query(
+            "update runs set reply_to_comment_id = ? where id = ? and reply_to_comment_id is null",
+        )
+        .bind(comment_id)
+        .bind(id)
+        .execute(&self.db.pool)
+        .await?;
+        Ok(stamped.rows_affected() > 0)
+    }
+
     /// The prompt and output events of a run, in order: `(seq, kind, payload)`.
     pub async fn transcript_events(&self, id: Uuid) -> Result<Vec<(i64, String, String)>> {
         let rows = sqlx::query_as(

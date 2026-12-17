@@ -1,5 +1,6 @@
 /* A question, a blocked reason and an answer: each a tinted box with an
    accent rule on its left, so the pair stands out from ordinary comments.
+   An agent's reply is indented under the comment it answers.
    `.act.qa` outranks `.act`'s full-width padding and hairline whatever order
    the stylesheets load in. */
 .qa {
@@ -31,6 +32,11 @@
 .qa-answer {
   background: var(--accent-soft);
   border-left-color: var(--accent);
+}
+
+.qa-reply {
+  margin-inline-start: var(--s5);
+  border-left-color: var(--line);
 }
 
 .qa-head strong {
