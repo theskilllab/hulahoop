@@ -1,7 +1,9 @@
 /**
  * Invented long content for the measuring check's details: a question, a task
  * description and a pull request's diff, each long enough that its pane scrolls
- * on a phone, so Back can be measured after scrolling to the end.
+ * on a phone, so Back can be measured after scrolling to the end. The pull
+ * request's diff also has a line wider than a phone, a file past the fold and
+ * a saved comment, for the pull request's own check.
  */
 
 const PARAGRAPH =
@@ -19,14 +21,45 @@ function patch(lines: number): string {
   return [`@@ -0,0 +1,${lines} @@`, ...added].join("\n");
 }
 
-const FILES = ["src/statement/export.ts", "src/statement/columns.ts", "src/statement/totals.ts", "src/deliver.ts"].map((path) => ({
-  path,
-  previousPath: null,
-  status: "modified",
-  additions: 30,
-  deletions: 0,
-  patch: patch(30),
-}));
+/** A file whose path is too long for a phone's header, so the header cuts it. */
+export const LONG_LINE_PATH = "src/statement/printing/layouts/landscape/currency-columns/render-the-totals-row.ts";
+
+/** A changed line of 160 characters: wider than any phone, so its file scrolls sideways. */
+const LONG_LINE = `const totalsRow = renderRow({ label: "Total", amounts: columns.map((column) => sum(column.rows)), currency: statement.currency, align: "right" });`.padEnd(160, " /").slice(0, 160);
+
+/** A hunk header, context, one removed and one added long line, and context. */
+const LONG_LINE_PATCH = ["@@ -10,3 +10,3 @@", " const columns = layout.columns;", `-${LONG_LINE.replace("Total", "Sum")}`, `+${LONG_LINE}`, " return columns;"].join("\n");
+
+/** A file past the fold, so the pane draws "Show diff" for it. */
+export const BIG_FILE_PATH = "src/statement/fixtures/ledger.ts";
+
+const FILES = [
+  ...["src/statement/export.ts", "src/statement/columns.ts", "src/statement/totals.ts", "src/deliver.ts"].map((path) => ({
+    path,
+    previousPath: null,
+    status: "modified",
+    additions: 30,
+    deletions: 0,
+    patch: patch(30),
+  })),
+  { path: LONG_LINE_PATH, previousPath: null, status: "modified", additions: 1, deletions: 1, patch: LONG_LINE_PATCH },
+  { path: BIG_FILE_PATH, previousPath: null, status: "added", additions: 600, deletions: 0, patch: patch(600) },
+];
+
+/** A saved comment on the long added line. */
+const COMMENTS = [
+  {
+    id: "c-long",
+    path: LONG_LINE_PATH,
+    line: 11,
+    side: "RIGHT",
+    body: "Should the totals row wrap on a narrow statement?",
+    authorLogin: "northwind-reviewer",
+    createdAt: "2026-12-01T09:00:00Z",
+    pending: false,
+    onlyInHulahoop: false,
+  },
+];
 
 /** A pull request as its detail loads it: the row it was opened from, a long diff, nothing blocking review. */
 export function pullRequestDetail(pullRequest: Record<string, unknown>) {
@@ -34,7 +67,7 @@ export function pullRequestDetail(pullRequest: Record<string, unknown>) {
     pullRequest,
     body: PARAGRAPH,
     files: FILES,
-    comments: [],
+    comments: COMMENTS,
     reviews: [],
     checks: [],
     mergeMethods: ["SQUASH"],
