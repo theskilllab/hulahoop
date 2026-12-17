@@ -46,7 +46,7 @@ const SCREENS: TabScreen[] = [
 // Settings is last: on today's code it is a modal that a tab does not close.
 const SETTINGS: TabScreen = { name: "Settings", tab: "Settings", title: "Settings", titleSelector: "#settings-title" };
 
-const TAB_BOTTOM = H - 16;
+const TAB_BOTTOM = H - 28;
 
 let app: MeasuredApp;
 const page = () => app.page;

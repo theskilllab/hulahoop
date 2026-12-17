@@ -23,12 +23,14 @@
   --switch-w: 51px;
   --switch-h: 31px;
   --tabbar-h: 52px;
+  /* The floating bar's distance from the bottom edge or the banner, where a thumb rests. */
+  --tabbar-gap: 28px;
   /* How tall the connection banner along the bottom edge is; 0 while none shows. */
   --banner-h: 0px;
-  /* The floating bar sits over the home indicator, 16 above the edge or the banner. */
-  --tabbar-bottom: calc(var(--s4) + var(--banner-h));
+  /* The floating bar sits over the home indicator, 28 above the edge or the banner. */
+  --tabbar-bottom: calc(var(--tabbar-gap) + var(--banner-h));
   /* What a list leaves free at its end to scroll its last row clear of the floating bar. */
-  --tabbar-clear: calc(var(--tabbar-h) + 2 * var(--s4) + var(--banner-h));
+  --tabbar-clear: calc(var(--tabbar-h) + var(--tabbar-gap) + var(--s4) + var(--banner-h));
   /* Set by keyboardInset.ts while the keyboard is up. */
   --keyboard-h: 0px;
 }

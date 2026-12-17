@@ -1,7 +1,7 @@
 // @vitest-environment node
 /**
  * The iPhone's bottom edge, measured in WebKit at 390 by 844 with a 34pt home
- * indicator: the tab bar and Lumi button 16pt from the edge (B1); the banner
+ * indicator: the tab bar and Lumi button 28pt from the edge (B1); the banner
  * one line on the edge with the bar above it (B2, B3); the keyboard hiding all
  * three (B4); the board's columns under the bar (B5); every tab's scroller to
  * the edge (B6); the project pill capped at 140 (B7); Back where a finger
@@ -12,13 +12,15 @@ import type { Box } from "./inPage";
 import { canMeasure } from "./driver";
 import { expectNear, H, openApp, press, read, SAFE_BOTTOM, SAFE_TOP, showTab, stage, waitFor, type MeasuredApp } from "./page";
 
-/** The bar's bottom with no banner: 16 above the screen's edge, the safe area under it. */
-const BAR_BOTTOM = H - 16;
+/** The gap under the bar, matching TestFlight's search bar on the same iPhone. */
+const BAR_GAP = 28;
+/** The bar's bottom with no banner: 28 above the screen's edge, the safe area under it. */
+const BAR_BOTTOM = H - BAR_GAP;
 /** The banner's height: a 36pt line above the 34pt home indicator. */
 const BANNER_H = 36 + SAFE_BOTTOM;
 const BANNER_TOP = H - BANNER_H;
-/** The bar's bottom with the banner: 16 above the banner's top. */
-const BAR_ABOVE_BANNER = BANNER_TOP - 16;
+/** The bar's bottom with the banner: the same 28 above the banner's top. */
+const BAR_ABOVE_BANNER = BANNER_TOP - BAR_GAP;
 
 /** The chosen value in the project picker's pill. */
 const PROJECT_VALUE = '.sel-pill[aria-label="Project"] .sel-value';
@@ -128,7 +130,7 @@ describe.skipIf(!canMeasure)("the iPhone's bottom edge, laid out in WebKit at 39
     await app?.close();
   });
 
-  it("B1: with no banner the tab bar and the Lumi button end 16 above the bottom edge", async () => {
+  it("B1: with no banner the tab bar and the Lumi button end 28 above the bottom edge", async () => {
     expect(await box(".conn-banner")).toBeNull();
     await expectBarBottom(BAR_BOTTOM);
   });
