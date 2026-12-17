@@ -92,6 +92,15 @@ pub fn settings(url: &str) -> String {
     serde_json::to_string_pretty(&settings).unwrap_or_default()
 }
 
+/// Pi's own `mcp.json`: the settings, with a tool call allowed 300 s, longer
+/// than `ask_for_build_room` holds it while the run waits for build room.
+pub fn pi_settings(url: &str) -> String {
+    let mut entry = server_entry(url);
+    entry["timeout"] = json!(300);
+    let settings = json!({ "mcpServers": { SERVER_NAME: entry } });
+    serde_json::to_string_pretty(&settings).unwrap_or_default()
+}
+
 fn plugin_manifest() -> String {
     let manifest = json!({
         "name": SERVER_NAME,
@@ -122,7 +131,7 @@ pub fn write(home: &Path, adapter: Adapter, url: &str, skill: Option<&str>) -> R
     let settings = settings(url);
     write_file(&mcp_config, &settings)?;
     if adapter == Adapter::Pi {
-        write_file(&home.join(".pi/agent/mcp.json"), &settings)?;
+        write_file(&home.join(".pi/agent/mcp.json"), &pi_settings(url))?;
     }
     let skill = skill.map(|text| write_skill(&dir, text)).transpose()?;
     Ok(RunTools { mcp_config, skill })

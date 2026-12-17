@@ -9,6 +9,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 use std::{fs, path};
 
+mod beat;
+
+pub use beat::{Beat, Room};
+
 #[derive(Clone)]
 pub struct Client {
     base: String,
@@ -155,37 +159,28 @@ impl Client {
         let value = self
             .post(
                 "/internal/runs/claim",
-                json!({ "runner_id": runner_id, "capacity": capacity }),
+                json!({ "runner_id": runner_id, "capacity": capacity, "rooms": true }),
             )
             .await?;
         Ok(if value.is_object() { Some(value) } else { None })
     }
 
-    /// Keeps the run alive, and answers with what the server thinks of it:
-    /// `running`, or `cancelled` or `failed` for a run it has stopped. None
-    /// from a server too old to say. A pid and pgid of zero say the agent has
-    /// exited.
+    /// Keeps the run alive, and answers with what the server thinks of it
+    /// and of the build room it asked for. A pid and pgid of zero say the
+    /// agent has exited.
     pub async fn heartbeat(
         &self,
         run_id: &str,
         pid: Option<i64>,
         pgid: Option<i64>,
-    ) -> Result<Option<String>> {
+    ) -> Result<Beat> {
         let reply = self
             .post(
                 &format!("/internal/runs/{run_id}/heartbeat"),
                 json!({ "pid": pid, "pgid": pgid }),
             )
             .await?;
-        Ok(reply["status"].as_str().map(str::to_string))
-    }
-
-    /// The room this runner has while every slot is taken: it claims
-    /// nothing, and still tells the server how the host is doing.
-    pub async fn report_capacity(&self, capacity: Value) -> Result<()> {
-        self.post("/internal/runner/capacity", json!({ "capacity": capacity }))
-            .await?;
-        Ok(())
+        Ok(Beat::from_reply(&reply))
     }
 
     /// The working diff of a run in progress, sent whenever it changed.

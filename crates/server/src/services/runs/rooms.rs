@@ -7,6 +7,7 @@ use crate::capacity::reason::Wait;
 use crate::model::Run;
 use anyhow::Result;
 use chrono::Utc;
+use hulahoop_core::StopKind;
 use uuid::Uuid;
 
 /// A run that waits for build room, as SQL on `runs` (unqualified or as the
@@ -115,5 +116,22 @@ impl RunService<'_> {
         .fetch_one(&self.db.pool)
         .await?;
         Ok(u32::try_from(count).unwrap_or(u32::MAX))
+    }
+
+    /// How the task's run before `run` stopped: the newest other run of the
+    /// same task that finished and was created no later than `run`.
+    pub async fn stopped_before(&self, run: &Run) -> Result<Option<StopKind>> {
+        let kind: Option<Option<String>> = sqlx::query_scalar(
+            "select stop_kind from runs
+              where issue_id = ? and id != ? and finished_at is not null
+                and created_at <= (select created_at from runs where id = ?)
+              order by created_at desc, id desc limit 1",
+        )
+        .bind(run.issue_id)
+        .bind(run.id)
+        .bind(run.id)
+        .fetch_optional(&self.db.pool)
+        .await?;
+        Ok(kind.flatten().as_deref().and_then(StopKind::parse))
     }
 }

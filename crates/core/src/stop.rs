@@ -36,10 +36,15 @@ pub enum StopKind {
     Quit,
     /// The runner itself failed.
     RunnerError,
+    /// A light run held more memory than a turn starts with, without asking
+    /// for build room.
+    OverAllowance,
+    /// The run waited too long for build room.
+    RoomWait,
 }
 
 /// Every kind with its wire name; `as_str` and `parse` both read this table.
-const NAMES: [(StopKind, &str); 14] = [
+const NAMES: [(StopKind, &str); 16] = [
     (StopKind::HostLost, "host_lost"),
     (StopKind::ReportRefused, "report_refused"),
     (StopKind::ServerError, "server_error"),
@@ -54,6 +59,8 @@ const NAMES: [(StopKind, &str); 14] = [
     (StopKind::Signal, "signal"),
     (StopKind::Quit, "quit"),
     (StopKind::RunnerError, "runner_error"),
+    (StopKind::OverAllowance, "over_allowance"),
+    (StopKind::RoomWait, "room_wait"),
 ];
 
 impl StopKind {

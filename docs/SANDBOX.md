@@ -165,6 +165,24 @@ would steal. While it is off, every run card says "Ran without the agent
 sandbox". `runs.sandbox` holds `off`, `on`, or the fingerprint the runner
 reported (`bwrap:<16 hex>` / `seatbelt:<16 hex>`).
 
+## A light run's allowance
+
+Every run starts light: it holds an allowance (the claim's `memoryBytes`)
+until it asks for build room and is granted it. The runner samples the run's
+memory every 5 seconds on Linux and macOS; a light run that holds more than
+its allowance on two samples in a row is stopped as `over_allowance`, started
+again by the server and told to ask first.
+
+- Linux with control groups (`HULAHOOP_CGROUPS=1`): the run's group also gets
+  `memory.max` = allowance + 512 MiB while the agent lives, and no soft limit.
+  A kernel kill in the group there ends the run the same way.
+- Linux without control groups, and macOS: only the samples hold the rule. A
+  burst between two samples is the memory guard's to catch.
+
+The rule holds only while the agent lives: setup, format and check commands
+keep the ordinary limits. Time spent waiting for build room does not count
+toward the wall clock; 240 minutes of it stop the run as `room_wait`.
+
 ## Known limits
 
 - File metadata (`stat`) of bound paths only; the network is open.

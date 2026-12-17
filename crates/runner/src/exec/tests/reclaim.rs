@@ -127,6 +127,7 @@ fn a_run_asked_to_stop_for_disk_is_not_one_the_server_stopped() {
         cpu_cores: 1.0,
         max_cores: None,
         rank: Rank::UNRANKED,
+        light: false,
     }));
     assert!(!watch.is_out_of_disk());
     watch.stop_for_disk();

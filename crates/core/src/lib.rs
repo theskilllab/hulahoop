@@ -276,6 +276,10 @@ impl RunStatus {
 /// it owed is asked once more, in the same session, to make only that call.
 pub const TOOL_REMINDER_MINUTES: i64 = 10;
 
+/// The longest a run may wait for build room before it is stopped as
+/// `room_wait`. The waiting does not count toward the run's wall clock.
+pub const ROOM_WAIT_MINUTES: i64 = 240;
+
 /// The longest commit subject a turn may give: what fits a `git log --oneline`
 /// line and GitHub's commit list without being cut.
 pub const COMMIT_SUBJECT_MAX: usize = 72;

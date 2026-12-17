@@ -886,6 +886,7 @@ async fn build_spec(engine: &Engine, run: &Run) -> anyhow::Result<(Value, Memory
             repo.as_ref().filter(|_| issue.onboards_repo_id.is_some()),
         )
         .await?;
+    let prompt = engine.told_to_ask_first(prompt, run).await?;
     fs::write(&prompt_path, &prompt)?;
 
     // What the runner reads to find the repository. A repo-less run sends nulls

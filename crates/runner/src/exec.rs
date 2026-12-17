@@ -34,6 +34,7 @@ mod memory_stop;
 mod own_files;
 mod process;
 mod pull_text;
+mod room;
 mod transcript;
 mod turn;
 
@@ -84,7 +85,7 @@ impl LiveRun {
 /// The ranks the server gave `live` runs when it claimed them, in the order
 /// given.
 fn ranks_of<'a>(live: impl Iterator<Item = &'a LiveRun>) -> Vec<Rank> {
-    live.map(|run| run.watch.meter.need.rank).collect()
+    live.map(|run| run.watch.meter.need().rank).collect()
 }
 
 /// One live run as its work, its keepalive and the loop share it: what it
@@ -101,6 +102,8 @@ pub struct RunWatch {
     /// memory: the kind the run reports, which tells the server whether to
     /// queue it again or hand it to a person, and the words for people.
     memory_stop: OnceLock<(StopKind, String)>,
+    /// The last heartbeat said the run waits for build room.
+    waiting: AtomicBool,
 }
 
 impl RunWatch {
@@ -111,6 +114,7 @@ impl RunWatch {
             stopped: AtomicBool::new(false),
             disk_full: AtomicBool::new(false),
             memory_stop: OnceLock::new(),
+            waiting: AtomicBool::new(false),
         })
     }
 
@@ -211,6 +215,8 @@ struct Outcome {
     error: Option<String>,
     /// Why the run stopped, sent beside `error` as `stop_kind`.
     stop: Option<StopKind>,
+    /// How long the agent waited for build room: not running time.
+    waited: Duration,
 }
 
 impl Outcome {
@@ -233,9 +239,9 @@ impl Executor {
     ///
     /// Each claim carries the room left for one more run, so the server hands
     /// out only a run that fits. A host that cannot say how much room it has
-    /// claims as before. Either way the runner never has more than
-    /// `max_runs` live: with every slot taken it claims nothing, and only
-    /// tells the server how the host is doing.
+    /// claims as before. With every slot taken it still claims with its
+    /// room, which the server answers with no run but may answer with build
+    /// room for a live one; without a room to send it claims nothing.
     pub async fn tick(
         &self,
         runner_id: &str,
@@ -263,24 +269,31 @@ impl Executor {
         self.guard_memory(live, host.as_ref());
         let capacity = capacity.map(|mut capacity| {
             let cores = host_cores().len() as f64;
-            capacity["shareCores"] = json!(cores / (live.len() + 1) as f64);
+            let heavy = live.iter().filter(|run| !run.watch.meter.is_light());
+            capacity["shareCores"] = json!(cores / (heavy.count() + 1) as f64);
             capacity["paused"] = json!(live
                 .iter()
                 .filter(|run| run.watch.meter.paused_for().is_some())
                 .count());
             capacity
         });
-        if live.len() >= max_runs {
-            if let Some(capacity) = capacity {
-                if let Err(error) = self.client.report_capacity(capacity).await {
-                    tracing::debug!(%error, "could not report the runner's capacity");
-                }
-            }
+        let full = live.len() >= max_runs;
+        if full && capacity.is_none() {
             return Ok(false);
         }
         let Some(envelope) = self.client.claim_run(runner_id, capacity).await? else {
             return Ok(false);
         };
+        if envelope["room"].is_object() {
+            self.grant(live, &envelope["room"]);
+            self.share(live, host.as_ref());
+            return Ok(true);
+        }
+        if full {
+            // The run is the runner's on the server already; dropping it would
+            // leave it to the dead-run sweep.
+            tracing::warn!("a full runner was handed a run; it starts all the same");
+        }
         let run_id = envelope["run"]["id"]
             .as_str()
             .unwrap_or_default()
@@ -325,7 +338,8 @@ impl Executor {
             .iter()
             .map(|run| run.watch.meter.max_cores())
             .collect();
-        let shares = shares::core_shares(host_cores(), &limits);
+        let light: Vec<bool> = going.iter().map(|run| run.watch.meter.is_light()).collect();
+        let shares = shares::room_shares(host_cores(), &limits, &light);
         for (run, cores) in going.iter().zip(&shares) {
             if run.watch.meter.set_cores(cores) {
                 tracing::info!(
@@ -353,7 +367,13 @@ impl Executor {
                 run.watch.meter.held(),
                 total - rss,
             );
-            run.watch.meter.limit(hard, soft);
+            let meter = &run.watch.meter;
+            let (hard, soft) = if meter.capped() {
+                shares::light_limits(hard, meter.allowance())
+            } else {
+                (hard, soft)
+            };
+            meter.limit(hard, soft);
         }
     }
 

@@ -31,9 +31,9 @@ pub(crate) fn category(kind: Option<StopKind>, error: Option<&str>) -> Option<&'
         | StopKind::MemoryQueued
         | StopKind::ReportRefused
         | StopKind::ServerError => Some("runner"),
-        StopKind::MemoryLone => Some("out_of_memory"),
+        StopKind::MemoryLone | StopKind::OverAllowance => Some("out_of_memory"),
         StopKind::Setup => Some("setup"),
-        StopKind::Timeout => Some("timeout"),
+        StopKind::Timeout | StopKind::RoomWait => Some("timeout"),
         StopKind::OutputLimit => Some("artifact_limit"),
         StopKind::Signal => Some("killed"),
         StopKind::Quit | StopKind::Conflicts | StopKind::Disk | StopKind::RunnerError => None,

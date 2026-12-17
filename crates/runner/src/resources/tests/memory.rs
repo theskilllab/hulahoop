@@ -152,7 +152,7 @@ fn a_memory_stop_stays_the_first_line_beside_the_kernels_kills() {
     let meter = Meter::new(Need::DEFAULT);
     meter.join(group);
     const STOP: &str = "Reworded: the guard stopped this run for memory.";
-    for kind in ["memory_queued", "memory_lone"] {
+    for kind in ["memory_queued", "memory_lone", "over_allowance"] {
         let body = meter.attach(json!({ "status": "failed", "error": STOP, "stop_kind": kind }));
         let lines = error_lines(&body);
         assert_eq!(lines[0], STOP, "{kind}");

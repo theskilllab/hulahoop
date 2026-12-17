@@ -1,7 +1,9 @@
 //! Acting on a failed run's reading: the remedy of [`remedy_for`], within
 //! its bound, or what Hulahoop did before failures were read.
 
-use super::{bound, kind, ran_again_line, remedy_for, wait, FailureReading, Remedy};
+use super::{
+    asked_first_line, bound, kind, ran_again_line, remedy_for, wait, FailureReading, Remedy,
+};
 use crate::engine::{Ended, Engine};
 use crate::model::Run;
 use crate::services::remedies::NewRemedy;
@@ -10,7 +12,7 @@ use crate::services::{IssueService, RemedyService, RunService};
 use crate::waits::Asked;
 use anyhow::{bail, Result};
 use chrono::{Duration, Utc};
-use hulahoop_core::{AuthorType, IssueEvent};
+use hulahoop_core::{AuthorType, IssueEvent, StopKind};
 use uuid::Uuid;
 
 impl Engine {
@@ -88,7 +90,11 @@ impl Engine {
             Ok(next) => {
                 self.record_remedy(run, reading, remedy, Some(next.id))
                     .await;
-                let line = ran_again_line(reading, hold.memory_floor_bytes, hold.not_before);
+                let line = if run.stop() == Some(StopKind::OverAllowance) {
+                    asked_first_line(reading)
+                } else {
+                    ran_again_line(reading, hold.memory_floor_bytes, hold.not_before)
+                };
                 let said = self
                     .comment_on_run(
                         run.issue_id,
@@ -112,7 +118,12 @@ impl Engine {
 
     /// What keeps the run started again waiting: a larger memory need, or a
     /// time. `used` is how often this remedy already ran the turn again.
+    /// A light run stopped over its allowance gets no memory floor: its next
+    /// try is told to ask for build room instead.
     async fn hold_for(&self, run: &Run, remedy: Remedy, used: usize) -> Hold {
+        if run.stop() == Some(StopKind::OverAllowance) {
+            return Hold::default();
+        }
         match remedy {
             Remedy::AgainWithMemory => {
                 let predicted = self
