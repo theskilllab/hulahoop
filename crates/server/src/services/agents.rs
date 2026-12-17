@@ -3,6 +3,7 @@
 use crate::db::{now_rfc3339, Db};
 use crate::model::{Agent, AgentPreflight};
 use anyhow::{anyhow, Result};
+use sqlx::AssertSqlSafe;
 use uuid::Uuid;
 
 /// An agent to create.
@@ -139,9 +140,9 @@ impl<'a> AgentService<'a> {
         ] {
             if let Some(value) = value {
                 // `column` is one of the four names above, never a caller's text.
-                sqlx::query(&format!(
+                sqlx::query(AssertSqlSafe(format!(
                     "update agents set {column} = ?, updated_at = ? where id = ?"
-                ))
+                )))
                 .bind(value)
                 .bind(now_rfc3339())
                 .bind(id)

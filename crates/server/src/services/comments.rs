@@ -3,7 +3,7 @@
 use crate::db::{now_rfc3339, Db};
 use crate::model::Comment;
 use anyhow::{anyhow, Result};
-use sqlx::SqliteConnection;
+use sqlx::{AssertSqlSafe, SqliteConnection};
 use uuid::Uuid;
 
 /// A comment to store.
@@ -86,9 +86,9 @@ impl<'a> CommentService<'a> {
         } else {
             "created_at, rowid"
         };
-        Ok(sqlx::query_as::<_, Comment>(&format!(
+        Ok(sqlx::query_as::<_, Comment>(AssertSqlSafe(format!(
             "select * from comments where issue_id = ? order by {order}"
-        ))
+        )))
         .bind(issue_id)
         .fetch_all(&self.db.pool)
         .await?)
@@ -97,11 +97,11 @@ impl<'a> CommentService<'a> {
     /// A task's comments after `since`, oldest first; all of them when `since`
     /// is `None`.
     pub async fn since(&self, issue_id: Uuid, since: Option<&str>) -> Result<Vec<Said>> {
-        Ok(sqlx::query_as::<_, Said>(&format!(
+        Ok(sqlx::query_as::<_, Said>(AssertSqlSafe(format!(
             "select {SAID} from comments
           where issue_id = ? and julianday(created_at) > coalesce(julianday(?), 0)
           order by julianday(created_at), rowid"
-        ))
+        )))
         .bind(issue_id)
         .bind(since)
         .fetch_all(&self.db.pool)
@@ -117,13 +117,13 @@ impl<'a> CommentService<'a> {
         since: Option<&str>,
         limit: i64,
     ) -> Result<Vec<Said>> {
-        Ok(sqlx::query_as::<_, Said>(&format!(
+        Ok(sqlx::query_as::<_, Said>(AssertSqlSafe(format!(
             "select {SAID} from comments
           where issue_id = ?
             and (author_type = 'human' or author_id = 'lumi')
             and julianday(created_at) > coalesce(julianday(?), 0)
           order by julianday(created_at) desc, rowid desc limit ?"
-        ))
+        )))
         .bind(issue_id)
         .bind(since)
         .bind(limit)
@@ -133,10 +133,10 @@ impl<'a> CommentService<'a> {
 
     /// The last `limit` comments on a task, oldest first.
     pub async fn latest(&self, issue_id: Uuid, limit: i64) -> Result<Vec<Said>> {
-        Ok(sqlx::query_as::<_, Said>(&format!(
+        Ok(sqlx::query_as::<_, Said>(AssertSqlSafe(format!(
             "select {SAID} from (select * from comments where issue_id = ?
          order by created_at desc, id desc limit ?) order by created_at, id"
-        ))
+        )))
         .bind(issue_id)
         .bind(limit)
         .fetch_all(&self.db.pool)

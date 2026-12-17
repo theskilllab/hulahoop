@@ -2,7 +2,7 @@
 
 use crate::db::Db;
 use anyhow::Result;
-use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
+use sqlx::{AssertSqlSafe, QueryBuilder, Sqlite, SqliteConnection};
 use uuid::Uuid;
 
 /// Rows per insert, well under SQLite's limit on bound parameters.
@@ -51,7 +51,7 @@ impl<'a> ReleaseHistoryService<'a> {
     async fn exists(&self, table: &str, column: &str, repo_id: Uuid, value: &str) -> Result<bool> {
         let query =
             format!("select exists(select 1 from {table} where repo_id = ? and {column} = ?)");
-        Ok(sqlx::query_scalar(&query)
+        Ok(sqlx::query_scalar(AssertSqlSafe(query))
             .bind(repo_id)
             .bind(value)
             .fetch_one(&self.db.pool)
@@ -88,10 +88,12 @@ impl<'a> ReleaseHistoryService<'a> {
     pub async fn clear(&self, repo_id: Uuid) -> Result<()> {
         let mut tx = self.db.pool.begin().await?;
         for table in ["repo_commits", "repo_tags"] {
-            sqlx::query(&format!("delete from {table} where repo_id = ?"))
-                .bind(repo_id)
-                .execute(&mut *tx)
-                .await?;
+            sqlx::query(AssertSqlSafe(format!(
+                "delete from {table} where repo_id = ?"
+            )))
+            .bind(repo_id)
+            .execute(&mut *tx)
+            .await?;
         }
         tx.commit().await?;
         Ok(())

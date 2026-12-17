@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::changes::Changes;
+use crate::db::migrations;
 use hulahoop_core::contract;
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
@@ -51,7 +52,7 @@ async fn tasks_that_ran_before_the_upgrade_are_let_through_from_their_first_run(
         .connect_with(options)
         .await
         .unwrap();
-    let full = sqlx::migrate!("./migrations");
+    let full = migrations();
     let before = Migrator {
         migrations: Cow::Owned(
             full.iter()

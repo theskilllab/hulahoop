@@ -10,7 +10,7 @@ use crate::model::Run;
 use crate::services::issue_links::FAMILY_UNDERWAY;
 use anyhow::Result;
 use chrono::Utc;
-use sqlx::FromRow;
+use sqlx::{AssertSqlSafe, FromRow};
 use uuid::Uuid;
 
 /// What a finished run measured: peak memory in bytes, processor cores,
@@ -78,7 +78,7 @@ impl RunService<'_> {
     /// the family is underway and the piece's place in the line.
     pub async fn queued_tasks(&self) -> Result<Vec<QueuedTask>> {
         Ok(
-            sqlx::query_as::<_, QueuedTask>(&tasks_sql("r.status = 'queued'"))
+            sqlx::query_as::<_, QueuedTask>(AssertSqlSafe(tasks_sql("r.status = 'queued'")))
                 .fetch_all(&self.db.pool)
                 .await?,
         )
@@ -116,10 +116,10 @@ impl RunService<'_> {
     /// How many runs are going and how many wait: `(running, waiting)`. A
     /// run that waits for build room waits, though it is running.
     pub async fn going_and_waiting(&self) -> Result<(i64, i64)> {
-        Ok(sqlx::query_as(&format!(
+        Ok(sqlx::query_as(AssertSqlSafe(format!(
             "select coalesce(sum(status = 'running' and not ({WAITS_FOR_ROOM})), 0),
                     coalesce(sum(status = 'queued' or ({WAITS_FOR_ROOM})), 0) from runs"
-        ))
+        )))
         .fetch_one(&self.db.pool)
         .await?)
     }
@@ -258,7 +258,7 @@ impl RunService<'_> {
             sql.push_str(" and r.room_granted_at is not null");
         }
         sql.push_str(" order by r.finished_at desc limit ?");
-        let mut query = sqlx::query_as::<_, Measured>(&sql);
+        let mut query = sqlx::query_as::<_, Measured>(AssertSqlSafe(sql));
         if let Some(repo) = repo_id {
             query = query.bind(repo);
         }

@@ -2,6 +2,7 @@
 //! row the flag was still needed to recognise: the run contract stored as a
 //! skill, in a workspace that has house rules of its own.
 
+use crate::db::migrations;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 use std::str::FromStr;
 use std::{env, fs, path};
@@ -25,7 +26,7 @@ async fn before_removal(directory: &path::Path) -> SqlitePool {
         .connect_with(options)
         .await
         .unwrap();
-    let mut before = sqlx::migrate!("./migrations");
+    let mut before = migrations();
     before.migrations = before
         .migrations
         .iter()
@@ -83,7 +84,7 @@ async fn the_built_in_contract_goes_only_where_house_rules_replaced_it() {
     skill(&pool, theirs, "house-rules", 0).await;
     let own = skill(&pool, theirs, "run-contract", 0).await;
 
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+    migrations().run(&pool).await.unwrap();
 
     assert_eq!(names(&pool, replaced).await, ["house-rules"]);
     assert_eq!(links(&pool, gone).await, 0);
@@ -104,7 +105,7 @@ async fn the_built_in_contract_goes_only_where_house_rules_replaced_it() {
 async fn a_database_with_no_skills_migrates() {
     let directory = env::temp_dir().join(format!("hulahoop-0045-none-{}", Uuid::now_v7()));
     let pool = before_removal(&directory).await;
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+    migrations().run(&pool).await.unwrap();
     pool.close().await;
     let _ = fs::remove_dir_all(directory);
 }

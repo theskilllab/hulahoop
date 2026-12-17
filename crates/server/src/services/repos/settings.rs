@@ -7,7 +7,7 @@ use anyhow::{bail, Result};
 use async_graphql::SimpleObject;
 use chrono::{DateTime, Utc};
 use hulahoop_core::environment;
-use sqlx::SqliteConnection;
+use sqlx::{AssertSqlSafe, SqliteConnection};
 use uuid::Uuid;
 
 /// The longest command a person may set, in bytes.
@@ -159,10 +159,10 @@ pub(super) async fn replace_by_run(
         write_value(connection, repo_id, field, value).await?;
         return Ok(None);
     }
-    let kept: Option<String> = sqlx::query_scalar(&format!(
+    let kept: Option<String> = sqlx::query_scalar(AssertSqlSafe(format!(
         "select {} from repos where id = ?",
         field.column()
-    ))
+    )))
     .bind(repo_id)
     .fetch_one(&mut *connection)
     .await?;
@@ -222,10 +222,10 @@ async fn is_recorded_as(
     if recorded.is_none() {
         return Ok(false);
     }
-    let stored: Option<String> = sqlx::query_scalar(&format!(
+    let stored: Option<String> = sqlx::query_scalar(AssertSqlSafe(format!(
         "select {} from repos where id = ?",
         field.column()
-    ))
+    )))
     .bind(repo_id)
     .fetch_one(&mut *connection)
     .await?;
@@ -239,10 +239,10 @@ async fn write_value(
     value: &str,
 ) -> Result<()> {
     // The column comes from `Field`, never from the caller.
-    sqlx::query(&format!(
+    sqlx::query(AssertSqlSafe(format!(
         "update repos set {} = ? where id = ?",
         field.column()
-    ))
+    )))
     .bind(value)
     .bind(repo_id)
     .execute(connection)

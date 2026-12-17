@@ -15,7 +15,7 @@
 
 use anyhow::Result;
 use sqlx::sqlite::SqliteRow;
-use sqlx::{Row, SqlitePool};
+use sqlx::{AssertSqlSafe, Row, SqlitePool};
 use uuid::Uuid;
 
 /// Columns of `runs` a live run rewrites every few seconds. A change to these
@@ -162,7 +162,7 @@ impl<'a> ChangeService<'a> {
 
     /// Where the row with this rowid belongs, or `None` when it is not there.
     pub async fn locate(&self, plan: &Plan, rowid: i64) -> Result<Option<Located>> {
-        let Some(row) = sqlx::query(&plan.sql)
+        let Some(row) = sqlx::query(AssertSqlSafe(plan.sql.as_str()))
             .bind(rowid)
             .fetch_optional(self.pool)
             .await?

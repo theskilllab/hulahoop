@@ -25,6 +25,7 @@ use hulahoop_server::gql;
 use hulahoop_server::routines::routine::{NewRoutine, Routine, RoutineFiring};
 use hulahoop_server::services::{RoutineFiringService, RoutineService};
 use serde_json::{json, Value};
+use sqlx::AssertSqlSafe;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::{env, fs};
@@ -81,7 +82,7 @@ impl Drop for Fixture {
 }
 
 async fn exec(db: &Db, sql: &str, binds: &[Uuid]) {
-    let mut query = sqlx::query(sql);
+    let mut query = sqlx::query(AssertSqlSafe(sql));
     for bind in binds {
         query = query.bind(bind);
     }

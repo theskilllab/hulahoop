@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::changes::Changes;
+use crate::db::migrations;
 use hulahoop_core::contract;
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
@@ -34,7 +35,7 @@ async fn database_before(dir: &Path, version: i64) -> Db {
         .connect_with(options)
         .await
         .unwrap();
-    let full = sqlx::migrate!("./migrations");
+    let full = migrations();
     let before = Migrator {
         migrations: Cow::Owned(
             full.iter()

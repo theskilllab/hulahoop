@@ -9,6 +9,7 @@ use super::McpCallService;
 use crate::db::now_rfc3339;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
+use sqlx::AssertSqlSafe;
 use uuid::Uuid;
 
 /// A call by Lumi, with the task it touched and the person it acted for.
@@ -47,11 +48,11 @@ const CALL_COLUMNS: &str = "select c.id, c.workspace_id, c.issue_id, c.user_id, 
 impl McpCallService<'_> {
     /// Every call the Lumi job `job` made, worked or refused, oldest first.
     pub async fn actions_of_job(&self, job: Uuid) -> Result<Vec<LumiCall>> {
-        Ok(sqlx::query_as::<_, LumiCall>(&format!(
+        Ok(sqlx::query_as::<_, LumiCall>(AssertSqlSafe(format!(
             "{CALL_COLUMNS}
               where c.lumi_job_id = ?
               order by c.created_at, c.rowid"
-        ))
+        )))
         .bind(job)
         .fetch_all(&self.db.pool)
         .await?)
@@ -61,12 +62,12 @@ impl McpCallService<'_> {
     /// undone, leaving out its comments (the thread shows those), oldest
     /// first.
     pub async fn actions_on_task(&self, issue: Uuid) -> Result<Vec<LumiCall>> {
-        Ok(sqlx::query_as::<_, LumiCall>(&format!(
+        Ok(sqlx::query_as::<_, LumiCall>(AssertSqlSafe(format!(
             "{CALL_COLUMNS}
               where c.issue_id = ? and c.caller = 'lumi' and c.ok = 1 and c.tool <> 'comment'
                 and c.undone_at is null
               order by c.created_at, c.rowid"
-        ))
+        )))
         .bind(issue)
         .fetch_all(&self.db.pool)
         .await?)
@@ -76,7 +77,7 @@ impl McpCallService<'_> {
     /// undone.
     pub async fn lumi_call(&self, id: Uuid) -> Result<Option<LumiCall>> {
         Ok(
-            sqlx::query_as::<_, LumiCall>(&format!("{CALL_COLUMNS} where c.id = ?"))
+            sqlx::query_as::<_, LumiCall>(AssertSqlSafe(format!("{CALL_COLUMNS} where c.id = ?")))
                 .bind(id)
                 .fetch_optional(&self.db.pool)
                 .await?,

@@ -7,6 +7,7 @@ use crate::engine::Engine;
 use crate::gql::testing::schema_as_owner;
 use chrono::{DateTime, Duration, Utc};
 use serde_json::Value;
+use sqlx::AssertSqlSafe;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::{env, fs};
@@ -53,12 +54,14 @@ async fn queued() -> Queued {
 
 impl Queued {
     async fn set(&self, column: &str, value: Option<String>) {
-        sqlx::query(&format!("update runs set {column} = ? where id = ?"))
-            .bind(value)
-            .bind(self.run)
-            .execute(&self.engine.db.pool)
-            .await
-            .unwrap();
+        sqlx::query(AssertSqlSafe(format!(
+            "update runs set {column} = ? where id = ?"
+        )))
+        .bind(value)
+        .bind(self.run)
+        .execute(&self.engine.db.pool)
+        .await
+        .unwrap();
     }
 
     async fn read(&self) -> Value {

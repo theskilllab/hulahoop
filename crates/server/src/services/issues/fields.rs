@@ -7,7 +7,7 @@ use crate::db::now_rfc3339;
 use crate::model::Issue;
 use anyhow::Result;
 use hulahoop_core::IssueStatus;
-use sqlx::{QueryBuilder, SqliteConnection};
+use sqlx::{AssertSqlSafe, QueryBuilder, SqliteConnection};
 use uuid::Uuid;
 
 /// The statuses in which a task's work is over either way.
@@ -185,10 +185,10 @@ impl IssueService<'_> {
     /// Change a task's title, body or priority.
     pub async fn set_text(&self, id: Uuid, field: TextField, value: &str) -> Result<()> {
         // The column name comes from the enum above, never from a caller.
-        sqlx::query(&format!(
+        sqlx::query(AssertSqlSafe(format!(
             "update issues set {} = ?, updated_at = ? where id = ?",
             field.column()
-        ))
+        )))
         .bind(value)
         .bind(now_rfc3339())
         .bind(id)

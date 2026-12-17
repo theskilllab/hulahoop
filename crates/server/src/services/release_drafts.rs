@@ -5,7 +5,7 @@
 use crate::db::Db;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
-use sqlx::{Error, SqliteConnection};
+use sqlx::{AssertSqlSafe, Error, SqliteConnection};
 use uuid::Uuid;
 
 /// One stored release. It is a draft while `published_at` is `None`.
@@ -91,7 +91,7 @@ impl<'a> ReleaseDraftService<'a> {
     async fn listed(&self, column: &str, id: Uuid) -> Result<Vec<Release>> {
         let query =
             format!("select * from releases where {column} = ? order by created_at desc, id desc");
-        Ok(sqlx::query_as(&query)
+        Ok(sqlx::query_as(AssertSqlSafe(query))
             .bind(id)
             .fetch_all(&self.db.pool)
             .await?)

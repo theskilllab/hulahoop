@@ -10,7 +10,7 @@ use crate::db::{now_rfc3339, Db};
 use crate::model::Issue;
 use anyhow::Result;
 use async_graphql::SimpleObject;
-use sqlx::FromRow;
+use sqlx::{AssertSqlSafe, FromRow};
 use uuid::Uuid;
 
 /// A task with the ids of the tasks it reaches through `after` links.
@@ -101,11 +101,11 @@ impl<'a> IssueLinkService<'a> {
         } else {
             ("linked_id", "issue_id")
         };
-        Ok(sqlx::query_as::<_, Issue>(&format!(
+        Ok(sqlx::query_as::<_, Issue>(AssertSqlSafe(format!(
             "select i.* from issue_links l join issues i on i.id = l.{other}
               where l.{own} = ? and l.kind = 'after'
               order by l.created_at, i.id"
-        ))
+        )))
         .bind(issue_id)
         .fetch_all(&self.db.pool)
         .await?)
@@ -152,12 +152,12 @@ impl<'a> IssueLinkService<'a> {
     /// The tasks split off from the root of a split: its sub-tasks. The root
     /// is their parent and has no place in the merge order.
     pub async fn members(&self, root: Uuid) -> Result<Vec<Member>> {
-        Ok(sqlx::query_as::<_, Member>(&format!(
+        Ok(sqlx::query_as::<_, Member>(AssertSqlSafe(format!(
             "select i.id, i.issue_key as key, i.title, i.status, r.name as repo_name,
                     i.pr_number, i.pr_url, {SETTLED} as settled, i.created_at
                from issues i left join repos r on r.id = i.repo_id
               where i.id in (select issue_id from issue_links where linked_id = ?1 and kind = 'part_of')"
-        ))
+        )))
         .bind(root)
         .fetch_all(&self.db.pool)
         .await?)
@@ -168,22 +168,22 @@ impl<'a> IssueLinkService<'a> {
     /// those after it.
     pub async fn reach(&self, issue_id: Uuid, before: bool) -> Result<Vec<Uuid>> {
         let walk = if before { REACH } else { REACH_BACK };
-        Ok(
-            sqlx::query_scalar(&format!("{walk} select id from reach where id <> ?1"))
-                .bind(issue_id)
-                .fetch_all(&self.db.pool)
-                .await?,
-        )
+        Ok(sqlx::query_scalar(AssertSqlSafe(format!(
+            "{walk} select id from reach where id <> ?1"
+        )))
+        .bind(issue_id)
+        .fetch_all(&self.db.pool)
+        .await?)
     }
 
     /// Keys of the unsettled tasks before (`true`) or after (`false`) this
     /// one in the merge order, oldest first.
     pub async fn unsettled_keys(&self, issue_id: Uuid, before: bool) -> Result<Vec<String>> {
         let walk = if before { REACH } else { REACH_BACK };
-        Ok(sqlx::query_scalar(&format!(
+        Ok(sqlx::query_scalar(AssertSqlSafe(format!(
             "{walk} select i.issue_key from issues i join reach r on r.id = i.id
               where i.id <> ?1 and not {SETTLED} order by i.created_at, i.id"
-        ))
+        )))
         .bind(issue_id)
         .fetch_all(&self.db.pool)
         .await?)

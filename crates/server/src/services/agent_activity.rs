@@ -162,7 +162,7 @@ impl<'a> AgentActivityService<'a> {
 }
 
 /// Appends `(?, ?, …)` bound to `ids`.
-fn push_ids(query: &mut QueryBuilder<'_, Sqlite>, ids: &[Uuid]) {
+fn push_ids(query: &mut QueryBuilder<Sqlite>, ids: &[Uuid]) {
     query.push("(");
     let mut list = query.separated(", ");
     for id in ids {

@@ -206,7 +206,7 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
-    use crate::db::Db;
+    use crate::db::{migrations, Db};
     use crate::engine;
     use crate::engine::Engine;
     use crate::services::IssueService;
@@ -327,7 +327,7 @@ mod tests {
             .connect_with(options)
             .await
             .unwrap();
-        let mut before = sqlx::migrate!("./migrations");
+        let mut before = migrations();
         before.migrations = before
             .migrations
             .iter()
@@ -355,7 +355,7 @@ mod tests {
                 .unwrap();
         }
 
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        migrations().run(&pool).await.unwrap();
 
         let rows: Vec<(String, String)> =
             sqlx::query_as("select body, priority from issues order by number")

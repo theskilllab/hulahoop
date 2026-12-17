@@ -1,7 +1,7 @@
 //! Migration 0055: every repository there was before onboarding existed is
 //! taken as onboarded, so its tasks keep running; one added later is not.
 
-use crate::db::Db;
+use crate::db::{migrations, Db};
 use hulahoop_core::contract;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use std::str::FromStr;
@@ -28,7 +28,7 @@ async fn a_repository_added_before_0055_is_onboarded_since_it_was_added() {
         .connect_with(options)
         .await
         .unwrap();
-    let mut before = sqlx::migrate!("./migrations");
+    let mut before = migrations();
     before.migrations = before
         .migrations
         .iter()

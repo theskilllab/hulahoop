@@ -7,7 +7,7 @@ use crate::model::Run;
 use anyhow::Result;
 use async_graphql::SimpleObject;
 use chrono::{DateTime, Utc};
-use sqlx::{FromRow, QueryBuilder, Sqlite};
+use sqlx::{AssertSqlSafe, FromRow, QueryBuilder, Sqlite};
 use uuid::Uuid;
 
 /// How many events `events_after` returns at most.
@@ -107,12 +107,12 @@ impl RunService<'_> {
     /// The sums over a task's runs. A run that never reported a metric adds
     /// nothing.
     pub async fn sums_of_issue(&self, issue_id: Uuid) -> Result<Sums> {
-        Ok(
-            sqlx::query_as(&format!("select {SUMS} from runs where issue_id = ?"))
-                .bind(issue_id)
-                .fetch_one(&self.db.pool)
-                .await?,
-        )
+        Ok(sqlx::query_as(AssertSqlSafe(format!(
+            "select {SUMS} from runs where issue_id = ?"
+        )))
+        .bind(issue_id)
+        .fetch_one(&self.db.pool)
+        .await?)
     }
 
     /// The sums over the runs of each of `ids` that has any, in one query. A

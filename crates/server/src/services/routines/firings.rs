@@ -5,7 +5,7 @@ use crate::db::Db;
 use crate::routines::routine::RoutineFiring;
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Utc};
-use sqlx::SqliteConnection;
+use sqlx::{AssertSqlSafe, SqliteConnection};
 use uuid::Uuid;
 
 /// Every read and write of a routine's firings. It holds the database; what
@@ -130,7 +130,7 @@ impl<'a> RoutineFiringService<'a> {
                job_id, message_id, due_at, started_at, finished_at)
              values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) {on_conflict}"
         );
-        let inserted = sqlx::query(&sql)
+        let inserted = sqlx::query(AssertSqlSafe(sql))
             .bind(firing.id)
             .bind(firing.routine_id)
             .bind(firing.workspace_id)

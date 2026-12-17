@@ -6,6 +6,7 @@ use super::MemoryService;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use hulahoop_core::memory::ONBOARDING;
+use sqlx::AssertSqlSafe;
 use uuid::Uuid;
 
 /// A note as Lumi is given it.
@@ -50,19 +51,19 @@ impl MemoryService<'_> {
         user: Uuid,
         limit: i64,
     ) -> Result<(Vec<LumiNote>, i64)> {
-        let notes = sqlx::query_as(&format!(
+        let notes = sqlx::query_as(AssertSqlSafe(format!(
             "select m.id, m.scope, null as of, m.kind, m.title, m.body, m.updated_at
              from memories m where {LIVE} and m.private_to = ?
              order by m.updated_at desc, m.id limit ?"
-        ))
+        )))
         .bind(workspace)
         .bind(user)
         .bind(limit)
         .fetch_all(&self.db.pool)
         .await?;
-        let total = sqlx::query_scalar(&format!(
+        let total = sqlx::query_scalar(AssertSqlSafe(format!(
             "select count(*) from memories m where {LIVE} and m.private_to = ?"
-        ))
+        )))
         .bind(workspace)
         .bind(user)
         .fetch_one(&self.db.pool)
@@ -78,21 +79,21 @@ impl MemoryService<'_> {
         words: &str,
         limit: i64,
     ) -> Result<(Vec<LumiNote>, i64)> {
-        let notes = sqlx::query_as(&format!(
+        let notes = sqlx::query_as(AssertSqlSafe(format!(
             "{SHARED_SELECT} join memories_fts on memories_fts.rowid = m.rowid
              where memories_fts match ? and {LIVE} and {SHARED}
              order by memories_fts.rank limit ?"
-        ))
+        )))
         .bind(words)
         .bind(workspace)
         .bind(ONBOARDING)
         .bind(limit)
         .fetch_all(&self.db.pool)
         .await?;
-        let total = sqlx::query_scalar(&format!(
+        let total = sqlx::query_scalar(AssertSqlSafe(format!(
             "select count(*) from memories m join memories_fts on memories_fts.rowid = m.rowid
              where memories_fts match ? and {LIVE} and {SHARED}"
-        ))
+        )))
         .bind(words)
         .bind(workspace)
         .bind(ONBOARDING)
@@ -103,10 +104,10 @@ impl MemoryService<'_> {
 
     /// The shared notes changed last, newest first, at most `limit`.
     pub async fn shared_recent(&self, workspace: Uuid, limit: i64) -> Result<Vec<LumiNote>> {
-        Ok(sqlx::query_as(&format!(
+        Ok(sqlx::query_as(AssertSqlSafe(format!(
             "{SHARED_SELECT} where {LIVE} and {SHARED}
              order by m.updated_at desc, m.id limit ?"
-        ))
+        )))
         .bind(workspace)
         .bind(ONBOARDING)
         .bind(limit)

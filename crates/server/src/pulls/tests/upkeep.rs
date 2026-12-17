@@ -6,6 +6,7 @@ use super::fake_upkeep::{updated, workflow_run, Refusal};
 use super::*;
 use crate::gql::testing::schema_as_owner;
 use chrono::Duration as Span;
+use sqlx::AssertSqlSafe;
 
 mod rules;
 
@@ -106,9 +107,9 @@ async fn task_state(world: &World, issue: Uuid) -> TaskState {
     let count = |table: &'static str| {
         let pool = world.engine.db.pool.clone();
         async move {
-            sqlx::query_scalar::<_, i64>(&format!(
+            sqlx::query_scalar::<_, i64>(AssertSqlSafe(format!(
                 "select count(*) from {table} where issue_id = ?"
-            ))
+            )))
             .bind(issue)
             .fetch_one(&pool)
             .await

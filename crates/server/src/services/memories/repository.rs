@@ -8,7 +8,7 @@ use crate::services::RepoService;
 use anyhow::{bail, Result};
 use hulahoop_core::memory::{body_max, clean_body, normalize_tokens, ONBOARDING_FILE};
 use hulahoop_core::runspec::MemoryNote;
-use sqlx::SqliteConnection;
+use sqlx::{AssertSqlSafe, SqliteConnection};
 use uuid::Uuid;
 
 /// A body a person typed, cleaned and clipped by the rule of its kind.
@@ -23,11 +23,11 @@ pub(super) fn checked_body(kind: &str, text: &str) -> Result<String> {
 impl MemoryService<'_> {
     /// The repository's live onboarding note, the newest when a race left two.
     pub async fn onboarding(&self, repo_id: Uuid) -> Result<Option<Memory>> {
-        Ok(sqlx::query_as::<_, Memory>(&format!(
+        Ok(sqlx::query_as::<_, Memory>(AssertSqlSafe(format!(
             "{SELECT} where m.scope = 'repository' and m.scope_ref = ? and m.kind = 'onboarding'
                and m.replaced_by is null and m.archived_at is null
              order by m.created_at desc, m.rowid desc limit 1"
-        ))
+        )))
         .bind(repo_id.to_string())
         .fetch_optional(&self.db.pool)
         .await?)

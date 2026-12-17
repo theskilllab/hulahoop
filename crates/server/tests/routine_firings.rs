@@ -16,6 +16,7 @@ use hulahoop_server::gql;
 use hulahoop_server::routines::routine::{NewRoutine, Routine, RoutineFiring};
 use hulahoop_server::services::{RoutineFiringService, RoutineService, RunnerJobService};
 use serde_json::{json, Value};
+use sqlx::AssertSqlSafe;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::{env, fs};
@@ -58,7 +59,7 @@ impl Drop for Fixture {
 }
 
 async fn exec(db: &Db, sql: &str, binds: &[Uuid]) {
-    let mut query = sqlx::query(sql);
+    let mut query = sqlx::query(AssertSqlSafe(sql));
     for bind in binds {
         query = query.bind(bind);
     }
@@ -225,7 +226,10 @@ impl Fixture {
     async fn count(&self, table: &str) -> i64 {
         let sql = format!("select count(*) from {table}");
         let db = &self.engine.db;
-        sqlx::query_scalar(&sql).fetch_one(&db.pool).await.unwrap()
+        sqlx::query_scalar(AssertSqlSafe(sql))
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
     }
 
     /// `tools/call` with `bearer`: whether it was an error, and its text.

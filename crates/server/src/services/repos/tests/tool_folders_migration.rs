@@ -1,7 +1,7 @@
 //! Migration 0054: the table of recordings is rebuilt so it admits the cache
 //! variables, and every recording made before it is kept.
 
-use crate::db::Db;
+use crate::db::{migrations, Db};
 use crate::services::repos::settings::Edit;
 use crate::services::RepoService;
 use hulahoop_core::contract;
@@ -29,7 +29,7 @@ async fn every_recording_made_before_0054_is_kept_and_cache_variables_can_be_rec
         .connect_with(options)
         .await
         .unwrap();
-    let mut before = sqlx::migrate!("./migrations");
+    let mut before = migrations();
     before.migrations = before
         .migrations
         .iter()

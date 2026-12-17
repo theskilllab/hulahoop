@@ -1,6 +1,7 @@
 //! Migration 0044 removes the saved Pi login: nothing reads it any more, and
 //! an agent that chose it becomes Automatic.
 
+use crate::db::migrations;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 use std::str::FromStr;
 use std::{env, fs, path};
@@ -24,7 +25,7 @@ async fn before_removal(directory: &path::Path) -> SqlitePool {
         .connect_with(options)
         .await
         .unwrap();
-    let mut before = sqlx::migrate!("./migrations");
+    let mut before = migrations();
     before.migrations = before
         .migrations
         .iter()
@@ -77,7 +78,7 @@ async fn the_saved_pi_login_and_everything_naming_it_is_removed() {
     plan(&pool, "pi").await;
     plan(&pool, "opencode-go").await;
 
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+    migrations().run(&pool).await.unwrap();
 
     let providers: Vec<(String, String)> =
         sqlx::query_as("select provider, kind from connectors order by provider")
@@ -113,7 +114,7 @@ async fn a_database_without_a_pi_login_migrates_cleanly() {
     store(&pool, "claude_code", "api_key").await;
     let chosen = agent(&pool, Some("claude-api")).await;
 
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+    migrations().run(&pool).await.unwrap();
 
     let applied: Option<i64> =
         sqlx::query_scalar("select version from _sqlx_migrations where version = ? and success")

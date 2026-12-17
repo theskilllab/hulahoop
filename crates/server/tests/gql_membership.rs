@@ -23,6 +23,7 @@ use hulahoop_server::gql;
 use hulahoop_server::services::{ArtifactService, MemberService, MilestoneService};
 use hulahoop_server::tasks::NewIssue;
 use serde_json::Value;
+use sqlx::AssertSqlSafe;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::{env, fs};
@@ -80,7 +81,7 @@ impl Drop for Fixture {
 }
 
 async fn exec(db: &Db, sql: &str, binds: &[Uuid]) {
-    let mut query = sqlx::query(sql);
+    let mut query = sqlx::query(AssertSqlSafe(sql));
     for bind in binds {
         query = query.bind(*bind);
     }
@@ -232,7 +233,7 @@ impl Fixture {
     }
 
     async fn scalar(&self, sql: &str) -> String {
-        sqlx::query_scalar(sql)
+        sqlx::query_scalar(AssertSqlSafe(sql))
             .fetch_one(&self.engine.db.pool)
             .await
             .unwrap()

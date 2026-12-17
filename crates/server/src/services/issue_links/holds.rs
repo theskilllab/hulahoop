@@ -5,6 +5,7 @@
 use super::sub_tasks::ORDER;
 use super::{IssueLinkService, REACH};
 use anyhow::Result;
+use sqlx::AssertSqlSafe;
 use uuid::Uuid;
 
 /// Merged, done or cancelled: a task that no longer holds anything back. A
@@ -31,10 +32,10 @@ impl IssueLinkService<'_> {
     /// The key of one unfinished task this one comes after, in any number of
     /// steps; `None` when every one has finished.
     pub async fn held_by_after(&self, issue_id: Uuid) -> Result<Option<String>> {
-        Ok(sqlx::query_scalar(&format!(
+        Ok(sqlx::query_scalar(AssertSqlSafe(format!(
             "{REACH} select i.issue_key from issues i join reach r on r.id = i.id
               where i.id <> ?1 and not {FINISHED} order by i.created_at, i.id limit 1"
-        ))
+        )))
         .bind(issue_id)
         .fetch_optional(&self.db.pool)
         .await?)
@@ -48,7 +49,7 @@ impl IssueLinkService<'_> {
     /// one has none. The two cases exclude each other, so siblings never wait
     /// for each other.
     pub async fn held_by_sibling(&self, issue_id: Uuid) -> Result<Option<String>> {
-        Ok(sqlx::query_scalar(&format!(
+        Ok(sqlx::query_scalar(AssertSqlSafe(format!(
             "select i.issue_key from issue_links me
                join issue_links s on s.linked_id = me.linked_id and s.kind = 'part_of' and s.issue_id <> me.issue_id
                join issues i on i.id = s.issue_id
@@ -60,7 +61,7 @@ impl IssueLinkService<'_> {
                          then (i.status <> 'backlog' or {I_RAN}) and not ({T_RAN} and not {I_RAN})
                          else {I_RAN} and not {T_RAN} end
               order by s.position, s.created_at, s.issue_id limit 1"
-        ))
+        )))
         .bind(issue_id)
         .fetch_optional(&self.db.pool)
         .await?)
@@ -89,9 +90,9 @@ impl IssueLinkService<'_> {
 
     /// Whether the family of `parent` is underway, as `FAMILY_UNDERWAY` says.
     pub async fn family_underway(&self, parent: Uuid) -> Result<bool> {
-        Ok(sqlx::query_scalar(&format!(
+        Ok(sqlx::query_scalar(AssertSqlSafe(format!(
             "select exists(select 1 from issues p where p.id = ? and {FAMILY_UNDERWAY})"
-        ))
+        )))
         .bind(parent)
         .fetch_one(&self.db.pool)
         .await?)
@@ -101,23 +102,23 @@ impl IssueLinkService<'_> {
     /// link to it, then its siblings in order. Finished and blocked tasks are
     /// left out, as nothing starts on them.
     pub async fn released_by(&self, issue_id: Uuid) -> Result<Vec<Uuid>> {
-        let mut released: Vec<Uuid> = sqlx::query_scalar(&format!(
+        let mut released: Vec<Uuid> = sqlx::query_scalar(AssertSqlSafe(format!(
             "select i.id from issue_links l join issues i on i.id = l.issue_id
               where l.linked_id = ? and l.kind = 'after'
                 and not {FINISHED} and i.status <> 'blocked'
               order by l.created_at, i.id"
-        ))
+        )))
         .bind(issue_id)
         .fetch_all(&self.db.pool)
         .await?;
-        let siblings: Vec<Uuid> = sqlx::query_scalar(&format!(
+        let siblings: Vec<Uuid> = sqlx::query_scalar(AssertSqlSafe(format!(
             "select i.id from issue_links me
                join issue_links l on l.linked_id = me.linked_id and l.kind = 'part_of' and l.issue_id <> me.issue_id
                join issues i on i.id = l.issue_id
               where me.issue_id = ? and me.kind = 'part_of'
                 and not {FINISHED} and i.status <> 'blocked'
               order by {ORDER}"
-        ))
+        )))
         .bind(issue_id)
         .fetch_all(&self.db.pool)
         .await?;
@@ -131,11 +132,11 @@ impl IssueLinkService<'_> {
 
     /// A parent's sub-tasks that have not finished, in order.
     pub async fn unfinished_sub_tasks(&self, parent: Uuid) -> Result<Vec<Uuid>> {
-        Ok(sqlx::query_scalar(&format!(
+        Ok(sqlx::query_scalar(AssertSqlSafe(format!(
             "select i.id from issue_links l join issues i on i.id = l.issue_id
               where l.linked_id = ? and l.kind = 'part_of' and not {FINISHED}
               order by {ORDER}"
-        ))
+        )))
         .bind(parent)
         .fetch_all(&self.db.pool)
         .await?)
@@ -144,12 +145,12 @@ impl IssueLinkService<'_> {
     /// A parent's sub-tasks that have not finished and never started, in
     /// order.
     pub async fn unstarted_sub_tasks(&self, parent: Uuid) -> Result<Vec<Uuid>> {
-        Ok(sqlx::query_scalar(&format!(
+        Ok(sqlx::query_scalar(AssertSqlSafe(format!(
             "select i.id from issue_links l join issues i on i.id = l.issue_id
               where l.linked_id = ? and l.kind = 'part_of' and not {FINISHED}
                 and not exists (select 1 from runs r where r.issue_id = i.id)
               order by {ORDER}"
-        ))
+        )))
         .bind(parent)
         .fetch_all(&self.db.pool)
         .await?)

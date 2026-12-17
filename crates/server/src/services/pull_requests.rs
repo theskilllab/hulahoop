@@ -5,6 +5,7 @@
 use crate::db::{now_rfc3339, Db};
 use anyhow::Result;
 use chrono::{DateTime, Utc};
+use sqlx::AssertSqlSafe;
 use uuid::Uuid;
 
 mod comments;
@@ -114,27 +115,27 @@ impl<'a> PullRequestService<'a> {
     /// Every cached pull request of a linked repository, most recently
     /// updated first.
     pub async fn linked(&self) -> Result<Vec<CachedPull>> {
-        Ok(sqlx::query_as::<_, CachedPull>(&format!(
+        Ok(sqlx::query_as::<_, CachedPull>(AssertSqlSafe(format!(
             "{SELECT} where {LINKED_ONLY} order by p.updated_at desc"
-        ))
+        )))
         .fetch_all(&self.db.pool)
         .await?)
     }
 
     /// How many cached pull requests of linked repositories are open.
     pub async fn open_count(&self) -> Result<i64> {
-        Ok(sqlx::query_scalar(&format!(
+        Ok(sqlx::query_scalar(AssertSqlSafe(format!(
             "select count(*) from pull_requests p where p.state = 'open' and {LINKED_ONLY}"
-        ))
+        )))
         .fetch_one(&self.db.pool)
         .await?)
     }
 
     /// One cached pull request, or `None` when it is not cached.
     pub async fn find(&self, repo_id: Uuid, number: i64) -> Result<Option<CachedPull>> {
-        Ok(sqlx::query_as::<_, CachedPull>(&format!(
+        Ok(sqlx::query_as::<_, CachedPull>(AssertSqlSafe(format!(
             "{SELECT} where p.repo_id = ? and p.number = ?"
-        ))
+        )))
         .bind(repo_id)
         .bind(number)
         .fetch_optional(&self.db.pool)
@@ -144,7 +145,7 @@ impl<'a> PullRequestService<'a> {
     /// Everything cached for one repository.
     pub async fn of_repo(&self, repo_id: Uuid) -> Result<Vec<CachedPull>> {
         Ok(
-            sqlx::query_as::<_, CachedPull>(&format!("{SELECT} where p.repo_id = ?"))
+            sqlx::query_as::<_, CachedPull>(AssertSqlSafe(format!("{SELECT} where p.repo_id = ?")))
                 .bind(repo_id)
                 .fetch_all(&self.db.pool)
                 .await?,

@@ -1,8 +1,9 @@
 use super::*;
 use crate::services::testing::TestDb;
+use sqlx::AssertSqlSafe;
 
 async fn rowid(db: &TestDb, table: &str) -> i64 {
-    sqlx::query_scalar(&format!("select max(rowid) from {table}"))
+    sqlx::query_scalar(AssertSqlSafe(format!("select max(rowid) from {table}")))
         .fetch_one(&db.pool)
         .await
         .unwrap()

@@ -16,7 +16,7 @@
 //! already exists is never replaced, and anything that goes wrong here
 //! leaves the ordinary way, where `Db::open` runs the migrations itself.
 
-use super::migrate;
+use super::{migrate, migrations};
 use anyhow::Context;
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode};
@@ -46,7 +46,7 @@ pub(super) async fn start(file: &Path) {
     if env::var_os("NEXTEST").is_none() {
         return;
     }
-    let copy = copy_for(&sqlx::migrate!("./migrations"));
+    let copy = copy_for(&migrations());
     start_from(&copy, file).await;
 }
 

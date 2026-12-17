@@ -8,6 +8,7 @@ use crate::model::Run;
 use anyhow::Result;
 use chrono::Utc;
 use hulahoop_core::StopKind;
+use sqlx::AssertSqlSafe;
 use uuid::Uuid;
 
 /// A run that waits for build room, as SQL on `runs` (unqualified or as the
@@ -57,11 +58,11 @@ impl RunService<'_> {
     /// Say why a run waits for build room. The row is written only when the
     /// reason or its breakdown changed.
     pub async fn set_room_wait(&self, id: Uuid, wait: &Wait) -> Result<()> {
-        sqlx::query(&format!(
+        sqlx::query(AssertSqlSafe(format!(
             "update runs set wait_reason = ?, wait_detail = ?
               where id = ? and {WAITS_FOR_ROOM}
                 and (wait_reason is not ? or wait_detail is not ?)"
-        ))
+        )))
         .bind(&wait.reason)
         .bind(&wait.detail)
         .bind(id)
@@ -74,9 +75,9 @@ impl RunService<'_> {
 
     /// The runs on a runner that wait for build room, in no particular order.
     pub async fn asking_on_runner(&self, runner_id: &str) -> Result<Vec<Run>> {
-        Ok(sqlx::query_as::<_, Run>(&format!(
+        Ok(sqlx::query_as::<_, Run>(AssertSqlSafe(format!(
             "select * from runs where runner_id = ? and {WAITS_FOR_ROOM}"
-        ))
+        )))
         .bind(runner_id)
         .fetch_all(&self.db.pool)
         .await?)
@@ -87,10 +88,12 @@ impl RunService<'_> {
     pub async fn asking_tasks(&self, runner_id: &str) -> Result<Vec<QueuedTask>> {
         let condition =
             format!("r.runner_id = ? and r.id in (select id from runs where {WAITS_FOR_ROOM})");
-        Ok(sqlx::query_as::<_, QueuedTask>(&tasks_sql(&condition))
-            .bind(runner_id)
-            .fetch_all(&self.db.pool)
-            .await?)
+        Ok(
+            sqlx::query_as::<_, QueuedTask>(AssertSqlSafe(tasks_sql(&condition)))
+                .bind(runner_id)
+                .fetch_all(&self.db.pool)
+                .await?,
+        )
     }
 
     /// How many runs on a runner run light: started light and not given room.
