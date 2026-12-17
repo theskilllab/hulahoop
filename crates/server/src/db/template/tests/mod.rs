@@ -3,6 +3,7 @@
 
 use super::{copy_for, start_from};
 use crate::db::{migrate, migrations, Db};
+use hulahoop_migration::{names, Migrator, SOURCES};
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode};
 use sqlx::{ConnectOptions, SqliteConnection};
@@ -137,6 +138,30 @@ fn other_migrations_get_another_copy() {
         ..migrations()
     };
 
-    assert_ne!(copy_for(&full), copy_for(&fewer));
-    assert_eq!(copy_for(&full), copy_for(&migrations()));
+    assert_ne!(copy_for(&full, SOURCES), copy_for(&fewer, SOURCES));
+    assert_eq!(copy_for(&full, SOURCES), copy_for(&migrations(), SOURCES));
+}
+
+/// A SeaORM migration has no checksum; the copy follows its sources instead,
+/// so editing one that has not merged does not leave tests on a stale schema.
+#[test]
+fn other_seaorm_sources_get_another_copy() {
+    let full = migrations();
+    let edited = format!("{SOURCES}-edited");
+
+    assert_ne!(copy_for(&full, SOURCES), copy_for(&full, &edited));
+}
+
+#[tokio::test]
+async fn a_database_from_the_copy_holds_both_kinds_of_migration() {
+    let folder = Folder::new();
+    let fast = folder.file("fast.sqlite");
+    start_from(&folder.file("copy.sqlite"), &fast).await;
+
+    let applied: Vec<String> =
+        sqlx::query_scalar("select version from seaql_migrations order by version")
+            .fetch_all(&mut connect(&fast).await)
+            .await
+            .expect("the copy has SeaORM's table");
+    assert_eq!(applied, names::<Migrator>());
 }
