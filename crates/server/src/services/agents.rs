@@ -2,9 +2,19 @@
 
 use crate::db::{now_rfc3339, Db};
 use crate::model::{Agent, AgentPreflight};
-use anyhow::{anyhow, Result};
-use sqlx::AssertSqlSafe;
+use anyhow::{anyhow, Context, Result};
+use hulahoop_entity::agents::{ActiveModel, Column};
+use hulahoop_entity::prelude::{AgentPreflight as Preflights, AgentSkills, Agents, Runs};
+use hulahoop_entity::{agent_preflight, agent_skills, repos, runs};
+use sea_orm::sea_query::{Alias, Expr, ExprTrait, Func, OnConflict, Query, SimpleExpr};
+use sea_orm::ActiveValue::Set;
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, JoinType, QueryFilter, QueryOrder,
+    QueryResult, QuerySelect, RelationTrait, Select, Statement,
+};
 use uuid::Uuid;
+
+mod rows;
 
 /// An agent to create.
 pub struct NewAgent<'a> {
@@ -38,12 +48,11 @@ impl<'a> AgentService<'a> {
 
     /// One agent by id, or `None` when it has been removed.
     pub async fn find(&self, id: Uuid) -> Result<Option<Agent>> {
-        Ok(
-            sqlx::query_as::<_, Agent>("select * from agents where id = ?")
-                .bind(id)
-                .fetch_optional(&self.db.pool)
-                .await?,
-        )
+        Agents::find_by_id(id)
+            .one(&self.db.orm)
+            .await?
+            .map(Agent::try_from)
+            .transpose()
     }
 
     /// One agent by id. A missing one is an error.
@@ -55,111 +64,104 @@ impl<'a> AgentService<'a> {
 
     /// A workspace's agents, oldest first.
     pub async fn list(&self, workspace_id: Uuid) -> Result<Vec<Agent>> {
-        Ok(sqlx::query_as::<_, Agent>(
-            "select * from agents where workspace_id = ? order by created_at",
-        )
-        .bind(workspace_id)
-        .fetch_all(&self.db.pool)
-        .await?)
+        Agents::find()
+            .filter(Column::WorkspaceId.eq(workspace_id))
+            .order_by_asc(Column::CreatedAt)
+            .all(&self.db.orm)
+            .await?
+            .into_iter()
+            .map(Agent::try_from)
+            .collect()
     }
 
     /// The agent a workflow document means by `name`. `Test Author`,
     /// `test author` and `TestAuthor` are the same agent: case and spaces are
     /// how people write, not identity.
     pub async fn find_by_name(&self, workspace_id: Uuid, name: &str) -> Result<Option<Uuid>> {
-        let found: Option<(Uuid,)> = sqlx::query_as(
-            "select id from agents where workspace_id = ? and lower(replace(name, ' ', '')) = lower(replace(?, ' ', '')) limit 1",
-        )
-        .bind(workspace_id)
-        .bind(name)
-        .fetch_optional(&self.db.pool)
-        .await?;
-        Ok(found.map(|(id,)| id))
+        // Both sides are folded by SQLite: its `lower` folds ASCII only, and
+        // folding the name in Rust would fold more than the stored side.
+        Ok(Agents::find()
+            .select_only()
+            .column(Column::Id)
+            .filter(Column::WorkspaceId.eq(workspace_id))
+            .filter(Expr::expr(squashed(Expr::col(Column::Name))).eq(squashed(Expr::val(name))))
+            .into_tuple()
+            .one(&self.db.orm)
+            .await?)
     }
 
     /// The agent whose last run is oldest, or that has never run. A status
     /// that says `any` rotates through the roster this way, not to one
     /// favourite.
     pub async fn least_recently_run(&self, workspace_id: Uuid) -> Result<Option<Uuid>> {
-        let row: Option<(Uuid,)> = sqlx::query_as(
-            "select a.id from agents a
-               left join (select agent_id, max(created_at) as ran_at from runs group by agent_id) r
-                 on r.agent_id = a.id
-              where a.workspace_id = ?
-              order by coalesce(r.ran_at, '') asc, a.name asc
-              limit 1",
-        )
-        .bind(workspace_id)
-        .fetch_optional(&self.db.pool)
-        .await?;
-        Ok(row.map(|(id,)| id))
+        Ok(longest_wait_first(workspace_id)
+            .into_tuple()
+            .one(&self.db.orm)
+            .await?)
     }
 
     /// The workspace's agents, the one whose last run is oldest (or that never
     /// ran) first.
     pub async fn by_longest_wait(&self, workspace_id: Uuid) -> Result<Vec<Uuid>> {
-        let rows: Vec<(Uuid,)> = sqlx::query_as(
-            "select a.id from agents a
-               left join (select agent_id, max(created_at) as ran_at from runs group by agent_id) r
-                 on r.agent_id = a.id
-              where a.workspace_id = ?
-              order by coalesce(r.ran_at, '') asc, a.name asc",
-        )
-        .bind(workspace_id)
-        .fetch_all(&self.db.pool)
-        .await?;
-        Ok(rows.into_iter().map(|(id,)| id).collect())
+        Ok(longest_wait_first(workspace_id)
+            .into_tuple()
+            .all(&self.db.orm)
+            .await?)
     }
 
     pub async fn create(&self, new: NewAgent<'_>) -> Result<Agent> {
         let id = Uuid::now_v7();
         let now = now_rfc3339();
-        sqlx::query(
-            "insert into agents (id, workspace_id, name, adapter, model, connector, created_at, updated_at)
-             values (?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(id)
-        .bind(new.workspace_id)
-        .bind(new.name)
-        .bind(new.adapter)
-        .bind(new.model)
-        .bind(new.connector)
-        .bind(&now)
-        .bind(&now)
-        .execute(&self.db.pool)
-        .await?;
+        // `agents_md` is left to the column's default, an empty text.
+        let row = ActiveModel {
+            id: Set(id),
+            workspace_id: Set(new.workspace_id),
+            name: Set(new.name.to_string()),
+            adapter: Set(new.adapter.to_string()),
+            model: Set(new.model.to_string()),
+            connector: Set(new.connector.map(str::to_string)),
+            created_at: Set(now.clone()),
+            updated_at: Set(now),
+            ..Default::default()
+        };
+        Agents::insert(row)
+            .exec_without_returning(&self.db.orm)
+            .await?;
         self.get(id).await
     }
 
     pub async fn update(&self, id: Uuid, changes: AgentChanges) -> Result<()> {
-        for (column, value) in [
-            ("name", changes.name),
-            ("adapter", changes.adapter),
-            ("model", changes.model),
-            ("connector", changes.connector),
-        ] {
+        let fields = [
+            (Column::Name, changes.name),
+            (Column::Adapter, changes.adapter),
+            (Column::Model, changes.model),
+            (Column::Connector, changes.connector),
+        ];
+        let mut update = Agents::update_many().filter(Column::Id.eq(id));
+        let mut changed = false;
+        for (column, value) in fields {
             if let Some(value) = value {
-                // `column` is one of the four names above, never a caller's text.
-                sqlx::query(AssertSqlSafe(format!(
-                    "update agents set {column} = ?, updated_at = ? where id = ?"
-                )))
-                .bind(value)
-                .bind(now_rfc3339())
-                .bind(id)
-                .execute(&self.db.pool)
-                .await?;
+                update = update.col_expr(column, Expr::val(value));
+                changed = true;
             }
         }
+        if !changed {
+            return Ok(());
+        }
+        update
+            .col_expr(Column::UpdatedAt, Expr::val(now_rfc3339()))
+            .exec(&self.db.orm)
+            .await?;
         Ok(())
     }
 
     /// Replace the agent's instructions, its `AGENTS.md`.
     pub async fn set_instructions(&self, id: Uuid, agents_md: &str) -> Result<()> {
-        sqlx::query("update agents set agents_md = ?, updated_at = ? where id = ?")
-            .bind(agents_md)
-            .bind(now_rfc3339())
-            .bind(id)
-            .execute(&self.db.pool)
+        Agents::update_many()
+            .col_expr(Column::AgentsMd, Expr::val(agents_md))
+            .col_expr(Column::UpdatedAt, Expr::val(now_rfc3339()))
+            .filter(Column::Id.eq(id))
+            .exec(&self.db.orm)
             .await?;
         Ok(())
     }
@@ -167,19 +169,16 @@ impl<'a> AgentService<'a> {
     /// Remove an agent, with its preflight results and its skill attachments.
     /// Its runs keep their history. Returns whether there was one to remove.
     pub async fn delete(&self, id: Uuid) -> Result<bool> {
-        sqlx::query("delete from agent_preflight where agent_id = ?")
-            .bind(id)
-            .execute(&self.db.pool)
+        self.forget_preflights(id).await?;
+        AgentSkills::delete_many()
+            .filter(agent_skills::Column::AgentId.eq(id))
+            .exec(&self.db.orm)
             .await?;
-        sqlx::query("delete from agent_skills where agent_id = ?")
-            .bind(id)
-            .execute(&self.db.pool)
+        let done = Agents::delete_many()
+            .filter(Column::Id.eq(id))
+            .exec(&self.db.orm)
             .await?;
-        let done = sqlx::query("delete from agents where id = ?")
-            .bind(id)
-            .execute(&self.db.pool)
-            .await?;
-        Ok(done.rows_affected() > 0)
+        Ok(done.rows_affected > 0)
     }
 
     /// Whether an agent's command line started in a repository when it was
@@ -189,13 +188,15 @@ impl<'a> AgentService<'a> {
         id: Uuid,
         repo_id: Uuid,
     ) -> Result<Option<(i64, Option<String>)>> {
-        Ok(sqlx::query_as(
-            "select ok, detail from agent_preflight where agent_id = ? and repo_id = ?",
-        )
-        .bind(id)
-        .bind(repo_id)
-        .fetch_optional(&self.db.pool)
-        .await?)
+        Ok(Preflights::find()
+            .select_only()
+            .column(agent_preflight::Column::Ok)
+            .column(agent_preflight::Column::Detail)
+            .filter(agent_preflight::Column::AgentId.eq(id))
+            .filter(agent_preflight::Column::RepoId.eq(repo_id))
+            .into_tuple()
+            .one(&self.db.orm)
+            .await?)
     }
 
     /// Record the result of probing an agent in a repository, replacing the
@@ -207,27 +208,37 @@ impl<'a> AgentService<'a> {
         ok: bool,
         detail: &str,
     ) -> Result<()> {
-        sqlx::query(
-            "insert into agent_preflight (agent_id, repo_id, ok, detail, checked_at)
-             values (?, ?, ?, ?, ?)
-             on conflict(agent_id, repo_id) do update set ok = excluded.ok, detail = excluded.detail, checked_at = excluded.checked_at",
-        )
-        .bind(id)
-        .bind(repo_id)
-        .bind(ok)
-        .bind(detail)
-        .bind(now_rfc3339())
-        .execute(&self.db.pool)
-        .await?;
+        let row = agent_preflight::ActiveModel {
+            agent_id: Set(id),
+            repo_id: Set(repo_id),
+            ok: Set(i64::from(ok)),
+            detail: Set(detail.to_string()),
+            checked_at: Set(now_rfc3339()),
+        };
+        Preflights::insert(row)
+            .on_conflict(
+                OnConflict::columns([
+                    agent_preflight::Column::AgentId,
+                    agent_preflight::Column::RepoId,
+                ])
+                .update_columns([
+                    agent_preflight::Column::Ok,
+                    agent_preflight::Column::Detail,
+                    agent_preflight::Column::CheckedAt,
+                ])
+                .to_owned(),
+            )
+            .exec_without_returning(&self.db.orm)
+            .await?;
         Ok(())
     }
 
     /// Forget every probe of an agent: its command line changed, so none of
     /// them says anything about it any more.
     pub async fn forget_preflights(&self, id: Uuid) -> Result<()> {
-        sqlx::query("delete from agent_preflight where agent_id = ?")
-            .bind(id)
-            .execute(&self.db.pool)
+        Preflights::delete_many()
+            .filter(agent_preflight::Column::AgentId.eq(id))
+            .exec(&self.db.orm)
             .await?;
         Ok(())
     }
@@ -235,30 +246,83 @@ impl<'a> AgentService<'a> {
     /// The adapters some agent runs on, each once. Empty when the database
     /// has no agents yet: `doctor` reads databases of any age.
     pub async fn adapters_in_use(&self) -> Result<Vec<String>> {
-        let tables: i64 = sqlx::query_scalar(
-            "select count(*) from sqlite_master where type = 'table' and name = 'agents'",
-        )
-        .fetch_one(&self.db.pool)
-        .await?;
+        // Raw: reads the schema itself (sqlite_master), which has no entity.
+        let tables = count(
+            self.db
+                .orm
+                .query_one_raw(Statement::from_string(
+                    DbBackend::Sqlite,
+                    "select count(*) from sqlite_master where type = 'table' and name = 'agents'",
+                ))
+                .await?,
+        )?;
         if tables == 0 {
             return Ok(Vec::new());
         }
-        Ok(
-            sqlx::query_scalar("select distinct adapter from agents order by adapter")
-                .fetch_all(&self.db.pool)
-                .await?,
-        )
+        Ok(Agents::find()
+            .select_only()
+            .column(Column::Adapter)
+            .distinct()
+            .order_by_asc(Column::Adapter)
+            .into_tuple()
+            .all(&self.db.orm)
+            .await?)
     }
 
     /// Every probe result for the repositories of a project.
     pub async fn preflights_in_project(&self, project_id: Uuid) -> Result<Vec<AgentPreflight>> {
-        Ok(sqlx::query_as::<_, AgentPreflight>(
-            "select p.* from agent_preflight p join repos r on r.id = p.repo_id where r.project_id = ?",
-        )
-        .bind(project_id)
-        .fetch_all(&self.db.pool)
-        .await?)
+        Preflights::find()
+            .join(JoinType::InnerJoin, agent_preflight::Relation::Repos.def())
+            .filter(repos::Column::ProjectId.eq(project_id))
+            .all(&self.db.orm)
+            .await?
+            .into_iter()
+            .map(AgentPreflight::try_from)
+            .collect()
     }
+}
+
+/// A name as `find_by_name` compares it: spaces gone, ASCII lowercased.
+fn squashed(name: SimpleExpr) -> SimpleExpr {
+    Func::lower(Func::cust("replace").arg(name).arg(" ").arg("")).into()
+}
+
+/// The workspace's agent ids, the one whose last run is oldest (or that never
+/// ran) first, then by name.
+fn longest_wait_first(workspace_id: Uuid) -> Select<Agents> {
+    let last = Alias::new("r");
+    let ran_at = Alias::new("ran_at");
+    let last_runs = Query::select()
+        .column(runs::Column::AgentId)
+        .expr_as(
+            Func::max(Expr::col(runs::Column::CreatedAt)),
+            ran_at.clone(),
+        )
+        .from(Runs)
+        .group_by_col(runs::Column::AgentId)
+        .to_owned();
+    let mut select = Agents::find()
+        .select_only()
+        .column(Column::Id)
+        .filter(Column::WorkspaceId.eq(workspace_id))
+        .order_by_asc(Func::coalesce([
+            Expr::col((last.clone(), ran_at)),
+            Expr::val(""),
+        ]))
+        .order_by_asc(Column::Name);
+    QuerySelect::query(&mut select).join_subquery(
+        JoinType::LeftJoin,
+        last_runs,
+        last.clone(),
+        Expr::col((last, runs::Column::AgentId)).equals((Agents, Column::Id)),
+    );
+    select
+}
+
+/// The one count a `select count(*)` reads.
+fn count(row: Option<QueryResult>) -> Result<i64> {
+    let row = row.context("select count(*) gave no row")?;
+    Ok(row.try_get_by_index::<i64>(0)?)
 }
 
 #[cfg(test)]

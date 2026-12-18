@@ -70,7 +70,11 @@ The tool types a column by its declared type only:
   queries built from optional filters are written with SeaORM and its query
   builder, also when the result is longer than the SQL it replaces. A SQL
   function SeaORM has no name for is a custom function in the builder
-  (`Func::cust("julianday")`); SQLite's `rowid` is `Expr::cust("rowid")`.
+  (`Func::cust("julianday")`); SQLite's `rowid` is `Expr::cust("rowid")`;
+  an ordering by `collate nocase` is
+  `Expr::cust_with_expr("? collate nocase", column)` (`nocase` in
+  `services/skills.rs`; as a custom `BinOper` the builder brackets the
+  collation's name, which SQLite refuses).
 - **A query stays raw only when SeaORM cannot express it,** or when writing it
   with SeaORM would change what it does (a claim that must stay one atomic
   statement). It runs through SeaORM's raw interface
