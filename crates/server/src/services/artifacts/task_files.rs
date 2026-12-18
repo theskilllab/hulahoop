@@ -3,15 +3,22 @@
 //! all read it.
 
 use super::ArtifactService;
+use crate::services::stored::stored_time;
 use anyhow::Result;
 use async_graphql::SimpleObject;
 use chrono::{DateTime, Utc};
-use sqlx::AssertSqlSafe;
+use hulahoop_entity::prelude::{ArtifactFiles, Artifacts};
+use hulahoop_entity::{artifact_files, artifacts};
+use sea_orm::sea_query::{Alias, Asterisk, Expr, ExprTrait, Func, Query, SimpleExpr};
+use sea_orm::{
+    ColumnTrait, EntityTrait, JoinType, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
+    RelationTrait, Select,
+};
 use std::path::PathBuf;
 use uuid::Uuid;
 
 /// One file on a task, with the artifact that holds it.
-#[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]
+#[derive(Debug, Clone, serde::Serialize, SimpleObject)]
 pub struct TaskFile {
     /// The file's id, which `/artifacts/<id>` serves.
     pub id: Uuid,
@@ -32,36 +39,85 @@ pub struct TaskFile {
     pub whole: bool,
 }
 
-/// The columns of a [`TaskFile`], from `artifact_files f` joined to `artifacts a`.
-const TASK_FILE_COLUMNS: &str =
-    "f.id, f.artifact_id, a.title, f.filename, f.mime, f.size, f.created_at,
-    (a.artifact_type = 'file' and trim(a.content) = ''
-     and (select count(*) from artifact_files o where o.artifact_id = a.id) = 1) as whole";
+/// A [`TaskFile`] as the query reads it: the time as stored, `whole` as 0 or 1.
+type Row = (Uuid, Uuid, String, String, String, i64, String, i64);
 
 impl ArtifactService<'_> {
     /// The files attached to one task, oldest first, the order they were added.
     pub async fn files_of_issue(&self, issue_id: Uuid) -> Result<Vec<TaskFile>> {
-        Ok(sqlx::query_as::<_, TaskFile>(AssertSqlSafe(format!(
-            "select {TASK_FILE_COLUMNS} from artifact_files f join artifacts a on a.id = f.artifact_id
-              where a.issue_id = ? order by f.created_at, f.id"
-        )))
-        .bind(issue_id)
-        .fetch_all(&self.db.pool)
-        .await?)
+        let rows: Vec<Row> = of_issue(issue_id)
+            .select_only()
+            .column(artifact_files::Column::Id)
+            .column(artifact_files::Column::ArtifactId)
+            .column(artifacts::Column::Title)
+            .column(artifact_files::Column::Filename)
+            .column(artifact_files::Column::Mime)
+            .column(artifact_files::Column::Size)
+            .column(artifact_files::Column::CreatedAt)
+            .expr_as(whole(), "whole")
+            .order_by_asc(artifact_files::Column::CreatedAt)
+            .order_by_asc(artifact_files::Column::Id)
+            .into_tuple()
+            .all(&self.db.orm)
+            .await?;
+        rows.into_iter().map(task_file).collect()
     }
 
     /// How many files are attached to a task.
     pub async fn count_files_of_issue(&self, issue_id: Uuid) -> Result<i64> {
-        Ok(sqlx::query_scalar(
-            "select count(*) from artifact_files f join artifacts a on a.id = f.artifact_id where a.issue_id = ?",
-        )
-        .bind(issue_id)
-        .fetch_one(&self.db.pool)
-        .await?)
+        let count = of_issue(issue_id).count(&self.db.orm).await?;
+        Ok(i64::try_from(count)?)
     }
 
     /// Where a task file's bytes sit on disk.
     pub fn task_file_path(&self, file: &TaskFile) -> PathBuf {
         self.dir(file.artifact_id).join(&file.filename)
     }
+}
+
+/// The files of every artifact on a task.
+fn of_issue(issue_id: Uuid) -> Select<ArtifactFiles> {
+    ArtifactFiles::find()
+        .join(
+            JoinType::InnerJoin,
+            artifact_files::Relation::Artifacts.def(),
+        )
+        .filter(artifacts::Column::IssueId.eq(issue_id))
+}
+
+/// Whether the file is all its artifact holds: a plain upload with no text
+/// and no other file. The sub-select names its table `o` because the outer
+/// query reads `artifact_files` too.
+fn whole() -> SimpleExpr {
+    let other = Alias::new("o");
+    let files_of_artifact = Query::select()
+        .expr(Expr::col(Asterisk).count())
+        .from_as(ArtifactFiles, other.clone())
+        .and_where(
+            Expr::col((other, artifact_files::Column::ArtifactId))
+                .equals((Artifacts, artifacts::Column::Id)),
+        )
+        .to_owned();
+    Expr::col((Artifacts, artifacts::Column::ArtifactType))
+        .eq("file")
+        .and(
+            Func::cust("trim")
+                .arg(Expr::col((Artifacts, artifacts::Column::Content)))
+                .eq(""),
+        )
+        .and(SimpleExpr::from(files_of_artifact).eq(1))
+}
+
+fn task_file(row: Row) -> Result<TaskFile> {
+    let (id, artifact_id, title, filename, mime, size, created_at, whole) = row;
+    Ok(TaskFile {
+        id,
+        artifact_id,
+        title,
+        filename,
+        mime,
+        size,
+        created_at: stored_time(&created_at, "an artifact file's created_at")?,
+        whole: whole != 0,
+    })
 }

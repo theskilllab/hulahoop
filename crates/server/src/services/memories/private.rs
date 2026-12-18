@@ -2,14 +2,21 @@
 //! which replaces a note rather than rewriting it so that Undo can bring the
 //! old one back.
 
-use super::{MemoryService, NewMemory, SELECT};
+use super::rows::{joined, live, memories, Row};
+use super::{MemoryService, NewMemory};
 use crate::model::Memory;
 use crate::services::ProjectService;
 use anyhow::{bail, Result};
 use hulahoop_core::memory::{
     fts_query, normalize_tokens, similarity, MEMORY_DEDUPE_MIN, ONBOARDING,
 };
-use sqlx::AssertSqlSafe;
+use hulahoop_entity::memories::Column;
+use hulahoop_entity::prelude::Memories;
+use sea_orm::sea_query::{Expr, SimpleExpr};
+use sea_orm::{
+    ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect, QueryTrait,
+    TransactionTrait,
+};
 use std::cmp::Reverse;
 use uuid::Uuid;
 
@@ -31,7 +38,6 @@ pub struct Remembered {
 }
 
 /// A live note that a new one may take the place of.
-#[derive(sqlx::FromRow)]
 struct Live {
     id: Uuid,
     title: String,
@@ -73,32 +79,28 @@ impl MemoryService<'_> {
         if query.is_some_and(|q| !q.trim().is_empty()) && words.is_none() {
             return Ok(Vec::new());
         }
-        let mut sql = format!("{SELECT} where m.workspace_id = ? and m.private_to = ?");
-        if words.is_some() {
-            sql.push_str(
-                " and m.rowid in (select rowid from memories_fts where memories_fts match ?)",
-            );
-        }
-        if !include_archived {
-            sql.push_str(" and m.replaced_by is null and m.archived_at is null");
-        }
-        let mut rows = sqlx::query_as::<_, Memory>(AssertSqlSafe(sql))
-            .bind(workspace_id)
-            .bind(user);
-        if let Some(words) = words {
-            rows = rows.bind(words);
-        }
-        Ok(rows.fetch_all(&self.db.pool).await?)
+        let rows = joined()
+            .filter(Column::WorkspaceId.eq(workspace_id))
+            .filter(Column::PrivateTo.eq(user))
+            .apply_if((!include_archived).then(live), |select, live| {
+                select.filter(live)
+            })
+            .into_model::<Row>()
+            .all(&self.db.orm)
+            .await?;
+        self.narrowed(workspace_id, memories(rows)?, words.as_deref())
+            .await
     }
 
     /// Whether the note is another person's private note. A note that does
     /// not exist is not hidden: the caller's own lookup answers for it.
     pub async fn hidden_from(&self, id: Uuid, user: Uuid) -> Result<bool> {
-        let owner: Option<Option<Uuid>> =
-            sqlx::query_scalar("select private_to from memories where id = ?")
-                .bind(id)
-                .fetch_optional(&self.db.pool)
-                .await?;
+        let owner: Option<Option<Uuid>> = Memories::find_by_id(id)
+            .select_only()
+            .column(Column::PrivateTo)
+            .into_tuple()
+            .one(&self.db.orm)
+            .await?;
         Ok(owner.flatten().is_some_and(|owner| owner != user))
     }
 
@@ -171,20 +173,20 @@ impl MemoryService<'_> {
     }
 
     async fn check_replaceable(&self, new: &NewMemory, old: Uuid, viewer: Uuid) -> Result<()> {
-        let same_place: Option<Uuid> = sqlx::query_scalar(
-            "select id from memories
-             where id = ? and workspace_id = ? and scope = ? and scope_ref = ?
-               and private_to is ? and replaced_by is null and archived_at is null
-               and (private_to is null or private_to = ?)",
-        )
-        .bind(old)
-        .bind(new.workspace_id)
-        .bind(&new.scope)
-        .bind(&new.scope_ref)
-        .bind(new.private_to)
-        .bind(viewer)
-        .fetch_optional(&self.db.pool)
-        .await?;
+        let same_place: Option<Uuid> = Memories::find()
+            .select_only()
+            .column(Column::Id)
+            .filter(Column::Id.eq(old))
+            .filter(in_place(new))
+            .filter(live())
+            .filter(
+                Condition::any()
+                    .add(Column::PrivateTo.is_null())
+                    .add(Column::PrivateTo.eq(viewer)),
+            )
+            .into_tuple()
+            .one(&self.db.orm)
+            .await?;
         if same_place.is_none() {
             bail!("replaces must name a live note in the same place: {old}");
         }
@@ -194,20 +196,21 @@ impl MemoryService<'_> {
     /// The newest live note in the same place that nearly repeats `new`. A
     /// private note only ever twins the same person's private notes.
     async fn twin(&self, new: &NewMemory) -> Result<Option<Live>> {
-        let live: Vec<Live> = sqlx::query_as(
-            "select id, title, body from memories
-             where workspace_id = ? and scope = ? and scope_ref = ? and private_to is ?
-               and kind <> 'onboarding' and replaced_by is null and archived_at is null
-             order by updated_at desc",
-        )
-        .bind(new.workspace_id)
-        .bind(&new.scope)
-        .bind(&new.scope_ref)
-        .bind(new.private_to)
-        .fetch_all(&self.db.pool)
-        .await?;
+        let live: Vec<(Uuid, String, String)> = Memories::find()
+            .select_only()
+            .columns([Column::Id, Column::Title, Column::Body])
+            .filter(in_place(new))
+            .filter(Column::Kind.ne(ONBOARDING))
+            .filter(live())
+            .order_by_desc(Column::UpdatedAt)
+            .into_tuple()
+            .all(&self.db.orm)
+            .await?;
         let both = format!("{} {}", new.title, new.body);
-        Ok(live.into_iter().find(|note| {
+        let mut live = live
+            .into_iter()
+            .map(|(id, title, body)| Live { id, title, body });
+        Ok(live.find(|note| {
             similarity(&note.title, &new.title) >= MEMORY_DEDUPE_MIN
                 || similarity(&format!("{} {}", note.title, note.body), &both) >= MEMORY_DEDUPE_MIN
         }))
@@ -217,12 +220,12 @@ impl MemoryService<'_> {
     /// note's `updated_at` is left alone, so deleting the new note brings the
     /// old one back exactly as it was.
     async fn replace(&self, new: &NewMemory, old: Uuid) -> Result<Remembered> {
-        let mut tx = self.db.pool.begin().await?;
-        let id = Self::insert_in(&mut tx, new).await?;
-        sqlx::query("update memories set replaced_by = ? where id = ?")
-            .bind(id)
-            .bind(old)
-            .execute(&mut *tx)
+        let tx = self.db.orm.begin().await?;
+        let id = Self::insert_in(&tx, new).await?;
+        Memories::update_many()
+            .col_expr(Column::ReplacedBy, Expr::value(id))
+            .filter(Column::Id.eq(old))
+            .exec(&tx)
             .await?;
         tx.commit().await?;
         Ok(Remembered {
@@ -230,4 +233,18 @@ impl MemoryService<'_> {
             outcome: Outcome::Replaced(old),
         })
     }
+}
+
+/// Notes in the same place as `new`: its workspace, scope and owner. A
+/// shared note's place has no owner, so `private_to` is compared with `is`.
+fn in_place(new: &NewMemory) -> Condition {
+    let owner: SimpleExpr = match new.private_to {
+        Some(id) => Column::PrivateTo.eq(id),
+        None => Column::PrivateTo.is_null(),
+    };
+    Condition::all()
+        .add(Column::WorkspaceId.eq(new.workspace_id))
+        .add(Column::Scope.eq(&new.scope))
+        .add(Column::ScopeRef.eq(&new.scope_ref))
+        .add(owner)
 }

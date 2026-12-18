@@ -9,3 +9,4 @@ mod notes;
 mod private;
 mod repository;
 mod saving;
+mod search;

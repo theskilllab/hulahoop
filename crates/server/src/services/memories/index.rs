@@ -1,6 +1,7 @@
 //! What a run is given from memory: which notes are in reach, which fit the
 //! budget, and what reading them changes.
 
+use super::rows::{live, rowid};
 use super::MemoryService;
 use crate::db::now_rfc3339;
 use crate::model::Issue;
@@ -11,7 +12,11 @@ use hulahoop_core::memory::{
     MEMORY_STALE_RUNS,
 };
 use hulahoop_core::runspec::MemoryNote;
-use sqlx::QueryBuilder;
+use hulahoop_entity::memories::Column;
+use hulahoop_entity::prelude::{Issues, Memories, Runs};
+use hulahoop_entity::{issues, runs};
+use sea_orm::sea_query::{Asterisk, Expr, ExprTrait, Func, Query, SimpleExpr};
+use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QuerySelect};
 use std::collections::HashMap;
 use uuid::Uuid;
 
@@ -57,25 +62,31 @@ impl MemoryService<'_> {
         // No repository note has an empty ref, so a run with no repository
         // reaches none.
         let repo_ref = repo_id.map(|id| id.to_string()).unwrap_or_default();
-        let rows: Vec<Reachable> = sqlx::query_as(
-            "select m.rowid, m.id, m.scope, m.kind, m.title, m.body, m.use_count, m.updated_at,
-                (select count(*) from runs r join issues i on i.id = r.issue_id
-                  where i.workspace_id = m.workspace_id
-                    and r.created_at > coalesce(m.last_used_at, m.created_at)) as idle
-             from memories m
-             where m.workspace_id = ? and m.replaced_by is null and m.archived_at is null
-               and m.private_to is null
-               and (m.scope in ('workspace', 'person')
-                    or (m.scope = 'project' and m.scope_ref = ?)
-                    or (m.scope = 'repository' and m.scope_ref = ? and m.kind <> 'onboarding')
-                    or (m.scope = 'agent' and m.scope_ref = ?))",
-        )
-        .bind(issue.workspace_id)
-        .bind(&project_ref)
-        .bind(&repo_ref)
-        .bind(agent_name)
-        .fetch_all(&self.db.pool)
-        .await?;
+        let reach = Condition::any()
+            .add(Column::Scope.is_in(["workspace", "person"]))
+            .add(in_scope("project", project_ref))
+            .add(in_scope("repository", repo_ref).add(Column::Kind.ne("onboarding")))
+            .add(in_scope("agent", agent_name.to_owned()));
+        let rows: Vec<Reachable> = Memories::find()
+            .select_only()
+            .expr(rowid())
+            .columns([
+                Column::Id,
+                Column::Scope,
+                Column::Kind,
+                Column::Title,
+                Column::Body,
+                Column::UseCount,
+                Column::UpdatedAt,
+            ])
+            .expr_as(runs_since_used(), "idle")
+            .filter(Column::WorkspaceId.eq(issue.workspace_id))
+            .filter(live())
+            .filter(Column::PrivateTo.is_null())
+            .filter(reach)
+            .into_tuple()
+            .all(&self.db.orm)
+            .await?;
         let matches = self.matching_rows(issue).await?;
         let mut candidates = Vec::new();
         let mut expired = Vec::new();
@@ -129,26 +140,19 @@ impl MemoryService<'_> {
     pub async fn record_use(&self, index: &MemoryIndex) -> Result<()> {
         let now = now_rfc3339();
         if !index.used.is_empty() {
-            let mut update = QueryBuilder::new("update memories set last_used_at = ");
-            update.push_bind(&now);
-            update.push(", use_count = use_count + 1 where id in (");
-            let mut ids = update.separated(", ");
-            for id in &index.used {
-                ids.push_bind(*id);
-            }
-            ids.push_unseparated(")");
-            update.build().execute(&self.db.pool).await?;
+            Memories::update_many()
+                .col_expr(Column::LastUsedAt, Expr::value(now.as_str()))
+                .col_expr(Column::UseCount, Expr::col(Column::UseCount).add(1))
+                .filter(Column::Id.is_in(index.used.iter().copied()))
+                .exec(&self.db.orm)
+                .await?;
         }
         if !index.expired.is_empty() {
-            let mut archive = QueryBuilder::new("update memories set archived_at = ");
-            archive.push_bind(&now);
-            archive.push(" where id in (");
-            let mut ids = archive.separated(", ");
-            for id in &index.expired {
-                ids.push_bind(*id);
-            }
-            ids.push_unseparated(")");
-            archive.build().execute(&self.db.pool).await?;
+            Memories::update_many()
+                .col_expr(Column::ArchivedAt, Expr::value(now.as_str()))
+                .filter(Column::Id.is_in(index.expired.iter().copied()))
+                .exec(&self.db.orm)
+                .await?;
         }
         Ok(())
     }
@@ -158,6 +162,7 @@ impl MemoryService<'_> {
         let Some(query) = fts_query(&format!("{} {}", issue.title, issue.body)) else {
             return Ok(Vec::new());
         };
+        // sqlx: full-text search (memories_fts) has no entity and stays on sqlx.
         Ok(sqlx::query_scalar(
             "select memories_fts.rowid from memories_fts
              join memories m on m.rowid = memories_fts.rowid
@@ -171,4 +176,35 @@ impl MemoryService<'_> {
         .fetch_all(&self.db.pool)
         .await?)
     }
+}
+
+/// Notes of one `scope` whose `scope_ref` is `scope_ref`.
+fn in_scope(scope: &str, scope_ref: String) -> Condition {
+    Condition::all()
+        .add(Column::Scope.eq(scope))
+        .add(Column::ScopeRef.eq(scope_ref))
+}
+
+/// How many of the workspace's runs started since the note was last used,
+/// or since it was written when it never was.
+fn runs_since_used() -> SimpleExpr {
+    let runs_since = Query::select()
+        .expr(Expr::col(Asterisk).count())
+        .from(Runs)
+        .inner_join(
+            Issues,
+            Expr::col((Issues, issues::Column::Id)).equals((Runs, runs::Column::IssueId)),
+        )
+        .and_where(
+            Expr::col((Issues, issues::Column::WorkspaceId))
+                .equals((Memories, Column::WorkspaceId)),
+        )
+        .and_where(
+            Expr::col((Runs, runs::Column::CreatedAt)).gt(Func::coalesce([
+                Expr::col((Memories, Column::LastUsedAt)),
+                Expr::col((Memories, Column::CreatedAt)),
+            ])),
+        )
+        .to_owned();
+    SimpleExpr::from(runs_since)
 }
