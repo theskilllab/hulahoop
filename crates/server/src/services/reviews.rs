@@ -172,3 +172,6 @@ impl<'a> ReviewService<'a> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;
