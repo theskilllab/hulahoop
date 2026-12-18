@@ -2,11 +2,14 @@
 //! A run counts under its task's project; a task with no project is its own
 //! row, with no id and an empty name.
 
-use super::{CostService, Scope, Totals, MODEL, TOTALS};
+use super::terms::{date, finished_in, named, or_else, runs_of_tasks, with_totals};
+use super::{CostService, Scope, Totals};
 use anyhow::Result;
+use hulahoop_entity::prelude::{Issues, Projects, Runs};
+use hulahoop_entity::{issues, projects, runs};
+use sea_orm::sea_query::{Expr, Order};
+use sea_orm::{JoinType, QueryFilter, QueryOrder, QuerySelect, RelationTrait, Select};
 use serde::Serialize;
-use sqlx::sqlite::SqliteRow;
-use sqlx::{AssertSqlSafe, FromRow, Row};
 use uuid::Uuid;
 
 /// What one project's runs used and cost.
@@ -30,73 +33,41 @@ pub struct DailyProject {
     pub totals: Totals,
 }
 
-impl<'r> FromRow<'r, SqliteRow> for ProjectSpend {
-    fn from_row(row: &'r SqliteRow) -> sqlx::Result<Self> {
-        Ok(Self {
-            project_id: row.try_get("project_id")?,
-            project: row.try_get("project")?,
-            totals: Totals::from_row(row)?,
-        })
-    }
-}
-
-impl<'r> FromRow<'r, SqliteRow> for DailyProject {
-    fn from_row(row: &'r SqliteRow) -> sqlx::Result<Self> {
-        Ok(Self {
-            day: row.try_get("day")?,
-            project_id: row.try_get("project_id")?,
-            project: row.try_get("project")?,
-            totals: Totals::from_row(row)?,
-        })
-    }
-}
-
-/// The runs `totals` counts, with each run's project beside it.
-fn runs_in_scope() -> String {
-    format!(
-        "from runs r join issues i on i.id = r.issue_id left join projects p on p.id = i.project_id
-        where i.workspace_id = ? and unixepoch(r.finished_at) >= ? and unixepoch(r.finished_at) < ?
-        and (? is null or r.agent_id = ?) and (? is null or {MODEL} = ?)"
-    )
+/// The scope's runs with their task's project, named as the reports read it.
+fn by_project(runs: Select<Runs>) -> Select<Runs> {
+    runs.join(JoinType::LeftJoin, issues::Relation::Projects.def())
+        .expr_as(Expr::col((Issues, issues::Column::ProjectId)), "project_id")
+        .expr_as(
+            or_else(Expr::col((Projects, projects::Column::Name)), ""),
+            "project",
+        )
 }
 
 impl CostService<'_> {
     /// The sums per project, by project name.
     pub async fn projects(&self, scope: Scope<'_>) -> Result<Vec<ProjectSpend>> {
-        let sql = format!(
-            "select i.project_id as project_id, coalesce(p.name, '') as project, {TOTALS}
-            {} group by i.project_id order by project, project_id",
-            runs_in_scope()
-        );
-        Ok(sqlx::query_as(AssertSqlSafe(sql))
-            .bind(scope.workspace_id)
-            .bind(scope.start)
-            .bind(scope.end)
-            .bind(scope.agent_id)
-            .bind(scope.agent_id)
-            .bind(scope.model)
-            .bind(scope.model)
-            .fetch_all(&self.db.pool)
+        Ok(with_totals(by_project(runs_of_tasks()))
+            .filter(finished_in(scope))
+            .group_by(Expr::col((Issues, issues::Column::ProjectId)))
+            .order_by(named("project"), Order::Asc)
+            .order_by(named("project_id"), Order::Asc)
+            .into_model::<ProjectSpend>()
+            .all(&self.db.orm)
             .await?)
     }
 
     /// The sums per day and project, in date order.
     pub async fn daily_projects(&self, scope: Scope<'_>) -> Result<Vec<DailyProject>> {
-        let sql = format!(
-            "select date(r.finished_at) as day, i.project_id as project_id,
-            coalesce(p.name, '') as project, {TOTALS}
-            {} group by day, i.project_id order by day, project, project_id",
-            runs_in_scope()
-        );
-        Ok(sqlx::query_as(AssertSqlSafe(sql))
-            .bind(scope.workspace_id)
-            .bind(scope.start)
-            .bind(scope.end)
-            .bind(scope.agent_id)
-            .bind(scope.agent_id)
-            .bind(scope.model)
-            .bind(scope.model)
-            .fetch_all(&self.db.pool)
+        let day = runs_of_tasks().expr_as(date(Expr::col((Runs, runs::Column::FinishedAt))), "day");
+        Ok(with_totals(by_project(day))
+            .filter(finished_in(scope))
+            .group_by(named("day"))
+            .group_by(Expr::col((Issues, issues::Column::ProjectId)))
+            .order_by(named("day"), Order::Asc)
+            .order_by(named("project"), Order::Asc)
+            .order_by(named("project_id"), Order::Asc)
+            .into_model::<DailyProject>()
+            .all(&self.db.orm)
             .await?)
     }
 }

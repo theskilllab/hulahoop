@@ -105,6 +105,10 @@ The tool types a column by its declared type only:
   Some(SqliteTransactionMode::Immediate), ..Default::default() })`
   (`MemoryService::save_onboarding`): the write lock is taken before the
   first read.
+- **A NULL read into an `i64` is an error.** sqlx read it as `0`; SeaORM
+  refuses it. A sum with no `group by` and no `coalesce` is NULL over no
+  rows, so read it as `Option` and default it in the row conversion
+  (`TotalsRow` in `services/costs/rows.rs`).
 - **Tests** may keep raw SQL to set up and inspect rows.
 
 ## One pool
@@ -137,10 +141,8 @@ moves with Lumi's sub-task, while `add` inserts through the entity.
 `&db.orm` both fit.
 
 `Engine::set_connector_plan` and the `create_project` mutation are moved
-openers too. `RepoService::create_in` inserts through the entity; one
-statement from an area not yet moved, `CostService::save_plan_fee_in`, keeps
-its SQL and runs it through `execute_raw`, with a line naming the sub-task
-that will type it (costs, 9).
+openers too. `RepoService::create_in` and `CostService::save_plan_fee_in`
+insert through the entity, on the transaction they are given.
 
 `MemoryService::forget_repository_in` and `RepoService::delete_in` still wait
 for their opener: they join the sqlx transaction `unlink_repo` (`tenancy.rs`)

@@ -2,11 +2,25 @@
 //! the pull request's row, so a restart forgets nothing and the list can tell
 //! "checking" from an answer it never had.
 
-use super::{CachedPull, PullRequestService, LINKED_ONLY, SELECT};
+use super::rows::PullRow;
+use super::{cached, into_pulls, linked, CachedPull, PullRequestService};
 use anyhow::Result;
 use chrono::{DateTime, Utc};
-use sqlx::AssertSqlSafe;
+use hulahoop_entity::prelude::PullRequests;
+use hulahoop_entity::pull_requests::Column;
+use sea_orm::sea_query::{Expr, ExprTrait};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, UpdateMany};
 use uuid::Uuid;
+
+/// Drops the stored conflict answer and opens a check from `at`.
+fn opening(at: DateTime<Utc>) -> UpdateMany<PullRequests> {
+    PullRequests::update_many()
+        .col_expr(Column::Mergeable, Expr::null())
+        .col_expr(Column::MergeableCheckedAt, Expr::null())
+        .col_expr(Column::ConflictCheckSince, Expr::val(at.to_rfc3339()))
+        .col_expr(Column::ConflictCheckAsks, Expr::val(0))
+        .filter(Column::State.eq("open"))
+}
 
 impl PullRequestService<'_> {
     /// Opens a conflict check on a repository's other open pull requests. A
@@ -19,16 +33,11 @@ impl PullRequestService<'_> {
         except: i64,
         at: DateTime<Utc>,
     ) -> Result<()> {
-        sqlx::query(
-            "update pull_requests set mergeable = null, mergeable_checked_at = null,
-                    conflict_check_since = ?, conflict_check_asks = 0
-              where repo_id = ? and number != ? and state = 'open'",
-        )
-        .bind(at.to_rfc3339())
-        .bind(repo_id)
-        .bind(except)
-        .execute(&self.db.pool)
-        .await?;
+        opening(at)
+            .filter(Column::RepoId.eq(repo_id))
+            .filter(Column::Number.ne(except))
+            .exec(&self.db.orm)
+            .await?;
         Ok(())
     }
 
@@ -40,29 +49,26 @@ impl PullRequestService<'_> {
         number: i64,
         at: DateTime<Utc>,
     ) -> Result<()> {
-        sqlx::query(
-            "update pull_requests set mergeable = null, mergeable_checked_at = null,
-                    conflict_check_since = ?, conflict_check_asks = 0
-              where repo_id = ? and number = ? and state = 'open'",
-        )
-        .bind(at.to_rfc3339())
-        .bind(repo_id)
-        .bind(number)
-        .execute(&self.db.pool)
-        .await?;
+        opening(at)
+            .filter(Column::RepoId.eq(repo_id))
+            .filter(Column::Number.eq(number))
+            .exec(&self.db.orm)
+            .await?;
         Ok(())
     }
 
     /// Open pull requests of linked repositories whose conflict check is open
     /// and has been asked about fewer than `limit` extra times.
     pub async fn waiting_conflict_checks(&self, limit: i64) -> Result<Vec<CachedPull>> {
-        Ok(sqlx::query_as::<_, CachedPull>(AssertSqlSafe(format!(
-            "{SELECT} where {LINKED_ONLY} and p.state = 'open'
-                and p.conflict_check_since is not null and p.conflict_check_asks < ?"
-        )))
-        .bind(limit)
-        .fetch_all(&self.db.pool)
-        .await?)
+        let rows = cached()
+            .filter(linked())
+            .filter(Column::State.eq("open"))
+            .filter(Column::ConflictCheckSince.is_not_null())
+            .filter(Column::ConflictCheckAsks.lt(limit))
+            .into_model::<PullRow>()
+            .all(&self.db.orm)
+            .await?;
+        into_pulls(rows)
     }
 
     /// Records what an extra ask got. An answer (`clean` or `conflicting`)
@@ -75,23 +81,25 @@ impl PullRequestService<'_> {
         answer: Option<&str>,
         at: DateTime<Utc>,
     ) -> Result<()> {
-        let query = if answer.is_some() {
-            "update pull_requests set mergeable = ?, mergeable_checked_at = ?,
-                    conflict_check_since = null, conflict_check_asks = 0
-              where repo_id = ? and number = ? and state = 'open'
-                and conflict_check_since is not null"
+        let update = PullRequests::update_many()
+            .col_expr(Column::Mergeable, Expr::val(answer.map(str::to_owned)))
+            .col_expr(Column::MergeableCheckedAt, Expr::val(at.to_rfc3339()));
+        let update = if answer.is_some() {
+            update
+                .col_expr(Column::ConflictCheckSince, Expr::null())
+                .col_expr(Column::ConflictCheckAsks, Expr::val(0))
         } else {
-            "update pull_requests set mergeable = ?, mergeable_checked_at = ?,
-                    conflict_check_asks = conflict_check_asks + 1
-              where repo_id = ? and number = ? and state = 'open'
-                and conflict_check_since is not null"
+            update.col_expr(
+                Column::ConflictCheckAsks,
+                Expr::col(Column::ConflictCheckAsks).add(1),
+            )
         };
-        sqlx::query(query)
-            .bind(answer)
-            .bind(at.to_rfc3339())
-            .bind(repo_id)
-            .bind(number)
-            .execute(&self.db.pool)
+        update
+            .filter(Column::RepoId.eq(repo_id))
+            .filter(Column::Number.eq(number))
+            .filter(Column::State.eq("open"))
+            .filter(Column::ConflictCheckSince.is_not_null())
+            .exec(&self.db.orm)
             .await?;
         Ok(())
     }
@@ -99,14 +107,13 @@ impl PullRequestService<'_> {
     /// Ends a conflict check without an answer, for a pull request that is no
     /// longer open; the next sync stores what it became.
     pub async fn close_conflict_check(&self, repo_id: Uuid, number: i64) -> Result<()> {
-        sqlx::query(
-            "update pull_requests set conflict_check_since = null, conflict_check_asks = 0
-              where repo_id = ? and number = ?",
-        )
-        .bind(repo_id)
-        .bind(number)
-        .execute(&self.db.pool)
-        .await?;
+        PullRequests::update_many()
+            .col_expr(Column::ConflictCheckSince, Expr::null())
+            .col_expr(Column::ConflictCheckAsks, Expr::val(0))
+            .filter(Column::RepoId.eq(repo_id))
+            .filter(Column::Number.eq(number))
+            .exec(&self.db.orm)
+            .await?;
         Ok(())
     }
 }
