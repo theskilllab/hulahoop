@@ -14,3 +14,9 @@ pub(crate) fn stored_time(text: &str, what: &str) -> Result<DateTime<Utc>> {
         })
         .map_err(|_| anyhow!("{what} is not a time: {text:?}"))
 }
+
+/// A negative limit means no limit to SQLite, as it did to the queries the
+/// SeaORM ones replaced.
+pub(crate) fn row_limit(limit: i64) -> Option<u64> {
+    u64::try_from(limit).ok()
+}

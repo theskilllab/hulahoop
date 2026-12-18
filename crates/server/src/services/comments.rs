@@ -2,6 +2,7 @@
 
 use crate::db::{now_rfc3339, Db};
 use crate::model::Comment;
+use crate::services::stored::row_limit;
 use anyhow::{anyhow, Result};
 use hulahoop_entity::comments::{ActiveModel, Column, Model};
 use hulahoop_entity::prelude::Comments;
@@ -286,12 +287,6 @@ fn julianday(time: Expr) -> Expr {
 fn after(since: Option<&str>) -> Expr {
     let since = julianday(Expr::val(since.map(str::to_string)));
     julianday(Expr::col(Column::CreatedAt)).gt(Func::coalesce([since, Expr::val(0)]))
-}
-
-/// A negative limit means no limit to SQLite, as it did to the query this
-/// replaced.
-fn row_limit(limit: i64) -> Option<u64> {
-    u64::try_from(limit).ok()
 }
 
 fn said(rows: Vec<Model>) -> Vec<Said> {

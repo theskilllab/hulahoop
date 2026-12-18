@@ -75,6 +75,11 @@ The tool types a column by its declared type only:
   `Expr::cust_with_expr("? collate nocase", column)` (`nocase` in
   `services/skills.rs`; as a custom `BinOper` the builder brackets the
   collation's name, which SQLite refuses).
+- **A join the schema has no foreign key for** is a relation built in the
+  service, `Entity::belongs_to(Other).from(Column::X).to(other::Column::Id)`,
+  passed to `.join(JoinType::LeftJoin, relation.into())`; a table joined twice
+  is `.join_as(JoinType::LeftJoin, Relation::Issues1.def(), Alias::new("f"))`
+  (`listed()` in `services/task_proposals.rs`).
 - **A column chosen at run time is a `Column` value** from an enum
   (`Field::column` in `services/repos/settings.rs`), never a formatted name.
 - **A query stays raw only when SeaORM cannot express it,** or when writing it
@@ -132,8 +137,12 @@ keeps its connection private, and nothing adopts a sqlx transaction. So:
 > `query_all_raw`), each with a line naming the sub-task that will type it.
 
 `CommentService::add_in` is the example: it joins sqlx transactions opened by
-`lumi.rs` and `engine/lumi_questions.rs`, so it keeps its `sqlx::query` and
-moves with Lumi's sub-task, while `add` inserts through the entity.
+the runner job's finish (`engine/runner_api.rs`) and by `ask_for_lumi`
+(`engine/lumi_questions.rs`), so it keeps its `sqlx::query` and moves when
+those openers do, while `add` inserts through the entity.
+
+`LumiMessageService::reply_in` and `report_in` wait for the same job-finish
+opener: they move with runs, part 2 (sub-task 15).
 
 `auth.rs`'s sign-up is a moved opener: it opens its transaction with
 `db.orm.begin()`, and `InviteService::spend_in`, `UserService::create_in` and

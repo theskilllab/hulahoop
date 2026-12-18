@@ -5,17 +5,29 @@
 //! This is storage. What accepting one does is decided in `proposals.rs`.
 
 use crate::db::{now_rfc3339, Db};
+use crate::services::stored::row_limit;
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Utc};
+use hulahoop_entity::prelude::{Agents, TaskProposals};
+use hulahoop_entity::task_proposals::{ActiveModel, Column, Relation};
+use hulahoop_entity::{agents, issues};
+use rows::ListedRow;
+use sea_orm::sea_query::{Alias, Expr, ExprTrait, Func, SimpleExpr};
+use sea_orm::ActiveValue::Set;
+use sea_orm::{
+    ColumnTrait, EntityTrait, JoinType, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
+    RelationTrait, Select,
+};
 use serde::Serialize;
-use sqlx::{AssertSqlSafe, FromRow};
 use uuid::Uuid;
+
+mod rows;
 
 /// The states a proposal is in: waiting, turned into a task, or turned down.
 pub const STATES: [&str; 3] = ["open", "accepted", "dismissed"];
 
 /// One proposed task, with where it came from.
-#[derive(Debug, Clone, Serialize, FromRow)]
+#[derive(Debug, Clone, Serialize)]
 pub struct TaskProposal {
     pub id: Uuid,
     pub workspace_id: Uuid,
@@ -37,9 +49,8 @@ pub struct TaskProposal {
 
 /// A proposal with the names a person reads it by: its agent's, and the key
 /// and title of the task it came from and of the task it became.
-#[derive(Debug, Clone, FromRow)]
+#[derive(Debug, Clone)]
 pub struct Listed {
-    #[sqlx(flatten)]
     pub proposal: TaskProposal,
     pub proposed_by: Option<String>,
     pub from_key: Option<String>,
@@ -48,15 +59,40 @@ pub struct Listed {
     pub task_title: Option<String>,
 }
 
-/// The read behind `Listed`: one query, so a list of dozens costs no lookups
-/// per row.
-const LISTED: &str = "select p.*, a.name as proposed_by,
-        f.issue_key as from_key, f.title as from_title,
-        t.issue_key as task_key, t.title as task_title
-   from task_proposals p
-   left join agents a on a.id = p.agent_id
-   left join issues f on f.id = p.issue_id
-   left join issues t on t.id = p.task_id";
+/// The read behind `Listed`, read with `.into_model::<ListedRow>()`: one
+/// query, so a list of dozens costs no lookups per row. The issues table is
+/// joined twice, as `f` for the task it came from and `t` for the task it
+/// became.
+fn listed() -> Select<TaskProposals> {
+    // No foreign key from agent_id, so the schema gives no relation.
+    let agent = TaskProposals::belongs_to(Agents)
+        .from(Column::AgentId)
+        .to(agents::Column::Id);
+    let (from, task) = (Alias::new("f"), Alias::new("t"));
+    TaskProposals::find()
+        .join(JoinType::LeftJoin, agent.into())
+        .join_as(JoinType::LeftJoin, Relation::Issues1.def(), from.clone())
+        .join_as(JoinType::LeftJoin, Relation::Issues2.def(), task.clone())
+        .column_as(agents::Column::Name, "proposed_by")
+        .column_as(
+            Expr::col((from.clone(), issues::Column::IssueKey)),
+            "from_key",
+        )
+        .column_as(Expr::col((from, issues::Column::Title)), "from_title")
+        .column_as(
+            Expr::col((task.clone(), issues::Column::IssueKey)),
+            "task_key",
+        )
+        .column_as(Expr::col((task, issues::Column::Title)), "task_title")
+}
+
+/// A proposal's project, or no project for `None`.
+fn in_project(project: Option<Uuid>) -> SimpleExpr {
+    match project {
+        Some(id) => Column::ProjectId.eq(id),
+        None => Column::ProjectId.is_null(),
+    }
+}
 
 /// A proposal to file.
 pub struct NewTaskProposal<'a> {
@@ -82,12 +118,11 @@ impl<'a> TaskProposalService<'a> {
 
     /// One proposal, or `None` when there is no such proposal.
     pub async fn find(&self, id: Uuid) -> Result<Option<TaskProposal>> {
-        Ok(
-            sqlx::query_as::<_, TaskProposal>("select * from task_proposals where id = ?")
-                .bind(id)
-                .fetch_optional(&self.db.pool)
-                .await?,
-        )
+        TaskProposals::find_by_id(id)
+            .one(&self.db.orm)
+            .await?
+            .map(TaskProposal::try_from)
+            .transpose()
     }
 
     /// One proposal. An error when there is no such proposal.
@@ -99,71 +134,77 @@ impl<'a> TaskProposalService<'a> {
 
     /// A workspace's proposals in one state, newest first.
     pub async fn list(&self, workspace_id: Uuid, state: &str) -> Result<Vec<TaskProposal>> {
-        Ok(sqlx::query_as::<_, TaskProposal>(
-            "select * from task_proposals where workspace_id = ? and state = ?
-              order by created_at desc, id desc",
-        )
-        .bind(workspace_id)
-        .bind(state)
-        .fetch_all(&self.db.pool)
-        .await?)
+        TaskProposals::find()
+            .filter(Column::WorkspaceId.eq(workspace_id))
+            .filter(Column::State.eq(state))
+            .order_by_desc(Column::CreatedAt)
+            .order_by_desc(Column::Id)
+            .all(&self.db.orm)
+            .await?
+            .into_iter()
+            .map(TaskProposal::try_from)
+            .collect()
     }
 
     /// A workspace's proposals in one state, newest first, with the names
     /// they are read by.
     pub async fn listed(&self, workspace_id: Uuid, state: &str) -> Result<Vec<Listed>> {
-        Ok(sqlx::query_as::<_, Listed>(AssertSqlSafe(format!(
-            "{LISTED} where p.workspace_id = ? and p.state = ?
-              order by p.created_at desc, p.id desc"
-        )))
-        .bind(workspace_id)
-        .bind(state)
-        .fetch_all(&self.db.pool)
-        .await?)
+        let rows = listed()
+            .filter(Column::WorkspaceId.eq(workspace_id))
+            .filter(Column::State.eq(state))
+            .order_by_desc(Column::CreatedAt)
+            .order_by_desc(Column::Id)
+            .into_model::<ListedRow>()
+            .all(&self.db.orm)
+            .await?;
+        rows.into_iter().map(Listed::try_from).collect()
     }
 
     /// The proposal a task was filed from, or `None` for a task no proposal
     /// became.
     pub async fn of_task(&self, task_id: Uuid) -> Result<Option<Listed>> {
-        Ok(sqlx::query_as::<_, Listed>(AssertSqlSafe(format!(
-            "{LISTED} where p.task_id = ? limit 1"
-        )))
-        .bind(task_id)
-        .fetch_optional(&self.db.pool)
-        .await?)
+        listed()
+            .filter(Column::TaskId.eq(task_id))
+            .into_model::<ListedRow>()
+            .one(&self.db.orm)
+            .await?
+            .map(Listed::try_from)
+            .transpose()
     }
 
     /// File a proposal as open and return it.
     pub async fn create(&self, new: NewTaskProposal<'_>) -> Result<TaskProposal> {
         let id = Uuid::now_v7();
-        sqlx::query(
-            "insert into task_proposals (id, workspace_id, project_id, issue_id, run_id, agent_id, title, body, reason, created_at)
-             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(id)
-        .bind(new.workspace_id)
-        .bind(new.project_id)
-        .bind(new.issue_id)
-        .bind(new.run_id)
-        .bind(new.agent_id)
-        .bind(new.title)
-        .bind(new.body)
-        .bind(new.reason)
-        .bind(now_rfc3339())
-        .execute(&self.db.pool)
-        .await?;
+        // `state` is left to its default, `open`.
+        let row = ActiveModel {
+            id: Set(id),
+            workspace_id: Set(new.workspace_id),
+            project_id: Set(new.project_id),
+            issue_id: Set(Some(new.issue_id)),
+            run_id: Set(Some(new.run_id)),
+            agent_id: Set(Some(new.agent_id)),
+            title: Set(new.title.to_string()),
+            body: Set(new.body.to_string()),
+            reason: Set(new.reason.to_string()),
+            created_at: Set(now_rfc3339()),
+            ..Default::default()
+        };
+        TaskProposals::insert(row)
+            .exec_without_returning(&self.db.orm)
+            .await?;
         self.get(id).await
     }
 
     /// The proposal a run filed, or `None` before it filed one.
     pub async fn of_run(&self, run_id: Uuid) -> Result<Option<TaskProposal>> {
-        Ok(sqlx::query_as::<_, TaskProposal>(
-            "select * from task_proposals where run_id = ?
-              order by created_at, id limit 1",
-        )
-        .bind(run_id)
-        .fetch_optional(&self.db.pool)
-        .await?)
+        TaskProposals::find()
+            .filter(Column::RunId.eq(run_id))
+            .order_by_asc(Column::CreatedAt)
+            .order_by_asc(Column::Id)
+            .one(&self.db.orm)
+            .await?
+            .map(TaskProposal::try_from)
+            .transpose()
     }
 
     /// A project's open proposals, newest first, at most `limit`. `None` is
@@ -174,67 +215,68 @@ impl<'a> TaskProposalService<'a> {
         project_id: Option<Uuid>,
         limit: i64,
     ) -> Result<Vec<Listed>> {
-        Ok(sqlx::query_as::<_, Listed>(AssertSqlSafe(format!(
-            "{LISTED} where p.workspace_id = ? and p.project_id is ? and p.state = 'open'
-              order by p.created_at desc, p.id desc limit ?"
-        )))
-        .bind(workspace_id)
-        .bind(project_id)
-        .bind(limit)
-        .fetch_all(&self.db.pool)
-        .await?)
+        let rows = listed()
+            .filter(Column::WorkspaceId.eq(workspace_id))
+            .filter(in_project(project_id))
+            .filter(Column::State.eq("open"))
+            .order_by_desc(Column::CreatedAt)
+            .order_by_desc(Column::Id)
+            .limit(row_limit(limit))
+            .into_model::<ListedRow>()
+            .all(&self.db.orm)
+            .await?;
+        rows.into_iter().map(Listed::try_from).collect()
     }
 
     /// How many open proposals `open_in` would list without a limit.
     pub async fn count_open_in(&self, workspace_id: Uuid, project_id: Option<Uuid>) -> Result<i64> {
-        Ok(sqlx::query_scalar(
-            "select count(*) from task_proposals
-              where workspace_id = ? and project_id is ? and state = 'open'",
-        )
-        .bind(workspace_id)
-        .bind(project_id)
-        .fetch_one(&self.db.pool)
-        .await?)
+        let count = TaskProposals::find()
+            .filter(Column::WorkspaceId.eq(workspace_id))
+            .filter(in_project(project_id))
+            .filter(Column::State.eq("open"))
+            .count(&self.db.orm)
+            .await?;
+        Ok(i64::try_from(count)?)
     }
 
     /// A proposal with this title that is still open or was dismissed, letters
     /// compared without case. An accepted one does not count: its task is
     /// what stands for it now.
     pub async fn standing(&self, workspace_id: Uuid, title: &str) -> Result<Option<TaskProposal>> {
-        Ok(sqlx::query_as::<_, TaskProposal>(
-            "select * from task_proposals
-              where workspace_id = ? and lower(title) = lower(?) and state in ('open', 'dismissed')
-              order by created_at desc limit 1",
-        )
-        .bind(workspace_id)
-        .bind(title)
-        .fetch_optional(&self.db.pool)
-        .await?)
+        TaskProposals::find()
+            .filter(Column::WorkspaceId.eq(workspace_id))
+            .filter(
+                Expr::expr(Func::lower(Expr::col(Column::Title))).eq(Func::lower(Expr::val(title))),
+            )
+            .filter(Column::State.is_in(["open", "dismissed"]))
+            .order_by_desc(Column::CreatedAt)
+            .one(&self.db.orm)
+            .await?
+            .map(TaskProposal::try_from)
+            .transpose()
     }
 
     /// Take an open proposal out of the open ones, as `state`, for the person
     /// who decided. `false` when it was no longer open: of two people who
     /// decide at once, one does.
     pub async fn decide(&self, id: Uuid, state: &str, decided_by: Uuid) -> Result<bool> {
-        let updated = sqlx::query(
-            "update task_proposals set state = ?, decided_by = ?, decided_at = ?
-              where id = ? and state = 'open'",
-        )
-        .bind(state)
-        .bind(decided_by)
-        .bind(now_rfc3339())
-        .bind(id)
-        .execute(&self.db.pool)
-        .await?;
-        Ok(updated.rows_affected() > 0)
+        let updated = TaskProposals::update_many()
+            .col_expr(Column::State, Expr::val(state))
+            .col_expr(Column::DecidedBy, Expr::val(decided_by))
+            .col_expr(Column::DecidedAt, Expr::val(now_rfc3339()))
+            .filter(Column::Id.eq(id))
+            .filter(Column::State.eq("open"))
+            .exec(&self.db.orm)
+            .await?;
+        Ok(updated.rows_affected > 0)
     }
 
     /// Record the task an accepted proposal became.
     pub async fn set_task(&self, id: Uuid, task_id: Uuid) -> Result<()> {
-        sqlx::query("update task_proposals set task_id = ? where id = ?")
-            .bind(task_id)
-            .bind(id)
-            .execute(&self.db.pool)
+        TaskProposals::update_many()
+            .col_expr(Column::TaskId, Expr::val(task_id))
+            .filter(Column::Id.eq(id))
+            .exec(&self.db.orm)
             .await?;
         Ok(())
     }
@@ -242,13 +284,14 @@ impl<'a> TaskProposalService<'a> {
     /// Put a proposal back among the open ones: accepting it failed before a
     /// task was filed.
     pub async fn reopen(&self, id: Uuid) -> Result<()> {
-        sqlx::query(
-            "update task_proposals set state = 'open', decided_by = null, decided_at = null
-              where id = ? and task_id is null",
-        )
-        .bind(id)
-        .execute(&self.db.pool)
-        .await?;
+        TaskProposals::update_many()
+            .col_expr(Column::State, Expr::val("open"))
+            .col_expr(Column::DecidedBy, Expr::val(Option::<Uuid>::None))
+            .col_expr(Column::DecidedAt, Expr::val(Option::<String>::None))
+            .filter(Column::Id.eq(id))
+            .filter(Column::TaskId.is_null())
+            .exec(&self.db.orm)
+            .await?;
         Ok(())
     }
 }
