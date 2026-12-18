@@ -7,7 +7,6 @@ use super::rooms::WAITS_FOR_ROOM;
 use super::RunService;
 use crate::capacity::reason::Wait;
 use crate::model::Run;
-use crate::services::issue_links::FAMILY_UNDERWAY;
 use anyhow::Result;
 use chrono::Utc;
 use sqlx::{AssertSqlSafe, FromRow};
@@ -301,6 +300,16 @@ impl RunService<'_> {
         .await?)
     }
 }
+
+/// Whether the family of the parent `p` is underway: the parent has not
+/// finished and one of its sub-tasks was worked on (a claimed run, or merged
+/// or Done). It states the same rule as `IssueLinkService::family_underway`,
+/// as text until the queue is typed in runs, part 2.
+pub(crate) const FAMILY_UNDERWAY: &str = "(p.merged_at is null and p.status not in ('done', 'cancelled')
+  and exists (select 1 from issue_links fl join issues c on c.id = fl.issue_id
+               where fl.linked_id = p.id and fl.kind = 'part_of'
+                 and (c.merged_at is not null or c.status = 'done'
+                      or exists (select 1 from runs fr where fr.issue_id = c.id and fr.started_at is not null))))";
 
 /// The select and joins that read where the task of a run stands, for the
 /// runs that meet `condition` (on `r`, the run).
