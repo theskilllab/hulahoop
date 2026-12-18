@@ -5,6 +5,7 @@ mod holds;
 mod let_through;
 mod place_after;
 mod table;
+mod underway_same_as_sql;
 
 /// A database and a way to file bare tasks in its workspace.
 async fn task(db: &Db, workspace: Uuid, number: i64, status: &str) -> Uuid {

@@ -8,6 +8,7 @@ use crate::services::{CommentService, IssueLinkService, ProjectService, RepoServ
 use crate::tenancy::PROJECT_COLORS;
 
 mod finish;
+mod rows;
 
 /// An empty database with one repository.
 async fn repository() -> (TestDb, Uuid, Uuid) {
