@@ -10,29 +10,38 @@ use crate::db::{now_rfc3339, Db};
 use crate::model::Issue;
 use anyhow::Result;
 use async_graphql::SimpleObject;
-use sqlx::{AssertSqlSafe, FromRow};
+use hulahoop_entity::issue_links::{ActiveModel, Column, Relation};
+use hulahoop_entity::prelude::{IssueLinks, Issues};
+use hulahoop_entity::{issues, repos};
+use reach::{first_column, reach, reached, reached_id};
+use rows::MemberRow;
+use sea_orm::sea_query::{Alias, Expr, ExprTrait, InsertStatement, OnConflict, Order, Query};
+use sea_orm::ActiveValue::{NotSet, Set};
+use sea_orm::{
+    ColumnTrait, Condition, ConnectionTrait, EntityTrait, JoinType, QueryFilter, QueryOrder,
+    QuerySelect, RelationTrait, TransactionTrait,
+};
 use uuid::Uuid;
 
-/// A task with the ids of the tasks it reaches through `after` links.
-const REACH: &str = "with recursive reach(id) as (
-        select linked_id from issue_links where issue_id = ?1 and kind = 'after'
-        union
-        select l.linked_id from issue_links l join reach r on l.issue_id = r.id where l.kind = 'after'
-    )";
+/// Merged or cancelled: a task (`issues`) that no longer holds anything back.
+fn settled() -> Expr {
+    Expr::col((Issues, issues::Column::MergedAt))
+        .is_not_null()
+        .or(Expr::col((Issues, issues::Column::Status)).eq("cancelled"))
+}
 
-/// The same, walking the links backwards.
-const REACH_BACK: &str = "with recursive reach(id) as (
-        select issue_id from issue_links where linked_id = ?1 and kind = 'after'
-        union
-        select l.issue_id from issue_links l join reach r on l.linked_id = r.id where l.kind = 'after'
-    )";
-
-/// Merged or cancelled: a task that no longer holds anything back.
-const SETTLED: &str = "(i.merged_at is not null or i.status = 'cancelled')";
+/// A link that is there already is left as it is. The values written are
+/// never null and `issue_links_one_parent` covers `part_of` rows only, so the
+/// primary key is the one thing an `after` link can conflict on.
+fn keep_the_link() -> OnConflict {
+    OnConflict::columns([Column::IssueId, Column::LinkedId, Column::Kind])
+        .do_nothing()
+        .to_owned()
+}
 
 /// Another task in the same split, as the card, the panel and `read_task`
 /// read it.
-#[derive(Debug, Clone, SimpleObject, FromRow)]
+#[derive(Debug, Clone, SimpleObject)]
 pub struct Sibling {
     pub id: Uuid,
     pub key: String,
@@ -40,7 +49,6 @@ pub struct Sibling {
     pub status: String,
     pub repo_name: Option<String>,
     /// Its place in the merge order, from 1.
-    #[sqlx(default)]
     pub merge_order: i64,
     pub pr_number: Option<i64>,
     pub pr_url: Option<String>,
@@ -50,9 +58,7 @@ pub struct Sibling {
 
 /// A member of a split with when its task was filed, as stored. The merge
 /// order is not filled in yet.
-#[derive(FromRow)]
 pub struct Member {
-    #[sqlx(flatten)]
     pub sibling: Sibling,
     pub created_at: String,
 }
@@ -69,65 +75,63 @@ impl<'a> IssueLinkService<'a> {
 
     /// `issue_id` comes after `linked_id`. Adding it twice changes nothing.
     pub async fn add_after(&self, issue_id: Uuid, linked_id: Uuid, at: &str) -> Result<()> {
-        sqlx::query(
-            "insert or ignore into issue_links (issue_id, linked_id, kind, created_at) values (?, ?, 'after', ?)",
-        )
-        .bind(issue_id)
-        .bind(linked_id)
-        .bind(at)
-        .execute(&self.db.pool)
-        .await?;
+        let link = ActiveModel {
+            issue_id: Set(issue_id),
+            linked_id: Set(linked_id),
+            kind: Set("after".to_owned()),
+            position: NotSet,
+            created_at: Set(at.to_owned()),
+        };
+        IssueLinks::insert(link)
+            .on_conflict(keep_the_link())
+            .exec_without_returning(&self.db.orm)
+            .await?;
         Ok(())
     }
 
     /// Remove the link that `issue_id` comes after `linked_id`; whether there
     /// was one.
     pub async fn remove_after(&self, issue_id: Uuid, linked_id: Uuid) -> Result<bool> {
-        let done = sqlx::query(
-            "delete from issue_links where issue_id = ? and linked_id = ? and kind = 'after'",
-        )
-        .bind(issue_id)
-        .bind(linked_id)
-        .execute(&self.db.pool)
-        .await?;
-        Ok(done.rows_affected() > 0)
+        let done = IssueLinks::delete_many()
+            .filter(Column::IssueId.eq(issue_id))
+            .filter(Column::LinkedId.eq(linked_id))
+            .filter(Column::Kind.eq("after"))
+            .exec(&self.db.orm)
+            .await?;
+        Ok(done.rows_affected > 0)
     }
 
     /// The tasks this one has a direct `after` link to (`before`), or those
     /// with one to it, oldest link first, settled tasks included.
     pub async fn direct(&self, issue_id: Uuid, before: bool) -> Result<Vec<Issue>> {
         let (own, other) = if before {
-            ("issue_id", "linked_id")
+            (Column::IssueId, Relation::Issues2)
         } else {
-            ("linked_id", "issue_id")
+            (Column::LinkedId, Relation::Issues1)
         };
-        Ok(sqlx::query_as::<_, Issue>(AssertSqlSafe(format!(
-            "select i.* from issue_links l join issues i on i.id = l.{other}
-              where l.{own} = ? and l.kind = 'after'
-              order by l.created_at, i.id"
-        )))
-        .bind(issue_id)
-        .fetch_all(&self.db.pool)
-        .await?)
+        let rows = Issues::find()
+            .join(JoinType::InnerJoin, other.def().rev())
+            .filter(own.eq(issue_id))
+            .filter(Column::Kind.eq("after"))
+            .order_by_asc(Column::CreatedAt)
+            .order_by_asc(issues::Column::Id)
+            .all(&self.db.orm)
+            .await?;
+        rows.into_iter().map(Issue::try_from).collect()
     }
 
     /// Take a task out of every link. The `after` chain is bridged around it
     /// first, so the task after it still waits on the one before it.
     pub async fn unlink(&self, issue_id: Uuid) -> Result<()> {
-        let mut tx = self.db.pool.begin().await?;
-        sqlx::query(
-            "insert or ignore into issue_links (issue_id, linked_id, kind, created_at)
-             select a.issue_id, b.linked_id, 'after', ?2
-               from issue_links a join issue_links b
-                 on a.linked_id = ?1 and b.issue_id = ?1 and a.kind = 'after' and b.kind = 'after'",
-        )
-        .bind(issue_id)
-        .bind(now_rfc3339())
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query("delete from issue_links where issue_id = ?1 or linked_id = ?1")
-            .bind(issue_id)
-            .execute(&mut *tx)
+        let tx = self.db.orm.begin().await?;
+        tx.execute(&bridge_around(issue_id)?).await?;
+        IssueLinks::delete_many()
+            .filter(
+                Condition::any()
+                    .add(Column::IssueId.eq(issue_id))
+                    .add(Column::LinkedId.eq(issue_id)),
+            )
+            .exec(&tx)
             .await?;
         tx.commit().await?;
         Ok(())
@@ -139,62 +143,122 @@ impl<'a> IssueLinkService<'a> {
         origin: Uuid,
         repo_id: Uuid,
     ) -> Result<Option<(Uuid, String)>> {
-        Ok(sqlx::query_as(
-            "select i.id, i.issue_key from issue_links l join issues i on i.id = l.issue_id
-              where l.linked_id = ? and l.kind = 'part_of' and i.repo_id = ? limit 1",
-        )
-        .bind(origin)
-        .bind(repo_id)
-        .fetch_optional(&self.db.pool)
-        .await?)
+        Ok(IssueLinks::find()
+            .select_only()
+            .column(issues::Column::Id)
+            .column(issues::Column::IssueKey)
+            .join(JoinType::InnerJoin, Relation::Issues1.def())
+            .filter(Column::LinkedId.eq(origin))
+            .filter(Column::Kind.eq("part_of"))
+            .filter(issues::Column::RepoId.eq(repo_id))
+            .into_tuple()
+            .one(&self.db.orm)
+            .await?)
     }
 
     /// The tasks split off from the root of a split: its sub-tasks. The root
     /// is their parent and has no place in the merge order.
     pub async fn members(&self, root: Uuid) -> Result<Vec<Member>> {
-        Ok(sqlx::query_as::<_, Member>(AssertSqlSafe(format!(
-            "select i.id, i.issue_key as key, i.title, i.status, r.name as repo_name,
-                    i.pr_number, i.pr_url, {SETTLED} as settled, i.created_at
-               from issues i left join repos r on r.id = i.repo_id
-              where i.id in (select issue_id from issue_links where linked_id = ?1 and kind = 'part_of')"
-        )))
-        .bind(root)
-        .fetch_all(&self.db.pool)
-        .await?)
+        let parts = Query::select()
+            .column((IssueLinks, Column::IssueId))
+            .from(IssueLinks)
+            .and_where(Expr::col((IssueLinks, Column::LinkedId)).eq(root))
+            .and_where(Expr::col((IssueLinks, Column::Kind)).eq("part_of"))
+            .to_owned();
+        let rows = Issues::find()
+            .select_only()
+            .column(issues::Column::Id)
+            .column_as(issues::Column::IssueKey, "key")
+            .column(issues::Column::Title)
+            .column(issues::Column::Status)
+            .column_as(repos::Column::Name, "repo_name")
+            .column(issues::Column::PrNumber)
+            .column(issues::Column::PrUrl)
+            .column_as(settled(), "settled")
+            .column(issues::Column::CreatedAt)
+            .join(JoinType::LeftJoin, issues::Relation::Repos1.def())
+            .filter(issues::Column::Id.in_subquery(parts))
+            .into_model::<MemberRow>()
+            .all(&self.db.orm)
+            .await?;
+        Ok(rows.into_iter().map(Member::from).collect())
     }
 
     /// Every task an `after` link from this one reaches, in any number of
     /// steps, settled tasks included: the tasks before it (`before`), or
     /// those after it.
     pub async fn reach(&self, issue_id: Uuid, before: bool) -> Result<Vec<Uuid>> {
-        let walk = if before { REACH } else { REACH_BACK };
-        Ok(sqlx::query_scalar(AssertSqlSafe(format!(
-            "{walk} select id from reach where id <> ?1"
-        )))
-        .bind(issue_id)
-        .fetch_all(&self.db.pool)
-        .await?)
+        let query = Query::select()
+            .expr(reached_id())
+            .from(reached())
+            .and_where(reached_id().ne(issue_id))
+            .to_owned()
+            .with(reach(issue_id, before));
+        first_column(&self.db.orm, &query).await
     }
 
     /// Keys of the unsettled tasks before (`true`) or after (`false`) this
     /// one in the merge order, oldest first.
     pub async fn unsettled_keys(&self, issue_id: Uuid, before: bool) -> Result<Vec<String>> {
-        let walk = if before { REACH } else { REACH_BACK };
-        Ok(sqlx::query_scalar(AssertSqlSafe(format!(
-            "{walk} select i.issue_key from issues i join reach r on r.id = i.id
-              where i.id <> ?1 and not {SETTLED} order by i.created_at, i.id"
-        )))
-        .bind(issue_id)
-        .fetch_all(&self.db.pool)
-        .await?)
+        let query = Query::select()
+            .column((Issues, issues::Column::IssueKey))
+            .from(Issues)
+            .join(
+                JoinType::InnerJoin,
+                reached(),
+                reached_id().equals((Issues, issues::Column::Id)),
+            )
+            .and_where(Expr::col((Issues, issues::Column::Id)).ne(issue_id))
+            .and_where(settled().not())
+            .order_by((Issues, issues::Column::CreatedAt), Order::Asc)
+            .order_by((Issues, issues::Column::Id), Order::Asc)
+            .to_owned()
+            .with(reach(issue_id, before));
+        first_column(&self.db.orm, &query).await
     }
 }
 
+/// The `after` links that bridge around `issue_id`: each task after it comes
+/// after each task before it. SQLite parses an `on conflict` after a join's
+/// `on` as the join's, so every condition is in the `where`.
+fn bridge_around(issue_id: Uuid) -> Result<InsertStatement> {
+    let (after, before) = (Alias::new("a"), Alias::new("b"));
+    let bridges = Query::select()
+        .column((after.clone(), Column::IssueId))
+        .column((before.clone(), Column::LinkedId))
+        .expr(Expr::val("after"))
+        .expr(Expr::val(now_rfc3339()))
+        .from_as(IssueLinks, after.clone())
+        .join_as(
+            JoinType::InnerJoin,
+            IssueLinks,
+            before.clone(),
+            Expr::col((after.clone(), Column::LinkedId)).equals((before.clone(), Column::IssueId)),
+        )
+        .and_where(Expr::col((after.clone(), Column::LinkedId)).eq(issue_id))
+        .and_where(Expr::col((before.clone(), Column::IssueId)).eq(issue_id))
+        .and_where(Expr::col((after, Column::Kind)).eq("after"))
+        .and_where(Expr::col((before, Column::Kind)).eq("after"))
+        .to_owned();
+    Ok(Query::insert()
+        .into_table(IssueLinks)
+        .columns([
+            Column::IssueId,
+            Column::LinkedId,
+            Column::Kind,
+            Column::CreatedAt,
+        ])
+        .select_from(bridges)?
+        .on_conflict(keep_the_link())
+        .to_owned())
+}
+
 mod holds;
+mod reach;
+mod rows;
 mod standing;
 mod sub_tasks;
 
-pub(crate) use holds::FAMILY_UNDERWAY;
 pub use standing::SubStanding;
 
 #[cfg(test)]

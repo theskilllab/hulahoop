@@ -47,6 +47,7 @@ mod merges;
 mod onboarding;
 mod reads;
 mod repo_choice;
+mod rows;
 mod workflow;
 
 pub use fields::{IssueRecord, TextField};

@@ -98,6 +98,19 @@ The tool types a column by its declared type only:
   `.returning_col(…)`, and run it with `ConnectionTrait::query_one`.
   `UpdateMany::exec_with_returning` is refused here. `InviteService::spend_in`
   is the example: it marks an invite used and reads its role in one statement.
+- **A `delete … returning` is built the same way:** `delete_many()` with its
+  filters, `.into_query()`, `.returning_col(…)`, run with `query_one`.
+  `IssueLinkService::detach` removes a sub-task's link and reads the parent
+  it had in one statement.
+- **A recursive query is a `WithClause`:** a `CommonTableExpression` whose
+  query is the first select `union` the step joined to the table it fills,
+  `WithClause::new().recursive(true).cte(…)`, attached to the outer select
+  with `.with(…)` and run with `query_all`. `issue_links/reach.rs` walks the
+  `after` links this way.
+- **An `insert … select … on conflict` needs a `where` on its select.**
+  SQLite reads an `on conflict` right after a join's `on` as part of the
+  join and refuses the statement; put the conditions in the `where`, as
+  `bridge_around` in `services/issue_links.rs` does.
 - **A search narrows in Rust.** A listing that a full-text match only
   narrows (`MemoryService::list`, `own_private`) is one SeaORM query without
   the match; when there are words, it keeps the rows whose id the one sqlx

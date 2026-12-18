@@ -205,6 +205,8 @@ mod turn;
 pub use active::ActiveRun;
 pub use archive::{delete_events_batch, mark_events_archived, Unarchived};
 pub use life::{DiffSize, Finished, Hold, NewRun, RunMetrics};
+#[cfg(test)]
+pub(crate) use queue::FAMILY_UNDERWAY;
 pub use queue::{Measured, QueuedTask, Resources};
 pub use reports::{Ended, Listed, RunEvent, Sums};
 pub use turn::{Returned, TurnResult};
