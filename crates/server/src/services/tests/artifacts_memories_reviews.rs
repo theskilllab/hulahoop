@@ -1,8 +1,7 @@
 //! The artifacts, memories and reviews services are written with SeaORM.
-//! Five statements stay on sqlx, each with a `// sqlx:` line saying why:
-//! the full-text reads (`matching_ids`, `matching_rows`, both statements of
-//! `shared_matching`) and `forget_repository_in`, which joins a transaction
-//! opened on sqlx elsewhere.
+//! Four statements stay on sqlx, each with a `// sqlx:` line saying why:
+//! the full-text reads (`matching_ids`, `matching_rows` and both statements
+//! of `shared_matching`).
 //!
 //! The sources are read when the test runs, not compiled in, so files the
 //! move adds (`rows.rs`, `search.rs`) are found without naming them first.
@@ -12,11 +11,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// The statements allowed to stay on sqlx: file, function, how many.
-const STAYING: [(&str, &str, usize); 4] = [
+const STAYING: [(&str, &str, usize); 3] = [
     ("memories/search.rs", "matching_ids", 1),
     ("memories/index.rs", "matching_rows", 1),
     ("memories/lumi.rs", "shared_matching", 2),
-    ("memories/repository.rs", "forget_repository_in", 1),
 ];
 
 fn services() -> PathBuf {
@@ -92,7 +90,7 @@ fn reasons_above(lines: &[&str], signature: usize) -> usize {
 }
 
 #[test]
-fn only_the_five_full_text_and_joined_statements_stay_on_sqlx() {
+fn only_the_four_full_text_statements_stay_on_sqlx() {
     let mut hits: BTreeMap<(String, String), usize> = BTreeMap::new();
     let mut unexplained = Vec::new();
     for (file, source) in sources() {
@@ -132,13 +130,9 @@ fn only_the_five_full_text_and_joined_statements_stay_on_sqlx() {
 
 #[test]
 fn sqlx_helpers_are_imported_only_where_a_statement_left_needs_them() {
-    // shared_matching builds its SQL from constants; forget_repository_in
-    // takes the caller's sqlx connection. Nothing else needs either, and the
-    // batch builder goes with record_use's move.
-    let allowed: [(&str, &str); 2] = [
-        ("AssertSqlSafe", "memories/lumi.rs"),
-        ("SqliteConnection", "memories/repository.rs"),
-    ];
+    // shared_matching builds its SQL from constants. Nothing else needs it,
+    // and the batch builder goes with record_use's move.
+    let allowed: [(&str, &str); 1] = [("AssertSqlSafe", "memories/lumi.rs")];
     let mut strays = Vec::new();
     for (file, source) in sources() {
         for (index, line) in source.lines().enumerate() {
