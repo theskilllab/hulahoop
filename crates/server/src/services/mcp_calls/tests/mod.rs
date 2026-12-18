@@ -2,6 +2,7 @@ use super::*;
 use crate::services::testing::TestDb;
 
 mod actions;
+mod columns;
 mod lumi;
 
 #[tokio::test]

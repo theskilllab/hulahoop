@@ -7,6 +7,7 @@ use crate::tenancy::PROJECT_COLORS;
 use chrono::Utc;
 use serde_json::json;
 
+mod latest;
 mod migration;
 mod reports;
 
