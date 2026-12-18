@@ -4,18 +4,24 @@
 use super::{clean_filename, unique_filename, ArtifactService};
 use crate::model::ArtifactFile;
 use anyhow::{anyhow, Context, Result};
+use hulahoop_entity::artifact_files::Column;
+use hulahoop_entity::prelude::ArtifactFiles;
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use std::fs;
 use std::path::PathBuf;
 use uuid::Uuid;
 
 impl ArtifactService<'_> {
     pub async fn files(&self, artifact_id: Uuid) -> Result<Vec<ArtifactFile>> {
-        Ok(sqlx::query_as::<_, ArtifactFile>(
-            "select * from artifact_files where artifact_id = ? order by created_at, id",
-        )
-        .bind(artifact_id)
-        .fetch_all(&self.db.pool)
-        .await?)
+        ArtifactFiles::find()
+            .filter(Column::ArtifactId.eq(artifact_id))
+            .order_by_asc(Column::CreatedAt)
+            .order_by_asc(Column::Id)
+            .all(&self.db.orm)
+            .await?
+            .into_iter()
+            .map(ArtifactFile::try_from)
+            .collect()
     }
 
     pub async fn file(&self, id: Uuid) -> Result<ArtifactFile> {
@@ -26,12 +32,8 @@ impl ArtifactService<'_> {
 
     /// The file, or `None` when there is none with that id.
     pub async fn find_file(&self, id: Uuid) -> Result<Option<ArtifactFile>> {
-        Ok(
-            sqlx::query_as::<_, ArtifactFile>("select * from artifact_files where id = ?")
-                .bind(id)
-                .fetch_optional(&self.db.pool)
-                .await?,
-        )
+        let row = ArtifactFiles::find_by_id(id).one(&self.db.orm).await?;
+        row.map(ArtifactFile::try_from).transpose()
     }
 
     pub fn file_path(&self, file: &ArtifactFile) -> PathBuf {
@@ -70,9 +72,8 @@ impl ArtifactService<'_> {
 
     pub async fn remove_file(&self, file_id: Uuid) -> Result<bool> {
         let file = self.file(file_id).await?;
-        sqlx::query("delete from artifact_files where id = ?")
-            .bind(file_id)
-            .execute(&self.db.pool)
+        ArtifactFiles::delete_by_id(file_id)
+            .exec(&self.db.orm)
             .await?;
         let _ = fs::remove_file(self.file_path(&file));
         self.touch(file.artifact_id).await?;

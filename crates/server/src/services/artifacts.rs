@@ -5,6 +5,12 @@ use crate::db::{now_rfc3339, sha256_hex, Db};
 use crate::model::{Artifact, ArtifactFile, Issue};
 use crate::services::{IssueService, MilestoneService};
 use anyhow::{anyhow, Context, Result};
+use hulahoop_entity::artifact_files;
+use hulahoop_entity::artifacts::{ActiveModel, Column};
+use hulahoop_entity::prelude::{ArtifactFiles, Artifacts};
+use sea_orm::sea_query::Expr;
+use sea_orm::ActiveValue::{NotSet, Set};
+use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QueryTrait, Select};
 use std::fs;
 use std::path::PathBuf;
 use uuid::Uuid;
@@ -28,12 +34,8 @@ impl<'a> ArtifactService<'a> {
 
     /// One artifact by id, or `None` when there is none.
     pub async fn find(&self, id: Uuid) -> Result<Option<Artifact>> {
-        Ok(
-            sqlx::query_as::<_, Artifact>("select * from artifacts where id = ?")
-                .bind(id)
-                .fetch_optional(&self.db.pool)
-                .await?,
-        )
+        let row = Artifacts::find_by_id(id).one(&self.db.orm).await?;
+        row.map(Artifact::try_from).transpose()
     }
 
     /// One artifact by id. A missing one is an error.
@@ -46,45 +48,49 @@ impl<'a> ArtifactService<'a> {
     /// What a project keeps for all its tasks: the artifacts filed under it
     /// and under no task, oldest first.
     pub async fn of_project(&self, project_id: Uuid) -> Result<Vec<Artifact>> {
-        Ok(sqlx::query_as::<_, Artifact>(
-            "select * from artifacts where project_id = ? and issue_id is null order by created_at, id",
+        self.oldest_first(
+            Condition::all()
+                .add(Column::ProjectId.eq(project_id))
+                .add(Column::IssueId.is_null()),
         )
-        .bind(project_id)
-        .fetch_all(&self.db.pool)
-        .await?)
+        .await
     }
 
     /// What a milestone keeps, oldest first: the artifacts the app shows on
     /// the milestone.
     pub async fn of_milestone(&self, milestone_id: Uuid) -> Result<Vec<Artifact>> {
-        Ok(sqlx::query_as::<_, Artifact>(
-            "select * from artifacts where milestone_id = ? order by created_at, id",
-        )
-        .bind(milestone_id)
-        .fetch_all(&self.db.pool)
-        .await?)
+        self.oldest_first(Condition::all().add(Column::MilestoneId.eq(milestone_id)))
+            .await
     }
 
     /// What is attached to the project itself, oldest first: neither a
     /// task's nor a milestone's.
     pub async fn of_project_only(&self, project_id: Uuid) -> Result<Vec<Artifact>> {
-        Ok(sqlx::query_as::<_, Artifact>(
-            "select * from artifacts where project_id = ? and issue_id is null
-              and milestone_id is null order by created_at, id",
+        self.oldest_first(
+            Condition::all()
+                .add(Column::ProjectId.eq(project_id))
+                .add(Column::IssueId.is_null())
+                .add(Column::MilestoneId.is_null()),
         )
-        .bind(project_id)
-        .fetch_all(&self.db.pool)
-        .await?)
+        .await
     }
 
     /// Everything a task keeps, documents and files alike, oldest first.
     pub async fn of_issue(&self, issue_id: Uuid) -> Result<Vec<Artifact>> {
-        Ok(sqlx::query_as::<_, Artifact>(
-            "select * from artifacts where issue_id = ? order by created_at, id",
+        self.oldest_first(Condition::all().add(Column::IssueId.eq(issue_id)))
+            .await
+    }
+
+    /// The artifacts that meet `condition`, oldest first.
+    async fn oldest_first(&self, condition: Condition) -> Result<Vec<Artifact>> {
+        artifacts(
+            Artifacts::find()
+                .filter(condition)
+                .order_by_asc(Column::CreatedAt)
+                .order_by_asc(Column::Id),
+            self.db,
         )
-        .bind(issue_id)
-        .fetch_all(&self.db.pool)
-        .await?)
+        .await
     }
 
     pub async fn list(
@@ -92,38 +98,29 @@ impl<'a> ArtifactService<'a> {
         workspace_id: Uuid,
         milestone_id: Option<Uuid>,
     ) -> Result<Vec<Artifact>> {
-        let rows = match milestone_id {
-            Some(id) => {
-                sqlx::query_as::<_, Artifact>(
-                    "select * from artifacts where workspace_id = ? and milestone_id = ? order by created_at desc",
-                )
-                .bind(workspace_id)
-                .bind(id)
-                .fetch_all(&self.db.pool)
-                .await?
-            }
-            None => {
-                sqlx::query_as::<_, Artifact>(
-                    "select * from artifacts where workspace_id = ? order by created_at desc",
-                )
-                .bind(workspace_id)
-                .fetch_all(&self.db.pool)
-                .await?
-            }
-        };
-        Ok(rows)
+        artifacts(
+            Artifacts::find()
+                .filter(Column::WorkspaceId.eq(workspace_id))
+                .apply_if(milestone_id, |select, id| {
+                    select.filter(Column::MilestoneId.eq(id))
+                })
+                .order_by_desc(Column::CreatedAt),
+            self.db,
+        )
+        .await
     }
 
     /// The task's one current plan, if it has one. Should a person have made a
     /// second `plan` document, the most recently written one is the plan.
     pub async fn plan_of_issue(&self, issue_id: Uuid) -> Result<Option<Artifact>> {
-        Ok(sqlx::query_as::<_, Artifact>(
-            "select * from artifacts where issue_id = ? and artifact_type = 'plan'
-              order by updated_at desc, id limit 1",
-        )
-        .bind(issue_id)
-        .fetch_optional(&self.db.pool)
-        .await?)
+        let row = Artifacts::find()
+            .filter(Column::IssueId.eq(issue_id))
+            .filter(Column::ArtifactType.eq("plan"))
+            .order_by_desc(Column::UpdatedAt)
+            .order_by_asc(Column::Id)
+            .one(&self.db.orm)
+            .await?;
+        row.map(Artifact::try_from).transpose()
     }
 
     /// Make `content` the task's plan: it replaces the one plan the task has,
@@ -149,16 +146,17 @@ impl<'a> ArtifactService<'a> {
                 )
                 .await;
         };
-        sqlx::query(
-            "update artifacts set content = ?, author = ?, author_is_agent = ?, updated_at = ? where id = ?",
-        )
-        .bind(&content)
-        .bind(&author)
-        .bind(author_is_agent)
-        .bind(now_rfc3339())
-        .bind(plan.id)
-        .execute(&self.db.pool)
-        .await?;
+        Artifacts::update_many()
+            .col_expr(Column::Content, Expr::value(content))
+            .col_expr(Column::Author, Expr::value(author))
+            .col_expr(
+                Column::AuthorIsAgent,
+                Expr::value(i64::from(author_is_agent)),
+            )
+            .col_expr(Column::UpdatedAt, Expr::value(now_rfc3339()))
+            .filter(Column::Id.eq(plan.id))
+            .exec(&self.db.orm)
+            .await?;
         self.get(plan.id).await
     }
 
@@ -198,19 +196,21 @@ impl<'a> ArtifactService<'a> {
             .with_context(|| format!("creating the artifact directory {}", dir.display()))?;
         fs::write(dir.join(&filename), bytes)
             .with_context(|| format!("writing the artifact into {}", dir.display()))?;
-        sqlx::query(
-            "insert into artifacts (id, workspace_id, project_id, milestone_id, issue_id, title, artifact_type, created_at, updated_at)
-             values (?, ?, ?, ?, ?, ?, 'file', ?, ?)",
-        )
-        .bind(id)
-        .bind(workspace_id)
-        .bind(project_id)
-        .bind(milestone_id)
-        .bind(issue_id)
-        .bind(&title)
-        .bind(now_rfc3339())
-        .bind(now_rfc3339())
-        .execute(&self.db.pool)
+        Artifacts::insert(ActiveModel {
+            id: Set(id),
+            workspace_id: Set(workspace_id),
+            project_id: Set(project_id),
+            milestone_id: Set(milestone_id),
+            issue_id: Set(issue_id),
+            title: Set(title),
+            artifact_type: Set("file".to_owned()),
+            created_at: Set(now_rfc3339()),
+            updated_at: Set(now_rfc3339()),
+            content: NotSet,
+            author: NotSet,
+            author_is_agent: NotSet,
+        })
+        .exec_without_returning(&self.db.orm)
         .await?;
         let artifact = self.get(id).await?;
         let mime = mime.unwrap_or_else(|| "application/octet-stream".into());
@@ -227,18 +227,16 @@ impl<'a> ArtifactService<'a> {
         mime: &str,
         bytes: &[u8],
     ) -> Result<ArtifactFile> {
-        sqlx::query(
-            "insert into artifact_files (id, artifact_id, filename, mime, size, sha256, created_at)
-             values (?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(file_id)
-        .bind(artifact.id)
-        .bind(filename)
-        .bind(mime)
-        .bind(bytes.len() as i64)
-        .bind(sha256_hex(bytes))
-        .bind(now_rfc3339())
-        .execute(&self.db.pool)
+        ArtifactFiles::insert(artifact_files::ActiveModel {
+            id: Set(file_id),
+            artifact_id: Set(artifact.id),
+            filename: Set(filename.to_owned()),
+            mime: Set(mime.to_owned()),
+            size: Set(bytes.len() as i64),
+            sha256: Set(sha256_hex(bytes)),
+            created_at: Set(now_rfc3339()),
+        })
+        .exec_without_returning(&self.db.orm)
         .await?;
         self.file(file_id).await
     }
@@ -266,24 +264,21 @@ impl<'a> ArtifactService<'a> {
             self.owner(workspace_id, issue_id, milestone_id).await?;
         let id = Uuid::now_v7();
         let now = now_rfc3339();
-        sqlx::query(
-            "insert into artifacts (id, workspace_id, project_id, milestone_id, issue_id, title,
-                                    artifact_type, content, author, author_is_agent, created_at, updated_at)
-             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(id)
-        .bind(workspace_id)
-        .bind(project_id)
-        .bind(milestone_id)
-        .bind(issue_id)
-        .bind(&title)
-        .bind(&artifact_type)
-        .bind(&content)
-        .bind(&author)
-        .bind(author_is_agent)
-        .bind(&now)
-        .bind(&now)
-        .execute(&self.db.pool)
+        Artifacts::insert(ActiveModel {
+            id: Set(id),
+            workspace_id: Set(workspace_id),
+            project_id: Set(project_id),
+            milestone_id: Set(milestone_id),
+            issue_id: Set(issue_id),
+            title: Set(title),
+            artifact_type: Set(artifact_type),
+            content: Set(content),
+            author: Set(author),
+            author_is_agent: Set(i64::from(author_is_agent)),
+            created_at: Set(now.clone()),
+            updated_at: Set(now),
+        })
+        .exec_without_returning(&self.db.orm)
         .await?;
         self.get(id).await
     }
@@ -331,16 +326,17 @@ impl<'a> ArtifactService<'a> {
         }
         let artifact_type = artifact_type.unwrap_or(artifact.artifact_type);
         check_artifact_type(&artifact_type)?;
-        sqlx::query(
-            "update artifacts set title = ?, artifact_type = ?, content = ?, updated_at = ? where id = ?",
-        )
-        .bind(&title)
-        .bind(&artifact_type)
-        .bind(content.unwrap_or(artifact.content))
-        .bind(now_rfc3339())
-        .bind(id)
-        .execute(&self.db.pool)
-        .await?;
+        Artifacts::update_many()
+            .col_expr(Column::Title, Expr::value(title))
+            .col_expr(Column::ArtifactType, Expr::value(artifact_type))
+            .col_expr(
+                Column::Content,
+                Expr::value(content.unwrap_or(artifact.content)),
+            )
+            .col_expr(Column::UpdatedAt, Expr::value(now_rfc3339()))
+            .filter(Column::Id.eq(id))
+            .exec(&self.db.orm)
+            .await?;
         self.get(id).await
     }
 
@@ -355,38 +351,43 @@ impl<'a> ArtifactService<'a> {
         let (issue_id, milestone_id, project_id) = self
             .owner(artifact.workspace_id, issue_id, milestone_id)
             .await?;
-        sqlx::query(
-            "update artifacts set issue_id = ?, milestone_id = ?, project_id = ?, updated_at = ? where id = ?",
-        )
-        .bind(issue_id)
-        .bind(milestone_id)
-        .bind(project_id)
-        .bind(now_rfc3339())
-        .bind(id)
-        .execute(&self.db.pool)
-        .await?;
+        Artifacts::update_many()
+            .col_expr(Column::IssueId, Expr::value(issue_id))
+            .col_expr(Column::MilestoneId, Expr::value(milestone_id))
+            .col_expr(Column::ProjectId, Expr::value(project_id))
+            .col_expr(Column::UpdatedAt, Expr::value(now_rfc3339()))
+            .filter(Column::Id.eq(id))
+            .exec(&self.db.orm)
+            .await?;
         self.get(id).await
     }
 
     async fn touch(&self, id: Uuid) -> Result<()> {
-        sqlx::query("update artifacts set updated_at = ? where id = ?")
-            .bind(now_rfc3339())
-            .bind(id)
-            .execute(&self.db.pool)
+        Artifacts::update_many()
+            .col_expr(Column::UpdatedAt, Expr::value(now_rfc3339()))
+            .filter(Column::Id.eq(id))
+            .exec(&self.db.orm)
             .await?;
         Ok(())
     }
 
     pub async fn delete(&self, id: Uuid) -> Result<bool> {
         let artifact = self.get(id).await?;
-        sqlx::query("delete from artifacts where id = ?")
-            .bind(id)
-            .execute(&self.db.pool)
-            .await?;
+        Artifacts::delete_by_id(id).exec(&self.db.orm).await?;
         let dir = self.dir(artifact.id);
         let _ = fs::remove_dir_all(&dir);
         Ok(true)
     }
+}
+
+/// The artifacts a query selects, in its order.
+async fn artifacts(select: Select<Artifacts>, db: &Db) -> Result<Vec<Artifact>> {
+    select
+        .all(&db.orm)
+        .await?
+        .into_iter()
+        .map(Artifact::try_from)
+        .collect::<Result<Vec<Artifact>>>()
 }
 
 const ARTIFACT_TYPES: [&str; 5] = ["plan", "spec", "report", "notes", "file"];
@@ -432,6 +433,7 @@ pub(crate) fn unique_filename(filename: &str, taken: &[String]) -> String {
 }
 
 mod files;
+mod rows;
 mod task_files;
 #[cfg(test)]
 mod tests;

@@ -91,6 +91,18 @@ The tool types a column by its declared type only:
   `.returning_col(…)`, and run it with `ConnectionTrait::query_one`.
   `UpdateMany::exec_with_returning` is refused here. `InviteService::spend_in`
   is the example: it marks an invite used and reads its role in one statement.
+- **A search narrows in Rust.** A listing that a full-text match only
+  narrows (`MemoryService::list`, `own_private`) is one SeaORM query without
+  the match; when there are words, it keeps the rows whose id the one sqlx
+  statement `matching_ids` returns. `retain` keeps the order, and an
+  `Id.is_in(ids)` would fail past SQLite's limit on bound values (32766).
+  A read whose order or limit comes from the full-text rank stays whole on
+  sqlx.
+- **`BEGIN IMMEDIATE`** is
+  `db.orm.begin_with_options(TransactionOptions { sqlite_transaction_mode:
+  Some(SqliteTransactionMode::Immediate), ..Default::default() })`
+  (`MemoryService::save_onboarding`): the write lock is taken before the
+  first read.
 - **Tests** may keep raw SQL to set up and inspect rows.
 
 ## One pool
@@ -127,6 +139,11 @@ openers too. Each runs one statement from an area not yet moved:
 `CostService::save_plan_fee_in` and `RepoService::create_in` keep their SQL
 and run it through `execute_raw`, with a line naming the sub-task that will
 type it (costs, 9; repositories, 8).
+
+`MemoryService::forget_repository_in` still waits for its opener: it joins
+the sqlx transaction `unlink_repo` (`tenancy.rs`) opens with
+`IssueService::leave_repo_in` and `RepoService::delete_in`, and moves when
+that opener does.
 
 ## What stays on sqlx
 

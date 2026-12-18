@@ -1,14 +1,22 @@
 //! Notes that belong to one repository, and its onboarding note: how to work
 //! there, given whole to every run in the repository.
 
-use super::{MemoryIndex, MemoryService, NewMemory, Saved, SELECT};
+use super::rows::{joined, live, rowid, Row};
+use super::{MemoryIndex, MemoryService, NewMemory, Saved};
 use crate::db::now_rfc3339;
 use crate::model::Memory;
 use crate::services::RepoService;
 use anyhow::{bail, Result};
-use hulahoop_core::memory::{body_max, clean_body, normalize_tokens, ONBOARDING_FILE};
+use hulahoop_core::memory::{body_max, clean_body, normalize_tokens, ONBOARDING, ONBOARDING_FILE};
 use hulahoop_core::runspec::MemoryNote;
-use sqlx::{AssertSqlSafe, SqliteConnection};
+use hulahoop_entity::memories::Column;
+use hulahoop_entity::prelude::Memories;
+use sea_orm::sea_query::Expr;
+use sea_orm::{
+    ColumnTrait, EntityTrait, Order, QueryFilter, QueryOrder, QuerySelect, SqliteTransactionMode,
+    TransactionOptions, TransactionTrait,
+};
+use sqlx::SqliteConnection;
 use uuid::Uuid;
 
 /// A body a person typed, cleaned and clipped by the rule of its kind.
@@ -23,14 +31,18 @@ pub(super) fn checked_body(kind: &str, text: &str) -> Result<String> {
 impl MemoryService<'_> {
     /// The repository's live onboarding note, the newest when a race left two.
     pub async fn onboarding(&self, repo_id: Uuid) -> Result<Option<Memory>> {
-        Ok(sqlx::query_as::<_, Memory>(AssertSqlSafe(format!(
-            "{SELECT} where m.scope = 'repository' and m.scope_ref = ? and m.kind = 'onboarding'
-               and m.replaced_by is null and m.archived_at is null
-             order by m.created_at desc, m.rowid desc limit 1"
-        )))
-        .bind(repo_id.to_string())
-        .fetch_optional(&self.db.pool)
-        .await?)
+        joined()
+            .filter(Column::Scope.eq("repository"))
+            .filter(Column::ScopeRef.eq(repo_id.to_string()))
+            .filter(Column::Kind.eq(ONBOARDING))
+            .filter(live())
+            .order_by_desc(Column::CreatedAt)
+            .order_by(rowid(), Order::Desc)
+            .into_model::<Row>()
+            .one(&self.db.orm)
+            .await?
+            .map(Memory::try_from)
+            .transpose()
     }
 
     /// Saves an onboarding note. One that says what the live one says is
@@ -41,30 +53,40 @@ impl MemoryService<'_> {
         // reads and then writes while another connection writes (two
         // repositories onboarded at once) fails at once with `database is
         // locked`, where `busy_timeout` would have waited.
-        let mut tx = self.db.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let live: Vec<(Uuid, String)> = sqlx::query_as(
-            "select id, body from memories
-             where workspace_id = ? and scope = 'repository' and scope_ref = ?
-               and kind = 'onboarding' and replaced_by is null and archived_at is null
-             order by created_at desc, rowid desc",
-        )
-        .bind(new.workspace_id)
-        .bind(&new.scope_ref)
-        .fetch_all(&mut *tx)
-        .await?;
+        let tx = self
+            .db
+            .orm
+            .begin_with_options(TransactionOptions {
+                sqlite_transaction_mode: Some(SqliteTransactionMode::Immediate),
+                ..Default::default()
+            })
+            .await?;
+        let live: Vec<(Uuid, String)> = Memories::find()
+            .select_only()
+            .columns([Column::Id, Column::Body])
+            .filter(Column::WorkspaceId.eq(new.workspace_id))
+            .filter(Column::Scope.eq("repository"))
+            .filter(Column::ScopeRef.eq(&new.scope_ref))
+            .filter(Column::Kind.eq(ONBOARDING))
+            .filter(live())
+            .order_by_desc(Column::CreatedAt)
+            .order_by(rowid(), Order::Desc)
+            .into_tuple()
+            .all(&tx)
+            .await?;
         if let Some((_, body)) = live.first() {
             if normalize_tokens(body) == normalize_tokens(&new.body) {
                 return Ok(Saved::Skipped);
             }
         }
-        let id = Self::insert_in(&mut tx, new).await?;
+        let id = Self::insert_in(&tx, new).await?;
         let now = now_rfc3339();
         for (old, _) in &live {
-            sqlx::query("update memories set replaced_by = ?, updated_at = ? where id = ?")
-                .bind(id)
-                .bind(&now)
-                .bind(old)
-                .execute(&mut *tx)
+            Memories::update_many()
+                .col_expr(Column::ReplacedBy, Expr::value(id))
+                .col_expr(Column::UpdatedAt, Expr::value(now.as_str()))
+                .filter(Column::Id.eq(*old))
+                .exec(&tx)
                 .await?;
         }
         tx.commit().await?;
@@ -75,6 +97,7 @@ impl MemoryService<'_> {
     }
 
     /// Deletes a repository's notes inside the caller's transaction.
+    // sqlx: joins the transaction unlink_repo opens (tenancy.rs); moves when that opener does.
     pub async fn forget_repository_in(
         connection: &mut SqliteConnection,
         repo_id: Uuid,

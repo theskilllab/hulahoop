@@ -10,8 +10,17 @@ use hulahoop_core::memory::{
     fts_query, normalize_tokens, one_line, similarity, MemoryLine, KINDS, MEMORY_BODY_MAX,
     MEMORY_DEDUPE_MIN, MEMORY_TITLE_MAX, ONBOARDING, SCOPES,
 };
+use hulahoop_entity::memories::{ActiveModel, Column};
+use hulahoop_entity::prelude::{Memories, WorkspaceMembers};
+use hulahoop_entity::workspace_members;
 use repository::checked_body;
-use sqlx::{AssertSqlSafe, SqliteConnection};
+use rows::{joined, live, memories, Row};
+use sea_orm::sea_query::{Expr, ExprTrait, Query};
+use sea_orm::ActiveValue::{NotSet, Set};
+use sea_orm::{
+    ColumnTrait, Condition, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect,
+    QueryTrait,
+};
 use uuid::Uuid;
 
 /// A memory to save, with whose it is and where it came from.
@@ -49,12 +58,6 @@ pub enum Saved {
 
 type Existing = (Uuid, String, String, String);
 
-const SELECT: &str = "select m.id, m.workspace_id, m.scope, m.scope_ref, m.kind, m.title, m.body,
-        m.source_issue_id, i.issue_key as source_issue_key, m.source_run_id, m.author,
-        m.created_at, m.updated_at, m.last_used_at, m.use_count, m.replaced_by, m.archived_at,
-        m.private_to
-    from memories m left join issues i on i.id = m.source_issue_id";
-
 /// A title or body a person typed, held to the same limits as an agent's.
 fn checked(text: &str, what: &str, max: usize) -> Result<String> {
     let text = one_line(text);
@@ -86,16 +89,24 @@ impl<'a> MemoryService<'a> {
     /// for a note that does not exist and for one in someone else's
     /// workspace alike.
     pub async fn workspace_for_member(&self, id: Uuid, user_id: Uuid) -> Result<Option<Uuid>> {
-        Ok(sqlx::query_scalar(
-            "select workspace_id from memories where id = ?
-                and workspace_id in (select workspace_id from workspace_members where user_id = ?)
-                and (private_to is null or private_to = ?)",
-        )
-        .bind(id)
-        .bind(user_id)
-        .bind(user_id)
-        .fetch_optional(&self.db.pool)
-        .await?)
+        let workspaces_of_member = Query::select()
+            .column(workspace_members::Column::WorkspaceId)
+            .from(WorkspaceMembers)
+            .and_where(Expr::col(workspace_members::Column::UserId).eq(user_id))
+            .to_owned();
+        Ok(Memories::find()
+            .select_only()
+            .column(Column::WorkspaceId)
+            .filter(Column::Id.eq(id))
+            .filter(Column::WorkspaceId.in_subquery(workspaces_of_member))
+            .filter(
+                Condition::any()
+                    .add(Column::PrivateTo.is_null())
+                    .add(Column::PrivateTo.eq(user_id)),
+            )
+            .into_tuple()
+            .one(&self.db.orm)
+            .await?)
     }
 
     /// The workspace's live memories, newest change first. `scope` narrows to one
@@ -113,35 +124,31 @@ impl<'a> MemoryService<'a> {
         if query.is_some_and(|q| !q.trim().is_empty()) && words.is_none() {
             return Ok(Vec::new());
         }
-        let mut sql = format!("{SELECT} where m.workspace_id = ? and m.private_to is null");
-        if scope.is_some() {
-            sql.push_str(" and m.scope = ?");
-        }
-        if words.is_some() {
-            sql.push_str(
-                " and m.rowid in (select rowid from memories_fts where memories_fts match ?)",
-            );
-        }
-        if !include_archived {
-            sql.push_str(" and m.replaced_by is null and m.archived_at is null");
-        }
-        sql.push_str(" order by m.updated_at desc");
-        let mut rows = sqlx::query_as::<_, Memory>(AssertSqlSafe(sql)).bind(workspace_id);
-        if let Some(scope) = scope {
-            rows = rows.bind(scope);
-        }
-        if let Some(words) = words {
-            rows = rows.bind(words);
-        }
-        Ok(rows.fetch_all(&self.db.pool).await?)
+        let rows = joined()
+            .filter(Column::WorkspaceId.eq(workspace_id))
+            .filter(Column::PrivateTo.is_null())
+            .apply_if(scope, |select, scope| {
+                select.filter(Column::Scope.eq(scope))
+            })
+            .apply_if((!include_archived).then(live), |select, live| {
+                select.filter(live)
+            })
+            .order_by_desc(Column::UpdatedAt)
+            .into_model::<Row>()
+            .all(&self.db.orm)
+            .await?;
+        self.narrowed(workspace_id, memories(rows)?, words.as_deref())
+            .await
     }
 
     pub async fn get(&self, id: Uuid) -> Result<Memory> {
-        sqlx::query_as::<_, Memory>(AssertSqlSafe(format!("{SELECT} where m.id = ?")))
-            .bind(id)
-            .fetch_optional(&self.db.pool)
+        joined()
+            .filter(Column::Id.eq(id))
+            .into_model::<Row>()
+            .one(&self.db.orm)
             .await?
-            .ok_or_else(|| anyhow!("Memory not found"))
+            .ok_or_else(|| anyhow!("Memory not found"))?
+            .try_into()
     }
 
     /// A person writes a memory. It goes through the same near-duplicate and
@@ -220,17 +227,15 @@ impl<'a> MemoryService<'a> {
         }
         let title = checked(title.unwrap_or(&old.title), "title", MEMORY_TITLE_MAX)?;
         let body = checked_body(kind, body.unwrap_or(&old.body))?;
-        sqlx::query(
-            "update memories set kind = ?, title = ?, body = ?, author = 'human', updated_at = ?
-             where id = ?",
-        )
-        .bind(kind)
-        .bind(title)
-        .bind(body)
-        .bind(now_rfc3339())
-        .bind(id)
-        .execute(&self.db.pool)
-        .await?;
+        Memories::update_many()
+            .col_expr(Column::Kind, Expr::value(kind))
+            .col_expr(Column::Title, Expr::value(title))
+            .col_expr(Column::Body, Expr::value(body))
+            .col_expr(Column::Author, Expr::value("human"))
+            .col_expr(Column::UpdatedAt, Expr::value(now_rfc3339()))
+            .filter(Column::Id.eq(id))
+            .exec(&self.db.orm)
+            .await?;
         self.get(id).await
     }
 
@@ -238,12 +243,12 @@ impl<'a> MemoryService<'a> {
     /// record but leave the index.
     pub async fn archive(&self, id: Uuid, archived: bool) -> Result<Memory> {
         let at = archived.then(now_rfc3339);
-        let done = sqlx::query("update memories set archived_at = ? where id = ?")
-            .bind(at)
-            .bind(id)
-            .execute(&self.db.pool)
+        let done = Memories::update_many()
+            .col_expr(Column::ArchivedAt, Expr::value(at))
+            .filter(Column::Id.eq(id))
+            .exec(&self.db.orm)
             .await?;
-        if done.rows_affected() == 0 {
+        if done.rows_affected == 0 {
             bail!("Memory not found");
         }
         self.get(id).await
@@ -251,11 +256,8 @@ impl<'a> MemoryService<'a> {
 
     /// Forget a memory for good.
     pub async fn forget(&self, id: Uuid) -> Result<bool> {
-        let done = sqlx::query("delete from memories where id = ?")
-            .bind(id)
-            .execute(&self.db.pool)
-            .await?;
-        Ok(done.rows_affected() > 0)
+        let done = Memories::delete_by_id(id).exec(&self.db.orm).await?;
+        Ok(done.rows_affected > 0)
     }
 
     /// A person's answer to a blocked question becomes a `decision` for the
@@ -333,17 +335,19 @@ impl<'a> MemoryService<'a> {
             }
             return self.save_onboarding(new).await;
         }
-        let live: Vec<Existing> = sqlx::query_as(
-            "select id, kind, title, body from memories
-             where workspace_id = ? and scope = ? and scope_ref = ? and kind <> 'onboarding'
-               and replaced_by is null and archived_at is null and private_to is null
-             order by updated_at desc",
-        )
-        .bind(new.workspace_id)
-        .bind(&new.scope)
-        .bind(&new.scope_ref)
-        .fetch_all(&self.db.pool)
-        .await?;
+        let live: Vec<Existing> = Memories::find()
+            .select_only()
+            .columns([Column::Id, Column::Kind, Column::Title, Column::Body])
+            .filter(Column::WorkspaceId.eq(new.workspace_id))
+            .filter(Column::Scope.eq(&new.scope))
+            .filter(Column::ScopeRef.eq(&new.scope_ref))
+            .filter(Column::Kind.ne(ONBOARDING))
+            .filter(live())
+            .filter(Column::PrivateTo.is_null())
+            .order_by_desc(Column::UpdatedAt)
+            .into_tuple()
+            .all(&self.db.orm)
+            .await?;
         let both = format!("{} {}", new.title, new.body);
         let twin = live.iter().find(|(_, _, title, body)| {
             similarity(title, &new.title) >= MEMORY_DEDUPE_MIN
@@ -362,11 +366,11 @@ impl<'a> MemoryService<'a> {
                 }
                 if changed && kind == "decision" {
                     let id = self.insert(new).await?;
-                    sqlx::query("update memories set replaced_by = ?, updated_at = ? where id = ?")
-                        .bind(id)
-                        .bind(now_rfc3339())
-                        .bind(old)
-                        .execute(&self.db.pool)
+                    Memories::update_many()
+                        .col_expr(Column::ReplacedBy, Expr::value(id))
+                        .col_expr(Column::UpdatedAt, Expr::value(now_rfc3339()))
+                        .filter(Column::Id.eq(*old))
+                        .exec(&self.db.orm)
                         .await?;
                     return Ok(Saved::Replaced { new: id, old: *old });
                 }
@@ -377,56 +381,51 @@ impl<'a> MemoryService<'a> {
     }
 
     async fn insert(&self, new: &NewMemory) -> Result<Uuid> {
-        let mut connection = self.db.pool.acquire().await?;
-        Self::insert_in(&mut connection, new).await
+        Self::insert_in(&self.db.orm, new).await
     }
 
-    /// Inserts a note inside the caller's connection or transaction.
-    async fn insert_in(connection: &mut SqliteConnection, new: &NewMemory) -> Result<Uuid> {
+    /// Inserts a note through the caller's connection or transaction.
+    async fn insert_in<C: ConnectionTrait>(connection: &C, new: &NewMemory) -> Result<Uuid> {
         let id = Uuid::now_v7();
         let now = now_rfc3339();
-        sqlx::query(
-            "insert into memories (id, workspace_id, scope, scope_ref, kind, title, body,
-                source_issue_id, source_run_id, source_comment_id, author, created_at, updated_at,
-                private_to)
-             values (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        )
-        .bind(id)
-        .bind(new.workspace_id)
-        .bind(&new.scope)
-        .bind(&new.scope_ref)
-        .bind(&new.kind)
-        .bind(&new.title)
-        .bind(&new.body)
-        .bind(new.source_issue_id)
-        .bind(new.source_run_id)
-        .bind(new.source_comment_id)
-        .bind(&new.author)
-        .bind(&now)
-        .bind(&now)
-        .bind(new.private_to)
-        .execute(&mut *connection)
+        Memories::insert(ActiveModel {
+            id: Set(id),
+            workspace_id: Set(new.workspace_id),
+            scope: Set(new.scope.clone()),
+            scope_ref: Set(new.scope_ref.clone()),
+            kind: Set(new.kind.clone()),
+            title: Set(new.title.clone()),
+            body: Set(new.body.clone()),
+            source_issue_id: Set(new.source_issue_id),
+            source_run_id: Set(new.source_run_id),
+            source_comment_id: Set(new.source_comment_id),
+            author: Set(new.author.clone()),
+            created_at: Set(now.clone()),
+            updated_at: Set(now),
+            private_to: Set(new.private_to),
+            last_used_at: NotSet,
+            use_count: NotSet,
+            replaced_by: NotSet,
+            archived_at: NotSet,
+        })
+        .exec_without_returning(connection)
         .await?;
         Ok(id)
     }
 
     async fn overwrite(&self, id: Uuid, new: &NewMemory) -> Result<()> {
-        sqlx::query(
-            "update memories set kind = ?, title = ?, body = ?, source_issue_id = ?,
-                source_run_id = ?, source_comment_id = ?, author = ?, updated_at = ?
-             where id = ?",
-        )
-        .bind(&new.kind)
-        .bind(&new.title)
-        .bind(&new.body)
-        .bind(new.source_issue_id)
-        .bind(new.source_run_id)
-        .bind(new.source_comment_id)
-        .bind(&new.author)
-        .bind(now_rfc3339())
-        .bind(id)
-        .execute(&self.db.pool)
-        .await?;
+        Memories::update_many()
+            .col_expr(Column::Kind, Expr::value(new.kind.as_str()))
+            .col_expr(Column::Title, Expr::value(new.title.as_str()))
+            .col_expr(Column::Body, Expr::value(new.body.as_str()))
+            .col_expr(Column::SourceIssueId, Expr::value(new.source_issue_id))
+            .col_expr(Column::SourceRunId, Expr::value(new.source_run_id))
+            .col_expr(Column::SourceCommentId, Expr::value(new.source_comment_id))
+            .col_expr(Column::Author, Expr::value(new.author.as_str()))
+            .col_expr(Column::UpdatedAt, Expr::value(now_rfc3339()))
+            .filter(Column::Id.eq(id))
+            .exec(&self.db.orm)
+            .await?;
         Ok(())
     }
 }
@@ -440,6 +439,8 @@ mod index;
 mod lumi;
 mod private;
 mod repository;
+mod rows;
+mod search;
 
 pub use index::MemoryIndex;
 pub use lumi::LumiNote;
