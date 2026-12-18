@@ -2,11 +2,21 @@
 
 use crate::db::{now_rfc3339, Db};
 use crate::model::{Skill, SkillUsage};
-use crate::services::AgentService;
+use crate::services::{AgentService, SettingService};
 use crate::skills::{HOUSE_RULES, HOUSE_RULES_NAME, OLD_CONTRACT_SKILL};
 use anyhow::{anyhow, bail, Result};
+use hulahoop_entity::prelude::{AgentSkills, Agents, Skills};
+use hulahoop_entity::skills::{ActiveModel, Column, Relation};
+use hulahoop_entity::{agent_skills, agents};
+use sea_orm::sea_query::{Expr, ExprTrait, OnConflict, Query, SimpleExpr};
+use sea_orm::ActiveValue::Set;
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, EntityTrait, IntoSimpleExpr, JoinType, Order, QueryFilter,
+    QueryOrder, QuerySelect, RelationTrait, SqlErr, TransactionTrait,
+};
 use uuid::Uuid;
 
+mod rows;
 mod starter;
 
 pub(crate) use starter::shipped_release_notes;
@@ -37,94 +47,57 @@ impl<'a> SkillService<'a> {
     ) -> Result<()> {
         let now = now_rfc3339();
         let marker = format!("house_rules_seeded:{workspace_id}");
-        let seeded: Option<(String,)> = sqlx::query_as("select value from meta where key = ?")
-            .bind(&marker)
-            .fetch_optional(&self.db.pool)
-            .await?;
-        let named = |name: &'static str| async move {
-            sqlx::query_as::<_, (Uuid,)>(
-                "select id from skills where workspace_id = ? and name = ? limit 1",
-            )
-            .bind(workspace_id)
-            .bind(name)
-            .fetch_optional(&self.db.pool)
-            .await
-            .map(|row| row.map(|(id,)| id))
-        };
-        if seeded.is_some() {
-            if let (Some(agent), Some(skill)) = (new_agent, named(HOUSE_RULES_NAME).await?) {
-                sqlx::query(
-                    "insert or ignore into agent_skills (agent_id, skill_id) values (?, ?)",
-                )
-                .bind(agent)
-                .bind(skill)
-                .execute(&self.db.pool)
-                .await?;
+        let settings = SettingService::new(self.db);
+        if settings.get(&marker).await?.is_some() {
+            if let (Some(agent), Some(skill)) = (
+                new_agent,
+                self.named_id(workspace_id, HOUSE_RULES_NAME).await?,
+            ) {
+                self.attach(agent, skill).await?;
             }
             return Ok(());
         }
 
         let (_, description, body) = split_front_matter(HOUSE_RULES_NAME, "", HOUSE_RULES);
-        let old = named(OLD_CONTRACT_SKILL).await?;
-        let own = named(HOUSE_RULES_NAME).await?;
+        let old = self.named_id(workspace_id, OLD_CONTRACT_SKILL).await?;
+        let own = self.named_id(workspace_id, HOUSE_RULES_NAME).await?;
         match (own, old) {
             // The workspace already wrote its own. A skill it also named
             // like the old contract is its own too, and stays.
             (Some(_), _) => {}
             // The agents that read the contract read the house rules instead.
             (None, Some(old)) => {
-                sqlx::query(
-                    "update skills set name = ?, description = ?, source = ?,
-                        updated_at = ? where id = ?",
-                )
-                .bind(HOUSE_RULES_NAME)
-                .bind(&description)
-                .bind(&body)
-                .bind(&now)
-                .bind(old)
-                .execute(&self.db.pool)
-                .await?;
+                self.rewrite(old, HOUSE_RULES_NAME, &description, &body, &now)
+                    .await?;
             }
             (None, None) => {
                 let id = Uuid::now_v7();
-                sqlx::query(
-                    "insert into skills (id, workspace_id, name, description, source, created_at, updated_at)
-                     values (?, ?, ?, ?, ?, ?, ?)",
-                )
-                .bind(id)
-                .bind(workspace_id)
-                .bind(HOUSE_RULES_NAME)
-                .bind(&description)
-                .bind(&body)
-                .bind(&now)
-                .bind(&now)
-                .execute(&self.db.pool)
+                Skills::insert(new_skill(
+                    id,
+                    workspace_id,
+                    HOUSE_RULES_NAME,
+                    &description,
+                    &body,
+                    &now,
+                ))
+                .exec_without_returning(&self.db.orm)
                 .await?;
-                sqlx::query(
-                    "insert or ignore into agent_skills (agent_id, skill_id)
-                     select id, ? from agents where workspace_id = ?",
-                )
-                .bind(id)
-                .bind(workspace_id)
-                .execute(&self.db.pool)
-                .await?;
+                self.attach_to_every_agent(workspace_id, id).await?;
             }
         }
-        sqlx::query("insert or ignore into meta (key, value) values (?, ?)")
-            .bind(&marker)
-            .bind(&now)
-            .execute(&self.db.pool)
-            .await?;
+        settings.set_if_absent(&marker, &now).await?;
         Ok(())
     }
 
     pub async fn list(&self, workspace_id: Uuid) -> Result<Vec<Skill>> {
-        Ok(sqlx::query_as::<_, Skill>(
-            "select * from skills where workspace_id = ? order by name collate nocase",
-        )
-        .bind(workspace_id)
-        .fetch_all(&self.db.pool)
-        .await?)
+        Skills::find()
+            .filter(Column::WorkspaceId.eq(workspace_id))
+            .order_by(nocase(Column::Name), Order::Asc)
+            .all(&self.db.orm)
+            .await?
+            .into_iter()
+            .map(Skill::try_from)
+            .collect()
     }
 
     pub async fn create(
@@ -142,34 +115,27 @@ impl<'a> SkillService<'a> {
         let name = check_name(&name)?;
         let id = Uuid::now_v7();
         let now = now_rfc3339();
-        sqlx::query(
-            "insert into skills (id, workspace_id, name, description, source, created_at, updated_at) \
-             values (?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(id)
-        .bind(workspace_id)
-        .bind(&name)
-        .bind(description.trim())
-        .bind(source.trim())
-        .bind(&now)
-        .bind(&now)
-        .execute(&self.db.pool)
-        .await
-        .map_err(|error| {
+        let row = new_skill(
+            id,
+            workspace_id,
+            &name,
+            description.trim(),
+            source.trim(),
+            &now,
+        );
+        let inserted = Skills::insert(row)
+            .exec_without_returning(&self.db.orm)
+            .await;
+        match inserted {
+            Ok(_) => {}
             // The name is the checkout directory, so a second skill with the same
             // one would overwrite the first's file. Say which name is taken.
-            if error.to_string().contains("UNIQUE constraint failed") {
-                anyhow!("a skill named {name} already exists in this workspace")
-            } else {
-                error.into()
+            Err(error) if matches!(error.sql_err(), Some(SqlErr::UniqueConstraintViolation(_))) => {
+                bail!("a skill named {name} already exists in this workspace")
             }
-        })?;
-        Ok(
-            sqlx::query_as::<_, Skill>("select * from skills where id = ?")
-                .bind(id)
-                .fetch_one(&self.db.pool)
-                .await?,
-        )
+            Err(error) => return Err(error.into()),
+        }
+        self.get(id).await
     }
 
     pub async fn update(
@@ -179,9 +145,8 @@ impl<'a> SkillService<'a> {
         description: Option<&str>,
         source: Option<&str>,
     ) -> Result<Skill> {
-        let skill: Skill = sqlx::query_as("select * from skills where id = ?")
-            .bind(id)
-            .fetch_optional(&self.db.pool)
+        let skill = self
+            .find(id)
             .await?
             .ok_or_else(|| anyhow!("skill {id} not found"))?;
         let (name, description, source) = split_front_matter(
@@ -190,41 +155,27 @@ impl<'a> SkillService<'a> {
             source.unwrap_or(&skill.source),
         );
         let name = check_name(&name)?;
-        sqlx::query(
-            "update skills set name = ?, description = ?, source = ?, updated_at = ? where id = ?",
-        )
-        .bind(name)
-        .bind(description.trim())
-        .bind(source.trim())
-        .bind(now_rfc3339())
-        .bind(id)
-        .execute(&self.db.pool)
-        .await?;
-        Ok(
-            sqlx::query_as::<_, Skill>("select * from skills where id = ?")
-                .bind(id)
-                .fetch_one(&self.db.pool)
-                .await?,
-        )
+        self.rewrite(id, &name, description.trim(), source.trim(), &now_rfc3339())
+            .await?;
+        self.get(id).await
     }
 
     pub async fn delete(&self, id: Uuid) -> Result<bool> {
-        let done = sqlx::query("delete from skills where id = ?")
-            .bind(id)
-            .execute(&self.db.pool)
-            .await?;
-        Ok(done.rows_affected() > 0)
+        let done = Skills::delete_by_id(id).exec(&self.db.orm).await?;
+        Ok(done.rows_affected > 0)
     }
 
     /// The skills an agent carries, in name order.
     pub async fn of_agent(&self, agent_id: Uuid) -> Result<Vec<Skill>> {
-        Ok(sqlx::query_as::<_, Skill>(
-            "select s.* from skills s join agent_skills a on a.skill_id = s.id \
-             where a.agent_id = ? order by s.name collate nocase",
-        )
-        .bind(agent_id)
-        .fetch_all(&self.db.pool)
-        .await?)
+        Skills::find()
+            .join(JoinType::InnerJoin, Relation::AgentSkills.def())
+            .filter(agent_skills::Column::AgentId.eq(agent_id))
+            .order_by(nocase(Column::Name), Order::Asc)
+            .all(&self.db.orm)
+            .await?
+            .into_iter()
+            .map(Skill::try_from)
+            .collect()
     }
 
     /// Replace an agent's skill set. Skills from another workspace are refused,
@@ -237,47 +188,48 @@ impl<'a> SkillService<'a> {
         let workspace_id = agent.workspace_id;
         // One transaction: a skill from another workspace must not be able to leave
         // an agent carrying nothing at all.
-        let mut tx = self.db.pool.begin().await?;
+        let txn = self.db.orm.begin().await?;
         for skill_id in skill_ids {
-            let owned: Option<(Uuid,)> =
-                sqlx::query_as("select id from skills where id = ? and workspace_id = ?")
-                    .bind(skill_id)
-                    .bind(workspace_id)
-                    .fetch_optional(&mut *tx)
-                    .await?;
+            let owned: Option<Uuid> = Skills::find()
+                .select_only()
+                .column(Column::Id)
+                .filter(Column::Id.eq(*skill_id))
+                .filter(Column::WorkspaceId.eq(workspace_id))
+                .into_tuple()
+                .one(&txn)
+                .await?;
             if owned.is_none() {
                 bail!("skill {skill_id} is not in this workspace");
             }
         }
-        sqlx::query("delete from agent_skills where agent_id = ?")
-            .bind(agent_id)
-            .execute(&mut *tx)
+        AgentSkills::delete_many()
+            .filter(agent_skills::Column::AgentId.eq(agent_id))
+            .exec(&txn)
             .await?;
         for skill_id in skill_ids {
-            sqlx::query("insert into agent_skills (agent_id, skill_id) values (?, ?)")
-                .bind(agent_id)
-                .bind(skill_id)
-                .execute(&mut *tx)
+            AgentSkills::insert(attachment(agent_id, *skill_id))
+                .exec_without_returning(&txn)
                 .await?;
         }
-        tx.commit().await?;
+        txn.commit().await?;
         self.of_agent(agent_id).await
     }
 
     /// Which agents carry each of the workspace's skills. The library is only
     /// worth reading if you can see where a skill is already loaded.
     pub async fn usage(&self, workspace_id: Uuid) -> Result<Vec<SkillUsage>> {
-        let rows: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
-            "select a.skill_id, g.id, g.name \
-             from agent_skills a \
-             join agents g on g.id = a.agent_id \
-             join skills s on s.id = a.skill_id \
-             where s.workspace_id = ? \
-             order by g.name collate nocase",
-        )
-        .bind(workspace_id)
-        .fetch_all(&self.db.pool)
-        .await?;
+        let rows: Vec<(Uuid, Uuid, String)> = AgentSkills::find()
+            .select_only()
+            .column(agent_skills::Column::SkillId)
+            .column(agents::Column::Id)
+            .column(agents::Column::Name)
+            .join(JoinType::InnerJoin, agent_skills::Relation::Agents.def())
+            .join(JoinType::InnerJoin, agent_skills::Relation::Skills.def())
+            .filter(Column::WorkspaceId.eq(workspace_id))
+            .order_by(nocase(agents::Column::Name), Order::Asc)
+            .into_tuple()
+            .all(&self.db.orm)
+            .await?;
         let mut usage: Vec<SkillUsage> = Vec::new();
         for (skill_id, agent_id, agent_name) in rows {
             match usage.iter_mut().find(|entry| entry.skill_id == skill_id) {
@@ -293,6 +245,118 @@ impl<'a> SkillService<'a> {
             }
         }
         Ok(usage)
+    }
+
+    async fn find(&self, id: Uuid) -> Result<Option<Skill>> {
+        Skills::find_by_id(id)
+            .one(&self.db.orm)
+            .await?
+            .map(Skill::try_from)
+            .transpose()
+    }
+
+    async fn get(&self, id: Uuid) -> Result<Skill> {
+        self.find(id)
+            .await?
+            .ok_or_else(|| anyhow!("skill {id} not found"))
+    }
+
+    /// The id of the workspace's skill called `name`, if it has one.
+    async fn named_id(&self, workspace_id: Uuid, name: &str) -> Result<Option<Uuid>> {
+        Ok(Skills::find()
+            .select_only()
+            .column(Column::Id)
+            .filter(Column::WorkspaceId.eq(workspace_id))
+            .filter(Column::Name.eq(name))
+            .into_tuple()
+            .one(&self.db.orm)
+            .await?)
+    }
+
+    async fn rewrite(
+        &self,
+        id: Uuid,
+        name: &str,
+        description: &str,
+        source: &str,
+        now: &str,
+    ) -> Result<()> {
+        Skills::update_many()
+            .col_expr(Column::Name, Expr::val(name))
+            .col_expr(Column::Description, Expr::val(description))
+            .col_expr(Column::Source, Expr::val(source))
+            .col_expr(Column::UpdatedAt, Expr::val(now))
+            .filter(Column::Id.eq(id))
+            .exec(&self.db.orm)
+            .await?;
+        Ok(())
+    }
+
+    /// Give an agent a skill, unless it already carries it.
+    async fn attach(&self, agent_id: Uuid, skill_id: Uuid) -> Result<()> {
+        AgentSkills::insert(attachment(agent_id, skill_id))
+            .on_conflict_do_nothing()
+            .exec_without_returning(&self.db.orm)
+            .await?;
+        Ok(())
+    }
+
+    /// Give every agent of the workspace a skill, in one statement so an
+    /// agent created meanwhile is not missed.
+    async fn attach_to_every_agent(&self, workspace_id: Uuid, skill_id: Uuid) -> Result<()> {
+        let agent_ids = Query::select()
+            .column(agents::Column::Id)
+            .expr(Expr::val(skill_id))
+            .from(Agents)
+            .and_where(Expr::col(agents::Column::WorkspaceId).eq(workspace_id))
+            .to_owned();
+        let insert = Query::insert()
+            .into_table(AgentSkills)
+            .columns([agent_skills::Column::AgentId, agent_skills::Column::SkillId])
+            .select_from(agent_ids)?
+            .on_conflict(
+                OnConflict::columns([agent_skills::Column::AgentId, agent_skills::Column::SkillId])
+                    .do_nothing()
+                    .to_owned(),
+            )
+            .to_owned();
+        self.db.orm.execute(&insert).await?;
+        Ok(())
+    }
+}
+
+/// A column compared the way SQLite's `collate nocase` does: ASCII case
+/// ignored. The query builder has no name for a collation, and as a custom
+/// operator it puts the collation's name in brackets, which SQLite refuses;
+/// `?` is where SQLite's builder writes the column.
+fn nocase<C: IntoSimpleExpr>(column: C) -> SimpleExpr {
+    Expr::cust_with_expr("? collate nocase", column.into_simple_expr())
+}
+
+/// A skill row, for the three places that insert one.
+fn new_skill(
+    id: Uuid,
+    workspace_id: Uuid,
+    name: &str,
+    description: &str,
+    source: &str,
+    now: &str,
+) -> ActiveModel {
+    ActiveModel {
+        id: Set(id),
+        workspace_id: Set(workspace_id),
+        name: Set(name.to_string()),
+        description: Set(description.to_string()),
+        source: Set(source.to_string()),
+        created_at: Set(now.to_string()),
+        updated_at: Set(now.to_string()),
+    }
+}
+
+fn attachment(agent_id: Uuid, skill_id: Uuid) -> agent_skills::ActiveModel {
+    agent_skills::ActiveModel {
+        agent_id: Set(agent_id),
+        skill_id: Set(skill_id),
     }
 }
 
