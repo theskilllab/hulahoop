@@ -3,15 +3,24 @@
 
 use crate::db::{now_rfc3339, Db};
 use crate::model::Repo;
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use hulahoop_core::contract::one_line;
 use hulahoop_core::CONTRACT_VERSION;
-use sea_orm::{ConnectionTrait, DbBackend, Statement};
+use hulahoop_entity::prelude::{RepoLocks, Repos};
+use hulahoop_entity::repos::{ActiveModel, Column, Relation};
+use hulahoop_entity::{projects, repo_locks};
+use sea_orm::sea_query::{Expr, ExprTrait, Func, OnConflict, SimpleExpr};
+use sea_orm::ActiveValue::Set;
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, JoinType, QueryFilter, QueryOrder,
+    QueryResult, QuerySelect, RelationTrait, Statement,
+};
 use sqlx::SqliteConnection;
 use uuid::Uuid;
 
 mod cache_variables;
 pub mod onboarding;
+mod rows;
 pub mod settings;
 pub mod tool_folders;
 
@@ -39,12 +48,8 @@ impl<'a> RepoService<'a> {
 
     /// One repository by id, or `None` when it has been unlinked.
     pub async fn find(&self, id: Uuid) -> Result<Option<Repo>> {
-        Ok(
-            sqlx::query_as::<_, Repo>("select * from repos where id = ?")
-                .bind(id)
-                .fetch_optional(&self.db.pool)
-                .await?,
-        )
+        let row = Repos::find_by_id(id).one(&self.db.orm).await?;
+        row.map(Repo::try_from).transpose()
     }
 
     /// One repository by id. A missing one is an error.
@@ -57,22 +62,26 @@ impl<'a> RepoService<'a> {
     /// A project's repositories, oldest first. The oldest is the one the
     /// project started with.
     pub async fn of_project(&self, project_id: Uuid) -> Result<Vec<Repo>> {
-        Ok(sqlx::query_as::<_, Repo>(
-            "select * from repos where project_id = ? order by created_at, id",
-        )
-        .bind(project_id)
-        .fetch_all(&self.db.pool)
-        .await?)
+        let rows = Repos::find()
+            .filter(Column::ProjectId.eq(project_id))
+            .order_by_asc(Column::CreatedAt)
+            .order_by_asc(Column::Id)
+            .all(&self.db.orm)
+            .await?;
+        rows.into_iter().map(Repo::try_from).collect()
     }
 
     /// The project's repository when it has exactly one; a task filed there
     /// takes it at once. With none or several the task starts without one.
     pub async fn sole_of(&self, project_id: Uuid) -> Result<Option<Uuid>> {
-        let repos: Vec<Uuid> =
-            sqlx::query_scalar("select id from repos where project_id = ? limit 2")
-                .bind(project_id)
-                .fetch_all(&self.db.pool)
-                .await?;
+        let repos: Vec<Uuid> = Repos::find()
+            .select_only()
+            .column(Column::Id)
+            .filter(Column::ProjectId.eq(project_id))
+            .limit(2)
+            .into_tuple()
+            .all(&self.db.orm)
+            .await?;
         Ok(match repos.as_slice() {
             [only] => Some(*only),
             _ => None,
@@ -82,11 +91,12 @@ impl<'a> RepoService<'a> {
     /// Every repository that has a remote url, oldest first: the ones a pull
     /// request could exist for.
     pub async fn with_remote(&self) -> Result<Vec<Repo>> {
-        Ok(sqlx::query_as::<_, Repo>(
-            "select * from repos where remote_url is not null order by created_at",
-        )
-        .fetch_all(&self.db.pool)
-        .await?)
+        let rows = Repos::find()
+            .filter(Column::RemoteUrl.is_not_null())
+            .order_by_asc(Column::CreatedAt)
+            .all(&self.db.orm)
+            .await?;
+        rows.into_iter().map(Repo::try_from).collect()
     }
 
     /// Attach a repository and return its id.
@@ -98,77 +108,63 @@ impl<'a> RepoService<'a> {
     /// and its repositories are saved together or not at all.
     pub async fn create_in<C: ConnectionTrait>(connection: &C, new: NewRepo<'_>) -> Result<Uuid> {
         let id = Uuid::now_v7();
-        let statement = Statement::from_sql_and_values(
-            DbBackend::Sqlite,
-            "insert into repos (id, project_id, name, remote_url, vcs, base_bookmark, contract, contract_version, created_at)
-             values (?, ?, ?, ?, ?, ?, 'nix+just', ?, ?)",
-            [
-                id.into(),
-                new.project_id.into(),
-                new.name.into(),
-                new.remote_url.into(),
-                new.vcs.into(),
-                new.base_bookmark.into(),
-                CONTRACT_VERSION.into(),
-                now_rfc3339().into(),
-            ],
-        );
-        // Raw until repositories move (HUL-44 sub-task 8): the opener is on SeaORM, the rest of this file is not.
-        connection.execute_raw(statement).await?;
+        let row = ActiveModel {
+            id: Set(id),
+            project_id: Set(new.project_id),
+            name: Set(new.name.to_owned()),
+            remote_url: Set(Some(new.remote_url.to_owned())),
+            vcs: Set(new.vcs.to_owned()),
+            base_bookmark: Set(new.base_bookmark.to_owned()),
+            contract: Set("nix+just".to_owned()),
+            contract_version: Set(CONTRACT_VERSION.to_owned()),
+            created_at: Set(now_rfc3339()),
+            ..Default::default()
+        };
+        Repos::insert(row)
+            .exec_without_returning(connection)
+            .await?;
         Ok(id)
     }
 
     pub async fn rename(&self, id: Uuid, name: &str) -> Result<()> {
-        sqlx::query("update repos set name = ? where id = ?")
-            .bind(name)
-            .bind(id)
-            .execute(&self.db.pool)
-            .await?;
-        Ok(())
+        self.set(id, Column::Name, Expr::val(name)).await
     }
 
     pub async fn set_base_bookmark(&self, id: Uuid, bookmark: &str) -> Result<()> {
-        sqlx::query("update repos set base_bookmark = ? where id = ?")
-            .bind(bookmark)
-            .bind(id)
-            .execute(&self.db.pool)
-            .await?;
-        Ok(())
+        self.set(id, Column::BaseBookmark, Expr::val(bookmark))
+            .await
     }
 
     /// Point a repository at another url. What was learned from the old one,
     /// its base revision, whether it was empty and when it was fetched, is
     /// forgotten with it.
     pub async fn set_remote(&self, id: Uuid, remote_url: &str) -> Result<()> {
-        sqlx::query(
-            "update repos set remote_url = ?, base_revision = null, fetched_at = null,
-             base_empty = 0 where id = ?",
-        )
-        .bind(remote_url)
-        .bind(id)
-        .execute(&self.db.pool)
-        .await?;
+        Repos::update_many()
+            .col_expr(Column::RemoteUrl, Expr::val(remote_url))
+            .col_expr(Column::BaseRevision, Expr::val(Option::<String>::None))
+            .col_expr(Column::FetchedAt, Expr::val(Option::<String>::None))
+            .col_expr(Column::BaseEmpty, Expr::val(0))
+            .filter(Column::Id.eq(id))
+            .exec(&self.db.orm)
+            .await?;
         Ok(())
     }
 
     /// A person writes the description. It is kept to one line, because it is
     /// shown as one line to the agents that choose a repository.
     pub async fn set_description(&self, id: Uuid, description: &str) -> Result<()> {
-        sqlx::query("update repos set description = ? where id = ?")
-            .bind(one_line(description))
-            .bind(id)
-            .execute(&self.db.pool)
-            .await?;
-        Ok(())
+        self.set(id, Column::Description, Expr::val(one_line(description)))
+            .await
     }
 
     /// Give a repository its first description. One a person already chose,
     /// even an empty one, is kept.
     pub async fn seed_description(&self, id: Uuid, description: &str) -> Result<()> {
-        sqlx::query("update repos set description = ? where id = ? and description is null")
-            .bind(description)
-            .bind(id)
-            .execute(&self.db.pool)
+        Repos::update_many()
+            .col_expr(Column::Description, Expr::val(description))
+            .filter(Column::Id.eq(id))
+            .filter(Column::Description.is_null())
+            .exec(&self.db.orm)
             .await?;
         Ok(())
     }
@@ -176,22 +172,14 @@ impl<'a> RepoService<'a> {
     /// The revision the repository's base bookmark is at, after a merge or a
     /// landing moved it.
     pub async fn set_base_revision(&self, id: Uuid, revision: &str) -> Result<()> {
-        sqlx::query("update repos set base_revision = ? where id = ?")
-            .bind(revision)
-            .bind(id)
-            .execute(&self.db.pool)
-            .await?;
-        Ok(())
+        self.set(id, Column::BaseRevision, Expr::val(revision))
+            .await
     }
 
     /// Whether the fetched base revision has no files.
     pub async fn set_base_empty(&self, id: Uuid, empty: bool) -> Result<()> {
-        sqlx::query("update repos set base_empty = ? where id = ?")
-            .bind(empty)
-            .bind(id)
-            .execute(&self.db.pool)
-            .await?;
-        Ok(())
+        self.set(id, Column::BaseEmpty, Expr::val(i64::from(empty)))
+            .await
     }
 
     /// Record a finished fetch. The base moves to `revision` unless the mirror
@@ -205,24 +193,21 @@ impl<'a> RepoService<'a> {
         compared_with: &str,
         revision: &str,
     ) -> Result<()> {
-        sqlx::query(
-            "update repos set base_revision = case
-               when ? or coalesce(base_revision, '') != ? then base_revision
-               else ? end,
-               fetched_at = ? where id = ?",
-        )
-        .bind(behind)
-        .bind(compared_with)
-        .bind(revision)
-        .bind(now_rfc3339())
-        .bind(id)
-        .execute(&self.db.pool)
-        .await?;
+        let known = Func::coalesce([Expr::col(Column::BaseRevision), Expr::val("")]);
+        let keep = Expr::val(behind).or(Expr::expr(known).ne(compared_with));
+        let base = Expr::case(keep, Expr::col(Column::BaseRevision)).finally(Expr::val(revision));
+        Repos::update_many()
+            .col_expr(Column::BaseRevision, base.into())
+            .col_expr(Column::FetchedAt, Expr::val(now_rfc3339()))
+            .filter(Column::Id.eq(id))
+            .exec(&self.db.orm)
+            .await?;
         Ok(())
     }
 
     /// Remove a repository inside a transaction the caller holds, with the
     /// caller's other changes to the tasks that used it.
+    // sqlx: joins the transaction unlink_repo opens (tenancy.rs); moves when that opener does.
     pub async fn delete_in(connection: &mut SqliteConnection, id: Uuid) -> Result<()> {
         sqlx::query("delete from repos where id = ?")
             .bind(id)
@@ -233,34 +218,38 @@ impl<'a> RepoService<'a> {
 
     /// Every repository in a workspace.
     pub async fn ids_in_workspace(&self, workspace_id: Uuid) -> Result<Vec<Uuid>> {
-        Ok(sqlx::query_scalar(
-            "select r.id from repos r join projects p on p.id = r.project_id where p.workspace_id = ?",
-        )
-        .bind(workspace_id)
-        .fetch_all(&self.db.pool)
-        .await?)
+        Ok(Repos::find()
+            .select_only()
+            .column(Column::Id)
+            .join(JoinType::InnerJoin, Relation::Projects.def())
+            .filter(projects::Column::WorkspaceId.eq(workspace_id))
+            .into_tuple()
+            .all(&self.db.orm)
+            .await?)
     }
 
     /// The repository a workspace has had longest.
     pub async fn oldest_in_workspace(&self, workspace_id: Uuid) -> Result<Option<Uuid>> {
-        Ok(sqlx::query_scalar(
-            "select r.id from repos r join projects p on p.id = r.project_id
-             where p.workspace_id = ? order by r.created_at limit 1",
-        )
-        .bind(workspace_id)
-        .fetch_optional(&self.db.pool)
-        .await?)
+        Ok(Repos::find()
+            .select_only()
+            .column(Column::Id)
+            .join(JoinType::InnerJoin, Relation::Projects.def())
+            .filter(projects::Column::WorkspaceId.eq(workspace_id))
+            .order_by_asc(Column::CreatedAt)
+            .into_tuple()
+            .one(&self.db.orm)
+            .await?)
     }
 
     /// Who holds the lock on a repository and until when, as stored. The lock
     /// may have expired; that is the caller's to judge.
     pub async fn lock(&self, id: Uuid) -> Result<Option<(String, String)>> {
-        Ok(
-            sqlx::query_as("select holder, expires_at from repo_locks where repo_id = ?")
-                .bind(id)
-                .fetch_optional(&self.db.pool)
-                .await?,
-        )
+        Ok(RepoLocks::find_by_id(id)
+            .select_only()
+            .columns([repo_locks::Column::Holder, repo_locks::Column::ExpiresAt])
+            .into_tuple()
+            .one(&self.db.orm)
+            .await?)
     }
 
     /// Give the lock on a repository to `holder`, replacing whoever had it.
@@ -271,25 +260,29 @@ impl<'a> RepoService<'a> {
         acquired_at: &str,
         expires_at: &str,
     ) -> Result<()> {
-        sqlx::query(
-            "insert into repo_locks (repo_id, holder, acquired_at, expires_at) values (?, ?, ?, ?)
-             on conflict(repo_id) do update set holder = excluded.holder, acquired_at = excluded.acquired_at, expires_at = excluded.expires_at",
-        )
-        .bind(id)
-        .bind(holder)
-        .bind(acquired_at)
-        .bind(expires_at)
-        .execute(&self.db.pool)
-        .await?;
+        let row = repo_locks::ActiveModel {
+            repo_id: Set(id),
+            holder: Set(holder.to_owned()),
+            acquired_at: Set(acquired_at.to_owned()),
+            expires_at: Set(expires_at.to_owned()),
+        };
+        let replace = OnConflict::column(repo_locks::Column::RepoId)
+            .update_columns([
+                repo_locks::Column::Holder,
+                repo_locks::Column::AcquiredAt,
+                repo_locks::Column::ExpiresAt,
+            ])
+            .to_owned();
+        RepoLocks::insert(row)
+            .on_conflict(replace)
+            .exec_without_returning(&self.db.orm)
+            .await?;
         Ok(())
     }
 
     /// Release the lock on a repository.
     pub async fn unlock(&self, id: Uuid) -> Result<()> {
-        sqlx::query("delete from repo_locks where repo_id = ?")
-            .bind(id)
-            .execute(&self.db.pool)
-            .await?;
+        RepoLocks::delete_by_id(id).exec(&self.db.orm).await?;
         Ok(())
     }
 
@@ -297,41 +290,72 @@ impl<'a> RepoService<'a> {
     /// database is older than the recording, so nothing can be told about
     /// which environments are in use.
     pub async fn environments_in_use(&self) -> Result<Option<Vec<String>>> {
-        let tables: i64 = sqlx::query_scalar(
-            "select count(*) from sqlite_master where type = 'table' and name = 'repos'",
-        )
-        .fetch_one(&self.db.pool)
-        .await?;
+        // Raw: reads the schema itself (sqlite_master / pragma_table_info), which has no entity.
+        let tables = count(
+            self.db
+                .orm
+                .query_one_raw(Statement::from_string(
+                    DbBackend::Sqlite,
+                    "select count(*) from sqlite_master where type = 'table' and name = 'repos'",
+                ))
+                .await?,
+        )?;
         if tables == 0 {
             return Ok(Some(Vec::new()));
         }
-        let recorded: i64 = sqlx::query_scalar(
-            "select count(*) from pragma_table_info('repos') where name = 'environment'",
-        )
-        .fetch_one(&self.db.pool)
-        .await?;
+        // Raw: reads the schema itself (sqlite_master / pragma_table_info), which has no entity.
+        let recorded = count(
+            self.db
+                .orm
+                .query_one_raw(Statement::from_string(
+                    DbBackend::Sqlite,
+                    "select count(*) from pragma_table_info('repos') where name = 'environment'",
+                ))
+                .await?,
+        )?;
         if recorded == 0 {
             return Ok(None);
         }
-        Ok(Some(
-            sqlx::query_scalar(
-                "select distinct environment from repos where environment is not null
-                 order by environment",
-            )
-            .fetch_all(&self.db.pool)
-            .await?,
-        ))
+        // Only this column is read: `doctor` asks databases of any age.
+        let environments = Repos::find()
+            .select_only()
+            .column(Column::Environment)
+            .distinct()
+            .filter(Column::Environment.is_not_null())
+            .order_by_asc(Column::Environment)
+            .into_tuple()
+            .all(&self.db.orm)
+            .await?;
+        Ok(Some(environments))
     }
 
     /// The workspace a repository belongs to, through its project.
     pub async fn workspace_of(&self, id: Uuid) -> Result<Option<Uuid>> {
-        Ok(sqlx::query_scalar(
-            "select p.workspace_id from repos r join projects p on p.id = r.project_id where r.id = ?",
-        )
-        .bind(id)
-        .fetch_optional(&self.db.pool)
-        .await?)
+        Ok(Repos::find()
+            .select_only()
+            .column(projects::Column::WorkspaceId)
+            .join(JoinType::InnerJoin, Relation::Projects.def())
+            .filter(Column::Id.eq(id))
+            .into_tuple()
+            .one(&self.db.orm)
+            .await?)
     }
+
+    /// Store one column of a repository. A missing repository is left alone.
+    async fn set(&self, id: Uuid, column: Column, value: SimpleExpr) -> Result<()> {
+        Repos::update_many()
+            .col_expr(column, value)
+            .filter(Column::Id.eq(id))
+            .exec(&self.db.orm)
+            .await?;
+        Ok(())
+    }
+}
+
+/// The one number a `select count(*)` reads.
+fn count(row: Option<QueryResult>) -> Result<i64> {
+    let row = row.context("select count(*) gave no row")?;
+    Ok(row.try_get_by_index::<i64>(0)?)
 }
 
 #[cfg(test)]

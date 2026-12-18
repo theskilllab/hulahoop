@@ -75,6 +75,8 @@ The tool types a column by its declared type only:
   `Expr::cust_with_expr("? collate nocase", column)` (`nocase` in
   `services/skills.rs`; as a custom `BinOper` the builder brackets the
   collation's name, which SQLite refuses).
+- **A column chosen at run time is a `Column` value** from an enum
+  (`Field::column` in `services/repos/settings.rs`), never a formatted name.
 - **A query stays raw only when SeaORM cannot express it,** or when writing it
   with SeaORM would change what it does (a claim that must stay one atomic
   statement). It runs through SeaORM's raw interface
@@ -135,15 +137,15 @@ moves with Lumi's sub-task, while `add` inserts through the entity.
 `&db.orm` both fit.
 
 `Engine::set_connector_plan` and the `create_project` mutation are moved
-openers too. Each runs one statement from an area not yet moved:
-`CostService::save_plan_fee_in` and `RepoService::create_in` keep their SQL
-and run it through `execute_raw`, with a line naming the sub-task that will
-type it (costs, 9; repositories, 8).
+openers too. `RepoService::create_in` inserts through the entity; one
+statement from an area not yet moved, `CostService::save_plan_fee_in`, keeps
+its SQL and runs it through `execute_raw`, with a line naming the sub-task
+that will type it (costs, 9).
 
-`MemoryService::forget_repository_in` still waits for its opener: it joins
-the sqlx transaction `unlink_repo` (`tenancy.rs`) opens with
-`IssueService::leave_repo_in` and `RepoService::delete_in`, and moves when
-that opener does.
+`MemoryService::forget_repository_in` and `RepoService::delete_in` still wait
+for their opener: they join the sqlx transaction `unlink_repo` (`tenancy.rs`)
+opens with `IssueService::leave_repo_in`, and move when that opener does,
+with tasks, part 1 (sub-task 12).
 
 ## What stays on sqlx
 
