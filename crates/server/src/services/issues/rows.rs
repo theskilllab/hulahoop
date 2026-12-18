@@ -1,9 +1,23 @@
-//! A stored task row turned into what the services hand out.
+//! A stored task row turned into what the services hand out, and the
+//! pieces of query the task reads share.
 
-use crate::model::Issue;
+use crate::model::{Approval, Issue};
 use crate::services::stored::stored_time;
 use anyhow::Result;
 use hulahoop_entity::issues::Model;
+use hulahoop_entity::prelude::{Issues, Runs};
+use hulahoop_entity::{approvals, issues, runs};
+use sea_orm::sea_query::{Expr, ExprTrait, Query, SelectStatement};
+
+/// A run of the task (`issues`) that is queued or running.
+pub(super) fn live_run() -> SelectStatement {
+    Query::select()
+        .expr(Expr::val(1))
+        .from(Runs)
+        .and_where(Expr::col((Runs, runs::Column::IssueId)).equals((Issues, issues::Column::Id)))
+        .and_where(Expr::col((Runs, runs::Column::Status)).is_in(["queued", "running"]))
+        .to_owned()
+}
 
 impl TryFrom<Model> for Issue {
     type Error = anyhow::Error;
@@ -57,6 +71,28 @@ impl TryFrom<Model> for Issue {
             onboards_repo_id: row.onboards_repo_id,
             lumi_question_id: row.lumi_question_id,
             line_entered_at: row.line_entered_at,
+        })
+    }
+}
+
+impl TryFrom<approvals::Model> for Approval {
+    type Error = anyhow::Error;
+
+    fn try_from(row: approvals::Model) -> Result<Self> {
+        Ok(Approval {
+            voided_at: row
+                .voided_at
+                .map(|text| stored_time(&text, "an approval's voided_at"))
+                .transpose()?,
+            created_at: stored_time(&row.created_at, "an approval's created_at")?,
+            id: row.id,
+            issue_id: row.issue_id,
+            run_id: row.run_id,
+            head_revision: row.head_revision,
+            diff_sha: row.diff_sha,
+            landing_bookmark: row.landing_bookmark,
+            acknowledged_flags: row.acknowledged_flags,
+            approved_by: row.approved_by,
         })
     }
 }

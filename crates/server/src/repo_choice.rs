@@ -16,6 +16,7 @@ use crate::split_proposals::Proposed;
 use crate::splits::{recorded_split, OtherEntry};
 use anyhow::{bail, Result};
 use hulahoop_core::{IssueEvent, IssueStatus};
+use sea_orm::TransactionTrait;
 use uuid::Uuid;
 
 /// How long a stored reason may be, in characters.
@@ -205,10 +206,10 @@ impl Engine {
             return Ok(false);
         };
         let now = db::now_rfc3339();
-        let mut tx = self.db.pool.begin().await?;
-        IssueService::set_repo_in(&mut tx, issue.id, Some(repo_id), &now).await?;
+        let tx = self.db.orm.begin().await?;
+        IssueService::set_repo_in(&tx, issue.id, Some(repo_id), &now).await?;
         IssueService::set_repo_choice_in(
-            &mut tx,
+            &tx,
             NewRepoChoice {
                 issue_id: issue.id,
                 repo_id,
@@ -252,9 +253,9 @@ impl Engine {
             tracing::warn!(issue = %issue.id, %error, "could not queue the cleanup of the given-back checkout");
         }
         let repo = RepoService::new(&self.db).get(repo_id).await?.name;
-        let mut tx = self.db.pool.begin().await?;
-        IssueService::set_repo_in(&mut tx, issue.id, None, &db::now_rfc3339()).await?;
-        IssueService::forget_repo_choice_in(&mut tx, issue.id).await?;
+        let tx = self.db.orm.begin().await?;
+        IssueService::set_repo_in(&tx, issue.id, None, &db::now_rfc3339()).await?;
+        IssueService::forget_repo_choice_in(&tx, issue.id).await?;
         tx.commit().await?;
         let agent = self
             .author_name("agent", Some(&agent_id.to_string()))

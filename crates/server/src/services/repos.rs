@@ -15,7 +15,6 @@ use sea_orm::{
     ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, JoinType, QueryFilter, QueryOrder,
     QueryResult, QuerySelect, RelationTrait, Statement,
 };
-use sqlx::SqliteConnection;
 use uuid::Uuid;
 
 mod cache_variables;
@@ -209,11 +208,10 @@ impl<'a> RepoService<'a> {
 
     /// Remove a repository inside a transaction the caller holds, with the
     /// caller's other changes to the tasks that used it.
-    // sqlx: joins the transaction unlink_repo opens (tenancy.rs); moves when that opener does.
-    pub async fn delete_in(connection: &mut SqliteConnection, id: Uuid) -> Result<()> {
-        sqlx::query("delete from repos where id = ?")
-            .bind(id)
-            .execute(connection)
+    pub async fn delete_in<C: ConnectionTrait>(connection: &C, id: Uuid) -> Result<()> {
+        Repos::delete_many()
+            .filter(Column::Id.eq(id))
+            .exec(connection)
             .await?;
         Ok(())
     }

@@ -1,9 +1,18 @@
 //! What screens and the person tools read about tasks beyond the task
 //! itself: its history, its approval, and what changed in a workspace.
 
+use super::rows::live_run;
 use super::IssueService;
 use crate::model::{Approval, IssueEventEntry};
+use crate::services::stored::row_limit;
 use anyhow::Result;
+use hulahoop_entity::prelude::{Approvals, Comments, IssueEvents, Issues, WorkspaceMembers};
+use hulahoop_entity::{approvals, comments, issue_events, issues, users, workspace_members};
+use sea_orm::sea_query::{Asterisk, Expr, ExprTrait, Func, Order, Query, SelectStatement};
+use sea_orm::{
+    ColumnTrait, Condition, EntityTrait, JoinType, QueryFilter, QueryOrder, QuerySelect,
+    RelationTrait,
+};
 use uuid::Uuid;
 
 /// A status move: the task's key, id and title, the statuses it moved from
@@ -26,6 +35,16 @@ pub type Waiting = (String, Uuid, String, Option<String>, Option<String>);
 /// request's number and address, and when it last entered review, as stored.
 pub type Ready = (String, Uuid, String, i64, Option<String>, Option<String>);
 
+/// A status move as `history` reads it: kind, from, to, the actor's name and
+/// when, as stored.
+type EventRow = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    String,
+);
+
 /// The statuses a task is open in, as Lumi's snapshot counts them.
 pub const OPEN_STATUSES: [&str; 5] = ["backlog", "todo", "in_progress", "in_review", "blocked"];
 
@@ -36,81 +55,121 @@ impl IssueService<'_> {
         &self,
         workspace_id: Uuid,
     ) -> Result<Vec<(Option<Uuid>, String, i64)>> {
-        Ok(sqlx::query_as(
-            "select project_id, status, count(*) from issues
-              where workspace_id = ? and status in (?, ?, ?, ?, ?)
-              group by project_id, status order by project_id, status",
-        )
-        .bind(workspace_id)
-        .bind(OPEN_STATUSES[0])
-        .bind(OPEN_STATUSES[1])
-        .bind(OPEN_STATUSES[2])
-        .bind(OPEN_STATUSES[3])
-        .bind(OPEN_STATUSES[4])
-        .fetch_all(&self.db.pool)
-        .await?)
+        Ok(Issues::find()
+            .select_only()
+            .column(issues::Column::ProjectId)
+            .column(issues::Column::Status)
+            .expr(Expr::col(Asterisk).count())
+            .filter(issues::Column::WorkspaceId.eq(workspace_id))
+            .filter(issues::Column::Status.is_in(OPEN_STATUSES))
+            .group_by(issues::Column::ProjectId)
+            .group_by(issues::Column::Status)
+            .order_by_asc(issues::Column::ProjectId)
+            .order_by_asc(issues::Column::Status)
+            .into_tuple()
+            .all(&self.db.orm)
+            .await?)
     }
 
     /// The tasks a name refers to for a person: the task with that id, or
     /// with that key in any case, in a workspace the person is a member of.
-    /// A key can match once per workspace.
+    /// A key can match once per workspace. Case is folded by SQLite on both
+    /// sides, as its `upper` folds ASCII only.
     pub async fn named_for(&self, user_id: Uuid, named: &str) -> Result<Vec<Uuid>> {
-        Ok(sqlx::query_scalar(
-            "select i.id from issues i
-              where (i.id = ? or upper(i.issue_key) = upper(?))
-                and i.workspace_id in (select workspace_id from workspace_members where user_id = ?)",
-        )
-        .bind(Uuid::try_parse(named).ok())
-        .bind(named)
-        .bind(user_id)
-        .fetch_all(&self.db.pool)
-        .await?)
+        let mut name = Condition::any().add(
+            Func::upper(Expr::col((Issues, issues::Column::IssueKey)))
+                .eq(Func::upper(Expr::val(named))),
+        );
+        if let Ok(id) = Uuid::try_parse(named) {
+            name = name.add(issues::Column::Id.eq(id));
+        }
+        let memberships = Query::select()
+            .column(workspace_members::Column::WorkspaceId)
+            .from(WorkspaceMembers)
+            .and_where(Expr::col(workspace_members::Column::UserId).eq(user_id))
+            .to_owned();
+        Ok(Issues::find()
+            .select_only()
+            .column(issues::Column::Id)
+            .filter(name)
+            .filter(issues::Column::WorkspaceId.in_subquery(memberships))
+            .into_tuple()
+            .all(&self.db.orm)
+            .await?)
     }
 
     /// A task's status moves, oldest first, with the name of whoever made
     /// each.
     pub async fn history(&self, id: Uuid) -> Result<Vec<IssueEventEntry>> {
-        Ok(sqlx::query_as::<_, IssueEventEntry>(
-            "select e.kind, e.from_status, e.to_status, u.name as actor, e.created_at \
-             from issue_events e left join users u on u.id = e.actor_id \
-             where e.issue_id = ? order by e.created_at, e.id",
-        )
-        .bind(id)
-        .fetch_all(&self.db.pool)
-        .await?)
+        let rows: Vec<EventRow> = IssueEvents::find()
+            .select_only()
+            .column(issue_events::Column::Kind)
+            .column(issue_events::Column::FromStatus)
+            .column(issue_events::Column::ToStatus)
+            .column(users::Column::Name)
+            .column(issue_events::Column::CreatedAt)
+            .join(JoinType::LeftJoin, issue_events::Relation::Users.def())
+            .filter(issue_events::Column::IssueId.eq(id))
+            .order_by_asc(issue_events::Column::CreatedAt)
+            .order_by_asc(issue_events::Column::Id)
+            .into_tuple()
+            .all(&self.db.orm)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(
+                |(kind, from_status, to_status, actor, created_at)| IssueEventEntry {
+                    kind,
+                    from_status,
+                    to_status,
+                    actor,
+                    created_at,
+                },
+            )
+            .collect())
     }
 
     /// A task's newest approval that still stands.
     pub async fn approval(&self, id: Uuid) -> Result<Option<Approval>> {
-        Ok(sqlx::query_as::<_, Approval>(
-            "select * from approvals where issue_id = ? and voided_at is null order by created_at desc limit 1",
-        )
-        .bind(id)
-        .fetch_optional(&self.db.pool)
-        .await?)
+        Approvals::find()
+            .filter(approvals::Column::IssueId.eq(id))
+            .filter(approvals::Column::VoidedAt.is_null())
+            .order_by_desc(approvals::Column::CreatedAt)
+            .one(&self.db.orm)
+            .await?
+            .map(Approval::try_from)
+            .transpose()
     }
 
     /// The first `limit` status moves in a workspace after `since`, oldest
-    /// first.
+    /// first; moves at the same time in the order they were written.
     pub async fn moved_since(
         &self,
         workspace_id: Uuid,
         since: &str,
         limit: i64,
     ) -> Result<Vec<Moved>> {
-        Ok(sqlx::query_as(
-            "select i.issue_key, i.id, i.title, e.from_status, e.to_status, u.name, e.created_at
-               from issue_events e join issues i on i.id = e.issue_id
-               left join users u on u.id = e.actor_id
-              where i.workspace_id = ? and e.kind = 'status'
-                and julianday(e.created_at) > julianday(?)
-              order by julianday(e.created_at), e.rowid limit ?",
-        )
-        .bind(workspace_id)
-        .bind(since)
-        .bind(limit)
-        .fetch_all(&self.db.pool)
-        .await?)
+        let moved_at = || julianday(Expr::col((IssueEvents, issue_events::Column::CreatedAt)));
+        Ok(IssueEvents::find()
+            .select_only()
+            .column(issues::Column::IssueKey)
+            .column(issues::Column::Id)
+            .column(issues::Column::Title)
+            .column(issue_events::Column::FromStatus)
+            .column(issue_events::Column::ToStatus)
+            .column(users::Column::Name)
+            .column(issue_events::Column::CreatedAt)
+            .join(JoinType::InnerJoin, issue_events::Relation::Issues.def())
+            .join(JoinType::LeftJoin, issue_events::Relation::Users.def())
+            .filter(issues::Column::WorkspaceId.eq(workspace_id))
+            .filter(issue_events::Column::Kind.eq("status"))
+            .filter(moved_at().gt(julianday(Expr::val(since))))
+            .order_by(moved_at(), Order::Asc)
+            .order_by(event_rowid(), Order::Asc)
+            .limit(row_limit(limit))
+            .into_tuple()
+            .all(&self.db.orm)
+            .await?)
     }
 
     /// A workspace's blocked tasks, longest untouched first.
@@ -119,36 +178,73 @@ impl IssueService<'_> {
         workspace_id: Uuid,
         limit: i64,
     ) -> Result<Vec<Waiting>> {
-        Ok(sqlx::query_as(
-            "select i.issue_key, i.id, i.title, c.body,
-                    (select max(e.created_at) from issue_events e
-                      where e.issue_id = i.id and e.kind = 'status' and e.to_status = 'blocked')
-               from issues i left join comments c on c.id = i.pinned_comment_id
-              where i.workspace_id = ? and i.status = 'blocked'
-              order by i.updated_at limit ?",
-        )
-        .bind(workspace_id)
-        .bind(limit)
-        .fetch_all(&self.db.pool)
-        .await?)
+        // The pinned comment has no foreign key, so the schema gives no
+        // relation for it; the generated one is Lumi's question.
+        let pinned = Issues::belongs_to(Comments)
+            .from(issues::Column::PinnedCommentId)
+            .to(comments::Column::Id);
+        Ok(Issues::find()
+            .select_only()
+            .column(issues::Column::IssueKey)
+            .column(issues::Column::Id)
+            .column(issues::Column::Title)
+            .column(comments::Column::Body)
+            .expr(Expr::from(last_entered("blocked")))
+            .join(JoinType::LeftJoin, pinned.into())
+            .filter(issues::Column::WorkspaceId.eq(workspace_id))
+            .filter(issues::Column::Status.eq("blocked"))
+            .order_by_asc(issues::Column::UpdatedAt)
+            .limit(row_limit(limit))
+            .into_tuple()
+            .all(&self.db.orm)
+            .await?)
     }
 
     /// A workspace's tasks in review that have a pull request and no live
     /// run, longest untouched first.
     pub async fn ready_for_review(&self, workspace_id: Uuid, limit: i64) -> Result<Vec<Ready>> {
-        Ok(sqlx::query_as(
-            "select i.issue_key, i.id, i.title, i.pr_number, i.pr_url,
-                    (select max(e.created_at) from issue_events e
-                      where e.issue_id = i.id and e.kind = 'status' and e.to_status = 'in_review')
-               from issues i
-              where i.workspace_id = ? and i.status = 'in_review' and i.pr_number is not null
-                and not exists (select 1 from runs r where r.issue_id = i.id
-                                 and r.status in ('queued', 'running'))
-              order by i.updated_at limit ?",
-        )
-        .bind(workspace_id)
-        .bind(limit)
-        .fetch_all(&self.db.pool)
-        .await?)
+        Ok(Issues::find()
+            .select_only()
+            .column(issues::Column::IssueKey)
+            .column(issues::Column::Id)
+            .column(issues::Column::Title)
+            .column(issues::Column::PrNumber)
+            .column(issues::Column::PrUrl)
+            .expr(Expr::from(last_entered("in_review")))
+            .filter(issues::Column::WorkspaceId.eq(workspace_id))
+            .filter(issues::Column::Status.eq("in_review"))
+            .filter(issues::Column::PrNumber.is_not_null())
+            .filter(Expr::exists(live_run()).not())
+            .order_by_asc(issues::Column::UpdatedAt)
+            .limit(row_limit(limit))
+            .into_tuple()
+            .all(&self.db.orm)
+            .await?)
     }
+}
+
+/// When the task (`issues`) last moved into `status`, as stored: a scalar
+/// sub-select, `None` when it never did.
+fn last_entered(status: &str) -> SelectStatement {
+    Query::select()
+        .expr(Expr::col((IssueEvents, issue_events::Column::CreatedAt)).max())
+        .from(IssueEvents)
+        .and_where(
+            Expr::col((IssueEvents, issue_events::Column::IssueId))
+                .equals((Issues, issues::Column::Id)),
+        )
+        .and_where(Expr::col((IssueEvents, issue_events::Column::Kind)).eq("status"))
+        .and_where(Expr::col((IssueEvents, issue_events::Column::ToStatus)).eq(status))
+        .to_owned()
+}
+
+/// A stored time compared as SQLite's `julianday` reads it, so text written
+/// in either time format orders by the moment it names.
+fn julianday(time: Expr) -> Expr {
+    Func::cust("julianday").arg(time).into()
+}
+
+/// An event's `rowid`, named with its table: the joined tables have one too.
+fn event_rowid() -> Expr {
+    Expr::cust("issue_events.rowid")
 }

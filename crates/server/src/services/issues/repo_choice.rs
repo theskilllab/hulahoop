@@ -3,7 +3,12 @@
 
 use super::IssueService;
 use anyhow::Result;
-use sqlx::SqliteConnection;
+use hulahoop_entity::agents;
+use hulahoop_entity::issue_repo_choices::{ActiveModel, Column};
+use hulahoop_entity::prelude::{Agents, IssueRepoChoices};
+use sea_orm::sea_query::OnConflict;
+use sea_orm::ActiveValue::Set;
+use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, JoinType, QueryFilter, QuerySelect};
 use uuid::Uuid;
 
 /// A choice of repository to record.
@@ -20,24 +25,36 @@ pub struct NewRepoChoice<'a> {
 
 impl IssueService<'_> {
     /// Record the choice of a repository, replacing an earlier one, inside
-    /// the transaction that puts the task in that repository.
-    pub async fn set_repo_choice_in(
-        connection: &mut SqliteConnection,
+    /// the transaction that puts the task in that repository. A task has at
+    /// most one choice: `issue_id` is the table's only key.
+    pub async fn set_repo_choice_in<C: ConnectionTrait>(
+        connection: &C,
         choice: NewRepoChoice<'_>,
     ) -> Result<()> {
-        sqlx::query(
-            "insert or replace into issue_repo_choices (issue_id, repo_id, run_id, agent_id, reason, status, created_at)
-             values (?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(choice.issue_id)
-        .bind(choice.repo_id)
-        .bind(choice.run_id)
-        .bind(choice.agent_id)
-        .bind(choice.reason)
-        .bind(choice.status)
-        .bind(choice.at)
-        .execute(connection)
-        .await?;
+        let row = ActiveModel {
+            issue_id: Set(choice.issue_id),
+            repo_id: Set(choice.repo_id),
+            run_id: Set(Some(choice.run_id)),
+            agent_id: Set(choice.agent_id),
+            reason: Set(choice.reason.to_owned()),
+            status: Set(choice.status.to_owned()),
+            created_at: Set(choice.at.to_owned()),
+        };
+        IssueRepoChoices::insert(row)
+            .on_conflict(
+                OnConflict::column(Column::IssueId)
+                    .update_columns([
+                        Column::RepoId,
+                        Column::RunId,
+                        Column::AgentId,
+                        Column::Reason,
+                        Column::Status,
+                        Column::CreatedAt,
+                    ])
+                    .to_owned(),
+            )
+            .exec_without_returning(connection)
+            .await?;
         Ok(())
     }
 
@@ -48,42 +65,47 @@ impl IssueService<'_> {
         id: Uuid,
         status: &str,
     ) -> Result<Option<(Uuid, Uuid)>> {
-        Ok(sqlx::query_as(
-            "select repo_id, agent_id from issue_repo_choices where issue_id = ? and status = ?",
-        )
-        .bind(id)
-        .bind(status)
-        .fetch_optional(&self.db.pool)
-        .await?)
+        Ok(IssueRepoChoices::find()
+            .select_only()
+            .column(Column::RepoId)
+            .column(Column::AgentId)
+            .filter(Column::IssueId.eq(id))
+            .filter(Column::Status.eq(status))
+            .into_tuple()
+            .one(&self.db.orm)
+            .await?)
     }
 
     /// Who chose a task's repository, why and when: `(agent's name, reason,
     /// time as stored)`. The name is `None` when the agent is gone.
     pub async fn repo_choice(&self, id: Uuid) -> Result<Option<(Option<String>, String, String)>> {
-        Ok(sqlx::query_as(
-            "select a.name, c.reason, c.created_at from issue_repo_choices c
-               left join agents a on a.id = c.agent_id where c.issue_id = ?",
-        )
-        .bind(id)
-        .fetch_optional(&self.db.pool)
-        .await?)
+        // No foreign key from agent_id, so the schema gives no relation.
+        let agent = IssueRepoChoices::belongs_to(Agents)
+            .from(Column::AgentId)
+            .to(agents::Column::Id);
+        Ok(IssueRepoChoices::find()
+            .select_only()
+            .column(agents::Column::Name)
+            .column(Column::Reason)
+            .column(Column::CreatedAt)
+            .join(JoinType::LeftJoin, agent.into())
+            .filter(Column::IssueId.eq(id))
+            .into_tuple()
+            .one(&self.db.orm)
+            .await?)
     }
 
     /// Forget the choice of a task's repository.
     pub async fn forget_repo_choice(&self, id: Uuid) -> Result<()> {
-        sqlx::query("delete from issue_repo_choices where issue_id = ?")
-            .bind(id)
-            .execute(&self.db.pool)
-            .await?;
-        Ok(())
+        Self::forget_repo_choice_in(&self.db.orm, id).await
     }
 
     /// Forget the choice inside the transaction that takes the task out of
     /// its repository.
-    pub async fn forget_repo_choice_in(connection: &mut SqliteConnection, id: Uuid) -> Result<()> {
-        sqlx::query("delete from issue_repo_choices where issue_id = ?")
-            .bind(id)
-            .execute(connection)
+    pub async fn forget_repo_choice_in<C: ConnectionTrait>(connection: &C, id: Uuid) -> Result<()> {
+        IssueRepoChoices::delete_many()
+            .filter(Column::IssueId.eq(id))
+            .exec(connection)
             .await?;
         Ok(())
     }

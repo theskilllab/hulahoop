@@ -1,6 +1,6 @@
-//! The repositories service is written with SeaORM. One statement stays on
-//! sqlx: `delete_in`, which joins the transaction `unlink_repo` opens on sqlx,
-//! with a `// sqlx:` line saying so. The two schema reads in
+//! The repositories service is written with SeaORM, with no statement left
+//! on sqlx: `delete_in` joins the SeaORM transaction `unlink_repo` opens.
+//! The two schema reads in
 //! `environments_in_use` run raw through SeaORM, because the schema itself
 //! has no entity, each with a `// Raw:` line.
 //!
@@ -107,7 +107,7 @@ fn source_of(file: &str) -> String {
 }
 
 #[test]
-fn only_delete_in_stays_on_sqlx() {
+fn no_statement_stays_on_sqlx() {
     let mut hits: BTreeMap<(String, String), usize> = BTreeMap::new();
     for (file, source) in sources() {
         let lines: Vec<&str> = source.lines().collect();
@@ -119,32 +119,37 @@ fn only_delete_in_stays_on_sqlx() {
             }
         }
     }
-    let wanted = BTreeMap::from([(("repos.rs".to_string(), "delete_in".to_string()), 1)]);
-    assert_eq!(hits, wanted, "the sqlx::query statements left");
+    assert!(
+        hits.is_empty(),
+        "the sqlx::query statements left: {hits:#?}"
+    );
 }
 
 #[test]
-fn delete_in_says_why_it_stays_on_sqlx() {
+fn delete_in_takes_any_sea_orm_connection() {
     let source = source_of("repos.rs");
     let lines: Vec<&str> = source.lines().collect();
     let signature = lines
         .iter()
-        .position(|line| line.contains("fn delete_in("))
+        .position(|line| line.contains("fn delete_in"))
         .expect("repos.rs has delete_in");
     let reasons: Vec<String> = above(&lines, signature)
         .into_iter()
         .filter(|line| line.starts_with("// sqlx:"))
         .collect();
-    assert_eq!(
-        reasons.len(),
-        1,
-        "one `// sqlx:` line sits above delete_in: {:#?}",
-        above(&lines, signature)
+    assert!(
+        reasons.is_empty(),
+        "delete_in has no sqlx reason left: {reasons:#?}"
+    );
+    let body = function("repos.rs", &source, "delete_in").join("\n");
+    assert!(
+        body.contains("ConnectionTrait"),
+        "delete_in is generic over ConnectionTrait:\n{body}"
     );
 }
 
 #[test]
-fn sqlx_helpers_are_left_only_where_delete_in_needs_them() {
+fn sqlx_helpers_are_gone_from_the_area() {
     let mut strays = Vec::new();
     for (file, source) in sources() {
         for (index, line) in source.lines().enumerate() {
@@ -157,8 +162,7 @@ fn sqlx_helpers_are_left_only_where_delete_in_needs_them() {
                 "sqlx::FromRow",
                 "SqliteConnection",
             ] {
-                let allowed = name == "SqliteConnection" && file == "repos.rs";
-                if line.contains(name) && !allowed {
+                if line.contains(name) {
                     strays.push(format!("{file}:{}: {}", index + 1, line.trim()));
                 }
             }

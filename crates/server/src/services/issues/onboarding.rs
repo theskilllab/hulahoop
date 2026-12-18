@@ -5,6 +5,10 @@ use super::IssueService;
 use crate::db::now_rfc3339;
 use crate::model::{Issue, Repo};
 use anyhow::Result;
+use hulahoop_entity::issues::Column;
+use hulahoop_entity::prelude::Issues;
+use sea_orm::sea_query::{Expr, ExprTrait, Query};
+use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder};
 use uuid::Uuid;
 
 /// What a person reads on the onboarding task.
@@ -13,7 +17,8 @@ const BODY: &str = "An agent reads this repository, works out how to set it up a
 impl IssueService<'_> {
     /// File the task that onboards `repo`, in progress, under `number` and
     /// `issue_key`. Nothing is filed when the repository already has one, so
-    /// two callers file one task. The new task's id, when one was filed.
+    /// two callers file one task: the check and the insert are one statement.
+    /// The new task's id, when one was filed.
     pub async fn create_onboarding(
         &self,
         workspace_id: Uuid,
@@ -23,36 +28,60 @@ impl IssueService<'_> {
     ) -> Result<Option<Uuid>> {
         let id = Uuid::now_v7();
         let now = now_rfc3339();
-        let filed = sqlx::query(
-            "insert into issues (id, workspace_id, project_id, repo_id, onboards_repo_id, number, issue_key, title, body, status, priority, created_at, updated_at)
-             select ?, ?, ?, ?, ?, ?, ?, ?, ?, 'in_progress', 'medium', ?, ?
-             where not exists (select 1 from issues where onboards_repo_id = ?)",
-        )
-        .bind(id)
-        .bind(workspace_id)
-        .bind(repo.project_id)
-        .bind(repo.id)
-        .bind(repo.id)
-        .bind(number)
-        .bind(issue_key)
-        .bind(format!("Onboard repository `{}`", repo.name))
-        .bind(BODY)
-        .bind(&now)
-        .bind(&now)
-        .bind(repo.id)
-        .execute(&self.db.pool)
-        .await?
-        .rows_affected();
+        let onboarded = Query::select()
+            .expr(Expr::val(1))
+            .from(Issues)
+            .and_where(Expr::col(Column::OnboardsRepoId).eq(repo.id))
+            .to_owned();
+        let values = Query::select()
+            .exprs([
+                Expr::val(id),
+                Expr::val(workspace_id),
+                Expr::val(repo.project_id),
+                Expr::val(repo.id),
+                Expr::val(repo.id),
+                Expr::val(number),
+                Expr::val(issue_key),
+                Expr::val(format!("Onboard repository `{}`", repo.name)),
+                Expr::val(BODY),
+                Expr::val("in_progress"),
+                Expr::val("medium"),
+                Expr::val(now.as_str()),
+                Expr::val(now.as_str()),
+            ])
+            .and_where(Expr::exists(onboarded).not())
+            .to_owned();
+        let insert = Query::insert()
+            .into_table(Issues)
+            .columns([
+                Column::Id,
+                Column::WorkspaceId,
+                Column::ProjectId,
+                Column::RepoId,
+                Column::OnboardsRepoId,
+                Column::Number,
+                Column::IssueKey,
+                Column::Title,
+                Column::Body,
+                Column::Status,
+                Column::Priority,
+                Column::CreatedAt,
+                Column::UpdatedAt,
+            ])
+            .select_from(values)?
+            .to_owned();
+        let filed = self.db.orm.execute(&insert).await?.rows_affected();
         Ok((filed == 1).then_some(id))
     }
 
     /// The newest task that onboards the repository.
     pub async fn onboarding_of(&self, repo_id: Uuid) -> Result<Option<Issue>> {
-        Ok(sqlx::query_as::<_, Issue>(
-            "select * from issues where onboards_repo_id = ? order by created_at desc limit 1",
-        )
-        .bind(repo_id)
-        .fetch_optional(&self.db.pool)
-        .await?)
+        Issues::find()
+            .filter(Column::OnboardsRepoId.eq(repo_id))
+            .order_by_desc(Column::CreatedAt)
+            .one(&self.db.orm)
+            .await?
+            .map(Issue::try_from)
+            .transpose()
     }
 }
