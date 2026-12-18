@@ -200,4 +200,13 @@ impl Related<super::agents::Entity> for Entity {
     }
 }
 
+impl Related<super::pull_request_reruns::Entity> for Entity {
+    fn to() -> RelationDef {
+        super::pull_requests::Relation::PullRequestReruns.def()
+    }
+    fn via() -> Option<RelationDef> {
+        Some(super::pull_requests::Relation::Repos.def().rev())
+    }
+}
+
 impl ActiveModelBehavior for ActiveModel {}

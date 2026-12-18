@@ -1619,11 +1619,15 @@ impl Engine {
                 row.head_sha != head || row.ci_state == CiState::Running.as_str()
             });
         let ci = if open && ci_due && !head.is_empty() {
+            let wait = self.rerun_wait(github, repo, number, head).await?;
             let runs = github.check_runs(&repo.owner, &repo.name, head).await?;
             let combined = github
                 .combined_status(&repo.owner, &repo.name, head)
                 .await?;
-            Some(ci_state(&runs, &combined))
+            Some(
+                self.settle_rerun_wait(wait, ci_state(&runs, &combined))
+                    .await?,
+            )
         } else {
             None
         };
@@ -1976,6 +1980,12 @@ impl Engine {
         let (o, r) = (repo.owner.as_str(), repo.name.as_str());
         let pull = github.pull(o, r, number).await?;
         let head = pull["head"]["sha"].as_str().unwrap_or_default().to_string();
+        let open = pull["state"].as_str() == Some("open") && !is_merged(&pull);
+        let wait = if open {
+            Some(self.rerun_wait(github, repo, number, &head).await?)
+        } else {
+            None
+        };
         let (reviews, runs, combined, settings) = futures::try_join!(
             github.reviews(o, r, number),
             github.check_runs(o, r, &head),
@@ -1983,13 +1993,18 @@ impl Engine {
             github.repo(o, r),
         )?;
         let review = review(&pull, &reviews);
-        let ci = ci_state(&runs, &combined);
+        let ci = match wait {
+            Some(wait) => {
+                self.settle_rerun_wait(wait, ci_state(&runs, &combined))
+                    .await?
+            }
+            None => ci_state(&runs, &combined),
+        };
         let before = PullRequestService::new(&self.db)
             .find(repo.id, number)
             .await?;
         // The conflict check is stored too, so the list shows what the person
         // just saw; the gate reads it back from the row.
-        let open = pull["state"].as_str() == Some("open") && !is_merged(&pull);
         let behind_by = if open {
             self.read_behind_by(github, repo, &pull).await?
         } else {
@@ -2577,6 +2592,7 @@ mod conflict_check;
 mod description;
 mod given_text;
 mod merge_state;
+mod rerun_wait;
 #[cfg(test)]
 pub(crate) mod tests;
 pub(crate) mod upkeep;

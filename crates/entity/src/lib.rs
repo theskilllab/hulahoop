@@ -29,6 +29,7 @@ pub mod personal_tokens;
 pub mod projects;
 pub mod pull_request_comments;
 pub mod pull_request_repos;
+pub mod pull_request_reruns;
 pub mod pull_requests;
 pub mod release_left_out;
 pub mod release_writings;

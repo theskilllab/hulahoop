@@ -4,6 +4,7 @@
 //! through [`run`], so they cannot disagree about it.
 
 mod m20261217_000001_seaorm_migrations_begin;
+mod m20261218_214241_pull_request_reruns;
 mod run;
 mod sql;
 
@@ -26,9 +27,10 @@ pub struct Migrator;
 #[async_trait::async_trait]
 impl MigratorTrait for Migrator {
     fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        vec![Box::new(
-            m20261217_000001_seaorm_migrations_begin::Migration,
-        )]
+        vec![
+            Box::new(m20261217_000001_seaorm_migrations_begin::Migration),
+            Box::new(m20261218_214241_pull_request_reruns::Migration),
+        ]
     }
 }
 
