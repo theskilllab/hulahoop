@@ -63,6 +63,8 @@ pub struct Model {
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
 pub enum Relation {
+    #[sea_orm(has_many = "super::pull_request_reruns::Entity")]
+    PullRequestReruns,
     #[sea_orm(
         belongs_to = "super::repos::Entity",
         from = "Column::RepoId",
@@ -71,6 +73,12 @@ pub enum Relation {
         on_delete = "Cascade"
     )]
     Repos,
+}
+
+impl Related<super::pull_request_reruns::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::PullRequestReruns.def()
+    }
 }
 
 impl Related<super::repos::Entity> for Entity {

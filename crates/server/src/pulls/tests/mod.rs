@@ -25,6 +25,7 @@ use tokio::time;
 mod ci_state;
 mod conflict_check;
 pub(crate) mod fake_upkeep;
+mod rerun_wait;
 mod upkeep;
 
 pub(crate) const GOOD: &str = "github_pat_goodtoken1234";

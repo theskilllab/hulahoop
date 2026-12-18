@@ -27,6 +27,7 @@ pub use super::personal_tokens::Entity as PersonalTokens;
 pub use super::projects::Entity as Projects;
 pub use super::pull_request_comments::Entity as PullRequestComments;
 pub use super::pull_request_repos::Entity as PullRequestRepos;
+pub use super::pull_request_reruns::Entity as PullRequestReruns;
 pub use super::pull_requests::Entity as PullRequests;
 pub use super::release_left_out::Entity as ReleaseLeftOut;
 pub use super::release_writings::Entity as ReleaseWritings;

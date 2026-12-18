@@ -6,6 +6,7 @@
 //! migrations by hand, as a released version left its database.
 
 use hulahoop_core::contract;
+use hulahoop_migration::{names, Migrator};
 use hulahoop_server::db::{migrations, Db};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::SqlitePool;
@@ -133,7 +134,7 @@ async fn the_backup_is_taken_before_the_seaorm_migrations() {
     released(&dir).await;
 
     let db = Db::open(&dir).await.expect("the upgrade");
-    assert_eq!(seaorm_applied(&db.pool).await, vec![BEGIN.to_string()]);
+    assert_eq!(seaorm_applied(&db.pool).await, names::<Migrator>());
     db.pool.close().await;
 
     let backups: Vec<PathBuf> = fs::read_dir(dir.join("backups"))

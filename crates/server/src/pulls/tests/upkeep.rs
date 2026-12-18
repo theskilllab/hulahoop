@@ -10,9 +10,9 @@ use sqlx::AssertSqlSafe;
 
 mod rules;
 
-const HEAD: &str = "sha1";
+pub(super) const HEAD: &str = "sha1";
 /// The run of GitHub Actions that failed on [`HEAD`].
-const FAILED_RUN: i64 = 11;
+pub(super) const FAILED_RUN: i64 = 11;
 const ROW: &str =
     "number state merged headSha ciState behindBy canRerunChecks canUpdateBranch upkeepBlockedReason";
 const PERMISSION: &str = "Your GitHub token may not re-run checks in acme/widgets. A fine-grained token needs the repository permission \"Actions: Read and write\"; a classic token needs the \"repo\" scope. Change the token on GitHub, then press again. GitHub said: ";
@@ -20,7 +20,7 @@ const CONFLICT: &str = " Resolving a conflict is an agent's job: request changes
 
 /// CI on the head as `ci` says (`failure`, `success` or `in_progress`), from
 /// one check run and the Actions run behind it.
-fn set_ci(world: &World, ci: &str) {
+pub(super) fn set_ci(world: &World, ci: &str) {
     let (status, conclusion) = match ci {
         "in_progress" => ("in_progress", None),
         done => ("completed", Some(done)),
@@ -38,7 +38,7 @@ fn set_ci(world: &World, ci: &str) {
 
 /// Open #1 by the agent, linked to WID-1 in review, three commits behind
 /// main, with CI as `ci` says; synced with a token.
-async fn linked(ci: &str) -> (World, Uuid) {
+pub(super) async fn linked(ci: &str) -> (World, Uuid) {
     let world = world().await;
     {
         let mut fake = world.fake.lock().unwrap();
@@ -62,7 +62,7 @@ async fn execute(world: &World, query: &str) -> Result<Value, String> {
 }
 
 /// The task's cached pull request row, as `Issue.pullRequest` reads it.
-async fn row(world: &World, issue: Uuid) -> Value {
+pub(super) async fn row(world: &World, issue: Uuid) -> Value {
     let data = execute(
         world,
         &format!("{{ issue(id: \"{issue}\") {{ pullRequest {{ {ROW} }} }} }}"),
@@ -72,7 +72,7 @@ async fn row(world: &World, issue: Uuid) -> Value {
     data["issue"]["pullRequest"].clone()
 }
 
-async fn rerun(world: &World) -> Result<Value, String> {
+pub(super) async fn rerun(world: &World) -> Result<Value, String> {
     let repo = world.repo;
     execute(
         world,

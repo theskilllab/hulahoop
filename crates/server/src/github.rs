@@ -27,6 +27,8 @@ mod commits;
 pub(crate) mod releases;
 mod upkeep;
 
+pub use upkeep::{FailedRun, WorkflowRun};
+
 pub const PROVIDER: &str = "github";
 
 /// The GitHub API base URL this process talks to: `HULAHOOP_GITHUB_API` when

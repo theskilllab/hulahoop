@@ -1,5 +1,5 @@
 //! The fake GitHub's side of the two pull request actions: the compare call,
-//! the workflow runs of a commit, re-running a run's failed jobs and updating
+//! the workflow runs of a commit, reading one run, re-running a run's failed jobs and updating
 //! a pull request's branch. Each counts what it was asked and can be told to
 //! refuse.
 
@@ -40,7 +40,7 @@ impl Refusal {
     }
 }
 
-/// The state of the four routes.
+/// The state of the five routes.
 #[derive(Default)]
 pub(crate) struct Upkeep {
     /// How far each head is behind its base; a head not listed is unknown
@@ -52,6 +52,9 @@ pub(crate) struct Upkeep {
     pub(crate) workflow_runs: HashMap<String, Vec<Value>>,
     pub(crate) run_listings: usize,
     pub(crate) listing_refusal: Option<Refusal>,
+    /// How often a workflow run was read on its own.
+    pub(crate) run_reads: usize,
+    pub(crate) run_read_refusal: Option<Refusal>,
     /// The run ids whose failed jobs were asked to run again, in order.
     pub(crate) reruns: Vec<i64>,
     /// Refusals by run id.
@@ -73,6 +76,7 @@ pub(crate) fn workflow_run(id: i64, head: &str, status: &str, conclusion: Option
         "head_sha": head,
         "status": status,
         "conclusion": conclusion,
+        "run_attempt": 1,
     })
 }
 
@@ -158,6 +162,33 @@ async fn workflow_runs(
         .into_response()
 }
 
+/// One workflow run, found by its id among the runs of every head.
+async fn one_workflow_run(
+    State(fake): State<Shared>,
+    headers: HeaderMap,
+    UrlPath((_, _, id)): UrlPath<(String, String, i64)>,
+) -> Response {
+    if !authorized(&headers) {
+        return not_found();
+    }
+    let mut fake = fake.lock().unwrap();
+    fake.upkeep.run_reads += 1;
+    if let Some(refusal) = &fake.upkeep.run_read_refusal {
+        return refuse(refusal);
+    }
+    let found = fake
+        .upkeep
+        .workflow_runs
+        .values()
+        .flatten()
+        .find(|run| run["id"] == id)
+        .cloned();
+    match found {
+        Some(run) => (StatusCode::OK, Json(run)).into_response(),
+        None => not_found(),
+    }
+}
+
 async fn rerun_failed_jobs(
     State(fake): State<Shared>,
     headers: HeaderMap,
@@ -222,11 +253,15 @@ async fn update_branch(
         .into_response()
 }
 
-/// The four routes, added to the fake GitHub's router.
+/// The five routes, added to the fake GitHub's router.
 pub(super) fn routes(router: Router<Shared>) -> Router<Shared> {
     router
         .route("/repos/{owner}/{repo}/compare/{basehead}", get(compare))
         .route("/repos/{owner}/{repo}/actions/runs", get(workflow_runs))
+        .route(
+            "/repos/{owner}/{repo}/actions/runs/{id}",
+            get(one_workflow_run),
+        )
         .route(
             "/repos/{owner}/{repo}/actions/runs/{id}/rerun-failed-jobs",
             post(rerun_failed_jobs),

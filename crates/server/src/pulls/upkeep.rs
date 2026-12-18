@@ -11,6 +11,7 @@ use crate::model::Issue;
 use crate::services::pull_requests::CachedPull;
 use crate::services::{IssueService, PullRequestService, RunService, RunnerJobService};
 use anyhow::{anyhow, bail, Error, Result};
+use chrono::Utc;
 use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::time;
@@ -203,11 +204,19 @@ impl Engine {
         if runs.is_empty() {
             bail!("The failing checks on #{number} were not run by GitHub Actions, so GitHub cannot run them again from here.");
         }
+        let head = fresh.pull_request.head_sha.as_str();
+        let pulls = PullRequestService::new(&self.db);
         let mut accepted = false;
         let mut refused = None;
         for run in runs {
-            match github.rerun_failed_jobs(o, r, run).await {
-                Ok(()) => accepted = true,
+            match github.rerun_failed_jobs(o, r, run.id).await {
+                Ok(()) => {
+                    // Remembered at once, so a later refusal loses nothing.
+                    pulls
+                        .remember_rerun(repo_id, number, head, (run.id, run.attempt), Utc::now())
+                        .await?;
+                    accepted = true;
+                }
                 Err(error) => {
                     refused = Some(rerun_refused(&repo, number, &error));
                     break;
@@ -215,7 +224,7 @@ impl Engine {
             }
         }
         if accepted {
-            PullRequestService::new(&self.db)
+            pulls
                 .mark_ci_running(repo_id, number, CiState::Running.as_str())
                 .await?;
         }

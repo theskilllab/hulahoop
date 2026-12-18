@@ -6,6 +6,7 @@ use crate::services::{ProjectService, RepoService};
 use crate::tenancy::PROJECT_COLORS;
 
 mod conflict_checks;
+mod reruns;
 
 /// An empty database with one repository linked to GitHub.
 pub(super) async fn repository() -> (TestDb, Uuid) {

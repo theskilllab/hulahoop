@@ -4,14 +4,25 @@
 //!
 //! These tests are about migrating, so they run the migrator by hand.
 
+use crate::m20261217_000001_seaorm_migrations_begin::Migration as Begin;
 use crate::{names, run, sql, Migrator, SOURCES};
-use sea_orm_migration::MigratorTrait;
+use sea_orm_migration::{async_trait, MigrationTrait, MigratorTrait};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::SqlitePool;
 use std::str::FromStr;
 
 /// The migration the crate starts with.
 const BEGIN: &str = "m20261217_000001_seaorm_migrations_begin";
+
+/// The first SeaORM migration alone, so its own effect can be compared.
+struct OnlyBegin;
+
+#[async_trait::async_trait]
+impl MigratorTrait for OnlyBegin {
+    fn migrations() -> Vec<Box<dyn MigrationTrait>> {
+        vec![Box::new(Begin)]
+    }
+}
 
 /// One connection with foreign keys off, as `run` asks for.
 async fn pool() -> SqlitePool {
@@ -103,7 +114,7 @@ async fn run_applies_the_sql_migrations_then_records_every_seaorm_one() {
 #[tokio::test]
 async fn the_first_migration_changes_nothing() {
     let with_seaorm = pool().await;
-    run::<Migrator>(&with_seaorm).await.expect("both kinds");
+    run::<OnlyBegin>(&with_seaorm).await.expect("both kinds");
     let sql_only = pool().await;
     sql().run(&sql_only).await.expect("SQL only");
 

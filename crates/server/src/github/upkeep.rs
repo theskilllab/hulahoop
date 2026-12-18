@@ -1,15 +1,34 @@
 //! The GitHub calls behind the two pull request actions: how far a branch is
-//! behind its base, which workflow runs of a commit failed, re-running a
-//! run's failed jobs and merging the base into a pull request's branch.
+//! behind its base, which workflow runs of a commit failed, reading one run,
+//! re-running a run's failed jobs and merging the base into a pull request's branch.
 
 use super::{Github, GithubError, MAX_PAGES};
 use anyhow::Result;
 use reqwest::Method;
-use serde_json::json;
+use serde_json::{json, Value};
 
 /// The conclusions of a completed workflow run that "Re-run failed jobs"
 /// accepts.
 const RERUNNABLE: [&str; 4] = ["failure", "cancelled", "timed_out", "startup_failure"];
+
+/// A workflow run that failed, and the attempt that did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FailedRun {
+    pub id: i64,
+    pub attempt: i64,
+}
+
+/// A workflow run as read on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkflowRun {
+    pub attempt: i64,
+    pub completed: bool,
+}
+
+/// A run's `run_attempt`; GitHub leaves it out of runs older than re-runs.
+fn attempt_of(run: &Value) -> i64 {
+    run["run_attempt"].as_i64().unwrap_or(1)
+}
 
 impl Github {
     /// How many commits `base_ref` has that `head_sha` lacks, or `None` when
@@ -31,14 +50,14 @@ impl Github {
         }
     }
 
-    /// The ids of the completed workflow runs on `head_sha` that failed, in
-    /// GitHub's order.
+    /// The completed workflow runs on `head_sha` that failed, in GitHub's
+    /// order.
     pub async fn failed_workflow_runs(
         &self,
         owner: &str,
         repo: &str,
         head_sha: &str,
-    ) -> Result<Vec<i64>> {
+    ) -> Result<Vec<FailedRun>> {
         let runs = self
             .list(
                 &format!("/repos/{owner}/{repo}/actions/runs"),
@@ -55,8 +74,24 @@ impl Github {
                     .as_str()
                     .is_some_and(|conclusion| RERUNNABLE.contains(&conclusion))
             })
-            .filter_map(|run| run["id"].as_i64())
+            .filter_map(|run| {
+                Some(FailedRun {
+                    id: run["id"].as_i64()?,
+                    attempt: attempt_of(run),
+                })
+            })
             .collect())
+    }
+
+    /// One workflow run: whether it has completed, and on which attempt.
+    pub async fn workflow_run(&self, owner: &str, repo: &str, run_id: i64) -> Result<WorkflowRun> {
+        let run = self
+            .get(&format!("/repos/{owner}/{repo}/actions/runs/{run_id}"), &[])
+            .await?;
+        Ok(WorkflowRun {
+            attempt: attempt_of(&run),
+            completed: run["status"].as_str() == Some("completed"),
+        })
     }
 
     /// Asks GitHub Actions to run the failed jobs of one workflow run again.

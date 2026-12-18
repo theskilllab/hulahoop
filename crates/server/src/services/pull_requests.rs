@@ -18,10 +18,12 @@ use uuid::Uuid;
 
 mod comments;
 mod conflict_checks;
+mod reruns;
 mod rows;
 mod upkeep;
 
 pub use comments::PendingComment;
+pub use reruns::RememberedRerun;
 
 /// A cached pull request, as stored, with the task that opened it when one
 /// did.
