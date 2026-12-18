@@ -10,6 +10,8 @@
 use crate::db::Db;
 use crate::model::Issue;
 use anyhow::{anyhow, Result};
+use hulahoop_entity::prelude::Issues;
+use sea_orm::EntityTrait;
 use uuid::Uuid;
 
 /// Reads and writes of a task. It holds the database; what it returns is
@@ -25,12 +27,11 @@ impl<'a> IssueService<'a> {
 
     /// One task by id, or `None` when there is none.
     pub async fn find(&self, id: Uuid) -> Result<Option<Issue>> {
-        Ok(
-            sqlx::query_as::<_, Issue>("select * from issues where id = ?")
-                .bind(id)
-                .fetch_optional(&self.db.pool)
-                .await?,
-        )
+        Issues::find_by_id(id)
+            .one(&self.db.orm)
+            .await?
+            .map(Issue::try_from)
+            .transpose()
     }
 
     /// One task by id. A missing one is an error.

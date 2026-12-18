@@ -75,6 +75,13 @@ The tool types a column by its declared type only:
   `Expr::cust_with_expr("? collate nocase", column)` (`nocase` in
   `services/skills.rs`; as a custom `BinOper` the builder brackets the
   collation's name, which SQLite refuses).
+- **SQLite's `||`** has no name in the builder: it is
+  `Expr::cust_with_exprs("? || '-' || ?", [Expr::val(prefix), Expr::col(…)])`
+  (`key_with`, used by `rekey_project` in `services/issues/fields.rs`), a
+  builder expression, not a raw statement.
+- **A scalar sub-select in the select list** is a `SelectStatement` passed as
+  `.expr(Expr::from(select))`, which the builder puts in brackets
+  (`last_entered` in `services/issues/reads.rs`).
 - **A join the schema has no foreign key for** is a relation built in the
   service, `Entity::belongs_to(Other).from(Column::X).to(other::Column::Id)`,
   passed to `.join(JoinType::LeftJoin, relation.into())`; a table joined twice
@@ -166,10 +173,12 @@ opener: they move with runs, part 2 (sub-task 15).
 openers too. `RepoService::create_in` and `CostService::save_plan_fee_in`
 insert through the entity, on the transaction they are given.
 
-`MemoryService::forget_repository_in` and `RepoService::delete_in` still wait
-for their opener: they join the sqlx transaction `unlink_repo` (`tenancy.rs`)
-opens with `IssueService::leave_repo_in`, and move when that opener does,
-with tasks, part 1 (sub-task 12).
+`unlink_repo` (`tenancy.rs`) and the two openers in `repo_choice.rs` (a
+repository chosen, and the choice given back) are moved openers as well:
+they open on `db.orm.begin()`, and `IssueService::leave_repo_in`,
+`set_repo_in`, `set_repo_choice_in`, `forget_repo_choice_in`,
+`MemoryService::forget_repository_in` and `RepoService::delete_in` take any
+`ConnectionTrait`.
 
 ## What stays on sqlx
 

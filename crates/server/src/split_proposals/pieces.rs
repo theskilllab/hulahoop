@@ -198,9 +198,7 @@ impl Engine {
         if task.repo_id.is_some() || first.repo_id.is_none() {
             return Ok(false);
         }
-        let mut connection = self.db.pool.acquire().await?;
-        IssueService::set_repo_in(&mut connection, task.id, first.repo_id, &db::now_rfc3339())
-            .await?;
+        IssueService::set_repo_in(&self.db.orm, task.id, first.repo_id, &db::now_rfc3339()).await?;
         Ok(true)
     }
 

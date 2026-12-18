@@ -15,6 +15,7 @@ use crate::services::{
     RunService, RunnerJobService, SkillService, WorkspaceService,
 };
 use anyhow::{anyhow, bail, Result};
+use sea_orm::TransactionTrait;
 use uuid::Uuid;
 
 /// The colours a project can wear, in the order a new project picks them.
@@ -163,10 +164,10 @@ impl Engine {
         if let Some(refusal) = self.unlink_refusal(repo_id).await? {
             bail!(refusal);
         }
-        let mut tx = self.db.pool.begin().await?;
-        IssueService::leave_repo_in(&mut tx, repo_id).await?;
-        MemoryService::forget_repository_in(&mut tx, repo_id).await?;
-        RepoService::delete_in(&mut tx, repo_id).await?;
+        let tx = self.db.orm.begin().await?;
+        IssueService::leave_repo_in(&tx, repo_id).await?;
+        MemoryService::forget_repository_in(&tx, repo_id).await?;
+        RepoService::delete_in(&tx, repo_id).await?;
         tx.commit().await?;
         // A project left with one repository keeps no reference copy: a fetch
         // of the last one tells the runner to drop it.

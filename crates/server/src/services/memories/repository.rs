@@ -13,10 +13,9 @@ use hulahoop_entity::memories::Column;
 use hulahoop_entity::prelude::Memories;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
-    ColumnTrait, EntityTrait, Order, QueryFilter, QueryOrder, QuerySelect, SqliteTransactionMode,
-    TransactionOptions, TransactionTrait,
+    ColumnTrait, ConnectionTrait, EntityTrait, Order, QueryFilter, QueryOrder, QuerySelect,
+    SqliteTransactionMode, TransactionOptions, TransactionTrait,
 };
-use sqlx::SqliteConnection;
 use uuid::Uuid;
 
 /// A body a person typed, cleaned and clipped by the rule of its kind.
@@ -97,14 +96,14 @@ impl MemoryService<'_> {
     }
 
     /// Deletes a repository's notes inside the caller's transaction.
-    // sqlx: joins the transaction unlink_repo opens (tenancy.rs); moves when that opener does.
-    pub async fn forget_repository_in(
-        connection: &mut SqliteConnection,
+    pub async fn forget_repository_in<C: ConnectionTrait>(
+        connection: &C,
         repo_id: Uuid,
     ) -> Result<()> {
-        sqlx::query("delete from memories where scope = 'repository' and scope_ref = ?")
-            .bind(repo_id.to_string())
-            .execute(connection)
+        Memories::delete_many()
+            .filter(Column::Scope.eq("repository"))
+            .filter(Column::ScopeRef.eq(repo_id.to_string()))
+            .exec(connection)
             .await?;
         Ok(())
     }

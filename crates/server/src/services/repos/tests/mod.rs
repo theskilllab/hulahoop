@@ -3,6 +3,7 @@ use crate::services::projects::NewProject;
 use crate::services::testing::TestDb;
 use crate::services::ProjectService;
 use crate::tenancy::PROJECT_COLORS;
+use sea_orm::TransactionTrait;
 use std::time::Duration;
 use tokio::time;
 
@@ -201,8 +202,8 @@ async fn a_description_a_person_chose_is_not_seeded_over() {
 async fn a_repository_removed_in_a_rolled_back_transaction_is_still_there() {
     let (db, project) = project().await;
     let repo = attach(&db, project, "app").await;
-    let mut tx = db.pool.begin().await.unwrap();
-    RepoService::delete_in(&mut tx, repo.id).await.unwrap();
+    let tx = db.orm.begin().await.unwrap();
+    RepoService::delete_in(&tx, repo.id).await.unwrap();
     tx.rollback().await.unwrap();
     assert!(RepoService::new(&db).find(repo.id).await.unwrap().is_some());
 }

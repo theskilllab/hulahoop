@@ -4,8 +4,11 @@ use crate::services::comments::NewComment;
 use crate::services::projects::NewProject;
 use crate::services::repos::NewRepo;
 use crate::services::testing::TestDb;
-use crate::services::{CommentService, IssueLinkService, ProjectService, RepoService};
+use crate::services::{
+    CommentService, IssueLinkService, MemoryService, ProjectService, RepoService,
+};
 use crate::tenancy::PROJECT_COLORS;
+use sea_orm::TransactionTrait;
 
 mod finish;
 mod reads;
@@ -396,14 +399,53 @@ async fn a_person_edits_a_task_and_moves_it() {
 
     issues.set_due_date(id, None).await.unwrap();
     issues.set_assignee(id, None, None).await.unwrap();
-    let mut tx = db.pool.begin().await.unwrap();
-    IssueService::leave_repo_in(&mut tx, repo).await.unwrap();
+    let tx = db.orm.begin().await.unwrap();
+    IssueService::leave_repo_in(&tx, repo).await.unwrap();
     tx.commit().await.unwrap();
     let cleared = issues.get(id).await.unwrap();
     assert_eq!(
         (cleared.due_date, cleared.assignee_type, cleared.repo_id),
         (None, None, None)
     );
+}
+
+#[tokio::test]
+async fn an_unlink_whose_transaction_is_dropped_leaves_everything_as_it_was() {
+    let (db, workspace, repo) = repository().await;
+    let id = task(&db, workspace, Some(repo), 1, "todo").await;
+    MemoryService::new(&db)
+        .create(
+            workspace,
+            "repository",
+            &repo.to_string(),
+            "fact",
+            "Builds",
+            "with just",
+        )
+        .await
+        .unwrap();
+
+    let tx = db.orm.begin().await.unwrap();
+    IssueService::leave_repo_in(&tx, repo).await.unwrap();
+    MemoryService::forget_repository_in(&tx, repo)
+        .await
+        .unwrap();
+    RepoService::delete_in(&tx, repo).await.unwrap();
+    drop(tx);
+
+    assert_eq!(
+        IssueService::new(&db).get(id).await.unwrap().repo_id,
+        Some(repo)
+    );
+    let notes: i64 = sqlx::query_scalar(
+        "select count(*) from memories where scope = 'repository' and scope_ref = ?",
+    )
+    .bind(repo.to_string())
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(notes, 1);
+    assert!(RepoService::new(&db).find(repo).await.unwrap().is_some());
 }
 
 #[tokio::test]
@@ -429,8 +471,8 @@ async fn a_merge_is_recorded_with_its_revision_when_there_is_one() {
         Some("abc123")
     );
 
-    let mut tx = db.pool.begin().await.unwrap();
-    IssueService::set_repo_in(&mut tx, id, Some(repo), "2026-12-01T12:00:00+00:00")
+    let tx = db.orm.begin().await.unwrap();
+    IssueService::set_repo_in(&tx, id, Some(repo), "2026-12-01T12:00:00+00:00")
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -497,9 +539,9 @@ async fn a_repository_choice_is_replaced_and_forgotten() {
     assert_eq!(issues.repo_choice(id).await.unwrap(), None);
 
     for reason in ["first thought", "it holds the API"] {
-        let mut tx = db.pool.begin().await.unwrap();
+        let tx = db.orm.begin().await.unwrap();
         IssueService::set_repo_choice_in(
-            &mut tx,
+            &tx,
             NewRepoChoice {
                 issue_id: id,
                 repo_id: repo,
