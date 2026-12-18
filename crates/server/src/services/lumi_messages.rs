@@ -3,9 +3,17 @@
 
 use crate::db::{now_rfc3339, Db};
 use crate::model::LumiMessage;
+use crate::services::stored::row_limit;
 use anyhow::{anyhow, Result};
+use hulahoop_entity::lumi_messages::{ActiveModel, Column, Model};
+use hulahoop_entity::prelude::LumiMessages;
+use sea_orm::sea_query::SimpleExpr;
+use sea_orm::ActiveValue::Set;
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use sqlx::SqliteConnection;
 use uuid::Uuid;
+
+mod rows;
 
 /// The lists stored beside a reply, each as JSON text, `None` when empty.
 #[derive(Debug, Default, Clone, Copy)]
@@ -41,34 +49,28 @@ impl<'a> LumiMessageService<'a> {
 
     /// One message by id. A missing one is an error.
     pub async fn get(&self, id: Uuid) -> Result<LumiMessage> {
-        sqlx::query_as::<_, LumiMessage>("select * from lumi_messages where id = ?")
-            .bind(id)
-            .fetch_optional(&self.db.pool)
+        LumiMessages::find_by_id(id)
+            .one(&self.db.orm)
             .await?
-            .ok_or_else(|| anyhow!("Lumi message {id} not found"))
+            .ok_or_else(|| anyhow!("Lumi message {id} not found"))?
+            .try_into()
     }
 
     /// A workspace's whole conversation, oldest first.
     pub async fn list(&self, workspace_id: Uuid) -> Result<Vec<LumiMessage>> {
-        Ok(sqlx::query_as::<_, LumiMessage>(
-            "select * from lumi_messages where workspace_id = ? order by created_at, id",
-        )
-        .bind(workspace_id)
-        .fetch_all(&self.db.pool)
-        .await?)
+        let rows = LumiMessages::find()
+            .filter(Column::WorkspaceId.eq(workspace_id))
+            .order_by_asc(Column::CreatedAt)
+            .order_by_asc(Column::Id)
+            .all(&self.db.orm)
+            .await?;
+        messages(rows)
     }
 
     /// The last `limit` messages of a workspace's conversation, oldest first:
     /// what Lumi is reminded of when it is asked again.
     pub async fn latest(&self, workspace_id: Uuid, limit: i64) -> Result<Vec<LumiMessage>> {
-        Ok(sqlx::query_as::<_, LumiMessage>(
-            "select * from (select * from lumi_messages where workspace_id = ?
-             order by created_at desc, id desc limit ?) order by created_at, id",
-        )
-        .bind(workspace_id)
-        .bind(limit)
-        .fetch_all(&self.db.pool)
-        .await?)
+        self.last(Column::WorkspaceId.eq(workspace_id), limit).await
     }
 
     /// Store what `asked_by` asked, with what they were looking at, and the
@@ -82,25 +84,27 @@ impl<'a> LumiMessageService<'a> {
         answer_job_id: Uuid,
     ) -> Result<Uuid> {
         let id = Uuid::now_v7();
-        sqlx::query(
-            "insert into lumi_messages (id, workspace_id, role, body, context, created_at, asked_by, answer_job_id)
-             values (?, ?, 'user', ?, ?, ?, ?, ?)",
-        )
-        .bind(id)
-        .bind(workspace_id)
-        .bind(text)
-        .bind(context)
-        .bind(now_rfc3339())
-        .bind(asked_by)
-        .bind(answer_job_id)
-        .execute(&self.db.pool)
-        .await?;
+        let row = ActiveModel {
+            id: Set(id),
+            workspace_id: Set(workspace_id),
+            role: Set("user".to_string()),
+            body: Set(text.to_string()),
+            context: Set(context.map(str::to_string)),
+            created_at: Set(now_rfc3339()),
+            asked_by: Set(Some(asked_by)),
+            answer_job_id: Set(Some(answer_job_id)),
+            ..Default::default()
+        };
+        LumiMessages::insert(row)
+            .exec_without_returning(&self.db.orm)
+            .await?;
         Ok(id)
     }
 
     /// Store Lumi's answer to the job `job_id`, inside the transaction that
     /// finishes that job. A job answers once: a second reply for the same job
     /// stores nothing, and the result says whether this one was stored.
+    // sqlx: joins the transaction that finishes the runner job (engine/runner_api.rs); moves with runs, part 2 (HUL-44 sub-task 15).
     pub async fn reply_in(
         connection: &mut SqliteConnection,
         workspace_id: Uuid,
@@ -127,6 +131,7 @@ impl<'a> LumiMessageService<'a> {
 
     /// Store a routine's report inside the transaction that finishes its
     /// job; `None` when the job already has one.
+    // sqlx: joins the transaction that finishes the runner job (engine/runner_api.rs); moves with runs, part 2 (HUL-44 sub-task 15).
     pub async fn report_in(
         connection: &mut SqliteConnection,
         report: Report<'_>,
@@ -152,15 +157,27 @@ impl<'a> LumiMessageService<'a> {
 
     /// A routine's last `limit` reports, oldest first.
     pub async fn reports_of(&self, routine: Uuid, limit: i64) -> Result<Vec<LumiMessage>> {
-        Ok(sqlx::query_as::<_, LumiMessage>(
-            "select * from (select * from lumi_messages where routine_id = ?
-             order by created_at desc, id desc limit ?) order by created_at, id",
-        )
-        .bind(routine)
-        .bind(limit)
-        .fetch_all(&self.db.pool)
-        .await?)
+        self.last(Column::RoutineId.eq(routine), limit).await
     }
+
+    /// The last `limit` messages that match `which`, oldest first.
+    async fn last(&self, which: SimpleExpr, limit: i64) -> Result<Vec<LumiMessage>> {
+        let mut rows = LumiMessages::find()
+            .filter(which)
+            .order_by_desc(Column::CreatedAt)
+            .order_by_desc(Column::Id)
+            .limit(row_limit(limit))
+            .all(&self.db.orm)
+            .await?;
+        // Newest first to take the last `limit`; ids are unique, so the
+        // reverse is exactly oldest first.
+        rows.reverse();
+        messages(rows)
+    }
+}
+
+fn messages(rows: Vec<Model>) -> Result<Vec<LumiMessage>> {
+    rows.into_iter().map(LumiMessage::try_from).collect()
 }
 
 #[cfg(test)]

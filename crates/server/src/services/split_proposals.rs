@@ -6,12 +6,18 @@
 
 use crate::db::{now_rfc3339, Db};
 use anyhow::{anyhow, Result};
-use sqlx::FromRow;
+use hulahoop_entity::prelude::SplitProposals;
+use hulahoop_entity::split_proposals::{ActiveModel, Column};
+use sea_orm::sea_query::Expr;
+use sea_orm::ActiveValue::Set;
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use uuid::Uuid;
+
+mod rows;
 
 /// One proposed split, as stored. `entries` is the JSON list of sub-tasks in
 /// starting order.
-#[derive(Debug, Clone, FromRow)]
+#[derive(Debug, Clone)]
 pub struct SplitProposal {
     pub id: Uuid,
     pub workspace_id: Uuid,
@@ -59,62 +65,63 @@ impl<'a> SplitProposalService<'a> {
     /// File a proposal as open and return it.
     pub async fn create(&self, new: NewSplitProposal<'_>) -> Result<SplitProposal> {
         let id = Uuid::now_v7();
-        sqlx::query(
-            "insert into split_proposals (id, workspace_id, issue_id, run_id, agent_id, reason, entries, created_at)
-             values (?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(id)
-        .bind(new.workspace_id)
-        .bind(new.issue_id)
-        .bind(new.run_id)
-        .bind(new.agent_id)
-        .bind(new.reason)
-        .bind(new.entries)
-        .bind(now_rfc3339())
-        .execute(&self.db.pool)
-        .await?;
+        // `state` is left to its default, `open`.
+        let row = ActiveModel {
+            id: Set(id),
+            workspace_id: Set(new.workspace_id),
+            issue_id: Set(new.issue_id),
+            run_id: Set(Some(new.run_id)),
+            agent_id: Set(Some(new.agent_id)),
+            reason: Set(new.reason.to_string()),
+            entries: Set(new.entries.to_string()),
+            created_at: Set(now_rfc3339()),
+            ..Default::default()
+        };
+        SplitProposals::insert(row)
+            .exec_without_returning(&self.db.orm)
+            .await?;
         self.get(id).await
     }
 
     /// One proposal. An error when there is no such proposal.
     pub async fn get(&self, id: Uuid) -> Result<SplitProposal> {
-        sqlx::query_as::<_, SplitProposal>("select * from split_proposals where id = ?")
-            .bind(id)
-            .fetch_optional(&self.db.pool)
+        SplitProposals::find_by_id(id)
+            .one(&self.db.orm)
             .await?
+            .map(SplitProposal::from)
             .ok_or_else(|| anyhow!("no such split proposal: {id}"))
     }
 
     /// The proposal a run filed, if any.
     pub async fn for_run(&self, run_id: Uuid) -> Result<Option<SplitProposal>> {
-        Ok(
-            sqlx::query_as::<_, SplitProposal>("select * from split_proposals where run_id = ?")
-                .bind(run_id)
-                .fetch_optional(&self.db.pool)
-                .await?,
-        )
+        let row = SplitProposals::find()
+            .filter(Column::RunId.eq(run_id))
+            .one(&self.db.orm)
+            .await?;
+        Ok(row.map(SplitProposal::from))
     }
 
     /// The task's open proposal, newest first when there are several.
     pub async fn open_of(&self, issue_id: Uuid) -> Result<Option<SplitProposal>> {
-        Ok(sqlx::query_as::<_, SplitProposal>(
-            "select * from split_proposals where issue_id = ? and state = 'open'
-              order by created_at desc, id desc limit 1",
-        )
-        .bind(issue_id)
-        .fetch_optional(&self.db.pool)
-        .await?)
+        let row = SplitProposals::find()
+            .filter(Column::IssueId.eq(issue_id))
+            .filter(Column::State.eq("open"))
+            .order_by_desc(Column::CreatedAt)
+            .order_by_desc(Column::Id)
+            .one(&self.db.orm)
+            .await?;
+        Ok(row.map(SplitProposal::from))
     }
 
     /// The task's newest proposal, whatever its state.
     pub async fn newest_of(&self, issue_id: Uuid) -> Result<Option<SplitProposal>> {
-        Ok(sqlx::query_as::<_, SplitProposal>(
-            "select * from split_proposals where issue_id = ?
-              order by created_at desc, id desc limit 1",
-        )
-        .bind(issue_id)
-        .fetch_optional(&self.db.pool)
-        .await?)
+        let row = SplitProposals::find()
+            .filter(Column::IssueId.eq(issue_id))
+            .order_by_desc(Column::CreatedAt)
+            .order_by_desc(Column::Id)
+            .one(&self.db.orm)
+            .await?;
+        Ok(row.map(SplitProposal::from))
     }
 
     /// Take an open proposal out of the open ones, as `state`. `false` when
@@ -126,82 +133,78 @@ impl<'a> SplitProposalService<'a> {
         decided_by: Option<Uuid>,
         dismiss_reason: Option<&str>,
     ) -> Result<bool> {
-        let updated = sqlx::query(
-            "update split_proposals set state = ?, decided_by = ?, decided_at = ?, dismiss_reason = ?
-              where id = ? and state = 'open'",
-        )
-        .bind(state)
-        .bind(decided_by)
-        .bind(now_rfc3339())
-        .bind(dismiss_reason)
-        .bind(id)
-        .execute(&self.db.pool)
-        .await?;
-        Ok(updated.rows_affected() > 0)
+        let updated = SplitProposals::update_many()
+            .col_expr(Column::State, Expr::val(state))
+            .col_expr(Column::DecidedBy, Expr::val(decided_by))
+            .col_expr(Column::DecidedAt, Expr::val(now_rfc3339()))
+            .col_expr(Column::DismissReason, Expr::val(dismiss_reason))
+            .filter(Column::Id.eq(id))
+            .filter(Column::State.eq("open"))
+            .exec(&self.db.orm)
+            .await?;
+        Ok(updated.rows_affected > 0)
     }
 
     /// A person rejects an open proposal, with their reason. `false` when it
     /// was no longer open.
     pub async fn reject(&self, id: Uuid, by: Option<Uuid>, reason: &str) -> Result<bool> {
         let now = now_rfc3339();
-        let updated = sqlx::query(
-            "update split_proposals set state = 'dismissed', decided_by = ?, decided_at = ?,
-                    dismiss_reason = ?, rejected_at = ?
-              where id = ? and state = 'open'",
-        )
-        .bind(by)
-        .bind(&now)
-        .bind(reason)
-        .bind(&now)
-        .bind(id)
-        .execute(&self.db.pool)
-        .await?;
-        Ok(updated.rows_affected() > 0)
+        let updated = SplitProposals::update_many()
+            .col_expr(Column::State, Expr::val("dismissed"))
+            .col_expr(Column::DecidedBy, Expr::val(by))
+            .col_expr(Column::DecidedAt, Expr::val(now.as_str()))
+            .col_expr(Column::DismissReason, Expr::val(reason))
+            .col_expr(Column::RejectedAt, Expr::val(now.as_str()))
+            .filter(Column::Id.eq(id))
+            .filter(Column::State.eq("open"))
+            .exec(&self.db.orm)
+            .await?;
+        Ok(updated.rows_affected > 0)
     }
 
     /// Note that a typed answer decided nothing. `true` the first time, when
     /// the person is to be told.
     pub async fn mark_unclear(&self, id: Uuid) -> Result<bool> {
-        let updated = sqlx::query(
-            "update split_proposals set unclear_at = ? where id = ? and unclear_at is null",
-        )
-        .bind(now_rfc3339())
-        .bind(id)
-        .execute(&self.db.pool)
-        .await?;
-        Ok(updated.rows_affected() > 0)
+        let updated = SplitProposals::update_many()
+            .col_expr(Column::UnclearAt, Expr::val(now_rfc3339()))
+            .filter(Column::Id.eq(id))
+            .filter(Column::UnclearAt.is_null())
+            .exec(&self.db.orm)
+            .await?;
+        Ok(updated.rows_affected > 0)
     }
 
     /// Put a proposal back among the open ones: accepting it failed. Sub-tasks
     /// it already created stay recorded in its entries, so a retry does not
     /// create them again.
     pub async fn reopen(&self, id: Uuid) -> Result<()> {
-        sqlx::query(
-            "update split_proposals set state = 'open', decided_by = null, decided_at = null
-              where id = ? and state = 'accepted'",
-        )
-        .bind(id)
-        .execute(&self.db.pool)
-        .await?;
+        SplitProposals::update_many()
+            .col_expr(Column::State, Expr::val("open"))
+            .col_expr(Column::DecidedBy, Expr::val(Option::<Uuid>::None))
+            .col_expr(Column::DecidedAt, Expr::val(Option::<String>::None))
+            .filter(Column::Id.eq(id))
+            .filter(Column::State.eq("accepted"))
+            .exec(&self.db.orm)
+            .await?;
         Ok(())
     }
 
     /// Record the question a person answers.
     pub async fn set_comment(&self, id: Uuid, comment_id: Uuid) -> Result<()> {
-        sqlx::query("update split_proposals set comment_id = ? where id = ?")
-            .bind(comment_id)
-            .bind(id)
-            .execute(&self.db.pool)
+        SplitProposals::update_many()
+            .col_expr(Column::CommentId, Expr::val(comment_id))
+            .filter(Column::Id.eq(id))
+            .exec(&self.db.orm)
             .await?;
         Ok(())
     }
 
     /// Replace the entries, as JSON: accepting writes each created task back.
     pub async fn set_entries(&self, id: Uuid, entries: &str) -> Result<()> {
-        sqlx::query("update split_proposals set entries = ? where id = ?")
-            .bind(entries)
-            .bind(id)
-            .execute(&self.db.pool)
+        SplitProposals::update_many()
+            .col_expr(Column::Entries, Expr::val(entries))
+            .filter(Column::Id.eq(id))
+            .exec(&self.db.orm)
             .await?;
         Ok(())
     }

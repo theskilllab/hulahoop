@@ -3,11 +3,18 @@
 
 use crate::db::{now_rfc3339, Db};
 use crate::model::McpCall;
+use crate::services::stored::row_limit;
 use anyhow::Result;
+use hulahoop_entity::mcp_calls::{ActiveModel, Column};
+use hulahoop_entity::prelude::McpCalls;
+use sea_orm::sea_query::Expr;
+use sea_orm::ActiveValue::Set;
+use sea_orm::{ColumnTrait, EntityTrait, Order, QueryFilter, QueryOrder, QuerySelect};
 use uuid::Uuid;
 
 mod actions;
 mod lumi;
+mod rows;
 
 pub use actions::LumiCall;
 pub use lumi::{ArtifactTouch, Touch};
@@ -46,26 +53,26 @@ impl<'a> McpCallService<'a> {
 
     /// Add a call to the log.
     pub async fn record(&self, call: NewMcpCall<'_>) -> Result<()> {
-        sqlx::query(
-            "insert into mcp_calls (id, workspace_id, run_id, issue_id, user_id, lumi_job_id, caller, tool, arguments, ok, error, undo, artifact_id, created_at)
-             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(Uuid::now_v7())
-        .bind(call.workspace_id)
-        .bind(call.run_id)
-        .bind(call.issue_id)
-        .bind(call.user_id)
-        .bind(call.lumi_job_id)
-        .bind(call.caller)
-        .bind(call.tool)
-        .bind(call.arguments)
-        .bind(call.error.is_none())
-        .bind(call.error)
-        .bind(call.undo)
-        .bind(call.artifact_id)
-        .bind(now_rfc3339())
-        .execute(&self.db.pool)
-        .await?;
+        let row = ActiveModel {
+            id: Set(Uuid::now_v7()),
+            workspace_id: Set(call.workspace_id),
+            run_id: Set(call.run_id),
+            issue_id: Set(call.issue_id),
+            user_id: Set(call.user_id),
+            lumi_job_id: Set(call.lumi_job_id),
+            caller: Set(call.caller.to_string()),
+            tool: Set(call.tool.to_string()),
+            arguments: Set(call.arguments.to_string()),
+            ok: Set(i64::from(call.error.is_none())),
+            error: Set(call.error.map(str::to_string)),
+            undo: Set(call.undo.map(str::to_string)),
+            artifact_id: Set(call.artifact_id),
+            created_at: Set(now_rfc3339()),
+            ..Default::default()
+        };
+        McpCalls::insert(row)
+            .exec_without_returning(&self.db.orm)
+            .await?;
         Ok(())
     }
 
@@ -77,20 +84,29 @@ impl<'a> McpCallService<'a> {
         run_id: Option<Uuid>,
         limit: i64,
     ) -> Result<Vec<McpCall>> {
-        Ok(sqlx::query_as::<_, McpCall>(
-            "select id, run_id, issue_id, user_id, caller, tool, arguments, ok, error, created_at
-               from mcp_calls
-              where (? is null or issue_id = ?) and (? is null or run_id = ?)
-              order by created_at desc, rowid desc limit ?",
-        )
-        .bind(issue_id)
-        .bind(issue_id)
-        .bind(run_id)
-        .bind(run_id)
-        .bind(limit)
-        .fetch_all(&self.db.pool)
-        .await?)
+        let mut calls = McpCalls::find();
+        if let Some(issue_id) = issue_id {
+            calls = calls.filter(Column::IssueId.eq(issue_id));
+        }
+        if let Some(run_id) = run_id {
+            calls = calls.filter(Column::RunId.eq(run_id));
+        }
+        calls
+            .order_by_desc(Column::CreatedAt)
+            .order_by(rowid(), Order::Desc)
+            .limit(row_limit(limit))
+            .all(&self.db.orm)
+            .await?
+            .into_iter()
+            .map(McpCall::try_from)
+            .collect()
     }
+}
+
+/// A call's `rowid`, named with its table: the joined tables have one too,
+/// and SeaORM never aliases the base table.
+fn rowid() -> Expr {
+    Expr::cust("mcp_calls.rowid")
 }
 
 #[cfg(test)]
