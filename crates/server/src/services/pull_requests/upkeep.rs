@@ -4,6 +4,10 @@
 use super::PullRequestService;
 use crate::db::now_rfc3339;
 use anyhow::Result;
+use hulahoop_entity::prelude::PullRequests;
+use hulahoop_entity::pull_requests::Column;
+use sea_orm::sea_query::Expr;
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use uuid::Uuid;
 
 impl PullRequestService<'_> {
@@ -11,16 +15,13 @@ impl PullRequestService<'_> {
     /// just asked to run again. `running` is the stored word for running,
     /// which the caller owns.
     pub async fn mark_ci_running(&self, repo_id: Uuid, number: i64, running: &str) -> Result<()> {
-        sqlx::query(
-            "update pull_requests set ci_state = ?, ci_checked_at = ?
-              where repo_id = ? and number = ?",
-        )
-        .bind(running)
-        .bind(now_rfc3339())
-        .bind(repo_id)
-        .bind(number)
-        .execute(&self.db.pool)
-        .await?;
+        PullRequests::update_many()
+            .col_expr(Column::CiState, Expr::val(running))
+            .col_expr(Column::CiCheckedAt, Expr::val(now_rfc3339()))
+            .filter(Column::RepoId.eq(repo_id))
+            .filter(Column::Number.eq(number))
+            .exec(&self.db.orm)
+            .await?;
         Ok(())
     }
 }

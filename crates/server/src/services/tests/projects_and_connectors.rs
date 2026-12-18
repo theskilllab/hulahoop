@@ -1,8 +1,7 @@
 //! The projects, milestones, workflows and connectors services are written
 //! with SeaORM and hold no sqlx at all. The two transactions they join are
-//! opened on SeaORM. One statement from an area not yet moved runs inside
-//! them through SeaORM's raw interface: the plan fee, which costs (sub-task
-//! 9) will type.
+//! opened on SeaORM, and the plan fee written inside one of them goes through
+//! the cost plans entity, not a raw statement.
 
 const SERVICES: [(&str, &str); 4] = [
     ("projects.rs", include_str!("../projects.rs")),
@@ -56,38 +55,28 @@ fn the_four_services_hold_no_sqlx() {
     );
 }
 
-/// A statement from an area not yet moved runs raw through SeaORM inside the
-/// moved transaction, with a comment before the call naming its sub-task.
-fn runs_raw_and_names_its_sub_task(file: &str, source: &str, name: &str, sub_task: &str) {
-    let body = function(file, source, name);
+#[test]
+fn the_plan_fee_is_typed() {
+    let body = function("costs.rs", COSTS, "save_plan_fee_in");
     let signature = body[..body.iter().position(|l| l.contains('{')).unwrap_or(0) + 1].join(" ");
     assert!(
         signature.contains("ConnectionTrait"),
-        "{name} takes a SeaORM connection: {signature}"
+        "save_plan_fee_in takes a SeaORM connection: {signature}"
     );
     let strays: Vec<&str> = body
         .iter()
-        .filter(|line| !is_comment(line) && line.contains("sqlx"))
+        .filter(|line| !is_comment(line))
+        .filter(|line| {
+            ["sqlx", "execute_raw", "Statement::from_sql_and_values"]
+                .iter()
+                .any(|needle| line.contains(needle))
+        })
         .copied()
         .collect();
-    assert!(strays.is_empty(), "{name} no longer uses sqlx: {strays:?}");
-    let call = body
-        .iter()
-        .position(|line| line.contains("execute_raw"))
-        .unwrap_or_else(|| panic!("{name} runs its statement through execute_raw"));
-    let named = body[..call]
-        .iter()
-        .any(|line| is_comment(line) && line.contains(sub_task));
     assert!(
-        named,
-        "a comment before {name}'s execute_raw names {sub_task}:\n{}",
-        body.join("\n")
+        strays.is_empty(),
+        "save_plan_fee_in writes through the entity, not a raw statement: {strays:?}"
     );
-}
-
-#[test]
-fn the_plan_fee_runs_raw_until_costs_move() {
-    runs_raw_and_names_its_sub_task("costs.rs", COSTS, "save_plan_fee_in", "sub-task 9");
 }
 
 fn opens_on_sea_orm(file: &str, source: &str, name: &str) {

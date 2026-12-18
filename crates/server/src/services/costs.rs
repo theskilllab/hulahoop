@@ -7,13 +7,25 @@
 use crate::db::Db;
 use anyhow::Result;
 use chrono::Utc;
-use sea_orm::{ConnectionTrait, DbBackend, Statement};
+use hulahoop_entity::prelude::{Agents, CostPlans, CostSettings};
+use hulahoop_entity::{agents, cost_plans, cost_settings, issues, runs};
+use rows::TotalsRow;
+use sea_orm::sea_query::{Expr, ExprTrait, OnConflict, Order};
+use sea_orm::ActiveValue::Set;
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, EntityTrait, FromQueryResult, JoinType, QueryFilter, QueryOrder,
+    QuerySelect, RelationTrait,
+};
 use serde::Serialize;
-use sqlx::sqlite::SqliteRow;
-use sqlx::{AssertSqlSafe, FromRow, Row};
+use terms::{
+    date, failed, finished_in, merged_in, model, named, or_else, run, runs_of_tasks, task,
+    with_cohort, with_totals,
+};
 use uuid::Uuid;
 
 mod projects;
+mod rows;
+mod terms;
 
 pub use projects::{DailyProject, ProjectSpend};
 
@@ -41,19 +53,19 @@ pub enum By {
 }
 
 impl By {
-    fn expression(self) -> &'static str {
+    fn expression(self) -> Expr {
         match self {
-            By::Day => "date(r.finished_at)",
-            By::Agent => "coalesce(a.name, 'unknown')",
-            By::Model => MODEL,
-            By::FailureReason => "coalesce(r.failure_category, 'uncategorized')",
-            By::Connector => "coalesce(r.connector_id, 'unknown')",
+            By::Day => date(run(runs::Column::FinishedAt)),
+            By::Agent => or_else(Expr::col((Agents, agents::Column::Name)), "unknown"),
+            By::Model => model(),
+            By::FailureReason => or_else(run(runs::Column::FailureCategory), "uncategorized"),
+            By::Connector => or_else(run(runs::Column::ConnectorId), "unknown"),
         }
     }
 }
 
 /// A subscription or API plan a person recorded for a connector.
-#[derive(Debug, FromRow)]
+#[derive(Debug)]
 pub struct Plan {
     pub connector_id: String,
     pub label: String,
@@ -61,7 +73,7 @@ pub struct Plan {
     pub allowance_tokens: Option<i64>,
 }
 
-#[derive(Debug, Default, FromRow, Serialize)]
+#[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Totals {
     pub runs: i64,
@@ -84,36 +96,6 @@ pub struct Totals {
     pub tools: i64,
 }
 
-/// The model a run is counted under: the name the run reported. A run that died
-/// before its model answered reported none, and its agent may name the model by
-/// a short alias (`sonnet`), so it takes the name other runs with the same
-/// setting reported most often. Only when none ever did does the setting stand.
-const MODEL: &str = "coalesce(r.actual_model, (select named.actual_model from runs named
- where named.model = r.model and named.actual_model is not null
- group by named.actual_model order by count(*) desc, named.actual_model limit 1), r.model)";
-
-/// Fills `{MODEL}` in a query that is not built with `format!`.
-fn named(sql: &str) -> String {
-    sql.replace("{MODEL}", MODEL)
-}
-
-const TOTALS: &str = "count(*) as runs,
- sum(case when r.status = 'succeeded' then 1 else 0 end) as succeeded,
- sum(case when r.status in ('failed', 'timed_out') then 1 else 0 end) as failed,
- sum(case when r.status = 'cancelled' then 1 else 0 end) as cancelled,
- coalesce(sum(r.tokens_in),0) as tokens_in, coalesce(sum(r.tokens_out),0) as tokens_out,
- coalesce(sum(r.cache_read_tokens),0) as cache_read,
- coalesce(sum(r.cache_write_tokens),0) as cache_write,
- count(r.api_equivalent_usd) as known_cost_runs,
- coalesce(sum(r.api_equivalent_usd),0.0) as equivalent_usd,
- count(r.actual_cost_usd) as known_cash_runs,
- coalesce(sum(r.actual_cost_usd),0.0) as cash_usd,
- count(case when r.started_at is not null and r.finished_at is not null then 1 end) as active_runs,
- coalesce(sum(case when r.started_at is not null and r.finished_at is not null
-   then max(0.0,(julianday(r.finished_at)-julianday(r.started_at))*1440) end),0.0) as active_minutes,
- count(r.model_turns) as known_turn_runs, coalesce(sum(r.model_turns),0) as turns,
- count(r.tool_calls) as known_tool_runs, coalesce(sum(r.tool_calls),0) as tools";
-
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Breakdown {
@@ -131,26 +113,7 @@ pub struct DailyModel {
     pub totals: Totals,
 }
 
-impl<'r> FromRow<'r, SqliteRow> for Breakdown {
-    fn from_row(row: &'r SqliteRow) -> sqlx::Result<Self> {
-        Ok(Self {
-            label: row.try_get("label")?,
-            totals: Totals::from_row(row)?,
-        })
-    }
-}
-
-impl<'r> FromRow<'r, SqliteRow> for DailyModel {
-    fn from_row(row: &'r SqliteRow) -> sqlx::Result<Self> {
-        Ok(Self {
-            day: row.try_get("day")?,
-            model: row.try_get("model")?,
-            totals: Totals::from_row(row)?,
-        })
-    }
-}
-
-#[derive(Debug, Default, FromRow, Serialize)]
+#[derive(Debug, Default, FromQueryResult, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Cohort {
     pub tasks: i64,
@@ -177,25 +140,16 @@ pub struct ModelCohort {
     pub cohort: Cohort,
 }
 
-impl<'r> FromRow<'r, SqliteRow> for ModelCohort {
-    fn from_row(row: &'r SqliteRow) -> sqlx::Result<Self> {
-        Ok(Self {
-            label: row.try_get("label")?,
-            cohort: Cohort::from_row(row)?,
-        })
-    }
-}
-
 /// An agent and a model it has run with, so each filter can offer only what
 /// goes with the other.
-#[derive(Debug, FromRow, Serialize)]
+#[derive(Debug, FromQueryResult, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Pair {
     pub agent_id: Uuid,
     pub model: String,
 }
 
-#[derive(Debug, FromRow, Serialize)]
+#[derive(Debug, FromQueryResult, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Failure {
     pub id: Uuid,
@@ -209,27 +163,6 @@ pub struct Failure {
     pub api_equivalent_usd: Option<f64>,
 }
 
-/// The runs behind tasks merged in the window. Only the runs that match the
-/// agent and model count, so choosing an agent shows that agent's share of each
-/// task; a task none of them touched is left out. Runs after the merge are not
-/// part of the task.
-const COHORT: &str = "count(distinct i.id) as tasks, count(r.id) as runs,
- coalesce(sum(case when r.status in ('failed', 'timed_out') then 1 else 0 end),0) as failed_runs,
- coalesce(sum(case when r.status = 'succeeded' then 1 else 0 end),0) as succeeded_runs,
- coalesce(sum(r.tokens_in),0) as tokens_in, coalesce(sum(r.tokens_out),0) as tokens_out,
- count(case when r.started_at is not null then 1 end) as active_runs,
- coalesce(sum(case when r.started_at is not null
-   then max(0.0,(julianday(r.finished_at)-julianday(r.started_at))*1440) end),0.0) as active_minutes,
- count(r.api_equivalent_usd) as known_cost_runs,
- coalesce(sum(r.api_equivalent_usd),0.0) as equivalent_usd,
- count(r.model_turns) as known_turn_runs, coalesce(sum(r.model_turns),0) as turns,
- count(r.tool_calls) as known_tool_runs, coalesce(sum(r.tool_calls),0) as tools
- from issues i join runs r on r.issue_id = i.id
-   and r.finished_at is not null and julianday(r.finished_at) <= julianday(i.merged_at)
- where i.workspace_id = ? and i.merged_at is not null
-   and unixepoch(i.merged_at) >= ? and unixepoch(i.merged_at) < ?
-   and (? is null or r.agent_id = ?) and (? is null or {MODEL} = ?)";
-
 /// Reads of what runs cost, and the budget and plans. It holds the database.
 pub struct CostService<'a> {
     db: &'a Db,
@@ -242,168 +175,133 @@ impl<'a> CostService<'a> {
 
     /// The sums over every run in scope.
     pub async fn totals(&self, scope: Scope<'_>) -> Result<Totals> {
-        let sql = format!(
-            "select {TOTALS} from runs r join issues i on i.id = r.issue_id
-        where i.workspace_id = ? and unixepoch(r.finished_at) >= ? and unixepoch(r.finished_at) < ?
-        and (? is null or r.agent_id = ?) and (? is null or {MODEL} = ?)"
-        );
-        Ok(sqlx::query_as(AssertSqlSafe(sql))
-            .bind(scope.workspace_id)
-            .bind(scope.start)
-            .bind(scope.end)
-            .bind(scope.agent_id)
-            .bind(scope.agent_id)
-            .bind(scope.model)
-            .bind(scope.model)
-            .fetch_one(&self.db.pool)
-            .await?)
+        let row = with_totals(runs_of_tasks())
+            .filter(finished_in(scope))
+            .into_model::<TotalsRow>()
+            .one(&self.db.orm)
+            .await?;
+        Ok(row.map(Totals::from).unwrap_or_default())
     }
 
     /// The same sums per group, dearest first.
     pub async fn breakdown(&self, scope: Scope<'_>, by: By) -> Result<Vec<Breakdown>> {
         let dimension = by.expression();
-        let status = if by == By::FailureReason {
-            "and r.status in ('failed', 'timed_out')"
-        } else {
-            ""
-        };
-        let sql = format!("select {dimension} as label, {TOTALS} from runs r join issues i on i.id = r.issue_id left join agents a on a.id = r.agent_id
-        where i.workspace_id = ? and unixepoch(r.finished_at) >= ? and unixepoch(r.finished_at) < ?
-        and (? is null or r.agent_id = ?) and (? is null or {MODEL} = ?) {status}
-        group by {dimension} order by equivalent_usd desc, runs desc");
-        Ok(sqlx::query_as(AssertSqlSafe(sql))
-            .bind(scope.workspace_id)
-            .bind(scope.start)
-            .bind(scope.end)
-            .bind(scope.agent_id)
-            .bind(scope.agent_id)
-            .bind(scope.model)
-            .bind(scope.model)
-            .fetch_all(&self.db.pool)
+        let mut runs = with_totals(
+            runs_of_tasks()
+                .join(JoinType::LeftJoin, runs::Relation::Agents.def())
+                .expr_as(dimension.clone(), "label"),
+        )
+        .filter(finished_in(scope));
+        if by == By::FailureReason {
+            runs = runs.filter(failed());
+        }
+        Ok(runs
+            .group_by(dimension)
+            .order_by(named("equivalent_usd"), Order::Desc)
+            .order_by(named("runs"), Order::Desc)
+            .into_model::<Breakdown>()
+            .all(&self.db.orm)
             .await?)
     }
 
     /// The sums per day and model, in date order.
     pub async fn daily_models(&self, scope: Scope<'_>) -> Result<Vec<DailyModel>> {
-        Ok(sqlx::query_as(AssertSqlSafe(format!(
-            "select date(r.finished_at) as day, {MODEL} as model, {TOTALS}
-        from runs r join issues i on i.id = r.issue_id where i.workspace_id = ?
-        and unixepoch(r.finished_at) >= ? and unixepoch(r.finished_at) < ?
-        and (? is null or r.agent_id = ?) and (? is null or {MODEL} = ?)
-        group by day, model order by day, model"
-        )))
-        .bind(scope.workspace_id)
-        .bind(scope.start)
-        .bind(scope.end)
-        .bind(scope.agent_id)
-        .bind(scope.agent_id)
-        .bind(scope.model)
-        .bind(scope.model)
-        .fetch_all(&self.db.pool)
-        .await?)
+        let runs = runs_of_tasks()
+            .expr_as(date(run(runs::Column::FinishedAt)), "day")
+            .expr_as(model(), "model");
+        Ok(with_totals(runs)
+            .filter(finished_in(scope))
+            .group_by(named("day"))
+            .group_by(named("model"))
+            .order_by(named("day"), Order::Asc)
+            .order_by(named("model"), Order::Asc)
+            .into_model::<DailyModel>()
+            .all(&self.db.orm)
+            .await?)
     }
 
     /// What the tasks merged in scope took.
     pub async fn cohort(&self, scope: Scope<'_>) -> Result<Cohort> {
-        Ok(
-            sqlx::query_as(AssertSqlSafe(named(&format!("select {COHORT}"))))
-                .bind(scope.workspace_id)
-                .bind(scope.start)
-                .bind(scope.end)
-                .bind(scope.agent_id)
-                .bind(scope.agent_id)
-                .bind(scope.model)
-                .bind(scope.model)
-                .fetch_one(&self.db.pool)
-                .await?,
-        )
+        let row = with_cohort(runs_of_tasks())
+            .filter(merged_in(scope))
+            .into_model::<Cohort>()
+            .one(&self.db.orm)
+            .await?;
+        Ok(row.unwrap_or_default())
     }
 
     /// The same cohort split by model: what each model spent on the merged
     /// tasks it worked on.
     pub async fn model_cohorts(&self, scope: Scope<'_>) -> Result<Vec<ModelCohort>> {
-        Ok(sqlx::query_as(AssertSqlSafe(named(&format!(
-            "select {MODEL} as label, {COHORT} group by label order by label"
-        ))))
-        .bind(scope.workspace_id)
-        .bind(scope.start)
-        .bind(scope.end)
-        .bind(scope.agent_id)
-        .bind(scope.agent_id)
-        .bind(scope.model)
-        .bind(scope.model)
-        .fetch_all(&self.db.pool)
-        .await?)
+        Ok(with_cohort(runs_of_tasks().expr_as(model(), "label"))
+            .filter(merged_in(scope))
+            .group_by(named("label"))
+            .order_by(named("label"), Order::Asc)
+            .into_model::<ModelCohort>()
+            .all(&self.db.orm)
+            .await?)
     }
 
     /// Every agent and model that have finished a run together in a workspace.
     pub async fn pairs(&self, workspace_id: Uuid) -> Result<Vec<Pair>> {
-        Ok(sqlx::query_as(AssertSqlSafe(named(
-            "select distinct r.agent_id, {MODEL} as model
-        from runs r join issues i on i.id = r.issue_id
-        where i.workspace_id = ? and r.agent_id is not null and r.finished_at is not null
-        order by model",
-        )))
-        .bind(workspace_id)
-        .fetch_all(&self.db.pool)
-        .await?)
+        Ok(runs_of_tasks()
+            .distinct()
+            .column(runs::Column::AgentId)
+            .expr_as(model(), "model")
+            .filter(task(issues::Column::WorkspaceId).eq(workspace_id))
+            .filter(run(runs::Column::AgentId).is_not_null())
+            .filter(run(runs::Column::FinishedAt).is_not_null())
+            .order_by(named("model"), Order::Asc)
+            .into_model::<Pair>()
+            .all(&self.db.orm)
+            .await?)
     }
 
     /// How many open tasks had a failed or timed-out run in scope: not merged
     /// and not abandoned.
     pub async fn unsuccessful_tasks(&self, scope: Scope<'_>) -> Result<i64> {
-        Ok(sqlx::query_scalar(AssertSqlSafe(named(
-            "select count(distinct i.id) from issues i join runs r on r.issue_id = i.id
-        where i.workspace_id = ? and i.merged_at is null and i.abandon_reason is null and r.status in ('failed', 'timed_out')
-        and unixepoch(r.finished_at) >= ? and unixepoch(r.finished_at) < ?
-        and (? is null or r.agent_id = ?) and (? is null or {MODEL} = ?)",
-        )))
-        .bind(scope.workspace_id)
-        .bind(scope.start)
-        .bind(scope.end)
-        .bind(scope.agent_id)
-        .bind(scope.agent_id)
-        .bind(scope.model)
-        .bind(scope.model)
-        .fetch_one(&self.db.pool)
-        .await?)
+        let count = runs_of_tasks()
+            .expr(task(issues::Column::Id).count_distinct())
+            .filter(finished_in(scope))
+            .filter(task(issues::Column::MergedAt).is_null())
+            .filter(task(issues::Column::AbandonReason).is_null())
+            .filter(failed())
+            .into_tuple::<i64>()
+            .one(&self.db.orm)
+            .await?;
+        Ok(count.unwrap_or(0))
     }
 
-    /// The newest `limit` failed or timed-out runs in scope.
+    /// The newest `limit` failed or timed-out runs in scope. A negative limit
+    /// leaves the list whole, as SQLite's `limit -1` did.
     pub async fn failures(&self, scope: Scope<'_>, limit: i64) -> Result<Vec<Failure>> {
-        Ok(sqlx::query_as(AssertSqlSafe(named(
-            "select r.id, i.id as issue_id,
-        i.issue_key, i.title as issue_title,
-        coalesce(a.name,'unknown') as agent, {MODEL} as model, coalesce(r.failure_category,'uncategorized') as reason,
-        r.finished_at, r.api_equivalent_usd
-        from runs r join issues i on i.id = r.issue_id
-        left join agents a on a.id = r.agent_id
-        where i.workspace_id = ? and r.status in ('failed', 'timed_out')
-        and unixepoch(r.finished_at) >= ? and unixepoch(r.finished_at) < ?
-        and (? is null or r.agent_id = ?) and (? is null or {MODEL} = ?)
-        order by r.finished_at desc limit ?",
-        )))
-        .bind(scope.workspace_id)
-        .bind(scope.start)
-        .bind(scope.end)
-        .bind(scope.agent_id)
-        .bind(scope.agent_id)
-        .bind(scope.model)
-        .bind(scope.model)
-        .bind(limit)
-        .fetch_all(&self.db.pool)
-        .await?)
+        Ok(runs_of_tasks()
+            .join(JoinType::LeftJoin, runs::Relation::Agents.def())
+            .column(runs::Column::Id)
+            .column_as(issues::Column::Id, "issue_id")
+            .column(issues::Column::IssueKey)
+            .column_as(issues::Column::Title, "issue_title")
+            .expr_as(By::Agent.expression(), "agent")
+            .expr_as(model(), "model")
+            .expr_as(By::FailureReason.expression(), "reason")
+            .column(runs::Column::FinishedAt)
+            .column(runs::Column::ApiEquivalentUsd)
+            .filter(finished_in(scope))
+            .filter(failed())
+            .order_by(run(runs::Column::FinishedAt), Order::Desc)
+            .limit(u64::try_from(limit).ok())
+            .into_model::<Failure>()
+            .all(&self.db.orm)
+            .await?)
     }
 
     /// A workspace's monthly API budget in dollars and its success target in
     /// percent. `None` when neither was ever set.
     pub async fn settings(&self, workspace_id: Uuid) -> Result<Option<(Option<f64>, Option<f64>)>> {
-        Ok(sqlx::query_as(
-            "select api_budget_usd, success_target_percent from cost_settings where workspace_id = ?",
-        )
-        .bind(workspace_id)
-        .fetch_optional(&self.db.pool)
-        .await?)
+        let row = CostSettings::find_by_id(workspace_id)
+            .one(&self.db.orm)
+            .await?;
+        Ok(row.map(|row| (row.api_budget_usd, row.success_target_percent)))
     }
 
     /// Set a workspace's budget and success target, replacing both.
@@ -413,28 +311,34 @@ impl<'a> CostService<'a> {
         budget: Option<f64>,
         target: Option<f64>,
     ) -> Result<()> {
-        sqlx::query(
-            "insert into cost_settings (workspace_id,api_budget_usd,success_target_percent,updated_at)
-        values (?,?,?,?) on conflict(workspace_id) do update set api_budget_usd=excluded.api_budget_usd,
-        success_target_percent=excluded.success_target_percent, updated_at=excluded.updated_at",
-        )
-        .bind(workspace_id)
-        .bind(budget)
-        .bind(target)
-        .bind(Utc::now().to_rfc3339())
-        .execute(&self.db.pool)
-        .await?;
+        let row = cost_settings::ActiveModel {
+            workspace_id: Set(workspace_id),
+            api_budget_usd: Set(budget),
+            success_target_percent: Set(target),
+            updated_at: Set(Utc::now().to_rfc3339()),
+        };
+        let replace = OnConflict::column(cost_settings::Column::WorkspaceId)
+            .update_columns([
+                cost_settings::Column::ApiBudgetUsd,
+                cost_settings::Column::SuccessTargetPercent,
+                cost_settings::Column::UpdatedAt,
+            ])
+            .to_owned();
+        CostSettings::insert(row)
+            .on_conflict(replace)
+            .exec_without_returning(&self.db.orm)
+            .await?;
         Ok(())
     }
 
     /// A workspace's plans, by label.
     pub async fn plans(&self, workspace_id: Uuid) -> Result<Vec<Plan>> {
-        Ok(sqlx::query_as::<_, Plan>(
-            "select connector_id, label, monthly_fee_usd, allowance_tokens from cost_plans where workspace_id = ? order by label",
-        )
-        .bind(workspace_id)
-        .fetch_all(&self.db.pool)
-        .await?)
+        let rows = CostPlans::find()
+            .filter(cost_plans::Column::WorkspaceId.eq(workspace_id))
+            .order_by_asc(cost_plans::Column::Label)
+            .all(&self.db.orm)
+            .await?;
+        Ok(rows.into_iter().map(Plan::from).collect())
     }
 
     /// Record a connector's plan, replacing the one it had.
@@ -446,18 +350,14 @@ impl<'a> CostService<'a> {
         fee: f64,
         allowance: Option<i64>,
     ) -> Result<()> {
-        sqlx::query(
-            "insert into cost_plans (workspace_id,connector_id,label,monthly_fee_usd,allowance_tokens)
-        values (?,?,?,?,?) on conflict(workspace_id,connector_id) do update set
-        label=excluded.label, monthly_fee_usd=excluded.monthly_fee_usd, allowance_tokens=excluded.allowance_tokens",
-        )
-        .bind(workspace_id)
-        .bind(connector)
-        .bind(label)
-        .bind(fee)
-        .bind(allowance)
-        .execute(&self.db.pool)
-        .await?;
+        let row = plan_row(workspace_id, connector, label, fee, allowance);
+        let replace = plan_conflict()
+            .update_column(cost_plans::Column::AllowanceTokens)
+            .to_owned();
+        CostPlans::insert(row)
+            .on_conflict(replace)
+            .exec_without_returning(&self.db.orm)
+            .await?;
         Ok(())
     }
 
@@ -470,18 +370,38 @@ impl<'a> CostService<'a> {
         label: &str,
         fee: f64,
     ) -> Result<()> {
-        let statement = Statement::from_sql_and_values(
-            DbBackend::Sqlite,
-            "insert into cost_plans (workspace_id, connector_id, label, monthly_fee_usd, allowance_tokens)
-             values (?, ?, ?, ?, null)
-             on conflict(workspace_id, connector_id) do update set
-                 label = excluded.label, monthly_fee_usd = excluded.monthly_fee_usd",
-            [workspace_id.into(), connector.into(), label.into(), fee.into()],
-        );
-        // Raw until costs move (HUL-44 sub-task 9): the opener is on SeaORM, the rest of this file is not.
-        connection.execute_raw(statement).await?;
+        CostPlans::insert(plan_row(workspace_id, connector, label, fee, None))
+            .on_conflict(plan_conflict())
+            .exec_without_returning(connection)
+            .await?;
         Ok(())
     }
+}
+
+fn plan_row(
+    workspace_id: Uuid,
+    connector: &str,
+    label: &str,
+    fee: f64,
+    allowance: Option<i64>,
+) -> cost_plans::ActiveModel {
+    cost_plans::ActiveModel {
+        workspace_id: Set(workspace_id),
+        connector_id: Set(connector.to_owned()),
+        label: Set(label.to_owned()),
+        monthly_fee_usd: Set(fee),
+        allowance_tokens: Set(allowance),
+    }
+}
+
+/// A plan replaces the label and fee of the connector's plan it meets.
+fn plan_conflict() -> OnConflict {
+    OnConflict::columns([
+        cost_plans::Column::WorkspaceId,
+        cost_plans::Column::ConnectorId,
+    ])
+    .update_columns([cost_plans::Column::Label, cost_plans::Column::MonthlyFeeUsd])
+    .to_owned()
 }
 
 #[cfg(test)]

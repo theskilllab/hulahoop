@@ -4,10 +4,14 @@
 use super::PullRequestService;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
+use hulahoop_entity::prelude::PullRequestComments;
+use hulahoop_entity::pull_request_comments::{ActiveModel, Column};
+use sea_orm::sea_query::Expr;
+use sea_orm::ActiveValue::Set;
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, TransactionTrait};
 use uuid::Uuid;
 
 /// A comment waiting to be sent with a review.
-#[derive(sqlx::FromRow)]
 pub struct PendingComment {
     pub id: Uuid,
     pub path: String,
@@ -24,14 +28,16 @@ impl PullRequestService<'_> {
         repo_id: Uuid,
         number: i64,
     ) -> Result<Vec<PendingComment>> {
-        Ok(sqlx::query_as::<_, PendingComment>(
-            "select id, path, line, side, body, created_at from pull_request_comments
-              where repo_id = ? and number = ? order by created_at, id",
-        )
-        .bind(repo_id)
-        .bind(number)
-        .fetch_all(&self.db.pool)
-        .await?)
+        PullRequestComments::find()
+            .filter(Column::RepoId.eq(repo_id))
+            .filter(Column::Number.eq(number))
+            .order_by_asc(Column::CreatedAt)
+            .order_by_asc(Column::Id)
+            .all(&self.db.orm)
+            .await?
+            .into_iter()
+            .map(PendingComment::try_from)
+            .collect()
     }
 
     /// Keep a comment until a review sends it, under the name of who wrote it.
@@ -42,42 +48,38 @@ impl PullRequestService<'_> {
         comment: &PendingComment,
         author_login: &str,
     ) -> Result<()> {
-        sqlx::query(
-            "insert into pull_request_comments
-               (id, repo_id, number, path, line, side, body, author_login, created_at)
-             values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(comment.id)
-        .bind(repo_id)
-        .bind(number)
-        .bind(&comment.path)
-        .bind(comment.line)
-        .bind(&comment.side)
-        .bind(&comment.body)
-        .bind(author_login)
-        .bind(comment.created_at.to_rfc3339())
-        .execute(&self.db.pool)
-        .await?;
+        let row = ActiveModel {
+            id: Set(comment.id),
+            repo_id: Set(repo_id),
+            number: Set(number),
+            path: Set(comment.path.clone()),
+            line: Set(comment.line),
+            side: Set(comment.side.clone()),
+            body: Set(comment.body.clone()),
+            author_login: Set(author_login.to_owned()),
+            created_at: Set(comment.created_at.to_rfc3339()),
+        };
+        PullRequestComments::insert(row)
+            .exec_without_returning(&self.db.orm)
+            .await?;
         Ok(())
     }
 
     /// Drop one waiting comment. Returns whether there was one.
     pub async fn delete_comment(&self, id: Uuid) -> Result<bool> {
-        let done = sqlx::query("delete from pull_request_comments where id = ?")
-            .bind(id)
-            .execute(&self.db.pool)
+        let done = PullRequestComments::delete_by_id(id)
+            .exec(&self.db.orm)
             .await?;
-        Ok(done.rows_affected() > 0)
+        Ok(done.rows_affected > 0)
     }
 
-    /// Drop the comments a review just carried to GitHub, all or none.
+    /// Drop the comments a review just carried to GitHub, all or none. One
+    /// delete per comment: a single `in` list could pass SQLite's limit on
+    /// bound values.
     pub async fn delete_comments(&self, ids: &[Uuid]) -> Result<()> {
-        let mut tx = self.db.pool.begin().await?;
+        let tx = self.db.orm.begin().await?;
         for id in ids {
-            sqlx::query("delete from pull_request_comments where id = ?")
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
+            PullRequestComments::delete_by_id(*id).exec(&tx).await?;
         }
         tx.commit().await?;
         Ok(())
@@ -86,9 +88,9 @@ impl PullRequestService<'_> {
     /// Put a person's GitHub name on every waiting comment. They were written
     /// before a token said who "you" is.
     pub async fn name_comments(&self, author_login: &str) -> Result<()> {
-        sqlx::query("update pull_request_comments set author_login = ?")
-            .bind(author_login)
-            .execute(&self.db.pool)
+        PullRequestComments::update_many()
+            .col_expr(Column::AuthorLogin, Expr::val(author_login))
+            .exec(&self.db.orm)
             .await?;
         Ok(())
     }
