@@ -48,7 +48,9 @@ impl<'a> RepoService<'a> {
 
     /// One repository by id, or `None` when it has been unlinked.
     pub async fn find(&self, id: Uuid) -> Result<Option<Repo>> {
-        let row = Repos::find_by_id(id).one(&self.db.orm).await?;
+        // Boxed: SeaORM's future is large, and the many callers that hold it
+        // inline outgrew a 2 MiB thread stack on macOS.
+        let row = Box::pin(Repos::find_by_id(id).one(&self.db.orm)).await?;
         row.map(Repo::try_from).transpose()
     }
 

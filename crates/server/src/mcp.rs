@@ -343,25 +343,27 @@ async fn run_call(
     if let Some(sentence) = effects::refusal(&effects::effect(name), ask) {
         return Err(anyhow!(sentence));
     }
+    // Boxed: each tool table's future is large, and held inline in a caller's
+    // future it outgrew a 2 MiB thread stack on macOS.
     match caller {
         Caller::Run { run, issue } => {
             touched.workspace = Some(issue.workspace_id);
             touched.issue = Some(issue.id);
-            run_tools::call(engine, run, issue, name, args).await
+            Box::pin(run_tools::call(engine, run, issue, name, args)).await
         }
         Caller::Person { user } => {
             let actor = Actor {
                 user: *user,
                 lumi: None,
             };
-            person_tools::call(engine, &actor, name, args, touched).await
+            Box::pin(person_tools::call(engine, &actor, name, args, touched)).await
         }
         Caller::Lumi { user, ask } => {
             let actor = Actor {
                 user: *user,
                 lumi: Some(*ask),
             };
-            person_tools::call(engine, &actor, name, args, touched).await
+            Box::pin(person_tools::call(engine, &actor, name, args, touched)).await
         }
     }
 }
