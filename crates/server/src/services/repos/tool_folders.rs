@@ -5,13 +5,21 @@
 //! all (the home folder, Hulahoop's data, credentials) is the runner's call,
 //! since only the runner knows its machine.
 
+use super::rows::ToolFolderRow;
 use super::RepoService;
 use crate::db::now_rfc3339;
 use anyhow::{anyhow, bail, Result};
 use async_graphql::SimpleObject;
 use chrono::{DateTime, Utc};
 use hulahoop_core::environment;
-use sqlx::AssertSqlSafe;
+use hulahoop_entity::prelude::RepoToolFolders;
+use hulahoop_entity::repo_tool_folders::{ActiveModel, Column, Relation};
+use hulahoop_entity::{agents, issues, runs, users};
+use sea_orm::sea_query::{Asterisk, Expr, ExprTrait};
+use sea_orm::ActiveValue::Set;
+use sea_orm::{
+    ColumnTrait, EntityTrait, JoinType, QueryFilter, QueryOrder, QuerySelect, RelationTrait, Select,
+};
 use uuid::Uuid;
 
 /// The longest folder path, in bytes.
@@ -55,46 +63,6 @@ pub struct ToolFolder {
     pub decided_at: Option<DateTime<Utc>>,
 }
 
-/// A folder as the database holds it, before `on_path` is split.
-#[derive(sqlx::FromRow)]
-struct Row {
-    id: Uuid,
-    repo_id: Uuid,
-    path: String,
-    on_path: String,
-    why: String,
-    state: String,
-    asked_by: Option<String>,
-    issue_key: Option<String>,
-    asked_by_run: Option<Uuid>,
-    asked_in_issue: Option<Uuid>,
-    decided_by: Option<Uuid>,
-    decider: Option<String>,
-    created_at: DateTime<Utc>,
-    decided_at: Option<DateTime<Utc>>,
-}
-
-impl From<Row> for ToolFolder {
-    fn from(row: Row) -> Self {
-        ToolFolder {
-            id: row.id,
-            repo_id: row.repo_id,
-            path: row.path,
-            on_path: row.on_path.lines().map(str::to_string).collect(),
-            why: row.why,
-            state: row.state,
-            asked_by: row.asked_by,
-            issue_key: row.issue_key,
-            asked_by_run: row.asked_by_run,
-            asked_in_issue: row.asked_in_issue,
-            decided_by: row.decided_by,
-            decider: row.decider,
-            created_at: row.created_at,
-            decided_at: row.decided_at,
-        }
-    }
-}
-
 /// What a run asks for.
 #[derive(Debug, Clone)]
 pub struct Asked {
@@ -121,47 +89,61 @@ pub enum Asking {
     Refused,
 }
 
-const SELECT: &str = "select f.id, f.repo_id, f.path, f.on_path, f.why, f.state,
-        a.name as asked_by, i.issue_key, f.asked_by_run, f.asked_in_issue,
-        f.decided_by, u.name as decider, f.created_at, f.decided_at
-    from repo_tool_folders f
-    left join runs r on r.id = f.asked_by_run
-    left join agents a on a.id = r.agent_id
-    left join issues i on i.id = f.asked_in_issue
-    left join users u on u.id = f.decided_by";
+/// Every folder with the names of who asked for and decided it; callers add
+/// filters and read it with `.into_model::<ToolFolderRow>()`.
+fn joined() -> Select<RepoToolFolders> {
+    RepoToolFolders::find()
+        .column_as(agents::Column::Name, "asked_by")
+        .column_as(issues::Column::IssueKey, "issue_key")
+        .column_as(users::Column::Name, "decider")
+        .join(JoinType::LeftJoin, Relation::Runs.def())
+        .join(JoinType::LeftJoin, runs::Relation::Agents.def())
+        .join(JoinType::LeftJoin, Relation::Issues.def())
+        .join(JoinType::LeftJoin, Relation::Users.def())
+}
+
+/// Rows turned into folders, in the order they came.
+fn folders(rows: Vec<ToolFolderRow>) -> Result<Vec<ToolFolder>> {
+    rows.into_iter().map(ToolFolder::try_from).collect()
+}
 
 impl RepoService<'_> {
     /// Every folder a repository records, whatever its state, oldest first.
     pub async fn tool_folders(&self, repo_id: Uuid) -> Result<Vec<ToolFolder>> {
-        let rows = sqlx::query_as::<_, Row>(AssertSqlSafe(format!(
-            "{SELECT} where f.repo_id = ? order by f.created_at, f.id"
-        )))
-        .bind(repo_id)
-        .fetch_all(&self.db.pool)
-        .await?;
-        Ok(rows.into_iter().map(ToolFolder::from).collect())
+        folders(
+            joined()
+                .filter(Column::RepoId.eq(repo_id))
+                .order_by_asc(Column::CreatedAt)
+                .order_by_asc(Column::Id)
+                .into_model::<ToolFolderRow>()
+                .all(&self.db.orm)
+                .await?,
+        )
     }
 
     /// The folder with that id.
     pub async fn tool_folder(&self, id: Uuid) -> Result<ToolFolder> {
-        let row = sqlx::query_as::<_, Row>(AssertSqlSafe(format!("{SELECT} where f.id = ?")))
-            .bind(id)
-            .fetch_optional(&self.db.pool)
+        let row = joined()
+            .filter(Column::Id.eq(id))
+            .into_model::<ToolFolderRow>()
+            .one(&self.db.orm)
             .await?
             .ok_or_else(|| anyhow!("no tool folder with that id"))?;
-        Ok(row.into())
+        ToolFolder::try_from(row)
     }
 
     /// The folders run `run_id` asked for that nobody has decided yet.
     pub async fn pending_asked_by(&self, run_id: Uuid) -> Result<Vec<ToolFolder>> {
-        let rows = sqlx::query_as::<_, Row>(AssertSqlSafe(format!(
-            "{SELECT} where f.asked_by_run = ? and f.state = 'pending'
-             order by f.created_at, f.id"
-        )))
-        .bind(run_id)
-        .fetch_all(&self.db.pool)
-        .await?;
-        Ok(rows.into_iter().map(ToolFolder::from).collect())
+        folders(
+            joined()
+                .filter(Column::AskedByRun.eq(run_id))
+                .filter(Column::State.eq("pending"))
+                .order_by_asc(Column::CreatedAt)
+                .order_by_asc(Column::Id)
+                .into_model::<ToolFolderRow>()
+                .all(&self.db.orm)
+                .await?,
+        )
     }
 
     /// A run asks for a folder. A folder the repository already records is
@@ -183,21 +165,21 @@ impl RepoService<'_> {
         }
         self.check_room(repo_id).await?;
         let id = Uuid::now_v7();
-        sqlx::query(
-            "insert into repo_tool_folders
-               (id, repo_id, path, on_path, why, state, asked_by_run, asked_in_issue, created_at)
-             values (?, ?, ?, ?, ?, 'pending', ?, ?, ?)",
-        )
-        .bind(id)
-        .bind(repo_id)
-        .bind(&asked.path)
-        .bind(asked.on_path.join("\n"))
-        .bind(why)
-        .bind(asked.run_id)
-        .bind(asked.issue_id)
-        .bind(now_rfc3339())
-        .execute(&self.db.pool)
-        .await?;
+        let row = ActiveModel {
+            id: Set(id),
+            repo_id: Set(repo_id),
+            path: Set(asked.path.clone()),
+            on_path: Set(asked.on_path.join("\n")),
+            why: Set(why.to_owned()),
+            state: Set("pending".to_owned()),
+            asked_by_run: Set(Some(asked.run_id)),
+            asked_in_issue: Set(Some(asked.issue_id)),
+            created_at: Set(now_rfc3339()),
+            ..Default::default()
+        };
+        RepoToolFolders::insert(row)
+            .exec_without_returning(&self.db.orm)
+            .await?;
         Ok(Asking::New(self.tool_folder(id).await?))
     }
 
@@ -217,36 +199,34 @@ impl RepoService<'_> {
         check_why(why)?;
         let now = now_rfc3339();
         if let Some(existing) = self.folder_at(repo_id, path).await? {
-            sqlx::query(
-                "update repo_tool_folders set on_path = ?, why = ?, state = 'approved',
-                   decided_by = ?, decided_at = ? where id = ?",
-            )
-            .bind(on_path.join("\n"))
-            .bind(why)
-            .bind(user_id)
-            .bind(&now)
-            .bind(existing.id)
-            .execute(&self.db.pool)
-            .await?;
+            RepoToolFolders::update_many()
+                .col_expr(Column::OnPath, Expr::val(on_path.join("\n")))
+                .col_expr(Column::Why, Expr::val(why))
+                .col_expr(Column::State, Expr::val("approved"))
+                .col_expr(Column::DecidedBy, Expr::val(user_id))
+                .col_expr(Column::DecidedAt, Expr::val(&now))
+                .filter(Column::Id.eq(existing.id))
+                .exec(&self.db.orm)
+                .await?;
             return self.tool_folder(existing.id).await;
         }
         self.check_room(repo_id).await?;
         let id = Uuid::now_v7();
-        sqlx::query(
-            "insert into repo_tool_folders
-               (id, repo_id, path, on_path, why, state, decided_by, created_at, decided_at)
-             values (?, ?, ?, ?, ?, 'approved', ?, ?, ?)",
-        )
-        .bind(id)
-        .bind(repo_id)
-        .bind(path)
-        .bind(on_path.join("\n"))
-        .bind(why)
-        .bind(user_id)
-        .bind(&now)
-        .bind(&now)
-        .execute(&self.db.pool)
-        .await?;
+        let row = ActiveModel {
+            id: Set(id),
+            repo_id: Set(repo_id),
+            path: Set(path.to_owned()),
+            on_path: Set(on_path.join("\n")),
+            why: Set(why.to_owned()),
+            state: Set("approved".to_owned()),
+            decided_by: Set(Some(user_id)),
+            created_at: Set(now.clone()),
+            decided_at: Set(Some(now)),
+            ..Default::default()
+        };
+        RepoToolFolders::insert(row)
+            .exec_without_returning(&self.db.orm)
+            .await?;
         self.tool_folder(id).await
     }
 
@@ -258,16 +238,14 @@ impl RepoService<'_> {
         approve: bool,
     ) -> Result<ToolFolder> {
         let state = if approve { "approved" } else { "refused" };
-        let updated = sqlx::query(
-            "update repo_tool_folders set state = ?, decided_by = ?, decided_at = ? where id = ?",
-        )
-        .bind(state)
-        .bind(user_id)
-        .bind(now_rfc3339())
-        .bind(id)
-        .execute(&self.db.pool)
-        .await?;
-        if updated.rows_affected() == 0 {
+        let updated = RepoToolFolders::update_many()
+            .col_expr(Column::State, Expr::val(state))
+            .col_expr(Column::DecidedBy, Expr::val(user_id))
+            .col_expr(Column::DecidedAt, Expr::val(now_rfc3339()))
+            .filter(Column::Id.eq(id))
+            .exec(&self.db.orm)
+            .await?;
+        if updated.rows_affected == 0 {
             bail!("no tool folder with that id");
         }
         self.tool_folder(id).await
@@ -275,22 +253,18 @@ impl RepoService<'_> {
 
     /// Forget a folder; no run reads it again.
     pub async fn remove_tool_folder(&self, id: Uuid) -> Result<()> {
-        sqlx::query("delete from repo_tool_folders where id = ?")
-            .bind(id)
-            .execute(&self.db.pool)
-            .await?;
+        RepoToolFolders::delete_by_id(id).exec(&self.db.orm).await?;
         Ok(())
     }
 
     async fn folder_at(&self, repo_id: Uuid, path: &str) -> Result<Option<ToolFolder>> {
-        let row = sqlx::query_as::<_, Row>(AssertSqlSafe(format!(
-            "{SELECT} where f.repo_id = ? and f.path = ?"
-        )))
-        .bind(repo_id)
-        .bind(path)
-        .fetch_optional(&self.db.pool)
-        .await?;
-        Ok(row.map(ToolFolder::from))
+        let row = joined()
+            .filter(Column::RepoId.eq(repo_id))
+            .filter(Column::Path.eq(path))
+            .into_model::<ToolFolderRow>()
+            .one(&self.db.orm)
+            .await?;
+        row.map(ToolFolder::try_from).transpose()
     }
 
     /// Refuse unless the repository's recorded environment takes tool folders.
@@ -306,12 +280,14 @@ impl RepoService<'_> {
     }
 
     async fn check_room(&self, repo_id: Uuid) -> Result<()> {
-        let count: i64 =
-            sqlx::query_scalar("select count(*) from repo_tool_folders where repo_id = ?")
-                .bind(repo_id)
-                .fetch_one(&self.db.pool)
-                .await?;
-        if count >= FOLDER_LIMIT {
+        let count: Option<i64> = RepoToolFolders::find()
+            .select_only()
+            .expr(Expr::col(Asterisk).count())
+            .filter(Column::RepoId.eq(repo_id))
+            .into_tuple()
+            .one(&self.db.orm)
+            .await?;
+        if count.unwrap_or_default() >= FOLDER_LIMIT {
             bail!("a repository records at most {FOLDER_LIMIT} tool folders");
         }
         Ok(())

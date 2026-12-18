@@ -3,3 +3,4 @@
 mod artifacts_memories_reviews;
 mod people_and_access;
 mod projects_and_connectors;
+mod repositories;

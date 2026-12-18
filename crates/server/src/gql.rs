@@ -878,6 +878,9 @@ impl SubscriptionRoot {
 
 pub struct Mutation;
 
+// The largest resolvers box their future: the generated dispatch over every
+// mutation keeps a stack slot per arm in an unoptimised build, so unboxed
+// futures add up past a 2 MiB thread stack on macOS.
 #[Object]
 impl Mutation {
     /// Checks a GitHub token and keeps it sealed. Fails when GitHub does not
@@ -938,9 +941,10 @@ impl Mutation {
         body: Option<String>,
     ) -> async_graphql::Result<PullRequestDetail> {
         access::repo(ctx, repo_id).await?;
-        Ok(engine(ctx)
-            .review_pull_request(repo_id, number, event, body.as_deref())
-            .await?)
+        Ok(
+            Box::pin(engine(ctx).review_pull_request(repo_id, number, event, body.as_deref()))
+                .await?,
+        )
     }
 
     /// Merges on GitHub, pinned to `head_sha`: the head the person reviewed.
@@ -954,9 +958,10 @@ impl Mutation {
         head_sha: Option<String>,
     ) -> async_graphql::Result<PullRequest> {
         access::repo(ctx, repo_id).await?;
-        Ok(engine(ctx)
-            .merge_pull_request(repo_id, number, method, head_sha.as_deref())
-            .await?)
+        Ok(
+            Box::pin(engine(ctx).merge_pull_request(repo_id, number, method, head_sha.as_deref()))
+                .await?,
+        )
     }
 
     /// Re-runs the failed checks of a pull request's newest commit on GitHub
@@ -967,7 +972,7 @@ impl Mutation {
         repo_id: Uuid,
         number: i64,
     ) -> async_graphql::Result<PullRequest> {
-        pull_upkeep::rerun(ctx, repo_id, number).await
+        Box::pin(pull_upkeep::rerun(ctx, repo_id, number)).await
     }
 
     /// Merges the base branch into a pull request's branch on GitHub, with
@@ -978,7 +983,7 @@ impl Mutation {
         repo_id: Uuid,
         number: i64,
     ) -> async_graphql::Result<PullRequest> {
-        pull_upkeep::update(ctx, repo_id, number).await
+        Box::pin(pull_upkeep::update(ctx, repo_id, number)).await
     }
 
     /// Deletes the branch a merged pull request left behind, on GitHub, with
@@ -990,9 +995,7 @@ impl Mutation {
         number: i64,
     ) -> async_graphql::Result<PullRequestDetail> {
         access::repo(ctx, repo_id).await?;
-        Ok(engine(ctx)
-            .delete_pull_request_branch(repo_id, number)
-            .await?)
+        Ok(Box::pin(engine(ctx).delete_pull_request_branch(repo_id, number)).await?)
     }
 
     async fn save_cost_settings(
@@ -1086,7 +1089,7 @@ impl Mutation {
         text: String,
         context: Option<String>,
     ) -> async_graphql::Result<LumiMessage> {
-        lumi::ask(ctx, workspace_id, &text, context.as_deref()).await
+        Box::pin(lumi::ask(ctx, workspace_id, &text, context.as_deref())).await
     }
 
     /// Put back one of Lumi's changes, as the signed-in person.
@@ -1829,7 +1832,7 @@ impl Mutation {
         id: Uuid,
         approve: bool,
     ) -> async_graphql::Result<Repo> {
-        tool_folders::decide(ctx, id, approve).await
+        Box::pin(tool_folders::decide(ctx, id, approve)).await
     }
 
     async fn remove_tool_folder(&self, ctx: &Context<'_>, id: Uuid) -> async_graphql::Result<Repo> {
@@ -1992,7 +1995,7 @@ impl Mutation {
         parent_id: Uuid,
         title: String,
     ) -> async_graphql::Result<Issue> {
-        links::create(ctx, parent_id, &title).await
+        Box::pin(links::create(ctx, parent_id, &title)).await
     }
 
     /// Makes a task the last sub-task of another, moving it from the parent
@@ -2003,7 +2006,7 @@ impl Mutation {
         parent_id: Uuid,
         issue_id: Uuid,
     ) -> async_graphql::Result<SubTaskLinked> {
-        links::link(ctx, parent_id, issue_id).await
+        Box::pin(links::link(ctx, parent_id, issue_id)).await
     }
 
     /// Takes a sub-task out of its parent; returns the task.
@@ -2012,7 +2015,7 @@ impl Mutation {
         ctx: &Context<'_>,
         issue_id: Uuid,
     ) -> async_graphql::Result<Issue> {
-        links::detach(ctx, issue_id).await
+        Box::pin(links::detach(ctx, issue_id)).await
     }
 
     /// Puts a parent's sub-tasks in the order given, which names each once.
@@ -2022,7 +2025,7 @@ impl Mutation {
         parent_id: Uuid,
         issue_ids: Vec<Uuid>,
     ) -> async_graphql::Result<Issue> {
-        links::reorder(ctx, parent_id, &issue_ids).await
+        Box::pin(links::reorder(ctx, parent_id, &issue_ids)).await
     }
 
     /// The first task comes after the second; a circle is refused.
@@ -2046,7 +2049,7 @@ impl Mutation {
     ) -> async_graphql::Result<Issue> {
         access::task(ctx, issue_id).await?;
         access::task(ctx, after_id).await?;
-        Ok(engine(ctx).remove_after(issue_id, after_id).await?)
+        Ok(Box::pin(engine(ctx).remove_after(issue_id, after_id)).await?)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2126,7 +2129,7 @@ impl Mutation {
     /// is GitHub's fact, so pressing the button asks GitHub rather than a person.
     async fn merge_issue(&self, ctx: &Context<'_>, issue_id: Uuid) -> async_graphql::Result<Issue> {
         access::task(ctx, issue_id).await?;
-        Ok(engine(ctx).merge_issue_as(issue_id, actor(ctx)).await?)
+        Ok(Box::pin(engine(ctx).merge_issue_as(issue_id, actor(ctx))).await?)
     }
 
     /// Owners only: who may sign up (`closed`, `invite` or `open`).
@@ -2199,7 +2202,7 @@ impl Mutation {
         issue_id: Uuid,
     ) -> async_graphql::Result<Issue> {
         access::task(ctx, issue_id).await?;
-        Ok(engine(ctx).reopen_as(issue_id, actor(ctx)).await?)
+        Ok(Box::pin(engine(ctx).reopen_as(issue_id, actor(ctx))).await?)
     }
 
     /// The move a person makes by hand, as the document declares it: a blocked
@@ -2213,9 +2216,7 @@ impl Mutation {
         access::task(ctx, issue_id).await?;
         let target = hulahoop_core::IssueStatus::parse(&status)
             .ok_or_else(|| async_graphql::Error::new(format!("`{status}` names no status")))?;
-        Ok(engine(ctx)
-            .move_declared_as(issue_id, target, actor(ctx))
-            .await?)
+        Ok(Box::pin(engine(ctx).move_declared_as(issue_id, target, actor(ctx))).await?)
     }
 
     /// Backlog and To do are the same task on either side of the human's line.
@@ -2226,7 +2227,7 @@ impl Mutation {
         planned: bool,
     ) -> async_graphql::Result<Issue> {
         access::task(ctx, issue_id).await?;
-        Ok(engine(ctx).plan_as(issue_id, planned, actor(ctx)).await?)
+        Ok(Box::pin(engine(ctx).plan_as(issue_id, planned, actor(ctx))).await?)
     }
 
     async fn add_comment(
@@ -2239,7 +2240,7 @@ impl Mutation {
         let engine = engine(ctx);
         // Mentions are acted on after the comment is stored, and each one adds
         // a note of its own, so the comment is fetched by id, not as the newest.
-        let id = engine.human_comment(issue_id, actor(ctx), &body).await?;
+        let id = Box::pin(engine.human_comment(issue_id, actor(ctx), &body)).await?;
         Ok(CommentService::new(&engine.db).get(id).await?)
     }
 
@@ -2254,14 +2255,12 @@ impl Mutation {
         parent_run_id: Option<Uuid>,
     ) -> async_graphql::Result<Run> {
         access::task(ctx, issue_id).await?;
-        Ok(engine(ctx)
-            .start_run(issue_id, agent_id, parent_run_id)
-            .await?)
+        Ok(Box::pin(engine(ctx).start_run(issue_id, agent_id, parent_run_id)).await?)
     }
 
     async fn cancel_run(&self, ctx: &Context<'_>, run_id: Uuid) -> async_graphql::Result<Run> {
         access::run(ctx, run_id).await?;
-        Ok(engine(ctx).cancel_run(run_id).await?)
+        Ok(Box::pin(engine(ctx).cancel_run(run_id)).await?)
     }
 
     async fn abandon_issue(
@@ -2271,9 +2270,7 @@ impl Mutation {
         reason: String,
     ) -> async_graphql::Result<Issue> {
         access::task(ctx, issue_id).await?;
-        Ok(engine(ctx)
-            .abandon_issue_as(issue_id, &reason, actor(ctx))
-            .await?)
+        Ok(Box::pin(engine(ctx).abandon_issue_as(issue_id, &reason, actor(ctx))).await?)
     }
 
     async fn resume_issue(
@@ -2283,9 +2280,7 @@ impl Mutation {
         answer: String,
     ) -> async_graphql::Result<Issue> {
         access::task(ctx, issue_id).await?;
-        Ok(engine(ctx)
-            .resume_issue_as(issue_id, &answer, actor(ctx))
-            .await?)
+        Ok(Box::pin(engine(ctx).resume_issue_as(issue_id, &answer, actor(ctx))).await?)
     }
 
     /// Answer an agent's question without a turn: the answer stays on the
@@ -2297,7 +2292,7 @@ impl Mutation {
         issue_id: Uuid,
         answer: String,
     ) -> async_graphql::Result<Issue> {
-        send_on::send(ctx, issue_id, answer).await
+        Box::pin(send_on::send(ctx, issue_id, answer)).await
     }
 
     /// Comment on a Blocked task and resume it as Resume would, so the
@@ -2309,7 +2304,7 @@ impl Mutation {
         issue_id: Uuid,
         body: String,
     ) -> async_graphql::Result<comment_resume::CommentSent> {
-        comment_resume::send(ctx, issue_id, body).await
+        Box::pin(comment_resume::send(ctx, issue_id, body)).await
     }
 
     /// Answer the question Lumi left on a task: the answer becomes the
@@ -2320,7 +2315,7 @@ impl Mutation {
         issue_id: Uuid,
         answer: String,
     ) -> async_graphql::Result<Issue> {
-        lumi_questions::answer(ctx, issue_id, &answer).await
+        Box::pin(lumi_questions::answer(ctx, issue_id, &answer)).await
     }
 
     /// Accept the split the task waits on: its sub-tasks are filed in order.
@@ -2329,7 +2324,7 @@ impl Mutation {
         ctx: &Context<'_>,
         issue_id: Uuid,
     ) -> async_graphql::Result<Issue> {
-        splits::accept(ctx, issue_id).await
+        Box::pin(splits::accept(ctx, issue_id)).await
     }
 
     /// Mark a task in Backlog Ready, or with `false`, Unplanned.
@@ -2464,7 +2459,7 @@ impl Mutation {
         ids: Vec<Uuid>,
         priority: Option<String>,
     ) -> async_graphql::Result<Vec<ProposalOutcome>> {
-        proposals::accept(ctx, ids, priority).await
+        Box::pin(proposals::accept(ctx, ids, priority)).await
     }
 
     /// Dismiss proposed tasks; they are kept, so the same idea is not proposed
@@ -2480,7 +2475,7 @@ impl Mutation {
     /// Pass a turn the decision model stopped: the task goes on to the next
     /// agent as if the reading had not stopped it.
     async fn pass_turn(&self, ctx: &Context<'_>, issue_id: Uuid) -> async_graphql::Result<Issue> {
-        turn_readings::pass(ctx, issue_id).await
+        Box::pin(turn_readings::pass(ctx, issue_id)).await
     }
 
     /// Reject the split the task waits on; the next planning turn reads why.
@@ -2490,7 +2485,7 @@ impl Mutation {
         issue_id: Uuid,
         reason: Option<String>,
     ) -> async_graphql::Result<Issue> {
-        splits::reject(ctx, issue_id, reason).await
+        Box::pin(splits::reject(ctx, issue_id, reason)).await
     }
 
     async fn request_changes(
@@ -2500,9 +2495,7 @@ impl Mutation {
         body: String,
     ) -> async_graphql::Result<Issue> {
         access::task(ctx, issue_id).await?;
-        Ok(engine(ctx)
-            .request_changes_as(issue_id, &body, actor(ctx))
-            .await?)
+        Ok(Box::pin(engine(ctx).request_changes_as(issue_id, &body, actor(ctx))).await?)
     }
 
     /// Asks the runner to read the pull request's checks again at the current

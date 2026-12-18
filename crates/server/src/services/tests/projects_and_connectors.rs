@@ -1,8 +1,8 @@
 //! The projects, milestones, workflows and connectors services are written
 //! with SeaORM and hold no sqlx at all. The two transactions they join are
-//! opened on SeaORM, and the statements from areas not yet moved that run
-//! inside them go through SeaORM's raw interface, naming the sub-task that
-//! will type them.
+//! opened on SeaORM. One statement from an area not yet moved runs inside
+//! them through SeaORM's raw interface: the plan fee, which costs (sub-task
+//! 9) will type.
 
 const SERVICES: [(&str, &str); 4] = [
     ("projects.rs", include_str!("../projects.rs")),
@@ -12,7 +12,6 @@ const SERVICES: [(&str, &str); 4] = [
 ];
 
 const COSTS: &str = include_str!("../costs.rs");
-const REPOS: &str = include_str!("../repos.rs");
 const ENGINE_CONNECTORS: &str = include_str!("../../engine/connectors.rs");
 const GQL: &str = include_str!("../../gql.rs");
 
@@ -89,11 +88,6 @@ fn runs_raw_and_names_its_sub_task(file: &str, source: &str, name: &str, sub_tas
 #[test]
 fn the_plan_fee_runs_raw_until_costs_move() {
     runs_raw_and_names_its_sub_task("costs.rs", COSTS, "save_plan_fee_in", "sub-task 9");
-}
-
-#[test]
-fn a_new_repository_runs_raw_until_repositories_move() {
-    runs_raw_and_names_its_sub_task("repos.rs", REPOS, "create_in", "sub-task 8");
 }
 
 fn opens_on_sea_orm(file: &str, source: &str, name: &str) {
