@@ -1,6 +1,7 @@
 use super::*;
 use crate::services::testing::TestDb;
 use crate::services::MemberService;
+use sea_orm::TransactionTrait;
 
 /// An empty database, which starts with its one local workspace.
 async fn server() -> (TestDb, Uuid) {
@@ -56,8 +57,8 @@ async fn a_rename_and_lumis_model_are_stored() {
 #[tokio::test]
 async fn ids_can_be_read_inside_a_transaction() {
     let (db, local) = server().await;
-    let mut tx = db.pool.begin().await.unwrap();
-    assert_eq!(WorkspaceService::ids_in(&mut tx).await.unwrap(), [local]);
+    let tx = db.orm.begin().await.unwrap();
+    assert_eq!(WorkspaceService::ids_in(&tx).await.unwrap(), [local]);
 }
 
 #[tokio::test]

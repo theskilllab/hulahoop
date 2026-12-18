@@ -85,9 +85,8 @@ async fn with_repository(data: &Path, environment: &str) {
     let db = Db::open(data).await.expect("open db");
     let workspace_id = db.seed_local().await.expect("seed");
     let project_id = Uuid::now_v7();
-    let mut tx = db.pool.begin().await.unwrap();
     ProjectService::create_in(
-        &mut tx,
+        &db.orm,
         NewProject {
             id: project_id,
             workspace_id,
@@ -99,7 +98,7 @@ async fn with_repository(data: &Path, environment: &str) {
     .await
     .unwrap();
     let repo = RepoService::create_in(
-        &mut tx,
+        &db.orm,
         NewRepo {
             project_id,
             name: "app",
@@ -110,7 +109,6 @@ async fn with_repository(data: &Path, environment: &str) {
     )
     .await
     .unwrap();
-    tx.commit().await.unwrap();
     sqlx::query("update repos set environment = ? where id = ?")
         .bind(environment)
         .bind(repo)

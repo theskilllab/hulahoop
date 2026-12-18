@@ -156,7 +156,16 @@ pub async fn call_as_person(
     let args = tools::validate(found, Some(arguments)).map_err(|why| anyhow!(why))?;
     let actor = Actor { user, lumi: None };
     let mut touched = Touched::default();
-    let outcome = person_tools::call(engine, &actor, tool, &args, &mut touched).await;
+    // Boxed: an undo runs inside the GraphQL mutation's future, and the tool
+    // table's future held inline there outgrew a 2 MiB thread stack.
+    let outcome = Box::pin(person_tools::call(
+        engine,
+        &actor,
+        tool,
+        &args,
+        &mut touched,
+    ))
+    .await;
     let error = outcome.as_ref().err().map(|error| format!("{error:#}"));
     let caller = Caller::Person { user };
     if let Err(failure) = record(engine, &caller, &touched, tool, &args, error.as_deref()).await {

@@ -1,6 +1,6 @@
-//! The people-and-access services are written with SeaORM. sqlx stays only
-//! where a caller's sqlx transaction is joined, and every statement SeaORM
-//! cannot type runs through its raw interface with a reason beside it.
+//! The people-and-access services are written with SeaORM, and every
+//! statement SeaORM cannot type runs through its raw interface with a reason
+//! beside it.
 
 const SERVICES: [(&str, &str); 8] = [
     ("users.rs", include_str!("../users.rs")),
@@ -13,8 +13,7 @@ const SERVICES: [(&str, &str); 8] = [
     ("settings.rs", include_str!("../settings.rs")),
 ];
 
-/// The lines that are code, with their line number: comments say why sqlx
-/// stays and may name it.
+/// The lines that are code, with their line number: a comment may name sqlx.
 fn code_lines(source: &str) -> Vec<(usize, &str)> {
     source
         .lines()
@@ -41,40 +40,13 @@ fn method<'s>(source: &'s str, name: &str) -> Vec<&'s str> {
     lines[start..=end].to_vec()
 }
 
-/// The comment lines directly above the method `name`.
-fn comment_above<'s>(source: &'s str, name: &str) -> Vec<&'s str> {
-    let signature = format!("fn {name}");
-    let lines: Vec<&str> = source.lines().collect();
-    let start = lines
-        .iter()
-        .position(|line| line.contains(&signature))
-        .unwrap_or_else(|| panic!("workspaces.rs has no {name}"));
-    lines[..start]
-        .iter()
-        .rev()
-        .take_while(|line| {
-            let line = line.trim_start();
-            line.starts_with("//") || line.starts_with("#[")
-        })
-        .copied()
-        .collect()
-}
-
 #[test]
 fn no_sqlx_query_is_left_in_the_people_and_access_services() {
     let mut left = Vec::new();
     for (file, source) in SERVICES {
-        let kept = if file == "workspaces.rs" {
-            method(source, "ids_in")
-        } else {
-            Vec::new()
-        };
         for (number, line) in code_lines(source) {
             let imports_sqlx = line.trim_start().starts_with("use sqlx");
-            // `ids_in` needs `SqliteConnection`; nothing else imports from sqlx.
-            let stray_import = imports_sqlx && (file != "workspaces.rs" || line.contains("query"));
-            let queries = line.contains("sqlx::query");
-            if (queries && !kept.contains(&line)) || stray_import {
+            if imports_sqlx || line.contains("sqlx::query") {
                 left.push(format!("{file}:{number}: {}", line.trim()));
             }
         }
@@ -87,19 +59,19 @@ fn no_sqlx_query_is_left_in_the_people_and_access_services() {
 }
 
 #[test]
-fn workspace_ids_stay_on_sqlx_and_say_why() {
-    let source = SERVICES[6].1;
-    let body = method(source, "ids_in");
+fn workspace_ids_join_a_seaorm_transaction() {
+    let body = method(SERVICES[6].1, "ids_in");
     assert!(
-        body[0].contains("&mut SqliteConnection"),
-        "ids_in still joins the connectors' sqlx transaction: {}",
+        body[0].contains("ConnectionTrait"),
+        "ids_in joins the connectors' SeaORM transaction: {}",
         body[0]
     );
-    let comment = comment_above(source, "ids_in").join("\n");
-    assert!(
-        comment.contains("Stays on sqlx") && comment.contains("sub-task 5"),
-        "ids_in names why it stays on sqlx and when it moves:\n{comment}"
-    );
+    let strays: Vec<&str> = body
+        .iter()
+        .filter(|line| line.contains("sqlx::"))
+        .copied()
+        .collect();
+    assert!(strays.is_empty(), "ids_in no longer uses sqlx: {strays:?}");
 }
 
 #[test]

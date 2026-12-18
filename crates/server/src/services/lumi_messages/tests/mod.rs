@@ -22,9 +22,8 @@ async fn job(db: &Db, workspace_id: Uuid) -> Uuid {
     let project_id = Uuid::now_v7();
     // A prefix of its own, so a test can make more than one.
     let prefix = project_id.simple().to_string()[27..].to_uppercase();
-    let mut tx = db.pool.begin().await.unwrap();
     ProjectService::create_in(
-        &mut tx,
+        &db.orm,
         NewProject {
             id: project_id,
             workspace_id,
@@ -36,7 +35,7 @@ async fn job(db: &Db, workspace_id: Uuid) -> Uuid {
     .await
     .unwrap();
     let repo = RepoService::create_in(
-        &mut tx,
+        &db.orm,
         NewRepo {
             project_id,
             name: "app",
@@ -47,7 +46,6 @@ async fn job(db: &Db, workspace_id: Uuid) -> Uuid {
     )
     .await
     .unwrap();
-    tx.commit().await.unwrap();
     RunnerJobService::new(db)
         .queue(repo, None, "lumi", json!({}))
         .await

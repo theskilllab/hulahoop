@@ -6,6 +6,7 @@ use crate::model::Repo;
 use anyhow::{anyhow, Result};
 use hulahoop_core::contract::one_line;
 use hulahoop_core::CONTRACT_VERSION;
+use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use sqlx::SqliteConnection;
 use uuid::Uuid;
 
@@ -90,28 +91,30 @@ impl<'a> RepoService<'a> {
 
     /// Attach a repository and return its id.
     pub async fn create(&self, new: NewRepo<'_>) -> Result<Uuid> {
-        let mut connection = self.db.pool.acquire().await?;
-        Self::create_in(&mut connection, new).await
+        Self::create_in(&self.db.orm, new).await
     }
 
     /// [`Self::create`] inside a transaction the caller holds, so a project
     /// and its repositories are saved together or not at all.
-    pub async fn create_in(connection: &mut SqliteConnection, new: NewRepo<'_>) -> Result<Uuid> {
+    pub async fn create_in<C: ConnectionTrait>(connection: &C, new: NewRepo<'_>) -> Result<Uuid> {
         let id = Uuid::now_v7();
-        sqlx::query(
+        let statement = Statement::from_sql_and_values(
+            DbBackend::Sqlite,
             "insert into repos (id, project_id, name, remote_url, vcs, base_bookmark, contract, contract_version, created_at)
              values (?, ?, ?, ?, ?, ?, 'nix+just', ?, ?)",
-        )
-        .bind(id)
-        .bind(new.project_id)
-        .bind(new.name)
-        .bind(new.remote_url)
-        .bind(new.vcs)
-        .bind(new.base_bookmark)
-        .bind(CONTRACT_VERSION)
-        .bind(now_rfc3339())
-        .execute(connection)
-        .await?;
+            [
+                id.into(),
+                new.project_id.into(),
+                new.name.into(),
+                new.remote_url.into(),
+                new.vcs.into(),
+                new.base_bookmark.into(),
+                CONTRACT_VERSION.into(),
+                now_rfc3339().into(),
+            ],
+        );
+        // Raw until repositories move (HUL-44 sub-task 8): the opener is on SeaORM, the rest of this file is not.
+        connection.execute_raw(statement).await?;
         Ok(id)
     }
 

@@ -7,9 +7,10 @@
 use crate::db::Db;
 use anyhow::Result;
 use chrono::Utc;
+use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde::Serialize;
 use sqlx::sqlite::SqliteRow;
-use sqlx::{AssertSqlSafe, FromRow, Row, SqliteConnection};
+use sqlx::{AssertSqlSafe, FromRow, Row};
 use uuid::Uuid;
 
 mod projects;
@@ -462,25 +463,23 @@ impl<'a> CostService<'a> {
 
     /// Set the label and fee of a connector's plan, inside the transaction
     /// that chooses the plan. An allowance a person recorded is kept.
-    pub async fn save_plan_fee_in(
-        connection: &mut SqliteConnection,
+    pub async fn save_plan_fee_in<C: ConnectionTrait>(
+        connection: &C,
         workspace_id: Uuid,
         connector: &str,
         label: &str,
         fee: f64,
     ) -> Result<()> {
-        sqlx::query(
+        let statement = Statement::from_sql_and_values(
+            DbBackend::Sqlite,
             "insert into cost_plans (workspace_id, connector_id, label, monthly_fee_usd, allowance_tokens)
              values (?, ?, ?, ?, null)
              on conflict(workspace_id, connector_id) do update set
                  label = excluded.label, monthly_fee_usd = excluded.monthly_fee_usd",
-        )
-        .bind(workspace_id)
-        .bind(connector)
-        .bind(label)
-        .bind(fee)
-        .execute(connection)
-        .await?;
+            [workspace_id.into(), connector.into(), label.into(), fee.into()],
+        );
+        // Raw until costs move (HUL-44 sub-task 9): the opener is on SeaORM, the rest of this file is not.
+        connection.execute_raw(statement).await?;
         Ok(())
     }
 }
