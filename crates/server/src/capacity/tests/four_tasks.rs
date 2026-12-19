@@ -108,8 +108,7 @@ async fn four_tasks_entered_a_minute_apart_go_through_their_stages_in_turn() {
         standing(&world, issue, TURNS[0].2, "medium", None).await;
         let minutes = 5 - number;
         let at = (Utc::now() - Duration::minutes(minutes)).to_rfc3339();
-        let mut connection = world.engine.db.pool.acquire().await.unwrap();
-        IssueService::enter_line(&mut connection, issue, &at)
+        IssueService::enter_line(&world.engine.db.orm, issue, &at)
             .await
             .unwrap();
         let run = queued(&world, issue, agents[0]).await;

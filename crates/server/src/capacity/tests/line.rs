@@ -32,8 +32,7 @@ async fn sizes(world: &World) {
 /// Gives the piece headed by `issue` its place in the line, `minutes` ago.
 async fn enter(world: &World, issue: Uuid, minutes: i64) {
     let at = (Utc::now() - Duration::minutes(minutes)).to_rfc3339();
-    let mut connection = world.engine.db.pool.acquire().await.unwrap();
-    IssueService::enter_line(&mut connection, issue, &at)
+    IssueService::enter_line(&world.engine.db.orm, issue, &at)
         .await
         .unwrap();
 }

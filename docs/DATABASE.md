@@ -93,6 +93,13 @@ The tool types a column by its declared type only:
   passed to `.join(JoinType::LeftJoin, relation.into())`; a table joined twice
   is `.join_as(JoinType::LeftJoin, Relation::Issues1.def(), Alias::new("f"))`
   (`listed()` in `services/task_proposals.rs`).
+- **A sum over a condition** is
+  `Func::coalesce([Func::sum(condition).into(), Expr::val(0)])`
+  (`live_and_wrote` in `services/runs.rs`): the `coalesce` keeps it from
+  reading NULL over no rows.
+- **`coalesce(?, column)` on a bound value is decided in Rust:** the update
+  leaves the column out when the value is `None` (`RunService::finish`),
+  rather than asking SQLite what Rust already knows.
 - **A column chosen at run time is a `Column` value** from an enum
   (`Field::column` in `services/repos/settings.rs`), never a formatted name.
 - **A query stays raw only when SeaORM cannot express it,** or when writing it
@@ -186,9 +193,10 @@ they open on `db.orm.begin()`, and `IssueService::leave_repo_in`,
 `MemoryService::forget_repository_in` and `RepoService::delete_in` take any
 `ConnectionTrait`.
 
-`IssueService::count_run_in`, `let_through_in` and `enter_line` join the
-transaction that creates a run (`engine/runs.rs`), whose first write is
-`RunService::create_in`: they move with runs, part 1 (sub-task 14).
+The transaction that creates a run (`engine/runs.rs`) is a moved opener: it
+opens on `db.orm.begin()`, and `RunService::create_in`,
+`IssueService::count_run_in`, `let_through_in` and `enter_line` take any
+`ConnectionTrait`.
 `IssueService::claim_lumi_question_in` joins `ask_for_lumi`'s transaction
 beside `CommentService::add_in` and moves with it in runs, part 2
 (sub-task 15).

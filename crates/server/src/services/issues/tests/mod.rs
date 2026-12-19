@@ -103,11 +103,11 @@ async fn a_round_of_turns_starts_clean_and_a_refund_never_goes_below_zero() {
         .set_turn_served(id, &format!(r#"["{agent}"]"#))
         .await
         .unwrap();
-    let mut tx = db.pool.begin().await.unwrap();
-    IssueService::count_run_in(&mut tx, id, 1, agent, true)
+    let tx = db.orm.begin().await.unwrap();
+    IssueService::count_run_in(&tx, id, 1, agent, true)
         .await
         .unwrap();
-    IssueService::count_run_in(&mut tx, id, 2, agent, false)
+    IssueService::count_run_in(&tx, id, 2, agent, false)
         .await
         .unwrap();
     tx.commit().await.unwrap();

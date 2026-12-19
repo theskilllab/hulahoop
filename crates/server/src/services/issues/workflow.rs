@@ -7,12 +7,13 @@ use super::IssueService;
 use crate::db::now_rfc3339;
 use anyhow::Result;
 use hulahoop_entity::issues::Column;
-use hulahoop_entity::prelude::{IssueEvents, Issues, Runs};
-use hulahoop_entity::{issue_events, runs};
+use hulahoop_entity::prelude::{IssueEvents, IssueLinks, Issues, Runs};
+use hulahoop_entity::{issue_events, issue_links, runs};
 use sea_orm::sea_query::{Expr, ExprTrait, Func, Query, SelectStatement};
 use sea_orm::ActiveValue::Set;
-use sea_orm::{ColumnTrait, Condition, EntityTrait, Order, QueryFilter, QuerySelect};
-use sqlx::SqliteConnection;
+use sea_orm::{
+    ColumnTrait, Condition, ConnectionTrait, EntityTrait, Order, QueryFilter, QuerySelect,
+};
 use uuid::Uuid;
 
 impl IssueService<'_> {
@@ -125,35 +126,35 @@ impl IssueService<'_> {
     /// creates the run: the agent becomes the assignee, and the turn is spent
     /// when `spend_turn` is set. Doing it in the same write means a refund for
     /// a run that fails at once always finds the turn spent.
-    pub async fn count_run_in(
-        connection: &mut SqliteConnection,
+    pub async fn count_run_in<C: ConnectionTrait>(
+        connection: &C,
         id: Uuid,
         attempt: i64,
         agent_id: Uuid,
         spend_turn: bool,
     ) -> Result<()> {
-        // sqlx: joins the transaction that creates a run (engine/runs.rs); moves with runs, part 1 (HUL-44 sub-task 14).
-        sqlx::query(
-            "update issues set run_count = run_count + 1, attempt = ?, assignee_type = 'agent', assignee_id = ?, updated_at = ?, turns_used = turns_used + ? where id = ?",
-        )
-        .bind(attempt)
-        .bind(agent_id.to_string())
-        .bind(now_rfc3339())
-        .bind(i64::from(spend_turn))
-        .bind(id)
-        .execute(connection)
-        .await?;
+        update(id)
+            .col_expr(Column::RunCount, Expr::col(Column::RunCount).add(1))
+            .col_expr(Column::Attempt, Expr::val(attempt))
+            .col_expr(Column::AssigneeType, Expr::val("agent"))
+            .col_expr(Column::AssigneeId, Expr::val(agent_id.to_string()))
+            .col_expr(Column::UpdatedAt, Expr::val(now_rfc3339()))
+            .col_expr(
+                Column::TurnsUsed,
+                Expr::col(Column::TurnsUsed).add(i64::from(spend_turn)),
+            )
+            .exec(connection)
+            .await?;
         Ok(())
     }
 
     /// Remember, in the transaction that starts a person's run, that a person
     /// let the task through what it waits for. The first time stays.
-    pub async fn let_through_in(connection: &mut SqliteConnection, id: Uuid) -> Result<()> {
-        // sqlx: joins the transaction that creates a run (engine/runs.rs); moves with runs, part 1 (HUL-44 sub-task 14).
-        sqlx::query("update issues set let_through_at = coalesce(let_through_at, ?) where id = ?")
-            .bind(now_rfc3339())
-            .bind(id)
-            .execute(connection)
+    pub async fn let_through_in<C: ConnectionTrait>(connection: &C, id: Uuid) -> Result<()> {
+        let first = Func::coalesce([Expr::col(Column::LetThroughAt), Expr::val(now_rfc3339())]);
+        update(id)
+            .col_expr(Column::LetThroughAt, first.into())
+            .exec(connection)
             .await?;
         Ok(())
     }
@@ -162,22 +163,24 @@ impl IssueService<'_> {
     /// line, in the transaction that creates a run. The place is the head's
     /// (the parent of a sub-task, or the task itself) and the first one
     /// stays: a task's later turns keep the place its first run took.
-    pub async fn enter_line(
-        connection: &mut SqliteConnection,
+    pub async fn enter_line<C: ConnectionTrait>(
+        connection: &C,
         issue_id: Uuid,
         at: &str,
     ) -> Result<()> {
-        // sqlx: joins the transaction that creates a run (engine/runs.rs); moves with runs, part 1 (HUL-44 sub-task 14).
-        sqlx::query(
-            "update issues set line_entered_at = ?2
-              where line_entered_at is null
-                and id = coalesce((select linked_id from issue_links
-                                    where issue_id = ?1 and kind = 'part_of'), ?1)",
-        )
-        .bind(issue_id)
-        .bind(at)
-        .execute(connection)
-        .await?;
+        let parent = Query::select()
+            .column(issue_links::Column::LinkedId)
+            .from(IssueLinks)
+            .and_where(Expr::col(issue_links::Column::IssueId).eq(issue_id))
+            .and_where(Expr::col(issue_links::Column::Kind).eq("part_of"))
+            .to_owned();
+        let head = Func::coalesce([Expr::from(parent), Expr::val(issue_id)]);
+        Issues::update_many()
+            .col_expr(Column::LineEnteredAt, Expr::val(at))
+            .filter(Column::LineEnteredAt.is_null())
+            .filter(Expr::col(Column::Id).eq(Expr::from(head)))
+            .exec(connection)
+            .await?;
         Ok(())
     }
 
