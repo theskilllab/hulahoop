@@ -2,9 +2,16 @@
 //! turn it is, the question pinned to it, the run and pull request it points
 //! at. These are plain writes. Deciding when to make them is the engine's.
 
+use super::fields::update;
 use super::IssueService;
 use crate::db::now_rfc3339;
 use anyhow::Result;
+use hulahoop_entity::issues::Column;
+use hulahoop_entity::prelude::{IssueEvents, Issues, Runs};
+use hulahoop_entity::{issue_events, runs};
+use sea_orm::sea_query::{Expr, ExprTrait, Func, Query, SelectStatement};
+use sea_orm::ActiveValue::Set;
+use sea_orm::{ColumnTrait, Condition, EntityTrait, Order, QueryFilter, QuerySelect};
 use sqlx::SqliteConnection;
 use uuid::Uuid;
 
@@ -20,36 +27,32 @@ impl IssueService<'_> {
         before_blocked: Option<String>,
         at: &str,
     ) -> Result<()> {
-        sqlx::query(
-            "update issues set status = ?1, status_before_blocked = ?2, updated_at = ?3,
-                    line_entered_at = case when ?1 = 'backlog' then null else line_entered_at end
-              where id = ?4",
-        )
-        .bind(status)
-        .bind(before_blocked)
-        .bind(at)
-        .bind(id)
-        .execute(&self.db.pool)
-        .await?;
+        let mut moved = update(id)
+            .col_expr(Column::Status, Expr::val(status))
+            .col_expr(Column::StatusBeforeBlocked, Expr::val(before_blocked))
+            .col_expr(Column::UpdatedAt, Expr::val(at));
+        if status == "backlog" {
+            moved = moved.col_expr(Column::LineEnteredAt, Expr::val(None::<String>));
+        }
+        moved.exec(&self.db.orm).await?;
         Ok(())
     }
 
     /// Pin a comment to a task: an agent's question, or the server's reason
     /// for stopping it.
     pub async fn pin_comment(&self, id: Uuid, comment_id: Uuid) -> Result<()> {
-        sqlx::query("update issues set pinned_comment_id = ? where id = ?")
-            .bind(comment_id)
-            .bind(id)
-            .execute(&self.db.pool)
+        update(id)
+            .col_expr(Column::PinnedCommentId, Expr::val(comment_id))
+            .exec(&self.db.orm)
             .await?;
         Ok(())
     }
 
     /// Take the pin off a task.
     pub async fn unpin_comment(&self, id: Uuid) -> Result<()> {
-        sqlx::query("update issues set pinned_comment_id = null where id = ?")
-            .bind(id)
-            .execute(&self.db.pool)
+        update(id)
+            .col_expr(Column::PinnedCommentId, Expr::val(None::<Uuid>))
+            .exec(&self.db.orm)
             .await?;
         Ok(())
     }
@@ -58,32 +61,30 @@ impl IssueService<'_> {
     /// owed one, nobody has been served, no turn has been used and no task
     /// has been returned.
     pub async fn start_turns(&self, id: Uuid, queue: &str) -> Result<()> {
-        sqlx::query(
-            "update issues set turn_queue = ?, turn_served = '[]', turns_used = 0, turn_returns = '[]' where id = ?",
-        )
-        .bind(queue)
-        .bind(id)
-        .execute(&self.db.pool)
-        .await?;
+        update(id)
+            .col_expr(Column::TurnQueue, Expr::val(queue))
+            .col_expr(Column::TurnServed, Expr::val("[]"))
+            .col_expr(Column::TurnsUsed, Expr::val(0))
+            .col_expr(Column::TurnReturns, Expr::val("[]"))
+            .exec(&self.db.orm)
+            .await?;
         Ok(())
     }
 
     /// Replace the order of turns, as a JSON list of names.
     pub async fn set_turn_queue(&self, id: Uuid, queue: &str) -> Result<()> {
-        sqlx::query("update issues set turn_queue = ? where id = ?")
-            .bind(queue)
-            .bind(id)
-            .execute(&self.db.pool)
+        update(id)
+            .col_expr(Column::TurnQueue, Expr::val(queue))
+            .exec(&self.db.orm)
             .await?;
         Ok(())
     }
 
     /// Replace who has had a turn, as a JSON list of agent ids.
     pub async fn set_turn_served(&self, id: Uuid, served: &str) -> Result<()> {
-        sqlx::query("update issues set turn_served = ? where id = ?")
-            .bind(served)
-            .bind(id)
-            .execute(&self.db.pool)
+        update(id)
+            .col_expr(Column::TurnServed, Expr::val(served))
+            .exec(&self.db.orm)
             .await?;
         Ok(())
     }
@@ -91,28 +92,31 @@ impl IssueService<'_> {
     /// Replace the returns carried out in this status, as a JSON list of
     /// `"<from id>><to id>"` pairs.
     pub async fn set_turn_returns(&self, id: Uuid, returns: &str) -> Result<()> {
-        sqlx::query("update issues set turn_returns = ? where id = ?")
-            .bind(returns)
-            .bind(id)
-            .execute(&self.db.pool)
+        update(id)
+            .col_expr(Column::TurnReturns, Expr::val(returns))
+            .exec(&self.db.orm)
             .await?;
         Ok(())
     }
 
     /// Nobody has had a turn: everyone in the status is owed one again.
     pub async fn clear_turn_served(&self, id: Uuid) -> Result<()> {
-        sqlx::query("update issues set turn_served = '[]' where id = ?")
-            .bind(id)
-            .execute(&self.db.pool)
+        update(id)
+            .col_expr(Column::TurnServed, Expr::val("[]"))
+            .exec(&self.db.orm)
             .await?;
         Ok(())
     }
 
     /// Give back a turn that was spent on a run that never got going.
     pub async fn refund_turn(&self, id: Uuid) -> Result<()> {
-        sqlx::query("update issues set turns_used = max(0, turns_used - 1) where id = ?")
-            .bind(id)
-            .execute(&self.db.pool)
+        let one_fewer = Expr::col(Column::TurnsUsed).sub(1);
+        update(id)
+            .col_expr(
+                Column::TurnsUsed,
+                Func::cust("max").arg(Expr::val(0)).arg(one_fewer).into(),
+            )
+            .exec(&self.db.orm)
             .await?;
         Ok(())
     }
@@ -128,6 +132,7 @@ impl IssueService<'_> {
         agent_id: Uuid,
         spend_turn: bool,
     ) -> Result<()> {
+        // sqlx: joins the transaction that creates a run (engine/runs.rs); moves with runs, part 1 (HUL-44 sub-task 14).
         sqlx::query(
             "update issues set run_count = run_count + 1, attempt = ?, assignee_type = 'agent', assignee_id = ?, updated_at = ?, turns_used = turns_used + ? where id = ?",
         )
@@ -144,6 +149,7 @@ impl IssueService<'_> {
     /// Remember, in the transaction that starts a person's run, that a person
     /// let the task through what it waits for. The first time stays.
     pub async fn let_through_in(connection: &mut SqliteConnection, id: Uuid) -> Result<()> {
+        // sqlx: joins the transaction that creates a run (engine/runs.rs); moves with runs, part 1 (HUL-44 sub-task 14).
         sqlx::query("update issues set let_through_at = coalesce(let_through_at, ?) where id = ?")
             .bind(now_rfc3339())
             .bind(id)
@@ -161,6 +167,7 @@ impl IssueService<'_> {
         issue_id: Uuid,
         at: &str,
     ) -> Result<()> {
+        // sqlx: joins the transaction that creates a run (engine/runs.rs); moves with runs, part 1 (HUL-44 sub-task 14).
         sqlx::query(
             "update issues set line_entered_at = ?2
               where line_entered_at is null
@@ -177,21 +184,19 @@ impl IssueService<'_> {
     /// Let a task that reached its run cap run again.
     pub async fn clear_run_cap(&self, id: Uuid) -> Result<()> {
         let now = now_rfc3339();
-        sqlx::query("update issues set run_cap_cleared_at = ?, updated_at = ? where id = ?")
-            .bind(&now)
-            .bind(&now)
-            .bind(id)
-            .execute(&self.db.pool)
+        update(id)
+            .col_expr(Column::RunCapClearedAt, Expr::val(&now))
+            .col_expr(Column::UpdatedAt, Expr::val(&now))
+            .exec(&self.db.orm)
             .await?;
         Ok(())
     }
 
     /// Point a task at a run as the work under review.
     pub async fn set_current_run(&self, id: Uuid, run_id: Uuid) -> Result<()> {
-        sqlx::query("update issues set current_run_id = ? where id = ?")
-            .bind(run_id)
-            .bind(id)
-            .execute(&self.db.pool)
+        update(id)
+            .col_expr(Column::CurrentRunId, Expr::val(run_id))
+            .exec(&self.db.orm)
             .await?;
         Ok(())
     }
@@ -200,25 +205,21 @@ impl IssueService<'_> {
     /// a run that published a head counts; a task with no repository
     /// publishes none, and its newest finished turn is what a reviewer reads.
     pub async fn point_at_newest_run(&self, id: Uuid, published_only: bool) -> Result<()> {
-        let query = if published_only {
-            "update issues set current_run_id = (select id from runs where issue_id = ? and status = 'succeeded' and head_bookmark is not null order by created_at desc limit 1) where id = ?"
-        } else {
-            "update issues set current_run_id = (select id from runs where issue_id = ? and status = 'succeeded' order by created_at desc limit 1) where id = ?"
-        };
-        sqlx::query(query)
-            .bind(id)
-            .bind(id)
-            .execute(&self.db.pool)
+        update(id)
+            .col_expr(
+                Column::CurrentRunId,
+                Expr::from(newest_succeeded_run(id, published_only)),
+            )
+            .exec(&self.db.orm)
             .await?;
         Ok(())
     }
 
     /// Record the branch an agent named for a task's pull request.
     pub async fn set_branch_name(&self, id: Uuid, name: &str) -> Result<()> {
-        sqlx::query("update issues set branch_name = ? where id = ?")
-            .bind(name)
-            .bind(id)
-            .execute(&self.db.pool)
+        update(id)
+            .col_expr(Column::BranchName, Expr::val(name))
+            .exec(&self.db.orm)
             .await?;
         Ok(())
     }
@@ -231,14 +232,14 @@ impl IssueService<'_> {
         title: Option<&str>,
         description: Option<&str>,
     ) -> Result<()> {
-        sqlx::query(
-            "update issues set pr_title = coalesce(?, pr_title), pr_description = coalesce(?, pr_description) where id = ?",
-        )
-        .bind(title)
-        .bind(description)
-        .bind(id)
-        .execute(&self.db.pool)
-        .await?;
+        update(id)
+            .col_expr(Column::PrTitle, kept_unless(title, Column::PrTitle))
+            .col_expr(
+                Column::PrDescription,
+                kept_unless(description, Column::PrDescription),
+            )
+            .exec(&self.db.orm)
+            .await?;
         Ok(())
     }
 
@@ -250,17 +251,20 @@ impl IssueService<'_> {
         branch: &str,
         except: Uuid,
     ) -> Result<Option<String>> {
-        Ok(sqlx::query_scalar(
-            "select issue_key from issues
-             where repo_id = ? and id != ? and (pr_branch = ? or (pr_branch is null and branch_name = ?))
-             limit 1",
-        )
-        .bind(repo_id)
-        .bind(except)
-        .bind(branch)
-        .bind(branch)
-        .fetch_optional(&self.db.pool)
-        .await?)
+        let on_branch = Condition::any().add(Column::PrBranch.eq(branch)).add(
+            Condition::all()
+                .add(Column::PrBranch.is_null())
+                .add(Column::BranchName.eq(branch)),
+        );
+        Ok(Issues::find()
+            .select_only()
+            .column(Column::IssueKey)
+            .filter(Column::RepoId.eq(repo_id))
+            .filter(Column::Id.ne(except))
+            .filter(on_branch)
+            .into_tuple()
+            .one(&self.db.orm)
+            .await?)
     }
 
     /// Record the pull request a task's work was opened as.
@@ -271,12 +275,11 @@ impl IssueService<'_> {
         url: Option<&str>,
         branch: Option<&str>,
     ) -> Result<()> {
-        sqlx::query("update issues set pr_number = ?, pr_url = ?, pr_branch = ? where id = ?")
-            .bind(number)
-            .bind(url)
-            .bind(branch)
-            .bind(id)
-            .execute(&self.db.pool)
+        update(id)
+            .col_expr(Column::PrNumber, Expr::val(number))
+            .col_expr(Column::PrUrl, Expr::val(url.map(str::to_owned)))
+            .col_expr(Column::PrBranch, Expr::val(branch.map(str::to_owned)))
+            .exec(&self.db.orm)
             .await?;
         Ok(())
     }
@@ -284,12 +287,14 @@ impl IssueService<'_> {
     /// The tasks in a repository that an agent could be working: not in
     /// Backlog, Blocked, In review or Done.
     pub async fn workable_in_repo(&self, repo_id: Uuid) -> Result<Vec<Uuid>> {
-        Ok(sqlx::query_scalar(
-            "select id from issues where repo_id = ? and status not in ('backlog', 'blocked', 'done', 'in_review')",
-        )
-        .bind(repo_id)
-        .fetch_all(&self.db.pool)
-        .await?)
+        Ok(Issues::find()
+            .select_only()
+            .column(Column::Id)
+            .filter(Column::RepoId.eq(repo_id))
+            .filter(Column::Status.is_not_in(["backlog", "blocked", "done", "in_review"]))
+            .into_tuple()
+            .all(&self.db.orm)
+            .await?)
     }
 
     /// Add a status change to a task's history. `actor_id` is the person who
@@ -301,18 +306,42 @@ impl IssueService<'_> {
         to: &str,
         actor_id: Option<Uuid>,
     ) -> Result<()> {
-        sqlx::query(
-            "insert into issue_events (id, issue_id, kind, from_status, to_status, actor_id, created_at) \
-             values (?, ?, 'status', ?, ?, ?, ?)",
-        )
-        .bind(Uuid::now_v7())
-        .bind(id)
-        .bind(from)
-        .bind(to)
-        .bind(actor_id)
-        .bind(now_rfc3339())
-        .execute(&self.db.pool)
-        .await?;
+        let event = issue_events::ActiveModel {
+            id: Set(Uuid::now_v7()),
+            issue_id: Set(id),
+            kind: Set("status".to_owned()),
+            from_status: Set(Some(from.to_owned())),
+            to_status: Set(Some(to.to_owned())),
+            actor_id: Set(actor_id),
+            created_at: Set(now_rfc3339()),
+        };
+        IssueEvents::insert(event)
+            .exec_without_returning(&self.db.orm)
+            .await?;
         Ok(())
     }
+}
+
+/// The newest successful run of task `id`, as a sub-select. With
+/// `published_only`, only a run that published a head.
+fn newest_succeeded_run(id: Uuid, published_only: bool) -> SelectStatement {
+    let mut newest = Query::select();
+    newest
+        .column(runs::Column::Id)
+        .from(Runs)
+        .and_where(Expr::col(runs::Column::IssueId).eq(id))
+        .and_where(Expr::col(runs::Column::Status).eq("succeeded"));
+    if published_only {
+        newest.and_where(Expr::col(runs::Column::HeadBookmark).is_not_null());
+    }
+    newest
+        .order_by(runs::Column::CreatedAt, Order::Desc)
+        .limit(1)
+        .to_owned()
+}
+
+/// `value`, or what `column` holds when it is `None`. Kept in SQL so an
+/// update with both values left out still has a column to set.
+fn kept_unless(value: Option<&str>, column: Column) -> Expr {
+    Func::coalesce([Expr::val(value.map(str::to_owned)), Expr::col(column)]).into()
 }

@@ -24,17 +24,17 @@ use uuid::Uuid;
 const FINISHED: [IssueStatus; 2] = [IssueStatus::Done, IssueStatus::Cancelled];
 
 /// The names of the `FINISHED` statuses, as stored.
-fn finished() -> [&'static str; 2] {
+pub(super) fn finished() -> [&'static str; 2] {
     FINISHED.map(|status| status.as_str())
 }
 
 /// An update of one task that leaves `updated_at` as it is.
-fn update(id: Uuid) -> UpdateMany<Issues> {
+pub(super) fn update(id: Uuid) -> UpdateMany<Issues> {
     Issues::update_many().filter(Column::Id.eq(id))
 }
 
 /// An update of one task that marks it changed now.
-fn touch(id: Uuid) -> UpdateMany<Issues> {
+pub(super) fn touch(id: Uuid) -> UpdateMany<Issues> {
     update(id).col_expr(Column::UpdatedAt, Expr::val(now_rfc3339()))
 }
 

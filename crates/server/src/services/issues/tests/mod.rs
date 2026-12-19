@@ -13,6 +13,7 @@ use sea_orm::TransactionTrait;
 mod finish;
 mod reads;
 mod rows;
+mod workflow;
 
 /// An empty database with one repository.
 async fn repository() -> (TestDb, Uuid, Uuid) {
