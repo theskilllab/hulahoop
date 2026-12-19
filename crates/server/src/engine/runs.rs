@@ -6,6 +6,7 @@ use crate::models;
 use crate::services::runs::{Hold, NewRun};
 use crate::services::{AgentService, IssueService, RepoService, RunService, RunnerJobService};
 use crate::waits::Asked;
+use sea_orm::TransactionTrait;
 use std::fs;
 
 impl Engine {
@@ -185,9 +186,9 @@ impl Engine {
         );
 
         let price = models::price_per_token(&run_agent.model);
-        let mut write = self.db.pool.begin().await?;
+        let write = self.db.orm.begin().await?;
         RunService::create_in(
-            &mut write,
+            &write,
             NewRun {
                 id: run_id,
                 issue_id,
@@ -217,23 +218,17 @@ impl Engine {
             },
         )
         .await?;
-        IssueService::enter_line(&mut write, issue_id, &now_rfc3339()).await?;
+        IssueService::enter_line(&write, issue_id, &now_rfc3339()).await?;
 
         // The agent that picks a task up assigns itself, so the board shows who
         // has it. This is a label for people: dispatch reads WORKFLOWS.md, never
         // the assignee, and a person may reassign at any time. The turn the run
         // takes is spent in the same write as the run itself, so a refund for
         // a run that fails at once always finds it spent.
-        IssueService::count_run_in(
-            &mut write,
-            issue_id,
-            issue.attempt + 1,
-            agent_id,
-            spend_turn,
-        )
-        .await?;
+        IssueService::count_run_in(&write, issue_id, issue.attempt + 1, agent_id, spend_turn)
+            .await?;
         if asked == Asked::Person {
-            IssueService::let_through_in(&mut write, issue_id).await?;
+            IssueService::let_through_in(&write, issue_id).await?;
         }
         write.commit().await?;
 

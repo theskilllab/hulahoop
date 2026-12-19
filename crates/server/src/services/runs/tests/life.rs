@@ -1,13 +1,14 @@
 use super::*;
 use crate::services::runs::{DiffSize, Finished, NewRun, RunMetrics};
 use chrono::{Duration, Utc};
+use sea_orm::TransactionTrait;
 
 /// Queue a run on the task through the service.
 async fn queue(db: &Db, issue: Uuid, agent: Uuid) -> Uuid {
     let id = Uuid::now_v7();
-    let mut tx = db.pool.begin().await.unwrap();
+    let tx = db.orm.begin().await.unwrap();
     RunService::create_in(
-        &mut tx,
+        &tx,
         NewRun {
             id,
             issue_id: issue,
