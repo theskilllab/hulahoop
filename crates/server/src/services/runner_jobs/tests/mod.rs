@@ -4,9 +4,11 @@ use crate::services::repos::NewRepo;
 use crate::services::testing::TestDb;
 use crate::services::{ProjectService, RepoService};
 use crate::tenancy::PROJECT_COLORS;
+use sea_orm::TransactionTrait;
 use serde_json::json;
 
 mod active;
+mod claim;
 
 /// An empty database with one repository to queue jobs for.
 async fn repository() -> (TestDb, Uuid) {
@@ -53,15 +55,15 @@ async fn a_queued_job_is_claimed_once_and_finished_once() {
         "nothing else is queued"
     );
 
-    let mut tx = db.pool.begin().await.unwrap();
+    let tx = db.orm.begin().await.unwrap();
     let result = json!({"ok": true});
     assert!(
-        RunnerJobService::finish_in(&mut tx, id, "succeeded", &result, None)
+        RunnerJobService::finish_in(&tx, id, "succeeded", &result, None)
             .await
             .unwrap()
     );
     assert!(
-        !RunnerJobService::finish_in(&mut tx, id, "failed", &result, Some("late"))
+        !RunnerJobService::finish_in(&tx, id, "failed", &result, Some("late"))
             .await
             .unwrap(),
         "a finished job is not finished again"

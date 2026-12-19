@@ -164,10 +164,10 @@ fn comment_functions() -> Vec<(String, String)> {
         .collect()
 }
 
-/// Only `add_in` stays on sqlx: it joins transactions Lumi opens with sqlx,
-/// and moves with Lumi's sub-task.
+/// No function of the comments service is on sqlx: `add_in` joins the
+/// SeaORM transactions that finish a job and ask Lumi's question.
 #[test]
-fn the_comments_service_queries_through_seaorm_except_add_in() {
+fn no_function_of_the_comments_service_is_on_sqlx() {
     let functions = comment_functions();
     assert!(
         functions.iter().any(|(name, _)| name == "add_in"),
@@ -175,10 +175,10 @@ fn the_comments_service_queries_through_seaorm_except_add_in() {
     );
     let on_sqlx: Vec<&str> = functions
         .iter()
-        .filter(|(_, body)| body.contains("sqlx::query"))
+        .filter(|(_, body)| body.contains("sqlx::") || body.contains("SqliteConnection"))
         .map(|(name, _)| name.as_str())
         .collect();
-    assert_eq!(on_sqlx, vec!["add_in"], "functions still on sqlx");
+    assert!(on_sqlx.is_empty(), "functions still on sqlx: {on_sqlx:?}");
     let source = read(&repository().join("crates/server/src/services/comments.rs"));
     assert!(
         source.contains("hulahoop_entity"),

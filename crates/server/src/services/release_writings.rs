@@ -5,7 +5,7 @@
 use crate::db::{now_rfc3339, Db};
 use anyhow::Result;
 use chrono::{DateTime, Duration, Utc};
-use sqlx::{Sqlite, Transaction};
+use sea_orm::{ConnectionTrait, DbBackend, Statement, TransactionTrait};
 use uuid::Uuid;
 
 /// How long a writing may run before it reads as failed.
@@ -119,42 +119,53 @@ impl<'a> ReleaseWritingService<'a> {
     }
 
     /// The job `job`'s notes, when it is still the writing's job.
-    pub async fn finish_in(tx: &mut Transaction<'_, Sqlite>, job: Uuid, notes: &str) -> Result<()> {
-        Self::end_in(tx, job, "ready", Some(notes), None).await
+    pub async fn finish_in<C: ConnectionTrait>(
+        connection: &C,
+        job: Uuid,
+        notes: &str,
+    ) -> Result<()> {
+        Self::end_in(connection, job, "ready", Some(notes), None).await
     }
 
     /// The job `job` failed, when it is still the writing's job.
-    pub async fn fail_in(tx: &mut Transaction<'_, Sqlite>, job: Uuid, reason: &str) -> Result<()> {
-        Self::end_in(tx, job, "failed", None, Some(reason)).await
+    pub async fn fail_in<C: ConnectionTrait>(
+        connection: &C,
+        job: Uuid,
+        reason: &str,
+    ) -> Result<()> {
+        Self::end_in(connection, job, "failed", None, Some(reason)).await
     }
 
     /// Fail the writing whose job could not be queued.
     pub async fn fail(&self, job: Uuid, reason: &str) -> Result<()> {
-        let mut tx = self.db.pool.begin().await?;
-        Self::fail_in(&mut tx, job, reason).await?;
+        let tx = self.db.orm.begin().await?;
+        Self::fail_in(&tx, job, reason).await?;
         tx.commit().await?;
         Ok(())
     }
 
     /// A superseded job matches no row, so its late answer changes nothing.
-    async fn end_in(
-        tx: &mut Transaction<'_, Sqlite>,
+    // Raw: the releases service is still on sqlx; typed when it moves.
+    async fn end_in<C: ConnectionTrait>(
+        connection: &C,
         job: Uuid,
         status: &str,
         notes: Option<&str>,
         reason: Option<&str>,
     ) -> Result<()> {
-        sqlx::query(
+        let statement = Statement::from_sql_and_values(
+            DbBackend::Sqlite,
             "update release_writings set status = ?, notes = ?, reason = ?, finished_at = ?
               where job_id = ? and status = 'writing'",
-        )
-        .bind(status)
-        .bind(notes)
-        .bind(reason)
-        .bind(now_rfc3339())
-        .bind(job)
-        .execute(&mut **tx)
-        .await?;
+            [
+                status.into(),
+                notes.map(str::to_string).into(),
+                reason.map(str::to_string).into(),
+                now_rfc3339().into(),
+                job.into(),
+            ],
+        );
+        connection.execute_raw(statement).await?;
         Ok(())
     }
 }

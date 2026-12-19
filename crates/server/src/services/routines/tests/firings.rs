@@ -3,6 +3,7 @@
 use super::*;
 use crate::routines::routine::RoutineFiring;
 use crate::services::RoutineFiringService;
+use sea_orm::TransactionTrait;
 
 fn firing(routine: &Routine, status: &str, started: &str) -> RoutineFiring {
     let started: DateTime<Utc> = started.parse().unwrap();
@@ -74,17 +75,13 @@ async fn finish_in_does_nothing_to_a_row_that_is_not_running() {
     service.start(&running).await.unwrap();
     service.record(&skipped).await.unwrap();
 
-    let mut tx = db.pool.begin().await.unwrap();
+    let tx = db.orm.begin().await.unwrap();
     let finish = RoutineFiringService::finish_in;
-    assert!(finish(&mut tx, running.id, "failed", Some("boom"), None)
+    assert!(finish(&tx, running.id, "failed", Some("boom"), None)
         .await
         .unwrap());
-    assert!(!finish(&mut tx, running.id, "sent", None, None)
-        .await
-        .unwrap());
-    assert!(!finish(&mut tx, skipped.id, "sent", None, None)
-        .await
-        .unwrap());
+    assert!(!finish(&tx, running.id, "sent", None, None).await.unwrap());
+    assert!(!finish(&tx, skipped.id, "sent", None, None).await.unwrap());
     tx.commit().await.unwrap();
 
     let ended = service.get(running.id).await.unwrap();

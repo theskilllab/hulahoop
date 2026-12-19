@@ -2,12 +2,16 @@
 //! opening a pull request, cleaning a checkout up, asking Lumi.
 
 use crate::db::{now_rfc3339, Db};
-use crate::engine::{CLEANUP_AFTER_CANCEL_SECS, CLEANUP_MOVED};
 use crate::model::RunnerJob;
 use anyhow::{anyhow, Result};
-use chrono::{Duration, Utc};
+use hulahoop_entity::prelude::RunnerJobs;
+use hulahoop_entity::runner_jobs::{ActiveModel, Column};
+use sea_orm::sea_query::{Expr, ExprTrait, Func};
+use sea_orm::ActiveValue::Set;
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
+};
 use serde_json::Value;
-use sqlx::SqliteConnection;
 use uuid::Uuid;
 
 /// A Lumi job's kind and status, and the login it was issued.
@@ -38,12 +42,8 @@ impl<'a> RunnerJobService<'a> {
 
     /// One job by id, or `None` when there is none.
     pub async fn find(&self, id: Uuid) -> Result<Option<RunnerJob>> {
-        Ok(
-            sqlx::query_as::<_, RunnerJob>("select * from runner_jobs where id = ?")
-                .bind(id)
-                .fetch_optional(&self.db.pool)
-                .await?,
-        )
+        let row = RunnerJobs::find_by_id(id).one(&self.db.orm).await?;
+        row.map(RunnerJob::try_from).transpose()
     }
 
     /// One job by id. A missing one is an error.
@@ -75,141 +75,100 @@ impl<'a> RunnerJobService<'a> {
         kind: &str,
         payload: Value,
     ) -> Result<Uuid> {
-        sqlx::query(
-            "insert into runner_jobs (id, repo_id, issue_id, kind, payload, status, created_at)
-             values (?, ?, ?, ?, ?, 'queued', ?)",
-        )
-        .bind(id)
-        .bind(repo_id)
-        .bind(issue_id)
-        .bind(kind)
-        .bind(payload.to_string())
-        .bind(now_rfc3339())
-        .execute(&self.db.pool)
-        .await?;
-        Ok(id)
-    }
-
-    /// Hand the oldest job that may start to a runner, or `None` when nothing
-    /// may. `lumi` picks Lumi's questions or everything else, so a slow job
-    /// never holds a question up.
-    ///
-    /// Two kinds of job wait. Forgetting a mirror waits for every live run of
-    /// the repository, whose checkouts are workspaces of it. A cleanup waits
-    /// while a run of its task is live or was just cancelled, so a turn never
-    /// loses its checkout halfway, and the cleanup of a finished task waits
-    /// for the task to be finished.
-    pub async fn claim(&self, lumi: bool) -> Result<Option<RunnerJob>> {
-        let candidate: Option<RunnerJob> = sqlx::query_as(
-            "select * from runner_jobs where status = 'queued' and (kind = 'lumi') = ?
-               and not (kind = 'forget_mirror' and exists (
-                 select 1 from runs where runs.repo_id = runner_jobs.repo_id
-                   and runs.status in ('queued', 'running')))
-               and not (kind = 'cleanup' and (
-                 exists (
-                   select 1 from runs where runs.issue_id = runner_jobs.issue_id
-                     and (runs.status in ('queued', 'running')
-                       or (runs.status = 'cancelled' and runs.finished_at > ?)))
-                 or (json_extract(payload, '$.reason') is not ?
-                   and not exists (
-                     select 1 from issues where issues.id = runner_jobs.issue_id
-                       and issues.status in ('done', 'cancelled')))))
-             order by created_at limit 1",
-        )
-        .bind(lumi)
-        .bind((Utc::now() - Duration::seconds(CLEANUP_AFTER_CANCEL_SECS)).to_rfc3339())
-        .bind(CLEANUP_MOVED)
-        .fetch_optional(&self.db.pool)
-        .await?;
-        let Some(job) = candidate else {
-            return Ok(None);
+        let row = ActiveModel {
+            id: Set(id),
+            repo_id: Set(Some(repo_id)),
+            issue_id: Set(issue_id),
+            kind: Set(kind.to_string()),
+            payload: Set(payload.to_string()),
+            status: Set("queued".to_string()),
+            created_at: Set(now_rfc3339()),
+            ..Default::default()
         };
-        // Another runner may have taken it between the read and this write.
-        let updated = sqlx::query(
-            "update runner_jobs set status = 'running', claimed_at = ? where id = ? and status = 'queued'",
-        )
-        .bind(now_rfc3339())
-        .bind(job.id)
-        .execute(&self.db.pool)
-        .await?;
-        if updated.rows_affected() == 0 {
-            return Ok(None);
-        }
-        self.find(job.id).await
+        RunnerJobs::insert(row)
+            .exec_without_returning(&self.db.orm)
+            .await?;
+        Ok(id)
     }
 
     /// Record how a running job ended, inside the transaction that acts on
     /// its result. Returns `false` when the job was not running: it was
     /// already finished, and nothing should be done twice.
-    pub async fn finish_in(
-        connection: &mut SqliteConnection,
+    pub async fn finish_in<C: ConnectionTrait>(
+        connection: &C,
         id: Uuid,
         status: &str,
         result: &Value,
         error: Option<&str>,
     ) -> Result<bool> {
-        let updated = sqlx::query("update runner_jobs set status = ?, result = ?, error = ?, finished_at = ? where id = ? and status = 'running'")
-            .bind(status)
-            .bind(result.to_string())
-            .bind(error)
-            .bind(now_rfc3339())
-            .bind(id)
-            .execute(connection)
+        let updated = RunnerJobs::update_many()
+            .col_expr(Column::Status, Expr::val(status))
+            .col_expr(Column::Result, Expr::val(result.to_string()))
+            .col_expr(Column::Error, Expr::val(error.map(str::to_string)))
+            .col_expr(Column::FinishedAt, Expr::val(now_rfc3339()))
+            .filter(Column::Id.eq(id))
+            .filter(Column::Status.eq("running"))
+            .exec(connection)
             .await?;
-        Ok(updated.rows_affected() > 0)
+        Ok(updated.rows_affected > 0)
     }
 
     /// Fail a job nobody claimed, inside `connection`'s transaction; false
     /// when a runner claimed it first or it was already over.
-    pub async fn expire_queued_in(
-        connection: &mut SqliteConnection,
+    pub async fn expire_queued_in<C: ConnectionTrait>(
+        connection: &C,
         id: Uuid,
         error: &str,
     ) -> Result<bool> {
-        let updated = sqlx::query(
-            "update runner_jobs set status = 'failed', error = ?, finished_at = ? where id = ? and status = 'queued'",
-        )
-        .bind(error)
-        .bind(now_rfc3339())
-        .bind(id)
-        .execute(connection)
-        .await?;
-        Ok(updated.rows_affected() > 0)
+        let updated = RunnerJobs::update_many()
+            .col_expr(Column::Status, Expr::val("failed"))
+            .col_expr(Column::Error, Expr::val(error))
+            .col_expr(Column::FinishedAt, Expr::val(now_rfc3339()))
+            .filter(Column::Id.eq(id))
+            .filter(Column::Status.eq("queued"))
+            .exec(connection)
+            .await?;
+        Ok(updated.rows_affected > 0)
     }
 
     /// Lumi jobs a runner claimed before `cutoff` and never finished.
     pub async fn stale_lumi(&self, cutoff: &str) -> Result<Vec<Uuid>> {
-        Ok(sqlx::query_scalar(
-            "select id from runner_jobs where kind = 'lumi' and status = 'running' and claimed_at < ?",
-        )
-        .bind(cutoff)
-        .fetch_all(&self.db.pool)
-        .await?)
+        Ok(RunnerJobs::find()
+            .select_only()
+            .column(Column::Id)
+            .filter(Column::Kind.eq("lumi"))
+            .filter(Column::Status.eq("running"))
+            .filter(Column::ClaimedAt.lt(cutoff))
+            .into_tuple()
+            .all(&self.db.orm)
+            .await?)
     }
 
     /// Whether a preflight of `agent_id` in this repository is already queued
     /// or running, so a second one is not queued beside it.
     pub async fn preflight_pending(&self, repo_id: Uuid, agent_id: Uuid) -> Result<bool> {
-        let existing: Option<(Uuid,)> = sqlx::query_as(
-            "select id from runner_jobs where repo_id = ? and kind = 'preflight' and status in ('queued', 'running') and json_extract(payload, '$.agent_id') = ?",
-        )
-        .bind(repo_id)
-        .bind(agent_id.to_string())
-        .fetch_optional(&self.db.pool)
-        .await?;
+        let existing: Option<Uuid> = RunnerJobs::find()
+            .select_only()
+            .column(Column::Id)
+            .filter(Column::RepoId.eq(repo_id))
+            .filter(Column::Kind.eq("preflight"))
+            .filter(Column::Status.is_in(["queued", "running"]))
+            .filter(payload_field("$.agent_id").eq(agent_id.to_string()))
+            .into_tuple()
+            .one(&self.db.orm)
+            .await?;
         Ok(existing.is_some())
     }
 
     /// Whether a push for the task's pull request is queued or running. One
     /// push runs at a time.
     pub async fn open_pr_pending(&self, issue_id: Uuid) -> Result<bool> {
-        let pending: i64 = sqlx::query_scalar(
-            "select count(*) from runner_jobs
-              where issue_id = ? and kind = 'open_pr' and status in ('queued', 'running')",
-        )
-        .bind(issue_id)
-        .fetch_one(&self.db.pool)
-        .await?;
+        let pending = RunnerJobs::find()
+            .filter(Column::IssueId.eq(issue_id))
+            .filter(Column::Kind.eq("open_pr"))
+            .filter(Column::Status.is_in(["queued", "running"]))
+            .count(&self.db.orm)
+            .await?;
         Ok(pending > 0)
     }
 
@@ -217,28 +176,34 @@ impl<'a> RunnerJobService<'a> {
     /// it carried and the pin of the text an agent gave (`None`: no text), as
     /// the job's payload holds them.
     pub async fn last_push(&self, issue_id: Uuid) -> Result<Option<Pushed>> {
-        Ok(sqlx::query_as(
-            "select json_extract(payload, '$.run_id'), json_extract(payload, '$.text') from runner_jobs
-              where issue_id = ? and kind = 'open_pr' and status = 'succeeded'
-              order by created_at desc limit 1",
-        )
-        .bind(issue_id)
-        .fetch_optional(&self.db.pool)
-        .await?
-        .map(|(run_id, text)| Pushed { run_id, text }))
+        let pushed: Option<(Option<String>, Option<String>)> = RunnerJobs::find()
+            .select_only()
+            .expr(payload_field("$.run_id"))
+            .expr(payload_field("$.text"))
+            .filter(Column::IssueId.eq(issue_id))
+            .filter(Column::Kind.eq("open_pr"))
+            .filter(Column::Status.eq("succeeded"))
+            .order_by_desc(Column::CreatedAt)
+            .into_tuple()
+            .one(&self.db.orm)
+            .await?;
+        Ok(pushed.map(|(run_id, text)| Pushed { run_id, text }))
     }
 
     /// Why the repository's newest finished fetch failed; `None` when it
     /// succeeded or none has finished.
     pub async fn last_fetch_problem(&self, repo_id: Uuid) -> Result<Option<String>> {
-        let newest: Option<(String, Option<String>)> = sqlx::query_as(
-            "select status, error from runner_jobs
-              where repo_id = ? and kind = 'fetch' and status in ('succeeded', 'failed')
-              order by finished_at desc, id desc limit 1",
-        )
-        .bind(repo_id)
-        .fetch_optional(&self.db.pool)
-        .await?;
+        let newest: Option<(String, Option<String>)> = RunnerJobs::find()
+            .select_only()
+            .columns([Column::Status, Column::Error])
+            .filter(Column::RepoId.eq(repo_id))
+            .filter(Column::Kind.eq("fetch"))
+            .filter(Column::Status.is_in(["succeeded", "failed"]))
+            .order_by_desc(Column::FinishedAt)
+            .order_by_desc(Column::Id)
+            .into_tuple()
+            .one(&self.db.orm)
+            .await?;
         Ok(newest
             .filter(|(status, _)| status == "failed")
             .and_then(|(_, error)| error))
@@ -246,37 +211,37 @@ impl<'a> RunnerJobService<'a> {
 
     /// How many cleanups were queued for the task after `since`.
     pub async fn cleanups_since(&self, issue_id: Uuid, since: &str) -> Result<i64> {
-        Ok(sqlx::query_scalar(
-            "select count(*) from runner_jobs where kind = 'cleanup' and issue_id = ? and created_at > ?",
-        )
-        .bind(issue_id)
-        .bind(since)
-        .fetch_one(&self.db.pool)
-        .await?)
+        let count = RunnerJobs::find()
+            .filter(Column::Kind.eq("cleanup"))
+            .filter(Column::IssueId.eq(issue_id))
+            .filter(Column::CreatedAt.gt(since))
+            .count(&self.db.orm)
+            .await?;
+        Ok(i64::try_from(count)?)
     }
 
     /// Take back a queued cleanup of this checkout: the task is using it
     /// again.
     pub async fn cancel_cleanup(&self, issue_id: Uuid, checkout: &str) -> Result<()> {
-        sqlx::query(
-            "delete from runner_jobs where kind = 'cleanup' and status = 'queued'
-               and issue_id = ? and json_extract(payload, '$.checkout') = ?",
-        )
-        .bind(issue_id)
-        .bind(checkout)
-        .execute(&self.db.pool)
-        .await?;
+        RunnerJobs::delete_many()
+            .filter(Column::Kind.eq("cleanup"))
+            .filter(Column::Status.eq("queued"))
+            .filter(Column::IssueId.eq(issue_id))
+            .filter(payload_field("$.checkout").eq(checkout))
+            .exec(&self.db.orm)
+            .await?;
         Ok(())
     }
 
     /// A job's kind and status with the login it was issued, for a runner
     /// handing a refreshed login back.
     pub async fn issued_login(&self, id: Uuid) -> Result<Option<IssuedLogin>> {
-        let row: Option<(String, String, Option<String>)> =
-            sqlx::query_as("select kind, status, credential_refresh from runner_jobs where id = ?")
-                .bind(id)
-                .fetch_optional(&self.db.pool)
-                .await?;
+        let row: Option<(String, String, Option<String>)> = RunnerJobs::find_by_id(id)
+            .select_only()
+            .columns([Column::Kind, Column::Status, Column::CredentialRefresh])
+            .into_tuple()
+            .one(&self.db.orm)
+            .await?;
         Ok(row.map(|(kind, status, credential_refresh)| IssuedLogin {
             kind,
             status,
@@ -290,16 +255,27 @@ impl<'a> RunnerJobService<'a> {
         id: Uuid,
         credential_refresh: Option<String>,
     ) -> Result<()> {
-        sqlx::query("update runner_jobs set credential_refresh = ? where id = ?")
-            .bind(credential_refresh)
-            .bind(id)
-            .execute(&self.db.pool)
+        RunnerJobs::update_many()
+            .col_expr(Column::CredentialRefresh, Expr::val(credential_refresh))
+            .filter(Column::Id.eq(id))
+            .exec(&self.db.orm)
             .await?;
         Ok(())
     }
 }
 
+/// A field of the job's JSON payload, as SQLite's `json_extract` reads it.
+/// The query builder has no name for that function.
+fn payload_field(path: &str) -> Expr {
+    Func::cust("json_extract")
+        .arg(Expr::col(Column::Payload))
+        .arg(path)
+        .into()
+}
+
 mod active;
+mod claim;
+mod rows;
 
 pub use active::ActiveJob;
 

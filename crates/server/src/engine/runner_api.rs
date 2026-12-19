@@ -15,6 +15,7 @@ use crate::services::{
 };
 use crate::split_proposals::Turn;
 use crate::{db, repo_choice};
+use sea_orm::TransactionTrait;
 use std::fs;
 use std::path::Path;
 
@@ -885,17 +886,17 @@ impl Engine {
         } else {
             "succeeded"
         };
-        let mut tx = self.db.pool.begin().await?;
+        let tx = self.db.orm.begin().await?;
         let stored = fetch_history::stored_result(&job.kind, &payload);
         let finished =
-            RunnerJobService::finish_in(&mut tx, job_id, status, &stored, error.as_deref()).await?;
+            RunnerJobService::finish_in(&tx, job_id, status, &stored, error.as_deref()).await?;
         if !finished {
             return Ok(());
         }
         if job.kind == "lumi" {
             let job_payload: serde_json::Value =
                 serde_json::from_str(&job.payload).unwrap_or(serde_json::Value::Null);
-            self.lumi_complete(job_id, &job_payload, &payload, error.as_deref(), &mut tx)
+            self.lumi_complete(job_id, &job_payload, &payload, error.as_deref(), &tx)
                 .await?;
         }
         tx.commit().await?;

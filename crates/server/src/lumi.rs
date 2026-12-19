@@ -5,6 +5,7 @@
 //! record of those calls, never read from its answer.
 
 use anyhow::{bail, Result};
+use sea_orm::DatabaseTransaction;
 use serde_json::{json, Value};
 use std::fs;
 use uuid::Uuid;
@@ -202,7 +203,7 @@ impl Engine {
         job_payload: &Value,
         result: &Value,
         error: Option<&str>,
-        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        tx: &DatabaseTransaction,
     ) -> Result<()> {
         if job_payload["release_notes"].is_object() {
             return self

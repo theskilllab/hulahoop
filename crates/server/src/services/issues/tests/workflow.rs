@@ -3,6 +3,7 @@
 //! task leaves in Backlog, the repair of missed merges and Lumi's question.
 
 use super::*;
+use sea_orm::TransactionTrait;
 use sqlx::AssertSqlSafe;
 
 /// A text column of a task, read as stored.
@@ -318,8 +319,8 @@ async fn lumi_s_question_is_released_once_and_never_restored_over_a_newer_one() 
     let issues = IssueService::new(&db);
     let id = task(&db, workspace, None, 1, "in_progress").await;
     let (first, second) = (question(&db, id).await, question(&db, id).await);
-    let mut tx = db.pool.begin().await.unwrap();
-    assert!(IssueService::claim_lumi_question_in(&mut tx, id, first)
+    let tx = db.orm.begin().await.unwrap();
+    assert!(IssueService::claim_lumi_question_in(&tx, id, first)
         .await
         .unwrap());
     tx.commit().await.unwrap();
@@ -339,8 +340,8 @@ async fn lumi_s_question_is_released_once_and_never_restored_over_a_newer_one() 
     assert_eq!(current_question(&db, id).await, Some(first), "reopened");
 
     issues.release_lumi_question(id, first).await.unwrap();
-    let mut tx = db.pool.begin().await.unwrap();
-    IssueService::claim_lumi_question_in(&mut tx, id, second)
+    let tx = db.orm.begin().await.unwrap();
+    IssueService::claim_lumi_question_in(&tx, id, second)
         .await
         .unwrap();
     tx.commit().await.unwrap();

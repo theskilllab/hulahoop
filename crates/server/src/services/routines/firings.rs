@@ -5,7 +5,9 @@ use crate::db::Db;
 use crate::routines::routine::RoutineFiring;
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Utc};
-use sqlx::{AssertSqlSafe, SqliteConnection};
+use hulahoop_entity::prelude::RoutineFirings;
+use sea_orm::{ConnectionTrait, DbBackend, EntityTrait, Statement};
+use sqlx::AssertSqlSafe;
 use uuid::Uuid;
 
 /// Every read and write of a routine's firings. It holds the database; what
@@ -78,38 +80,47 @@ impl<'a> RoutineFiringService<'a> {
     }
 
     /// The running firing `id`, read inside `connection`'s transaction.
-    pub async fn running_in(
-        connection: &mut SqliteConnection,
+    // Raw: the routines service is still on sqlx; typed when it moves.
+    pub async fn running_in<C: ConnectionTrait>(
+        connection: &C,
         id: Uuid,
     ) -> Result<Option<RoutineFiring>> {
-        Ok(sqlx::query_as::<_, RoutineFiring>(
+        let statement = Statement::from_sql_and_values(
+            DbBackend::Sqlite,
             "select * from routine_firings where id = ? and status = 'running'",
-        )
-        .bind(id)
-        .fetch_optional(connection)
-        .await?)
+            [id.into()],
+        );
+        RoutineFirings::find()
+            .from_raw_sql(statement)
+            .one(connection)
+            .await?
+            .map(RoutineFiring::try_from)
+            .transpose()
     }
 
     /// End a running firing, inside `connection`'s transaction; false when it
     /// was not running.
-    pub async fn finish_in(
-        connection: &mut SqliteConnection,
+    // Raw: the routines service is still on sqlx; typed when it moves.
+    pub async fn finish_in<C: ConnectionTrait>(
+        connection: &C,
         id: Uuid,
         status: &str,
         reason: Option<&str>,
         message: Option<Uuid>,
     ) -> Result<bool> {
-        let updated = sqlx::query(
+        let statement = Statement::from_sql_and_values(
+            DbBackend::Sqlite,
             "update routine_firings set status = ?, reason = ?, message_id = ?, finished_at = ?
              where id = ? and status = 'running'",
-        )
-        .bind(status)
-        .bind(reason)
-        .bind(message)
-        .bind(stamp(Utc::now()))
-        .bind(id)
-        .execute(connection)
-        .await?;
+            [
+                status.into(),
+                reason.map(str::to_string).into(),
+                message.into(),
+                stamp(Utc::now()).into(),
+                id.into(),
+            ],
+        );
+        let updated = connection.execute_raw(statement).await?;
         Ok(updated.rows_affected() == 1)
     }
 

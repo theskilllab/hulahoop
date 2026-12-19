@@ -7,10 +7,9 @@ use crate::services::stored::row_limit;
 use anyhow::{anyhow, Result};
 use hulahoop_entity::lumi_messages::{ActiveModel, Column, Model};
 use hulahoop_entity::prelude::LumiMessages;
-use sea_orm::sea_query::SimpleExpr;
+use sea_orm::sea_query::{OnConflict, SimpleExpr};
 use sea_orm::ActiveValue::Set;
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
-use sqlx::SqliteConnection;
+use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use uuid::Uuid;
 
 mod rows;
@@ -104,55 +103,41 @@ impl<'a> LumiMessageService<'a> {
     /// Store Lumi's answer to the job `job_id`, inside the transaction that
     /// finishes that job. A job answers once: a second reply for the same job
     /// stores nothing, and the result says whether this one was stored.
-    // sqlx: joins the transaction that finishes the runner job (engine/runner_api.rs); moves with runs, part 2 (HUL-44 sub-task 15).
-    pub async fn reply_in(
-        connection: &mut SqliteConnection,
+    pub async fn reply_in<C: ConnectionTrait>(
+        connection: &C,
         workspace_id: Uuid,
         body: &str,
         lists: ReplyLists<'_>,
         job_id: Uuid,
     ) -> Result<bool> {
-        let inserted = sqlx::query(
-            "insert into lumi_messages (id, workspace_id, role, body, context, created_at, job_id, chips, skipped)
-             values (?, ?, 'lumi', ?, null, ?, ?, ?, ?)
-             on conflict do nothing",
-        )
-        .bind(Uuid::now_v7())
-        .bind(workspace_id)
-        .bind(body)
-        .bind(now_rfc3339())
-        .bind(job_id)
-        .bind(lists.chips)
-        .bind(lists.skipped)
-        .execute(connection)
-        .await?;
-        Ok(inserted.rows_affected() == 1)
+        let row = ActiveModel {
+            workspace_id: Set(workspace_id),
+            body: Set(body.to_string()),
+            job_id: Set(Some(job_id)),
+            chips: Set(lists.chips.map(str::to_string)),
+            skipped: Set(lists.skipped.map(str::to_string)),
+            ..answer(Uuid::now_v7())
+        };
+        store_once(connection, row).await
     }
 
     /// Store a routine's report inside the transaction that finishes its
     /// job; `None` when the job already has one.
-    // sqlx: joins the transaction that finishes the runner job (engine/runner_api.rs); moves with runs, part 2 (HUL-44 sub-task 15).
-    pub async fn report_in(
-        connection: &mut SqliteConnection,
+    pub async fn report_in<C: ConnectionTrait>(
+        connection: &C,
         report: Report<'_>,
     ) -> Result<Option<Uuid>> {
         let id = Uuid::now_v7();
-        let inserted = sqlx::query(
-            "insert into lumi_messages (id, workspace_id, role, body, context, created_at, job_id, skipped, routine_id, title)
-             values (?, ?, 'lumi', ?, null, ?, ?, ?, ?, ?)
-             on conflict do nothing",
-        )
-        .bind(id)
-        .bind(report.workspace)
-        .bind(report.body)
-        .bind(now_rfc3339())
-        .bind(report.job)
-        .bind(report.skipped)
-        .bind(report.routine)
-        .bind(report.title)
-        .execute(connection)
-        .await?;
-        Ok((inserted.rows_affected() == 1).then_some(id))
+        let row = ActiveModel {
+            workspace_id: Set(report.workspace),
+            body: Set(report.body.to_string()),
+            job_id: Set(Some(report.job)),
+            skipped: Set(report.skipped.map(str::to_string)),
+            routine_id: Set(Some(report.routine)),
+            title: Set(Some(report.title.to_string())),
+            ..answer(id)
+        };
+        Ok(store_once(connection, row).await?.then_some(id))
     }
 
     /// A routine's last `limit` reports, oldest first.
@@ -174,6 +159,29 @@ impl<'a> LumiMessageService<'a> {
         rows.reverse();
         messages(rows)
     }
+}
+
+/// The columns every answer of Lumi's shares: no context, stored now.
+fn answer(id: Uuid) -> ActiveModel {
+    ActiveModel {
+        id: Set(id),
+        role: Set("lumi".to_string()),
+        context: Set(None),
+        created_at: Set(now_rfc3339()),
+        ..Default::default()
+    }
+}
+
+/// Store an answer unless its job already has one; whether it was stored.
+/// The conflict to ignore is the one-answer-per-job index, not the primary
+/// key, so the clause names no column (`on_conflict_do_nothing` would name
+/// the key and let the index fail the insert).
+async fn store_once<C: ConnectionTrait>(connection: &C, row: ActiveModel) -> Result<bool> {
+    let stored = LumiMessages::insert(row)
+        .on_conflict(OnConflict::new().do_nothing().to_owned())
+        .exec_without_returning(connection)
+        .await?;
+    Ok(stored == 1)
 }
 
 fn messages(rows: Vec<Model>) -> Result<Vec<LumiMessage>> {

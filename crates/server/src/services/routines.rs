@@ -7,6 +7,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use uuid::Uuid;
 
 pub mod firings;
+mod rows;
 
 /// Every read and write of a routine. It holds the database; what it
 /// returns is plain data.
