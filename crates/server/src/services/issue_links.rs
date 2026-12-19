@@ -259,6 +259,7 @@ mod rows;
 mod standing;
 mod sub_tasks;
 
+pub(crate) use holds::underway_of;
 pub use standing::SubStanding;
 
 #[cfg(test)]

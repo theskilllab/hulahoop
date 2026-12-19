@@ -5,8 +5,10 @@
 //! holds what a run says while it works, `reports.rs` holds the lists screens
 //! read and `sums.rs` the sums over them, `rows.rs` turns stored rows into
 //! runs, `archive.rs` moves an ended run's events out of the table,
-//! `active.rs` holds what an update reads before it takes the queue,
-//! and `rooms.rs` what a run started light does to get build room.
+//! `queued_tasks.rs` reads where a queued run's task stands, `measured.rs`
+//! what finished runs measured, `active.rs` holds what an update reads before
+//! it takes the queue, and `rooms.rs` what a run started light does to get
+//! build room.
 
 use crate::db::Db;
 use crate::model::Run;
@@ -230,7 +232,9 @@ mod active;
 mod archive;
 mod attempts;
 mod life;
+mod measured;
 mod queue;
+mod queued_tasks;
 mod reports;
 mod rooms;
 mod rows;
@@ -241,9 +245,8 @@ mod turn;
 pub use active::ActiveRun;
 pub use archive::{delete_events_batch, mark_events_archived, Unarchived};
 pub use life::{DiffSize, Finished, Hold, NewRun};
-#[cfg(test)]
-pub(crate) use queue::FAMILY_UNDERWAY;
-pub use queue::{Measured, QueuedTask, Resources};
+pub use measured::{Measured, Resources};
+pub use queued_tasks::QueuedTask;
 pub use reports::{Ended, Listed, RunEvent};
 pub use spend::RunMetrics;
 pub use sums::Sums;

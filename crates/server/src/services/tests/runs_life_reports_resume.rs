@@ -4,7 +4,8 @@
 //! connection. `resume.rs` holds no query outside its tests.
 //!
 //! Only the files of this part are read: `runs/queue.rs`, `turn.rs`,
-//! `archive.rs`, `rooms.rs` and `active.rs` move later.
+//! `archive.rs`, `rooms.rs` and `active.rs` moved in runs, part 2a, and
+//! `runs_queue_turns.rs` pins them.
 
 use std::collections::BTreeMap;
 use std::fs;

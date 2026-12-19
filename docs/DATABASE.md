@@ -100,6 +100,19 @@ The tool types a column by its declared type only:
 - **`coalesce(?, column)` on a bound value is decided in Rust:** the update
   leaves the column out when the value is `None` (`RunService::finish`),
   rather than asking SQLite what Rust already knows.
+- **A null-safe "differs" is decided in Rust.** SQL's `x is not ?` becomes,
+  for a bound `Some(v)`, `x.is_null().or(x.ne(v))`, and for `None`,
+  `x.is_not_null()`: the same rows, with no `IS NOT` in the builder
+  (`differs` in `services/runs/queue.rs`).
+- **A claim is one filtered update:** `update_many()` with the claimed
+  values as `col_expr` and the state it takes from as a filter
+  (`Status.eq("queued")`); `rows_affected > 0` says whether this call got it.
+  It stays one atomic statement, so it needs no raw SQL (`claim_with` in
+  `services/runs/queue.rs`).
+- **An untargeted `insert or ignore`** is written as
+  `on conflict (…) do nothing` on the one constraint that can fire: a new id
+  and no null value leave only that one (`append_event` in
+  `services/runs/turn.rs`).
 - **A column chosen at run time is a `Column` value** from an enum
   (`Field::column` in `services/repos/settings.rs`), never a formatted name.
 - **A query stays raw only when SeaORM cannot express it,** or when writing it
@@ -209,6 +222,11 @@ beside `CommentService::add_in` and moves with it in runs, part 2
 - Pragmas such as `pragma_foreign_key_check`.
 - The change hooks.
 - Functions that join a caller's sqlx transaction, until their caller moves.
+- `mark_events_archived` and `delete_events_batch` (`services/runs/archive.rs`):
+  they run on `Db::quiet_connection()`, a bare sqlx connection outside the
+  pool with no change hooks, so moving a run's events does not reload every
+  open screen. SeaORM only reaches the pool, where each row would be
+  announced.
 
 ## Migrations
 
