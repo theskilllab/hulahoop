@@ -1,8 +1,7 @@
 //! Lumi's messages, task and split proposals, decisions and the MCP call log
-//! are written with SeaORM. Two statements stay on sqlx:
-//! `LumiMessageService::reply_in` and `report_in`, which join the
-//! transaction that finishes a runner job, each with a `// sqlx:` line
-//! saying so. Nothing in the area runs raw.
+//! are written with SeaORM, and no statement stays on sqlx:
+//! `LumiMessageService::reply_in` and `report_in` join the SeaORM transaction
+//! that finishes a runner job. Nothing in the area runs raw.
 //!
 //! The sources are read when the test runs, not compiled in, so files the
 //! move adds (`rows.rs`) are found without naming them first.
@@ -81,16 +80,6 @@ fn enclosing(lines: &[&str], at: usize) -> String {
         .unwrap_or_default()
 }
 
-/// The lines of comments and attributes right above a function signature.
-fn above(lines: &[&str], signature: usize) -> Vec<String> {
-    lines[..signature]
-        .iter()
-        .rev()
-        .take_while(|line| is_comment(line) || line.trim_start().starts_with("#["))
-        .map(|line| line.trim().to_string())
-        .collect()
-}
-
 /// Every non-comment line of the area holding one of `needles`, by file and
 /// function.
 fn hits(needles: &[&str]) -> BTreeMap<(String, String), usize> {
@@ -109,42 +98,24 @@ fn hits(needles: &[&str]) -> BTreeMap<(String, String), usize> {
 }
 
 #[test]
-fn only_reply_in_and_report_in_stay_on_sqlx() {
-    let wanted = BTreeMap::from([
-        (("lumi_messages.rs".to_string(), "reply_in".to_string()), 1),
-        (("lumi_messages.rs".to_string(), "report_in".to_string()), 1),
-    ]);
-    assert_eq!(
-        hits(&["sqlx::query"]),
-        wanted,
-        "the sqlx::query statements left"
-    );
+fn no_statement_of_the_area_is_on_sqlx() {
+    let left = hits(&["sqlx::query"]);
+    assert!(left.is_empty(), "sqlx::query left in the area: {left:#?}");
+    let reasons: Vec<String> = sources()
+        .into_iter()
+        .flat_map(|(file, source)| {
+            source
+                .lines()
+                .filter(|line| line.trim_start().starts_with("// sqlx:"))
+                .map(|line| format!("{file}: {}", line.trim()))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert!(reasons.is_empty(), "`// sqlx:` lines left: {reasons:#?}");
 }
 
 #[test]
-fn reply_in_and_report_in_say_why_they_stay_on_sqlx() {
-    let source = sources().remove("lumi_messages.rs").unwrap();
-    let lines: Vec<&str> = source.lines().collect();
-    for name in ["reply_in", "report_in"] {
-        let signature = lines
-            .iter()
-            .position(|line| line.contains(&format!("fn {name}(")))
-            .unwrap_or_else(|| panic!("lumi_messages.rs has {name}"));
-        let reasons = above(&lines, signature)
-            .into_iter()
-            .filter(|line| line.starts_with("// sqlx:"))
-            .count();
-        assert_eq!(
-            reasons,
-            1,
-            "one `// sqlx:` line sits above {name}: {:#?}",
-            above(&lines, signature)
-        );
-    }
-}
-
-#[test]
-fn sqlx_helpers_are_left_only_where_the_two_inserts_need_them() {
+fn sqlx_helpers_are_gone_from_the_area() {
     let mut strays = Vec::new();
     for (file, source) in sources() {
         for (index, line) in source.lines().enumerate() {
@@ -158,8 +129,7 @@ fn sqlx_helpers_are_left_only_where_the_two_inserts_need_them() {
                 "#[sqlx(",
                 "SqliteConnection",
             ] {
-                let allowed = name == "SqliteConnection" && file == "lumi_messages.rs";
-                if line.contains(name) && !allowed {
+                if line.contains(name) {
                     strays.push(format!("{file}:{}: {}", index + 1, line.trim()));
                 }
             }

@@ -7,6 +7,7 @@ use crate::tenancy::PROJECT_COLORS;
 use serde_json::json;
 
 mod active;
+mod claim;
 
 /// An empty database with one repository to queue jobs for.
 async fn repository() -> (TestDb, Uuid) {

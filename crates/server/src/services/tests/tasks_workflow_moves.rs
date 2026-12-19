@@ -1,8 +1,7 @@
-//! What the workflow writes on a task is written with SeaORM. One statement
-//! stays on sqlx because it joins a transaction whose opener belongs to runs:
-//! `claim_lumi_question_in` (runs, part 2), with a `// sqlx:` line saying so.
-//! Nothing in the area runs raw, and `tasks.rs` holds no query outside its
-//! tests.
+//! What the workflow writes on a task is written with SeaORM, and no
+//! statement stays on sqlx: `claim_lumi_question_in` joins the SeaORM
+//! transaction that asks Lumi's question. Nothing in the area runs raw, and
+//! `tasks.rs` holds no query outside its tests.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -16,11 +15,7 @@ const FILES: [&str; 3] = [
 ];
 
 /// The functions left on sqlx, by file, with the sub-task that moves each.
-const LEFT: [(&str, &str, &str); 1] = [(
-    "issues/lumi_questions.rs",
-    "claim_lumi_question_in",
-    "sub-task 15",
-)];
+const LEFT: [(&str, &str, &str); 0] = [];
 
 fn src() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
@@ -90,7 +85,7 @@ fn lines_with(needle: &str) -> Vec<String> {
 }
 
 #[test]
-fn only_the_one_statement_that_joins_a_runs_transaction_stays_on_sqlx() {
+fn no_statement_of_the_area_stays_on_sqlx() {
     let wanted: BTreeMap<(String, String), usize> = LEFT
         .iter()
         .map(|(file, name, _)| ((file.to_string(), name.to_string()), 1))
@@ -155,6 +150,7 @@ fn the_moved_statements_run_on_sea_orm() {
         "query_scalar",
         "QueryBuilder",
         "AssertSqlSafe",
+        "SqliteConnection",
     ] {
         strays.extend(lines_with(needle));
     }
