@@ -181,16 +181,26 @@ fn the_after_walk_is_one_recursive_query_in_reach_rs() {
 }
 
 #[test]
-fn family_underway_as_text_lives_with_the_queue() {
+fn the_queue_reads_the_family_rule_from_issue_links() {
     let left = lines_with("FAMILY_UNDERWAY");
     assert!(
         left.is_empty(),
         "the issue_links service no longer holds or re-exports the SQL text: {left:#?}"
     );
-    let queue = fs::read_to_string(services().join("runs/queue.rs")).unwrap();
+    for file in ["runs/queue.rs", "runs/queued_tasks.rs"] {
+        let path = services().join(file);
+        let source =
+            fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        assert!(
+            !source.contains("FAMILY_UNDERWAY"),
+            "{file} holds no FAMILY_UNDERWAY text"
+        );
+    }
+    let path = services().join("runs/queued_tasks.rs");
+    let tasks = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     assert!(
-        queue.contains("const FAMILY_UNDERWAY"),
-        "runs/queue.rs holds the FAMILY_UNDERWAY text it still reads"
+        tasks.contains("underway_of"),
+        "runs/queued_tasks.rs reads the family rule through underway_of"
     );
 }
 

@@ -46,11 +46,11 @@ fn ran(task: impl IntoIden) -> Expr {
     )
 }
 
-/// Whether the family of the parent (`issues`) is underway: the parent has
-/// not finished and one of its sub-tasks was worked on (a claimed run, or
-/// merged or Done). A queued run alone does not count, as every queued
-/// sub-task has one. The queue states the same rule as `FAMILY_UNDERWAY`.
-fn underway() -> Expr {
+/// Whether the family of the parent (`parent`, a name for the issues table)
+/// is underway: the parent has not finished and one of its sub-tasks was
+/// worked on (a claimed run, or merged or Done). A queued run alone does not
+/// count, as every queued sub-task has one. The queue reads the same rule.
+pub(crate) fn underway_of<T: IntoIden + Clone>(parent: T) -> Expr {
     let child = Alias::new("c");
     let claimed = Query::select()
         .expr(Expr::val(1))
@@ -69,7 +69,9 @@ fn underway() -> Expr {
             child.clone(),
             Expr::col((child.clone(), issues::Column::Id)).equals((IssueLinks, Column::IssueId)),
         )
-        .and_where(Expr::col((IssueLinks, Column::LinkedId)).equals((Issues, issues::Column::Id)))
+        .and_where(
+            Expr::col((IssueLinks, Column::LinkedId)).equals((parent.clone(), issues::Column::Id)),
+        )
         .and_where(Expr::col((IssueLinks, Column::Kind)).eq("part_of"))
         .and_where(
             Expr::col((child.clone(), issues::Column::MergedAt))
@@ -78,9 +80,9 @@ fn underway() -> Expr {
                 .or(Expr::exists(claimed)),
         )
         .to_owned();
-    Expr::col((Issues, issues::Column::MergedAt))
+    Expr::col((parent.clone(), issues::Column::MergedAt))
         .is_null()
-        .and(Expr::col((Issues, issues::Column::Status)).is_not_in(["done", "cancelled"]))
+        .and(Expr::col((parent, issues::Column::Status)).is_not_in(["done", "cancelled"]))
         .and(Expr::exists(worked))
 }
 
@@ -217,12 +219,12 @@ impl IssueLinkService<'_> {
         Ok(one.is_some())
     }
 
-    /// Whether the family of `parent` is underway, as `underway()` says.
+    /// Whether the family of `parent` is underway, as `underway_of` says.
     pub async fn family_underway(&self, parent: Uuid) -> Result<bool> {
         let found: Option<Uuid> = Issues::find_by_id(parent)
             .select_only()
             .column(issues::Column::Id)
-            .filter(underway())
+            .filter(underway_of(Issues))
             .into_tuple()
             .one(&self.db.orm)
             .await?;

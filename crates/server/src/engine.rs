@@ -58,8 +58,6 @@ pub use turn_reading::StoppedTurn;
 pub use update_hold::{Active, UpdateStatus};
 
 use crate::capacity::Report;
-#[cfg(test)]
-use crate::db;
 use crate::decision;
 use crate::decision::{Listed, TIMEOUT};
 use crate::decisions::TurnReading;
@@ -366,16 +364,10 @@ pub(crate) async fn record_turn_result(
     verdict: Option<&str>,
     question: Option<&str>,
 ) {
-    sqlx::query(
-        "insert into run_turn_results (run_id, verdict, question, updated_at) values (?, ?, ?, ?)",
-    )
-    .bind(run)
-    .bind(verdict)
-    .bind(question)
-    .bind(db::now_rfc3339())
-    .execute(&engine.db.pool)
-    .await
-    .unwrap();
+    RunService::new(&engine.db)
+        .record_result(run, verdict, question)
+        .await
+        .unwrap();
 }
 
 #[cfg(test)]

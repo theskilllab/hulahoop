@@ -2,11 +2,13 @@
 //! and the pieces of query its reads share.
 
 use super::reports::RunEvent;
+use super::TurnResult;
+use crate::event_archive::StoredEvent;
 use crate::model::Run;
 use crate::services::stored::stored_time;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
-use hulahoop_entity::{run_events, runs};
+use hulahoop_entity::{run_events, run_turn_results, runs};
 use sea_orm::sea_query::{Expr, Func};
 
 /// A stored time compared as SQLite's `julianday` reads it, so text written
@@ -115,5 +117,35 @@ impl TryFrom<run_events::Model> for RunEvent {
             kind: row.kind,
             payload: row.payload,
         })
+    }
+}
+
+impl From<run_events::Model> for StoredEvent {
+    fn from(row: run_events::Model) -> Self {
+        StoredEvent {
+            id: row.id,
+            seq: row.seq,
+            kind: row.kind,
+            payload: row.payload,
+            created_at: row.created_at,
+        }
+    }
+}
+
+impl From<run_turn_results::Model> for TurnResult {
+    /// `notes_saved` and `updated_at` stay behind: the turn's end reads the
+    /// count on its own, and the time on none.
+    fn from(row: run_turn_results::Model) -> Self {
+        TurnResult {
+            verdict: row.verdict,
+            question: row.question,
+            commit_title: row.commit_title,
+            repo_id: row.repo_id,
+            repo_reason: row.repo_reason,
+            split: row.split,
+            checks: row.checks,
+            return_to: row.return_to,
+            return_reason: row.return_reason,
+        }
     }
 }

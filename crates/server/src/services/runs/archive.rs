@@ -6,8 +6,14 @@ use super::reports::RunEvent;
 use super::RunService;
 use crate::event_archive;
 use crate::event_archive::StoredEvent;
+use crate::services::stored::row_limit;
 use anyhow::{Context, Result};
 use chrono::{DateTime, NaiveDateTime, Utc};
+use hulahoop_entity::prelude::{RunEvents, Runs};
+use hulahoop_entity::{run_events, runs};
+use runs::Column;
+use sea_orm::sea_query::{Expr, ExprTrait, Func, Query};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use sqlx::SqliteConnection;
 use std::path::PathBuf;
 use tokio::task;
@@ -20,7 +26,7 @@ struct Whereabouts {
 }
 
 /// An ended run whose events have not moved yet.
-#[derive(Debug, sqlx::FromRow)]
+#[derive(Debug)]
 pub struct Unarchived {
     pub id: Uuid,
     pub artifact_dir: String,
@@ -34,16 +40,26 @@ impl RunService<'_> {
         cutoff: DateTime<Utc>,
         limit: i64,
     ) -> Result<Vec<Unarchived>> {
-        Ok(sqlx::query_as(
-            "select id, artifact_dir from runs
-             where events_archived_at is null and status not in ('queued', 'running')
-               and coalesce(finished_at, created_at) < ?
-             order by created_at limit ?",
-        )
-        .bind(cutoff)
-        .bind(limit)
-        .fetch_all(&self.db.pool)
-        .await?)
+        let ended = Func::coalesce([
+            Expr::col((Runs, Column::FinishedAt)),
+            Expr::col((Runs, Column::CreatedAt)),
+        ]);
+        let rows: Vec<(Uuid, String)> = Runs::find()
+            .select_only()
+            .column(Column::Id)
+            .column(Column::ArtifactDir)
+            .filter(Column::EventsArchivedAt.is_null())
+            .filter(Column::Status.is_not_in(["queued", "running"]))
+            .filter(Expr::from(ended).lt(cutoff.to_rfc3339()))
+            .order_by_asc(Column::CreatedAt)
+            .limit(row_limit(limit))
+            .into_tuple()
+            .all(&self.db.orm)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, artifact_dir)| Unarchived { id, artifact_dir })
+            .collect())
     }
 
     /// Up to `limit` of a run's stored events after `after_seq`, in order.
@@ -53,34 +69,42 @@ impl RunService<'_> {
         after_seq: i64,
         limit: i64,
     ) -> Result<Vec<StoredEvent>> {
-        Ok(sqlx::query_as(
-            "select id, seq, kind, payload, created_at from run_events
-             where run_id = ? and seq > ? order by seq limit ?",
-        )
-        .bind(id)
-        .bind(after_seq)
-        .bind(limit)
-        .fetch_all(&self.db.pool)
-        .await?)
+        let rows = RunEvents::find()
+            .filter(run_events::Column::RunId.eq(id))
+            .filter(run_events::Column::Seq.gt(after_seq))
+            .order_by_asc(run_events::Column::Seq)
+            .limit(row_limit(limit))
+            .all(&self.db.orm)
+            .await?;
+        Ok(rows.into_iter().map(StoredEvent::from).collect())
     }
 
     /// Runs marked as moved that still have rows: a move cut off between the
     /// mark and the last delete.
     pub async fn archived_with_rows(&self) -> Result<Vec<Uuid>> {
-        Ok(sqlx::query_scalar(
-            "select r.id from runs r where r.events_archived_at is not null
-             and exists (select 1 from run_events e where e.run_id = r.id)",
-        )
-        .fetch_all(&self.db.pool)
-        .await?)
+        let rows = Query::select()
+            .expr(Expr::val(1))
+            .from(RunEvents)
+            .and_where(Expr::col((RunEvents, run_events::Column::RunId)).equals((Runs, Column::Id)))
+            .to_owned();
+        Ok(Runs::find()
+            .select_only()
+            .column(Column::Id)
+            .filter(Column::EventsArchivedAt.is_not_null())
+            .filter(Expr::exists(rows))
+            .into_tuple()
+            .all(&self.db.orm)
+            .await?)
     }
 
     async fn whereabouts(&self, id: Uuid) -> Result<Option<Whereabouts>> {
-        let row: Option<(String, Option<String>)> =
-            sqlx::query_as("select artifact_dir, events_archived_at from runs where id = ?")
-                .bind(id)
-                .fetch_optional(&self.db.pool)
-                .await?;
+        let row: Option<(String, Option<String>)> = Runs::find_by_id(id)
+            .select_only()
+            .column(Column::ArtifactDir)
+            .column(Column::EventsArchivedAt)
+            .into_tuple()
+            .one(&self.db.orm)
+            .await?;
         Ok(row.map(|(dir, archived)| Whereabouts {
             artifact_dir: PathBuf::from(dir),
             archived: archived.is_some(),
@@ -101,6 +125,7 @@ impl RunService<'_> {
 
 /// Marks a run's events as moved. Through a connection of the move's own, so
 /// the write is not announced to every watcher.
+// sqlx: runs on the quiet connection (db/quiet.rs), which has no change hooks; SeaORM only reaches the pool.
 pub async fn mark_events_archived(conn: &mut SqliteConnection, id: Uuid) -> Result<()> {
     sqlx::query("update runs set events_archived_at = ? where id = ?")
         .bind(Utc::now().to_rfc3339())
@@ -111,6 +136,7 @@ pub async fn mark_events_archived(conn: &mut SqliteConnection, id: Uuid) -> Resu
 }
 
 /// Deletes up to `limit` of a run's rows; how many went.
+// sqlx: runs on the quiet connection (db/quiet.rs), which has no change hooks; SeaORM only reaches the pool.
 pub async fn delete_events_batch(conn: &mut SqliteConnection, id: Uuid, limit: i64) -> Result<u64> {
     let done = sqlx::query(
         "delete from run_events where rowid in
