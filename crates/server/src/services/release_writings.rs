@@ -3,9 +3,16 @@
 //! with the text or `failed` with the reason.
 
 use crate::db::{now_rfc3339, Db};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use chrono::{DateTime, Duration, Utc};
-use sea_orm::{ConnectionTrait, DbBackend, Statement, TransactionTrait};
+use hulahoop_entity::prelude::ReleaseWritings;
+use hulahoop_entity::release_writings::{ActiveModel, Column};
+use sea_orm::sea_query::{Expr, OnConflict};
+use sea_orm::ActiveValue::Set;
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryTrait,
+    TransactionTrait,
+};
 use uuid::Uuid;
 
 /// How long a writing may run before it reads as failed.
@@ -13,7 +20,7 @@ const STALE_MINUTES: i64 = 15;
 const TOOK_TOO_LONG: &str = "the writer took too long";
 
 /// One writing, as stored.
-#[derive(Debug, Clone, sqlx::FromRow)]
+#[derive(Debug, Clone)]
 pub struct ReleaseWriting {
     pub id: Uuid,
     pub workspace_id: Uuid,
@@ -73,49 +80,52 @@ impl<'a> ReleaseWritingService<'a> {
 
     /// The writing of `repo` for the tasks behind `key`.
     pub async fn find(&self, repo: Uuid, key: &str) -> Result<Option<ReleaseWriting>> {
-        Ok(
-            sqlx::query_as("select * from release_writings where repo_id = ? and input_key = ?")
-                .bind(repo)
-                .bind(key)
-                .fetch_optional(&self.db.pool)
-                .await?,
-        )
+        ReleaseWritings::find()
+            .filter(Column::RepoId.eq(repo))
+            .filter(Column::InputKey.eq(key))
+            .one(&self.db.orm)
+            .await?
+            .map(ReleaseWriting::try_from)
+            .transpose()
     }
 
     /// Start writing: a new row, or the row for the same tasks started over
     /// with a new job, its old text and reason cleared.
     pub async fn begin(&self, new: &NewWriting) -> Result<Uuid> {
-        let now = now_rfc3339();
-        Ok(sqlx::query_scalar(
-            "insert into release_writings (id, workspace_id, repo_id, input_key, task_count, status, job_id, asked_by, started_at)
-             values (?, ?, ?, ?, ?, 'writing', ?, ?, ?)
-             on conflict (repo_id, input_key) do update set
-                status = 'writing', notes = null, reason = null, finished_at = null,
-                task_count = excluded.task_count, job_id = excluded.job_id,
-                asked_by = excluded.asked_by, started_at = excluded.started_at
-             returning id",
-        )
-        .bind(Uuid::now_v7())
-        .bind(new.workspace_id)
-        .bind(new.repo_id)
-        .bind(&new.input_key)
-        .bind(new.task_count)
-        .bind(new.job_id)
-        .bind(new.asked_by)
-        .bind(&now)
-        .fetch_one(&self.db.pool)
-        .await?)
+        // Built rather than executed by SeaORM: this build has no `RETURNING`
+        // support, and reading the id in a second statement would let two
+        // tries both insert.
+        let start_over = OnConflict::columns([Column::RepoId, Column::InputKey])
+            .update_columns([
+                Column::Status,
+                Column::Notes,
+                Column::Reason,
+                Column::FinishedAt,
+                Column::TaskCount,
+                Column::JobId,
+                Column::AskedBy,
+                Column::StartedAt,
+            ])
+            .to_owned();
+        let upsert = ReleaseWritings::insert(new_row(new))
+            .on_conflict(start_over)
+            .into_query()
+            .returning_col(Column::Id)
+            .to_owned();
+        let row = self.db.orm.query_one(&upsert).await?;
+        Ok(row
+            .context("a writing's upsert returned no id")?
+            .try_get_by_index::<Uuid>(0)?)
     }
 
     /// How many writings of `repo` started at or after `since`.
     pub async fn started_since(&self, repo: Uuid, since: DateTime<Utc>) -> Result<i64> {
-        Ok(sqlx::query_scalar(
-            "select count(*) from release_writings where repo_id = ? and started_at >= ?",
-        )
-        .bind(repo)
-        .bind(since.to_rfc3339())
-        .fetch_one(&self.db.pool)
-        .await?)
+        let count = ReleaseWritings::find()
+            .filter(Column::RepoId.eq(repo))
+            .filter(Column::StartedAt.gte(since.to_rfc3339()))
+            .count(&self.db.orm)
+            .await?;
+        Ok(i64::try_from(count)?)
     }
 
     /// The job `job`'s notes, when it is still the writing's job.
@@ -145,7 +155,6 @@ impl<'a> ReleaseWritingService<'a> {
     }
 
     /// A superseded job matches no row, so its late answer changes nothing.
-    // Raw: the releases service is still on sqlx; typed when it moves.
     async fn end_in<C: ConnectionTrait>(
         connection: &C,
         job: Uuid,
@@ -153,19 +162,34 @@ impl<'a> ReleaseWritingService<'a> {
         notes: Option<&str>,
         reason: Option<&str>,
     ) -> Result<()> {
-        let statement = Statement::from_sql_and_values(
-            DbBackend::Sqlite,
-            "update release_writings set status = ?, notes = ?, reason = ?, finished_at = ?
-              where job_id = ? and status = 'writing'",
-            [
-                status.into(),
-                notes.map(str::to_string).into(),
-                reason.map(str::to_string).into(),
-                now_rfc3339().into(),
-                job.into(),
-            ],
-        );
-        connection.execute_raw(statement).await?;
+        ReleaseWritings::update_many()
+            .col_expr(Column::Status, Expr::val(status))
+            .col_expr(Column::Notes, Expr::val(notes.map(str::to_string)))
+            .col_expr(Column::Reason, Expr::val(reason.map(str::to_string)))
+            .col_expr(Column::FinishedAt, Expr::val(now_rfc3339()))
+            .filter(Column::JobId.eq(job))
+            .filter(Column::Status.eq("writing"))
+            .exec(connection)
+            .await?;
         Ok(())
+    }
+}
+
+/// A writing as it starts; the text, reason and finish are NULL so that a
+/// writing started over clears them.
+fn new_row(new: &NewWriting) -> ActiveModel {
+    ActiveModel {
+        id: Set(Uuid::now_v7()),
+        workspace_id: Set(new.workspace_id),
+        repo_id: Set(new.repo_id),
+        input_key: Set(new.input_key.clone()),
+        task_count: Set(new.task_count),
+        status: Set("writing".to_string()),
+        notes: Set(None),
+        reason: Set(None),
+        job_id: Set(Some(new.job_id)),
+        asked_by: Set(Some(new.asked_by)),
+        started_at: Set(now_rfc3339()),
+        finished_at: Set(None),
     }
 }

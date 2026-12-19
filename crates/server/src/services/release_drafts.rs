@@ -5,11 +5,19 @@
 use crate::db::Db;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
-use sqlx::{AssertSqlSafe, Error, SqliteConnection};
+use hulahoop_entity::prelude::{ReleaseLeftOut, Releases};
+use hulahoop_entity::release_left_out;
+use hulahoop_entity::releases::{ActiveModel, Column};
+use sea_orm::sea_query::{Expr, OnConflict, SimpleExpr};
+use sea_orm::ActiveValue::Set;
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, DbErr, EntityTrait, QueryFilter, QueryOrder, QuerySelect, SqlErr,
+    TransactionTrait,
+};
 use uuid::Uuid;
 
 /// One stored release. It is a draft while `published_at` is `None`.
-#[derive(Debug, Clone, sqlx::FromRow)]
+#[derive(Debug, Clone)]
 pub struct Release {
     pub id: Uuid,
     pub workspace_id: Uuid,
@@ -72,29 +80,31 @@ impl<'a> ReleaseDraftService<'a> {
 
     /// One release by id, or `None` when there is none.
     pub async fn find(&self, id: Uuid) -> Result<Option<Release>> {
-        Ok(sqlx::query_as("select * from releases where id = ?")
-            .bind(id)
-            .fetch_optional(&self.db.pool)
-            .await?)
+        Releases::find_by_id(id)
+            .one(&self.db.orm)
+            .await?
+            .map(Release::try_from)
+            .transpose()
     }
 
     /// A milestone's releases, newest first.
     pub async fn of_milestone(&self, milestone_id: Uuid) -> Result<Vec<Release>> {
-        self.listed("milestone_id", milestone_id).await
+        self.listed(Column::MilestoneId.eq(milestone_id)).await
     }
 
     /// A repository's releases, newest first.
     pub async fn of_repo(&self, repo_id: Uuid) -> Result<Vec<Release>> {
-        self.listed("repo_id", repo_id).await
+        self.listed(Column::RepoId.eq(repo_id)).await
     }
 
-    async fn listed(&self, column: &str, id: Uuid) -> Result<Vec<Release>> {
-        let query =
-            format!("select * from releases where {column} = ? order by created_at desc, id desc");
-        Ok(sqlx::query_as(AssertSqlSafe(query))
-            .bind(id)
-            .fetch_all(&self.db.pool)
-            .await?)
+    async fn listed(&self, filter: SimpleExpr) -> Result<Vec<Release>> {
+        let rows = Releases::find()
+            .filter(filter)
+            .order_by_desc(Column::CreatedAt)
+            .order_by_desc(Column::Id)
+            .all(&self.db.orm)
+            .await?;
+        rows.into_iter().map(Release::try_from).collect()
     }
 
     /// Whether a row of the repository other than `except` has `version`.
@@ -104,54 +114,40 @@ impl<'a> ReleaseDraftService<'a> {
         version: &str,
         except: Option<Uuid>,
     ) -> Result<bool> {
-        let found: Option<Uuid> = sqlx::query_scalar(
-            "select id from releases where repo_id = ? and version = ? and id is not ? limit 1",
-        )
-        .bind(repo_id)
-        .bind(version)
-        .bind(except)
-        .fetch_optional(&self.db.pool)
-        .await?;
+        let mut query = Releases::find()
+            .select_only()
+            .column(Column::Id)
+            .filter(Column::RepoId.eq(repo_id))
+            .filter(Column::Version.eq(version));
+        if let Some(except) = except {
+            query = query.filter(Column::Id.ne(except));
+        }
+        let found = query.into_tuple::<Uuid>().one(&self.db.orm).await?;
         Ok(found.is_some())
     }
 
     /// The tasks left out of the release's notes.
     pub async fn left_out(&self, id: Uuid) -> Result<Vec<Uuid>> {
-        Ok(
-            sqlx::query_scalar("select issue_id from release_left_out where release_id = ?")
-                .bind(id)
-                .fetch_all(&self.db.pool)
-                .await?,
-        )
+        Ok(ReleaseLeftOut::find()
+            .select_only()
+            .column(release_left_out::Column::IssueId)
+            .filter(release_left_out::Column::ReleaseId.eq(id))
+            .into_tuple::<Uuid>()
+            .all(&self.db.orm)
+            .await?)
     }
 
     /// Store a new release and its marks.
     pub async fn insert(&self, release: &Release, left_out: &[Uuid]) -> Result<Saved> {
-        let mut tx = self.db.pool.begin().await?;
-        let inserted = sqlx::query(
-            "insert into releases (id, workspace_id, milestone_id, repo_id, version, name, target, target_commit, notes, prerelease, created_by, created_at, updated_at)
-             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(release.id)
-        .bind(release.workspace_id)
-        .bind(release.milestone_id)
-        .bind(release.repo_id)
-        .bind(&release.version)
-        .bind(&release.name)
-        .bind(&release.target)
-        .bind(&release.target_commit)
-        .bind(&release.notes)
-        .bind(release.prerelease)
-        .bind(release.created_by)
-        .bind(release.created_at)
-        .bind(release.updated_at)
-        .execute(&mut *tx)
-        .await;
+        let tx = self.db.orm.begin().await?;
+        let inserted = Releases::insert(new_row(release))
+            .exec_without_returning(&tx)
+            .await;
         if is_version_clash(&inserted) {
             return Ok(Saved::VersionTaken);
         }
         inserted?;
-        replace_left_out(&mut tx, release.id, left_out).await?;
+        replace_left_out(&tx, release.id, left_out).await?;
         tx.commit().await?;
         Ok(Saved::Done)
     }
@@ -159,27 +155,30 @@ impl<'a> ReleaseDraftService<'a> {
     /// Store a draft's editable fields, and its marks when `left_out` is
     /// given.
     pub async fn update(&self, release: &Release, left_out: Option<&[Uuid]>) -> Result<Saved> {
-        let mut tx = self.db.pool.begin().await?;
-        let updated = sqlx::query(
-            "update releases set version = ?, name = ?, target = ?, target_commit = ?, notes = ?, prerelease = ?, updated_at = ?
-             where id = ?",
-        )
-        .bind(&release.version)
-        .bind(&release.name)
-        .bind(&release.target)
-        .bind(&release.target_commit)
-        .bind(&release.notes)
-        .bind(release.prerelease)
-        .bind(release.updated_at)
-        .bind(release.id)
-        .execute(&mut *tx)
-        .await;
+        let tx = self.db.orm.begin().await?;
+        let updated = Releases::update_many()
+            .col_expr(Column::Version, Expr::val(release.version.as_str()))
+            .col_expr(Column::Name, Expr::val(release.name.clone()))
+            .col_expr(Column::Target, Expr::val(release.target.as_str()))
+            .col_expr(
+                Column::TargetCommit,
+                Expr::val(release.target_commit.as_str()),
+            )
+            .col_expr(Column::Notes, Expr::val(release.notes.clone()))
+            .col_expr(Column::Prerelease, Expr::val(i64::from(release.prerelease)))
+            .col_expr(
+                Column::UpdatedAt,
+                Expr::val(release.updated_at.to_rfc3339()),
+            )
+            .filter(Column::Id.eq(release.id))
+            .exec(&tx)
+            .await;
         if is_version_clash(&updated) {
             return Ok(Saved::VersionTaken);
         }
         updated?;
         if let Some(left_out) = left_out {
-            replace_left_out(&mut tx, release.id, left_out).await?;
+            replace_left_out(&tx, release.id, left_out).await?;
         }
         tx.commit().await?;
         Ok(Saved::Done)
@@ -188,81 +187,104 @@ impl<'a> ReleaseDraftService<'a> {
     /// The try ended with nothing made, or nothing asked. `clear_started` is
     /// true only when GitHub refused or the tag is someone else's.
     pub async fn publish_failed(&self, id: Uuid, error: &str, clear_started: bool) -> Result<()> {
-        sqlx::query(
-            "update releases set publish_error = ?,
-             publish_started_at = case when ? then null else publish_started_at end,
-             updated_at = ?
-             where id = ?",
-        )
-        .bind(error)
-        .bind(clear_started)
-        .bind(Utc::now())
-        .bind(id)
-        .execute(&self.db.pool)
-        .await?;
+        let mut update = Releases::update_many()
+            .col_expr(Column::PublishError, Expr::val(error))
+            .col_expr(Column::UpdatedAt, Expr::val(Utc::now().to_rfc3339()));
+        if clear_started {
+            update = update.col_expr(Column::PublishStartedAt, Expr::val(None::<String>));
+        }
+        update.filter(Column::Id.eq(id)).exec(&self.db.orm).await?;
         Ok(())
     }
 
     /// Written before GitHub is asked: sets publish_started_at, clears publish_error.
     pub async fn publish_started(&self, id: Uuid, at: DateTime<Utc>) -> Result<()> {
-        sqlx::query(
-            "update releases set publish_started_at = ?, publish_error = null, updated_at = ?
-             where id = ?",
-        )
-        .bind(at)
-        .bind(Utc::now())
-        .bind(id)
-        .execute(&self.db.pool)
-        .await?;
+        Releases::update_many()
+            .col_expr(Column::PublishStartedAt, Expr::val(at.to_rfc3339()))
+            .col_expr(Column::PublishError, Expr::val(None::<String>))
+            .col_expr(Column::UpdatedAt, Expr::val(Utc::now().to_rfc3339()))
+            .filter(Column::Id.eq(id))
+            .exec(&self.db.orm)
+            .await?;
         Ok(())
     }
 
     /// GitHub made it. One update: published_at, published_by, github_release_id,
     /// github_url, notes; clears publish_started_at and publish_error.
     pub async fn published(&self, id: Uuid, page: &Published) -> Result<()> {
-        sqlx::query(
-            "update releases set published_at = ?, published_by = ?, github_release_id = ?,
-             github_url = ?, notes = ?, publish_started_at = null, publish_error = null,
-             updated_at = ?
-             where id = ?",
-        )
-        .bind(page.at)
-        .bind(page.by)
-        .bind(page.github_id)
-        .bind(&page.url)
-        .bind(&page.notes)
-        .bind(page.at)
-        .bind(id)
-        .execute(&self.db.pool)
-        .await?;
+        let at = page.at.to_rfc3339();
+        Releases::update_many()
+            .col_expr(Column::PublishedAt, Expr::val(at.as_str()))
+            .col_expr(Column::PublishedBy, Expr::val(page.by))
+            .col_expr(Column::GithubReleaseId, Expr::val(page.github_id))
+            .col_expr(Column::GithubUrl, Expr::val(page.url.as_str()))
+            .col_expr(Column::Notes, Expr::val(page.notes.as_str()))
+            .col_expr(Column::PublishStartedAt, Expr::val(None::<String>))
+            .col_expr(Column::PublishError, Expr::val(None::<String>))
+            .col_expr(Column::UpdatedAt, Expr::val(at.as_str()))
+            .filter(Column::Id.eq(id))
+            .exec(&self.db.orm)
+            .await?;
         Ok(())
     }
 
     /// Remove a release and its marks.
     pub async fn delete(&self, id: Uuid) -> Result<()> {
-        sqlx::query("delete from releases where id = ?")
-            .bind(id)
-            .execute(&self.db.pool)
+        Releases::delete_many()
+            .filter(Column::Id.eq(id))
+            .exec(&self.db.orm)
             .await?;
         Ok(())
     }
 }
 
-fn is_version_clash<T>(result: &Result<T, Error>) -> bool {
-    matches!(result, Err(Error::Database(error)) if error.is_unique_violation())
+/// The columns a new release is stored with; the publish columns start empty.
+fn new_row(release: &Release) -> ActiveModel {
+    ActiveModel {
+        id: Set(release.id),
+        workspace_id: Set(release.workspace_id),
+        milestone_id: Set(release.milestone_id),
+        repo_id: Set(release.repo_id),
+        version: Set(release.version.clone()),
+        name: Set(release.name.clone()),
+        target: Set(release.target.clone()),
+        target_commit: Set(release.target_commit.clone()),
+        notes: Set(release.notes.clone()),
+        prerelease: Set(i64::from(release.prerelease)),
+        created_by: Set(release.created_by),
+        created_at: Set(release.created_at.to_rfc3339()),
+        updated_at: Set(release.updated_at.to_rfc3339()),
+        ..Default::default()
+    }
 }
 
-async fn replace_left_out(conn: &mut SqliteConnection, id: Uuid, left_out: &[Uuid]) -> Result<()> {
-    sqlx::query("delete from release_left_out where release_id = ?")
-        .bind(id)
-        .execute(&mut *conn)
+fn is_version_clash<T>(result: &Result<T, DbErr>) -> bool {
+    matches!(result, Err(error) if matches!(error.sql_err(), Some(SqlErr::UniqueConstraintViolation(_))))
+}
+
+async fn replace_left_out<C: ConnectionTrait>(conn: &C, id: Uuid, left_out: &[Uuid]) -> Result<()> {
+    ReleaseLeftOut::delete_many()
+        .filter(release_left_out::Column::ReleaseId.eq(id))
+        .exec(conn)
         .await?;
-    for issue in left_out {
-        sqlx::query("insert or ignore into release_left_out (release_id, issue_id) values (?, ?)")
-            .bind(id)
-            .bind(issue)
-            .execute(&mut *conn)
-            .await?;
+    if left_out.is_empty() {
+        return Ok(());
     }
+    let rows = left_out.iter().map(|issue| release_left_out::ActiveModel {
+        release_id: Set(id),
+        issue_id: Set(*issue),
+    });
+    // The primary key is the one constraint a repeated task can meet; it is
+    // skipped, as `insert or ignore` skipped it.
+    let skip_repeats = OnConflict::columns([
+        release_left_out::Column::ReleaseId,
+        release_left_out::Column::IssueId,
+    ])
+    .do_nothing()
+    .to_owned();
+    ReleaseLeftOut::insert_many(rows)
+        .on_conflict(skip_repeats)
+        .exec_without_returning(conn)
+        .await?;
     Ok(())
 }

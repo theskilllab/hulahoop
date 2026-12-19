@@ -42,10 +42,9 @@ const JOINERS: [(&str, &str); 9] = [
 ];
 
 /// The joiners that run raw, by file under `src/`.
-const RAW_JOINERS: [(&str, &str); 3] = [
+const RAW_JOINERS: [(&str, &str); 2] = [
     ("services/routines/firings.rs", "running_in"),
     ("services/routines/firings.rs", "finish_in"),
-    ("services/release_writings.rs", "end_in"),
 ];
 
 /// The SeaORM calls that run a statement written by hand.
@@ -246,7 +245,7 @@ fn raw_calls() -> BTreeMap<(String, String), usize> {
 }
 
 #[test]
-fn exactly_the_three_waiting_joiners_run_raw() {
+fn exactly_the_two_waiting_joiners_run_raw() {
     let places: Vec<(String, String)> = raw_calls().into_keys().collect();
     let mut wanted: Vec<(String, String)> = RAW_JOINERS
         .iter()

@@ -8,11 +8,17 @@ use crate::model::Issue;
 use crate::services::RepoService;
 use anyhow::{bail, Result};
 use derive::{Derived, Merged, Tagged};
-use sqlx::{FromRow, Row};
+use hulahoop_entity::prelude::{Issues, RepoCommits, RepoTags};
+use hulahoop_entity::{issues, repo_commits, repo_tags};
+use sea_orm::sea_query::{Expr, ExprTrait, Func};
+use sea_orm::{
+    ColumnTrait, EntityTrait, JoinType, QueryFilter, QueryOrder, QuerySelect, RelationDef,
+};
 use uuid::Uuid;
 
 mod derive;
 pub mod history;
+mod rows;
 pub mod version;
 
 #[cfg(test)]
@@ -134,14 +140,17 @@ impl<'a> ReleaseService<'a> {
 
     /// The tags that are releases, in release order.
     async fn tags(&self, repo_id: Uuid) -> Result<Vec<Tagged>> {
-        let rows: Vec<(String, String, Option<String>, i64)> = sqlx::query_as(
-            "select t.name, t.revision, t.tagged_at, c.position from repo_tags t
-             join repo_commits c on c.repo_id = t.repo_id and c.revision = t.revision
-             where t.repo_id = ?",
-        )
-        .bind(repo_id)
-        .fetch_all(&self.db.pool)
-        .await?;
+        let rows: Vec<(String, String, Option<String>, i64)> = RepoTags::find()
+            .select_only()
+            .column(repo_tags::Column::Name)
+            .column(repo_tags::Column::Revision)
+            .column(repo_tags::Column::TaggedAt)
+            .column(repo_commits::Column::Position)
+            .join(JoinType::InnerJoin, tag_commit())
+            .filter(repo_tags::Column::RepoId.eq(repo_id))
+            .into_tuple()
+            .all(&self.db.orm)
+            .await?;
         let mut tags: Vec<Tagged> = rows
             .into_iter()
             .filter_map(|(name, revision, tagged_at, position)| {
@@ -162,21 +171,24 @@ impl<'a> ReleaseService<'a> {
     /// first and merges off the line last. Milestone and project play no
     /// part.
     async fn merged(&self, repo_id: Uuid) -> Result<Vec<Merged>> {
-        let rows = sqlx::query(
-            "select i.*, c.position as line_position from issues i
-             left join repo_commits c on c.repo_id = i.repo_id and c.revision = i.merge_revision
-             where i.repo_id = ? and i.status = 'done' and i.merge_revision is not null
-             order by c.position is null, c.position, i.number",
-        )
-        .bind(repo_id)
-        .fetch_all(&self.db.pool)
-        .await?;
-        rows.iter()
-            .map(|row| {
-                let issue = Issue::from_row(row)?;
+        let position = Expr::col((RepoCommits, repo_commits::Column::Position));
+        let rows = Issues::find()
+            .select_also(RepoCommits)
+            .join(JoinType::LeftJoin, merge_commit())
+            .filter(issues::Column::RepoId.eq(repo_id))
+            .filter(issues::Column::Status.eq("done"))
+            .filter(issues::Column::MergeRevision.is_not_null())
+            .order_by_asc(position.clone().is_null())
+            .order_by_asc(position)
+            .order_by_asc(issues::Column::Number)
+            .all(&self.db.orm)
+            .await?;
+        rows.into_iter()
+            .map(|(issue, line)| {
+                let issue = Issue::try_from(issue)?;
                 Ok(Merged {
                     revision: issue.merge_revision.clone().unwrap_or_default(),
-                    position: row.try_get("line_position")?,
+                    position: line.map(|line| line.position),
                     issue,
                 })
             })
@@ -197,15 +209,20 @@ impl<'a> ReleaseService<'a> {
                 .into_iter()
                 .collect(),
             Some(commit) if is_revision_prefix(commit) => {
-                sqlx::query_as(
-                    "select revision, position from repo_commits
-                     where repo_id = ? and substr(revision, 1, ?) = ? limit 2",
-                )
-                .bind(repo_id)
-                .bind(commit.len() as i64)
-                .bind(commit.to_ascii_lowercase())
-                .fetch_all(&self.db.pool)
-                .await?
+                let prefix = Func::cust("substr")
+                    .arg(Expr::col(repo_commits::Column::Revision))
+                    .arg(1)
+                    .arg(commit.len() as i64);
+                RepoCommits::find()
+                    .select_only()
+                    .column(repo_commits::Column::Revision)
+                    .column(repo_commits::Column::Position)
+                    .filter(repo_commits::Column::RepoId.eq(repo_id))
+                    .filter(Expr::expr(prefix).eq(commit.to_ascii_lowercase()))
+                    .limit(2)
+                    .into_tuple()
+                    .all(&self.db.orm)
+                    .await?
             }
             Some(_) => Vec::new(),
         };
@@ -222,6 +239,24 @@ impl<'a> ReleaseService<'a> {
             }
         }
     }
+}
+
+/// A tag's commit on the line. No foreign key from the tag's revision, so
+/// the schema gives no relation.
+fn tag_commit() -> RelationDef {
+    RepoTags::belongs_to(RepoCommits)
+        .from((repo_tags::Column::RepoId, repo_tags::Column::Revision))
+        .to((repo_commits::Column::RepoId, repo_commits::Column::Revision))
+        .into()
+}
+
+/// A task's merge on the line. No foreign key from the merge revision, so
+/// the schema gives no relation.
+fn merge_commit() -> RelationDef {
+    Issues::belongs_to(RepoCommits)
+        .from((issues::Column::RepoId, issues::Column::MergeRevision))
+        .to((repo_commits::Column::RepoId, repo_commits::Column::Revision))
+        .into()
 }
 
 /// At least 7 hex characters, so a short prefix does not match by chance.

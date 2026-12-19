@@ -192,11 +192,10 @@ openers: the job's finish (`Engine::complete_job`, `engine/runner_api.rs`),
 `report_in` and `IssueService::claim_lumi_question_in` take any
 `ConnectionTrait` and write through the entity.
 
-Three of their joiners belong to areas not moved yet and are the example of a
+Two of their joiners belong to an area not moved yet and are the example of a
 raw statement waiting for its area: `RoutineFiringService::running_in` and
 `finish_in` run today's SQL through `from_raw_sql` / `execute_raw` until the
-routines service moves, and `ReleaseWritingService::end_in` does the same
-until the releases service moves. Each carries one `// Raw:` line.
+routines service moves. Each carries one `// Raw:` line.
 
 `auth.rs`'s sign-up is a moved opener: it opens its transaction with
 `db.orm.begin()`, and `InviteService::spend_in`, `UserService::create_in` and
