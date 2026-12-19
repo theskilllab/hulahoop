@@ -82,6 +82,12 @@ The tool types a column by its declared type only:
 - **A scalar sub-select in the select list** is a `SelectStatement` passed as
   `.expr(Expr::from(select))`, which the builder puts in brackets
   (`last_entered` in `services/issues/reads.rs`).
+- **A sub-select as the value an update sets** is
+  `.col_expr(column, Expr::from(select))` (`point_at_newest_run` in
+  `services/issues/workflow.rs`).
+- **SQLite's two-argument `max`** is a custom function,
+  `Func::cust("max").arg(Expr::val(0)).arg(…)` (`refund_turn` in
+  `services/issues/workflow.rs`); `Func::max` is the one-argument aggregate.
 - **A join the schema has no foreign key for** is a relation built in the
   service, `Entity::belongs_to(Other).from(Column::X).to(other::Column::Id)`,
   passed to `.join(JoinType::LeftJoin, relation.into())`; a table joined twice
@@ -179,6 +185,13 @@ they open on `db.orm.begin()`, and `IssueService::leave_repo_in`,
 `set_repo_in`, `set_repo_choice_in`, `forget_repo_choice_in`,
 `MemoryService::forget_repository_in` and `RepoService::delete_in` take any
 `ConnectionTrait`.
+
+`IssueService::count_run_in`, `let_through_in` and `enter_line` join the
+transaction that creates a run (`engine/runs.rs`), whose first write is
+`RunService::create_in`: they move with runs, part 1 (sub-task 14).
+`IssueService::claim_lumi_question_in` joins `ask_for_lumi`'s transaction
+beside `CommentService::add_in` and moves with it in runs, part 2
+(sub-task 15).
 
 ## What stays on sqlx
 
