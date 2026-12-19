@@ -13,8 +13,8 @@ use crate::services::{
 };
 use anyhow::{bail, Result};
 use chrono::{DateTime, Utc};
+use sea_orm::DatabaseTransaction;
 use serde_json::{json, Value};
-use sqlx::{Sqlite, Transaction};
 use uuid::Uuid;
 
 /// How many earlier reports ride in a firing's message.
@@ -118,7 +118,7 @@ impl Engine {
         job_payload: &Value,
         result: &Value,
         error: Option<&str>,
-        tx: &mut Transaction<'_, Sqlite>,
+        tx: &DatabaseTransaction,
     ) -> Result<()> {
         let routine = &job_payload["routine"];
         let Some(firing_id) = routine["firing_id"]

@@ -118,13 +118,12 @@ impl Fixture {
         for artifact in reads {
             self.call(job, "read_artifact", None, Some(*artifact)).await;
         }
-        let mut connection = self.db().pool.acquire().await.unwrap();
         let lists = ReplyLists {
             chips: None,
             skipped: None,
         };
         let stored =
-            LumiMessageService::reply_in(&mut connection, self.workspace, "Here.", lists, job)
+            LumiMessageService::reply_in(&self.db().orm, self.workspace, "Here.", lists, job)
                 .await
                 .unwrap();
         assert!(stored);

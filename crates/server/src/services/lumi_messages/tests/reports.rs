@@ -1,6 +1,7 @@
 //! A routine's report: a Lumi message tagged with its routine and title.
 
 use super::*;
+use sea_orm::TransactionTrait;
 use std::time::Duration;
 use tokio::time;
 
@@ -28,11 +29,11 @@ async fn tagged(db: &Db, id: Uuid) -> (Option<Uuid>, Option<String>) {
 async fn a_report_is_stored_once_with_its_routine_and_title() {
     let (db, workspace) = workspace().await;
     let (job, routine) = (job(&db, workspace).await, Uuid::now_v7());
-    let mut tx = db.pool.begin().await.unwrap();
+    let tx = db.orm.begin().await.unwrap();
     let first = report(workspace, job, routine, "Daily recap · 11 Dec");
-    let stored = LumiMessageService::report_in(&mut tx, first).await.unwrap();
+    let stored = LumiMessageService::report_in(&tx, first).await.unwrap();
     let again = report(workspace, job, routine, "Daily recap · 11 Dec");
-    let second = LumiMessageService::report_in(&mut tx, again).await.unwrap();
+    let second = LumiMessageService::report_in(&tx, again).await.unwrap();
     tx.commit().await.unwrap();
 
     let id = stored.expect("the first report is stored");
@@ -58,8 +59,8 @@ async fn reports_of_returns_the_newest_few_oldest_first() {
     let titles = ["one", "two", "three", "four"];
     for (title, of) in titles.iter().zip([routine, routine, other, routine]) {
         let job = job(&db, workspace).await;
-        let mut tx = db.pool.begin().await.unwrap();
-        LumiMessageService::report_in(&mut tx, report(workspace, job, of, title))
+        let tx = db.orm.begin().await.unwrap();
+        LumiMessageService::report_in(&tx, report(workspace, job, of, title))
             .await
             .unwrap();
         tx.commit().await.unwrap();

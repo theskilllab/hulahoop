@@ -6,6 +6,7 @@ use crate::routines::routine::{Routine, RoutineFiring};
 use crate::services::{RoutineFiringService, RoutineService, RunnerJobService};
 use anyhow::Result;
 use chrono::{DateTime, Duration, Utc};
+use sea_orm::TransactionTrait;
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 use tokio::time;
@@ -83,18 +84,18 @@ impl Engine {
                 Some(id) => jobs.find(id).await?,
                 None => None,
             };
-            let mut tx = self.db.pool.begin().await?;
+            let tx = self.db.orm.begin().await?;
             let reason = match job {
                 None => Some(NEVER_QUEUED),
                 Some(job) if job.status == "queued" => {
-                    RunnerJobService::expire_queued_in(&mut tx, job.id, UNCLAIMED)
+                    RunnerJobService::expire_queued_in(&tx, job.id, UNCLAIMED)
                         .await?
                         .then_some(UNCLAIMED)
                 }
                 Some(_) => None,
             };
             if let Some(reason) = reason {
-                RoutineFiringService::finish_in(&mut tx, firing.id, "failed", Some(reason), None)
+                RoutineFiringService::finish_in(&tx, firing.id, "failed", Some(reason), None)
                     .await?;
             }
             tx.commit().await?;

@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::testing::TestDb;
+use sea_orm::TransactionTrait;
 use std::time::Duration;
 use tokio::time::sleep;
 
@@ -161,9 +162,9 @@ async fn the_server_can_tell_what_it_already_said() {
 #[tokio::test]
 async fn a_comment_added_in_a_transaction_goes_with_it() {
     let (db, issue) = task().await;
-    let mut tx = db.pool.begin().await.unwrap();
+    let tx = db.orm.begin().await.unwrap();
     let id = CommentService::add_in(
-        &mut tx,
+        &tx,
         NewComment {
             issue_id: issue,
             author_type: "server",

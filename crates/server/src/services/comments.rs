@@ -9,10 +9,9 @@ use hulahoop_entity::prelude::Comments;
 use sea_orm::sea_query::{Expr, ExprTrait, Func};
 use sea_orm::ActiveValue::Set;
 use sea_orm::{
-    ColumnTrait, Condition, EntityTrait, Order, PaginatorTrait, QueryFilter, QueryOrder,
-    QuerySelect,
+    ColumnTrait, Condition, ConnectionTrait, EntityTrait, Order, PaginatorTrait, QueryFilter,
+    QueryOrder, QuerySelect,
 };
-use sqlx::SqliteConnection;
 use uuid::Uuid;
 
 mod rows;
@@ -217,47 +216,16 @@ impl<'a> CommentService<'a> {
 
     /// Store a comment and return its id.
     pub async fn add(&self, new: NewComment<'_>) -> Result<Uuid> {
-        let id = Uuid::now_v7();
-        let row = ActiveModel {
-            id: Set(id),
-            issue_id: Set(new.issue_id),
-            author_type: Set(new.author_type.to_string()),
-            author_id: Set(new.author_id.map(str::to_string)),
-            body: Set(new.body.to_string()),
-            pinned: Set(i64::from(new.pinned)),
-            run_id: Set(new.run_id),
-            answers_comment_id: Set(new.answers),
-            replies_to_comment_id: Set(new.replies),
-            created_at: Set(now_rfc3339()),
-            ..Default::default()
-        };
-        Comments::insert(row)
-            .exec_without_returning(&self.db.orm)
-            .await?;
-        Ok(id)
+        Self::add_in(&self.db.orm, new).await
     }
 
     /// [`add`] inside a transaction the caller holds, so the comment is stored
     /// or dropped together with the caller's other writes.
-    ///
-    /// Stays on sqlx: it joins sqlx transactions opened by `lumi.rs` and
-    /// `engine/lumi_questions.rs`, which a SeaORM statement cannot enter. It
-    /// moves with Lumi's sub-task.
-    pub async fn add_in(connection: &mut SqliteConnection, new: NewComment<'_>) -> Result<Uuid> {
+    pub async fn add_in<C: ConnectionTrait>(connection: &C, new: NewComment<'_>) -> Result<Uuid> {
         let id = Uuid::now_v7();
-        sqlx::query("insert into comments (id, issue_id, author_type, author_id, body, pinned, run_id, answers_comment_id, replies_to_comment_id, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-        .bind(id)
-        .bind(new.issue_id)
-        .bind(new.author_type)
-        .bind(new.author_id)
-        .bind(new.body)
-        .bind(new.pinned)
-        .bind(new.run_id)
-        .bind(new.answers)
-        .bind(new.replies)
-        .bind(now_rfc3339())
-        .execute(connection)
-        .await?;
+        Comments::insert(row(id, &new))
+            .exec_without_returning(connection)
+            .await?;
         Ok(id)
     }
 
@@ -269,6 +237,22 @@ impl<'a> CommentService<'a> {
             .exec(&self.db.orm)
             .await?;
         Ok(())
+    }
+}
+
+fn row(id: Uuid, new: &NewComment) -> ActiveModel {
+    ActiveModel {
+        id: Set(id),
+        issue_id: Set(new.issue_id),
+        author_type: Set(new.author_type.to_string()),
+        author_id: Set(new.author_id.map(str::to_string)),
+        body: Set(new.body.to_string()),
+        pinned: Set(i64::from(new.pinned)),
+        run_id: Set(new.run_id),
+        answers_comment_id: Set(new.answers),
+        replies_to_comment_id: Set(new.replies),
+        created_at: Set(now_rfc3339()),
+        ..Default::default()
     }
 }
 

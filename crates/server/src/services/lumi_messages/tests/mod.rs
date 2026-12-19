@@ -5,6 +5,7 @@ use crate::services::testing::TestDb;
 use crate::services::{ProjectService, RepoService, RunnerJobService};
 use crate::tenancy::PROJECT_COLORS;
 use chrono::Utc;
+use sea_orm::TransactionTrait;
 use serde_json::json;
 
 mod latest;
@@ -68,16 +69,12 @@ async fn a_question_and_its_answer_read_back_in_order() {
         (question.asked_by, question.answer_job_id),
         (Some(asker), Some(job))
     );
-    let mut tx = db.pool.begin().await.unwrap();
-    assert!(LumiMessageService::reply_in(
-        &mut tx,
-        workspace,
-        "nothing is",
-        ReplyLists::default(),
-        job
-    )
-    .await
-    .unwrap());
+    let tx = db.orm.begin().await.unwrap();
+    assert!(
+        LumiMessageService::reply_in(&tx, workspace, "nothing is", ReplyLists::default(), job)
+            .await
+            .unwrap()
+    );
     tx.commit().await.unwrap();
 
     let all = messages.list(workspace).await.unwrap();
@@ -100,14 +97,14 @@ async fn a_question_and_its_answer_read_back_in_order() {
 async fn a_job_answers_once() {
     let (db, workspace) = workspace().await;
     let job = job(&db, workspace).await;
-    let mut tx = db.pool.begin().await.unwrap();
+    let tx = db.orm.begin().await.unwrap();
     assert!(
-        LumiMessageService::reply_in(&mut tx, workspace, "first", ReplyLists::default(), job)
+        LumiMessageService::reply_in(&tx, workspace, "first", ReplyLists::default(), job)
             .await
             .unwrap()
     );
     assert!(
-        !LumiMessageService::reply_in(&mut tx, workspace, "again", ReplyLists::default(), job)
+        !LumiMessageService::reply_in(&tx, workspace, "again", ReplyLists::default(), job)
             .await
             .unwrap()
     );

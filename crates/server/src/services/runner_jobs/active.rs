@@ -3,9 +3,14 @@
 
 use super::RunnerJobService;
 use anyhow::Result;
+use hulahoop_entity::issues;
+use hulahoop_entity::prelude::RunnerJobs;
+use hulahoop_entity::runner_jobs::{Column, Relation};
+use sea_orm::{
+    ColumnTrait, EntityTrait, JoinType, QueryFilter, QueryOrder, QuerySelect, RelationTrait,
+};
 
 /// A running runner job and the task it works for.
-#[derive(sqlx::FromRow)]
 pub struct ActiveJob {
     /// The job's kind, such as `fetch`.
     pub job: String,
@@ -17,15 +22,21 @@ impl RunnerJobService<'_> {
     /// Every job running and claimed after `cutoff` (RFC 3339), oldest claim
     /// first.
     pub async fn running_since(&self, cutoff: &str) -> Result<Vec<ActiveJob>> {
-        Ok(sqlx::query_as::<_, ActiveJob>(
-            "select j.kind as job, i.issue_key as task
-               from runner_jobs j
-               left join issues i on i.id = j.issue_id
-              where j.status = 'running' and j.claimed_at > ?
-              order by j.claimed_at, j.id",
-        )
-        .bind(cutoff)
-        .fetch_all(&self.db.pool)
-        .await?)
+        let rows: Vec<(String, Option<String>)> = RunnerJobs::find()
+            .select_only()
+            .column(Column::Kind)
+            .column(issues::Column::IssueKey)
+            .join(JoinType::LeftJoin, Relation::Issues.def())
+            .filter(Column::Status.eq("running"))
+            .filter(Column::ClaimedAt.gt(cutoff))
+            .order_by_asc(Column::ClaimedAt)
+            .order_by_asc(Column::Id)
+            .into_tuple()
+            .all(&self.db.orm)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(job, task)| ActiveJob { job, task })
+            .collect())
     }
 }

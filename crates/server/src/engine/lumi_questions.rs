@@ -8,6 +8,7 @@ use crate::services::comments::NewComment;
 use crate::services::{CommentService, IssueService};
 use anyhow::{bail, Result};
 use hulahoop_core::AuthorType;
+use sea_orm::TransactionTrait;
 use uuid::Uuid;
 
 /// The longest question Lumi may leave, in bytes.
@@ -35,9 +36,9 @@ impl Engine {
                 issue.issue_key
             );
         }
-        let mut write = self.db.pool.begin().await?;
+        let write = self.db.orm.begin().await?;
         let id = CommentService::add_in(
-            &mut write,
+            &write,
             NewComment {
                 issue_id,
                 author_type: AuthorType::Server.as_str(),
@@ -50,7 +51,7 @@ impl Engine {
             },
         )
         .await?;
-        if !IssueService::claim_lumi_question_in(&mut write, issue_id, id).await? {
+        if !IssueService::claim_lumi_question_in(&write, issue_id, id).await? {
             write.rollback().await?;
             bail!(self.already_asked(&issue).await?);
         }

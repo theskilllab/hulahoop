@@ -182,13 +182,21 @@ keeps its connection private, and nothing adopts a sqlx transaction. So:
 > interface (`Statement::from_sql_and_values` with `execute_raw` /
 > `query_all_raw`), each with a line naming the sub-task that will type it.
 
-`CommentService::add_in` is the example: it joins sqlx transactions opened by
-the runner job's finish (`engine/runner_api.rs`) and by `ask_for_lumi`
-(`engine/lumi_questions.rs`), so it keeps its `sqlx::query` and moves when
-those openers do, while `add` inserts through the entity.
+The four transactions that touch a runner job or wait on one are moved
+openers: the job's finish (`Engine::complete_job`, `engine/runner_api.rs`),
+`Engine::ask_for_lumi` (`engine/lumi_questions.rs`), `expire_stuck`
+(`routines/clock.rs`) and `ReleaseWritingService::fail`. They open on
+`db.orm.begin()` and hand `lumi_complete`, `release_notes_complete` and
+`routine_complete` a `&DatabaseTransaction`. `RunnerJobService::finish_in`,
+`expire_queued_in`, `CommentService::add_in`, `LumiMessageService::reply_in`,
+`report_in` and `IssueService::claim_lumi_question_in` take any
+`ConnectionTrait` and write through the entity.
 
-`LumiMessageService::reply_in` and `report_in` wait for the same job-finish
-opener: they move with runs, part 2 (sub-task 15).
+Three of their joiners belong to areas not moved yet and are the example of a
+raw statement waiting for its area: `RoutineFiringService::running_in` and
+`finish_in` run today's SQL through `from_raw_sql` / `execute_raw` until the
+routines service moves, and `ReleaseWritingService::end_in` does the same
+until the releases service moves. Each carries one `// Raw:` line.
 
 `auth.rs`'s sign-up is a moved opener: it opens its transaction with
 `db.orm.begin()`, and `InviteService::spend_in`, `UserService::create_in` and
@@ -210,9 +218,6 @@ The transaction that creates a run (`engine/runs.rs`) is a moved opener: it
 opens on `db.orm.begin()`, and `RunService::create_in`,
 `IssueService::count_run_in`, `let_through_in` and `enter_line` take any
 `ConnectionTrait`.
-`IssueService::claim_lumi_question_in` joins `ask_for_lumi`'s transaction
-beside `CommentService::add_in` and moves with it in runs, part 2
-(sub-task 15).
 
 ## What stays on sqlx
 
@@ -222,6 +227,7 @@ beside `CommentService::add_in` and moves with it in runs, part 2
 - Pragmas such as `pragma_foreign_key_check`.
 - The change hooks.
 - Functions that join a caller's sqlx transaction, until their caller moves.
+  None is left in runs, Lumi, comments or tasks.
 - `mark_events_archived` and `delete_events_batch` (`services/runs/archive.rs`):
   they run on `Db::quiet_connection()`, a bare sqlx connection outside the
   pool with no change hooks, so moving a run's events does not reload every

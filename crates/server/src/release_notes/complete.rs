@@ -5,8 +5,8 @@ use super::clean::without_numbers;
 use crate::engine::Engine;
 use crate::services::release_writings::ReleaseWritingService;
 use anyhow::Result;
+use sea_orm::DatabaseTransaction;
 use serde_json::Value;
-use sqlx::{Sqlite, Transaction};
 use uuid::Uuid;
 
 /// The longest answer kept, in characters.
@@ -21,7 +21,7 @@ impl Engine {
         payload: &Value,
         result: &Value,
         error: Option<&str>,
-        tx: &mut Transaction<'_, Sqlite>,
+        tx: &DatabaseTransaction,
     ) -> Result<()> {
         if let Some(error) = error {
             return ReleaseWritingService::fail_in(tx, job, error).await;
