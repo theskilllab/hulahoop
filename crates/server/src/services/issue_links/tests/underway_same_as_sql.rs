@@ -1,9 +1,16 @@
-//! `family_underway` says what the `FAMILY_UNDERWAY` text the queue still
-//! reads says, for every way a family can stand.
+//! `family_underway` says what the `FAMILY_UNDERWAY` text the queue once
+//! read says, for every way a family can stand.
 
 use super::*;
-use crate::services::runs::FAMILY_UNDERWAY;
 use sqlx::AssertSqlSafe;
+
+/// Whether the family of the parent `p` is underway, as the queue wrote it in
+/// SQL before it read the typed rule: the reference the typed rule is held to.
+const FAMILY_UNDERWAY: &str = "(p.merged_at is null and p.status not in ('done', 'cancelled')
+  and exists (select 1 from issue_links fl join issues c on c.id = fl.issue_id
+               where fl.linked_id = p.id and fl.kind = 'part_of'
+                 and (c.merged_at is not null or c.status = 'done'
+                      or exists (select 1 from runs fr where fr.issue_id = c.id and fr.started_at is not null))))";
 
 /// A run on `issue`, claimed when `started` is true and only queued otherwise.
 async fn run(db: &Db, workspace: Uuid, issue: Uuid, started: bool) {
