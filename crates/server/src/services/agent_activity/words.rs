@@ -1,7 +1,7 @@
 //! The wording of an agent's activity log: plain sentences from the rows a
 //! turn leaves. Pure functions; nothing here reads the database.
 
-use sqlx::FromRow;
+use sea_orm::FromQueryResult;
 use uuid::Uuid;
 
 /// The longest a line's quoted text gets, in characters, before it is cut.
@@ -11,7 +11,7 @@ const MAX_CHARS: usize = 140;
 const CANCELLED_BY_A_PERSON: &str = "cancelled by a human";
 
 /// What the log needs to know of a run.
-#[derive(Debug, Clone, FromRow)]
+#[derive(Debug, Clone, FromQueryResult)]
 pub(super) struct RunFacts {
     pub id: Uuid,
     pub status: String,
@@ -25,7 +25,7 @@ pub(super) struct RunFacts {
 }
 
 /// A comment an agent left at the end of a run's turn.
-#[derive(Debug, Clone, FromRow)]
+#[derive(Debug, Clone)]
 pub(super) struct AgentNote {
     pub run_id: Uuid,
     pub pinned: bool,
