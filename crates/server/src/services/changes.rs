@@ -73,6 +73,7 @@ impl<'a> ChangeService<'a> {
     /// The query for one table, built from its columns. `None` for a table
     /// that does not exist.
     pub async fn plan(&self, table: &str) -> Result<Option<Plan>> {
+        // sqlx: a pragma; the change feed reads a table's columns from the schema and holds only the pool.
         let columns: Vec<String> = sqlx::query_scalar("select name from pragma_table_info(?)")
             .bind(table)
             .fetch_all(self.pool)
@@ -162,6 +163,7 @@ impl<'a> ChangeService<'a> {
 
     /// Where the row with this rowid belongs, or `None` when it is not there.
     pub async fn locate(&self, plan: &Plan, rowid: i64) -> Result<Option<Located>> {
+        // sqlx: built from the schema for a table not known by name; the change feed holds only the pool.
         let Some(row) = sqlx::query(AssertSqlSafe(plan.sql.as_str()))
             .bind(rowid)
             .fetch_optional(self.pool)

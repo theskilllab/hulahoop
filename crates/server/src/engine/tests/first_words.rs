@@ -7,7 +7,7 @@ use super::repo_less::{fixture, task};
 use super::{Engine, RunCompletion};
 use crate::mentions::Commenter;
 use crate::model::{Comment, Run};
-use crate::services::RunService;
+use crate::services::{CommentService, RunService};
 use chrono::Utc;
 use hulahoop_core::{AuthorType, IssueEvent};
 use serde_json::json;
@@ -116,9 +116,8 @@ impl Task {
 
     /// Every comment on the task, oldest first.
     async fn comments(&self) -> Vec<Comment> {
-        sqlx::query_as("select * from comments where issue_id = ? order by created_at, rowid")
-            .bind(self.issue)
-            .fetch_all(&self.engine.db.pool)
+        CommentService::new(&self.engine.db)
+            .thread(self.issue, false)
             .await
             .unwrap()
     }

@@ -2,7 +2,7 @@ use super::build_run_spec;
 use crate::db::Db;
 use crate::engine::Engine;
 use crate::model::Run;
-use crate::services::{ArtifactService, SkillService};
+use crate::services::{ArtifactService, RunService, SkillService};
 use chrono::{Duration, Utc};
 use hulahoop_core::contract;
 use std::path;
@@ -64,11 +64,7 @@ async fn claim_spec_carries_the_agent_skills() {
         .await
         .unwrap();
 
-    let run: Run = sqlx::query_as("select * from runs where id = ?")
-        .bind(run_id)
-        .fetch_one(&engine.db.pool)
-        .await
-        .unwrap();
+    let run: Run = RunService::new(&engine.db).get(run_id).await.unwrap();
     let spec = build_run_spec(&engine, &run).await.unwrap();
 
     assert_eq!(spec["issue"]["title"], "Task");
@@ -207,11 +203,7 @@ async fn run_input_carries_files_and_recent_comments() {
         )
         .await
         .unwrap();
-    let run: Run = sqlx::query_as("select * from runs where id = ?")
-        .bind(run_id)
-        .fetch_one(&engine.db.pool)
-        .await
-        .unwrap();
+    let run: Run = RunService::new(&engine.db).get(run_id).await.unwrap();
     let claim = build_run_spec(&engine, &run).await.unwrap();
     let input: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(artifacts.join("input.json")).unwrap()).unwrap();
@@ -315,11 +307,7 @@ async fn a_repo_less_claim_spec_names_no_repository() {
         .await
         .unwrap();
 
-    let run: Run = sqlx::query_as("select * from runs where id = ?")
-        .bind(run_id)
-        .fetch_one(&engine.db.pool)
-        .await
-        .unwrap();
+    let run: Run = RunService::new(&engine.db).get(run_id).await.unwrap();
     let spec = build_run_spec(&engine, &run).await.unwrap();
 
     assert_eq!(spec["checkout"], "none");
@@ -378,17 +366,9 @@ async fn a_claim_records_the_credential_the_run_used() {
     let claim = |run_id: Uuid| {
         let engine = &engine;
         async move {
-            let run: Run = sqlx::query_as("select * from runs where id = ?")
-                .bind(run_id)
-                .fetch_one(&engine.db.pool)
-                .await
-                .unwrap();
+            let run: Run = RunService::new(&engine.db).get(run_id).await.unwrap();
             let spec = build_run_spec(engine, &run).await.unwrap();
-            let run: Run = sqlx::query_as("select * from runs where id = ?")
-                .bind(run_id)
-                .fetch_one(&engine.db.pool)
-                .await
-                .unwrap();
+            let run: Run = RunService::new(&engine.db).get(run_id).await.unwrap();
             (spec, run)
         }
     };
@@ -451,11 +431,7 @@ async fn a_rework_reads_the_review_its_parent_wrote() {
 
     let engine = Engine::new(db);
     engine.set_agent_key("opencode-go", "k").await.unwrap();
-    let run: Run = sqlx::query_as("select * from runs where id = ?")
-        .bind(rework)
-        .fetch_one(&engine.db.pool)
-        .await
-        .unwrap();
+    let run: Run = RunService::new(&engine.db).get(rework).await.unwrap();
     let spec = build_run_spec(&engine, &run).await.unwrap();
     let input: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(spec["input_path"].as_str().unwrap()).unwrap())
@@ -520,11 +496,7 @@ async fn a_second_review_carries_the_first_review_and_its_handover() {
     let input_of = |id: Uuid| {
         let engine = &engine;
         async move {
-            let run: Run = sqlx::query_as("select * from runs where id = ?")
-                .bind(id)
-                .fetch_one(&engine.db.pool)
-                .await
-                .unwrap();
+            let run: Run = RunService::new(&engine.db).get(id).await.unwrap();
             let spec = build_run_spec(engine, &run).await.unwrap();
             serde_json::from_str::<serde_json::Value>(
                 &fs::read_to_string(spec["input_path"].as_str().unwrap()).unwrap(),
@@ -594,11 +566,7 @@ pub(super) async fn input_of(
     run_id: Uuid,
     artifacts: &path::Path,
 ) -> serde_json::Value {
-    let run: Run = sqlx::query_as("select * from runs where id = ?")
-        .bind(run_id)
-        .fetch_one(&engine.db.pool)
-        .await
-        .unwrap();
+    let run: Run = RunService::new(&engine.db).get(run_id).await.unwrap();
     build_run_spec(engine, &run).await.unwrap();
     serde_json::from_str(&fs::read_to_string(artifacts.join("input.json")).unwrap()).unwrap()
 }
@@ -718,27 +686,17 @@ async fn the_spec_carries_the_sandbox_switch_and_the_run_row_records_it() {
             .execute(&db.pool).await.unwrap();
     let mut engine = Engine::new(db);
     engine.set_agent_key("opencode-go", "k").await.unwrap();
-    let load = |engine: &Engine| {
-        let pool = engine.db.pool.clone();
-        async move {
-            sqlx::query_as::<_, Run>("select * from runs where id = ?")
-                .bind(run_id)
-                .fetch_one(&pool)
-                .await
-                .unwrap()
-        }
-    };
 
     assert!(engine.agent_sandbox, "the sandbox is on by default");
-    let run = load(&engine).await;
+    let run = load(&engine, run_id).await;
     let spec = build_run_spec(&engine, &run).await.unwrap();
     assert_eq!(spec["sandbox"], "on");
-    assert_eq!(load(&engine).await.sandbox, "on");
+    assert_eq!(load(&engine, run_id).await.sandbox, "on");
 
     engine.agent_sandbox = false;
     let spec = build_run_spec(&engine, &run).await.unwrap();
     assert_eq!(spec["sandbox"], "off");
-    assert_eq!(load(&engine).await.sandbox, "off");
+    assert_eq!(load(&engine, run_id).await.sandbox, "off");
 }
 
 /// Where the artifact store keeps the file `store` wrote, which shares its artifact's id.
@@ -753,11 +711,7 @@ async fn stored_path(engine: &Engine, id: Uuid) -> PathBuf {
 #[tokio::test]
 async fn the_spec_names_the_pull_request_s_branch_or_null() {
     let (directory, engine, _, issue, developer, _) = plan_fixture("pr-branch").await;
-    let run: Run = sqlx::query_as("select * from runs where id = ?")
-        .bind(developer)
-        .fetch_one(&engine.db.pool)
-        .await
-        .unwrap();
+    let run: Run = RunService::new(&engine.db).get(developer).await.unwrap();
 
     let spec = build_run_spec(&engine, &run).await.unwrap();
     assert!(
@@ -775,4 +729,9 @@ async fn the_spec_names_the_pull_request_s_branch_or_null() {
     assert_eq!(spec["pr_branch"], "pln-1-task");
 
     let _ = fs::remove_dir_all(directory);
+}
+
+/// The run as stored now.
+async fn load(engine: &Engine, run: Uuid) -> Run {
+    RunService::new(&engine.db).get(run).await.unwrap()
 }

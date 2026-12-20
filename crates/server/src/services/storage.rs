@@ -26,6 +26,7 @@ impl<'a> StorageService<'a> {
 
     /// The free and used bytes of the database file.
     pub async fn sizes(&self) -> Result<Sizes> {
+        // sqlx: pragmas (page_count, freelist_count, page_size) have no entity.
         let (pages, free, size): (i64, i64, i64) = sqlx::query_as(
             "select (select page_count from pragma_page_count),
                     (select freelist_count from pragma_freelist_count),
@@ -44,6 +45,7 @@ impl<'a> StorageService<'a> {
 /// Rewrites the database without its free pages. It copies only the pages in
 /// use, so it needs about twice the live data on disk, not twice the file.
 /// In WAL mode the result sits in the WAL until [`truncate_wal`].
+// sqlx: vacuum, on the quiet connection (db/quiet.rs); SeaORM only reaches the pool.
 pub async fn vacuum(conn: &mut SqliteConnection) -> Result<()> {
     sqlx::query("vacuum").execute(conn).await?;
     Ok(())
@@ -52,6 +54,7 @@ pub async fn vacuum(conn: &mut SqliteConnection) -> Result<()> {
 /// Copies the WAL into the database file and empties it, which is when a
 /// vacuumed file shrinks on disk. An error when a reader kept it from
 /// finishing, so the caller tries again later.
+// sqlx: a pragma, on the quiet connection (db/quiet.rs); SeaORM only reaches the pool.
 pub async fn truncate_wal(conn: &mut SqliteConnection) -> Result<()> {
     let (busy, _, _): (i64, i64, i64) = sqlx::query_as("pragma wal_checkpoint(truncate)")
         .fetch_one(conn)

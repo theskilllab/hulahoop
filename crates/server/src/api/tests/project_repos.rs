@@ -2,6 +2,7 @@ use super::{build_job_spec, build_run_spec};
 use crate::db::Db;
 use crate::engine::Engine;
 use crate::model::{Run, RunnerJob};
+use crate::services::{RunService, RunnerJobService};
 use chrono::{Duration, Utc};
 use hulahoop_core::contract::{mirror_dir, reference_dir};
 use serde_json::Value;
@@ -88,9 +89,8 @@ async fn run_in(fixture: &Fixture, project: Uuid, repo: Option<Uuid>) -> Run {
             .bind(run_id).bind(issue).bind(repo).bind(fixture.agent)
             .bind(artifacts.to_string_lossy().to_string()).bind(now)
             .execute(pool).await.unwrap();
-    sqlx::query_as("select * from runs where id = ?")
-        .bind(run_id)
-        .fetch_one(pool)
+    RunService::new(&fixture.engine.db)
+        .get(run_id)
         .await
         .unwrap()
 }
@@ -242,9 +242,8 @@ async fn fetch_job(fixture: &Fixture, repo: Uuid) -> RunnerJob {
     sqlx::query("insert into runner_jobs (id, repo_id, kind, payload, status, created_at) values (?,?, 'fetch','{}','running',?)")
             .bind(id).bind(repo).bind(Utc::now())
             .execute(pool).await.unwrap();
-    sqlx::query_as("select * from runner_jobs where id = ?")
-        .bind(id)
-        .fetch_one(pool)
+    RunnerJobService::new(&fixture.engine.db)
+        .get(id)
         .await
         .unwrap()
 }

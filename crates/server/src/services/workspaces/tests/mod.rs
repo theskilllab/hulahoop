@@ -1,6 +1,7 @@
 use super::*;
 use crate::services::testing::TestDb;
 use crate::services::MemberService;
+use hulahoop_entity::prelude::{Users, WorkspaceMembers};
 use sea_orm::TransactionTrait;
 
 /// An empty database, which starts with its one local workspace.
@@ -121,4 +122,66 @@ async fn a_person_in_no_workspace_gets_an_empty_list() {
     let nobody = person(&db, "Orrin").await;
     let found = WorkspaceService::new(&db).of_member(nobody).await.unwrap();
     assert!(found.is_empty());
+}
+
+#[tokio::test]
+async fn the_first_start_writes_one_user_one_workspace_and_its_owner() {
+    let db = TestDb::bare("workspaces-seed").await;
+    let id = WorkspaceService::new(&db).seed_local().await.unwrap();
+
+    let users = Users::find().all(&db.orm).await.unwrap();
+    let workspaces = Workspaces::find().all(&db.orm).await.unwrap();
+    let members = WorkspaceMembers::find().all(&db.orm).await.unwrap();
+    assert_eq!(users.len(), 1, "one user");
+    assert_eq!(workspaces.len(), 1, "one workspace");
+    assert_eq!(members.len(), 1, "one membership");
+    let (user, workspace, member) = (&users[0], &workspaces[0], &members[0]);
+    assert_eq!(
+        (
+            user.name.as_str(),
+            user.email.as_deref(),
+            user.password_hash.as_deref()
+        ),
+        ("you", None, None)
+    );
+    assert_eq!(workspace.id, id);
+    assert_eq!(
+        (
+            workspace.name.as_str(),
+            workspace.slug.as_str(),
+            workspace.default_prefix.as_str()
+        ),
+        ("Local", "local", "LOC")
+    );
+    assert_eq!(
+        (
+            workspace.lumi_harness.as_deref(),
+            workspace.lumi_model.as_deref()
+        ),
+        (None, None)
+    );
+    assert_eq!(
+        workspace.created_at, user.created_at,
+        "both written at one moment"
+    );
+    assert_eq!(
+        (member.workspace_id, member.user_id, member.role.as_str()),
+        (id, user.id, "owner")
+    );
+}
+
+#[tokio::test]
+async fn a_second_start_keeps_the_workspace_it_found() {
+    let db = TestDb::bare("workspaces-seed-again").await;
+    let workspaces = WorkspaceService::new(&db);
+    let first = workspaces.seed_local().await.unwrap();
+    let again = workspaces.seed_local().await.unwrap();
+
+    assert_eq!(again, first);
+    assert_eq!(Users::find().all(&db.orm).await.unwrap().len(), 1);
+    assert_eq!(Workspaces::find().all(&db.orm).await.unwrap().len(), 1);
+    assert_eq!(
+        WorkspaceMembers::find().all(&db.orm).await.unwrap().len(),
+        1
+    );
 }

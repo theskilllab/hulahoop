@@ -10,7 +10,7 @@ use crate::model::Run;
 use crate::services::projects::NewProject;
 use crate::services::releases::{RecordedTag, ReleaseHistoryService};
 use crate::services::repos::NewRepo;
-use crate::services::{IssueService, ProjectService, RepoService};
+use crate::services::{IssueService, ProjectService, RepoService, RunService};
 use crate::tenancy::PROJECT_COLORS;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -128,11 +128,7 @@ impl World {
             .bind(agent).bind(self.workspace).bind(&now).bind(&now).execute(&self.engine.db.pool).await.unwrap();
         sqlx::query("insert into runs (id, issue_id, repo_id, agent_id, attempt, base_bookmark, prompt_revision, artifact_dir, status, model, created_at) values (?,?,?,?,1,'main','prompt','/tmp','running','model-x',?)")
             .bind(run).bind(issue).bind(repo).bind(agent).bind(&now).execute(&self.engine.db.pool).await.unwrap();
-        let run: Run = sqlx::query_as("select * from runs where id = ?")
-            .bind(run)
-            .fetch_one(&self.engine.db.pool)
-            .await
-            .unwrap();
+        let run: Run = RunService::new(&self.engine.db).get(run).await.unwrap();
         let issue = IssueService::new(&self.engine.db).get(issue).await.unwrap();
         Caller::Run {
             run: Box::new(run),

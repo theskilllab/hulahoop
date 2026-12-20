@@ -26,6 +26,14 @@ impl TestDb {
         let workspace = db.seed_local().await.unwrap();
         (TestDb { db, directory }, workspace)
     }
+
+    /// A migrated database with no row at all, not even the local
+    /// workspace: for tests of what writes the first rows.
+    pub async fn bare(tag: &str) -> TestDb {
+        let directory = env::temp_dir().join(format!("hulahoop-{tag}-{}", Uuid::now_v7()));
+        let db = Db::open(&directory).await.unwrap();
+        TestDb { db, directory }
+    }
 }
 
 impl Deref for TestDb {

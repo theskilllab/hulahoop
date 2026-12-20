@@ -105,6 +105,7 @@ async fn migrated(file: &Path) -> anyhow::Result<PathBuf> {
         .journal_mode(SqliteJournalMode::Wal);
     migrate(&options).await?;
     let mut connection = options.connect().await?;
+    // sqlx: a pragma, on a bare connection outside the pool.
     sqlx::query("pragma wal_checkpoint(truncate)")
         .execute(&mut connection)
         .await?;

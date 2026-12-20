@@ -1,9 +1,10 @@
-# The database: SeaORM beside sqlx
+# The database: SeaORM, and what stays on sqlx
 
-The server's queries are moving from hand-written `sqlx` to SeaORM 2, one area
-at a time (HUL-44). Until the move ends, both run on the same SQLite database
-and the same pool. This page holds the rules for code that touches the
-database during and after the move.
+The server's queries are written with SeaORM 2. The move from hand-written
+`sqlx` (HUL-44) is finished: sqlx still owns the pool, applies the closed SQL
+migrations and runs the 16 statements listed in "What stays on sqlx". Both run
+on the same SQLite database and the same pool. This page holds the rules for
+code that touches the database.
 
 ## Three layers
 
@@ -13,7 +14,9 @@ database during and after the move.
 | Services | `crates/server/src/services/` | Every query, and the conversions from entity rows to the server's types. |
 | Everything else | GraphQL, MCP tools, the engine, the runner API | Calls a service. Never queries the database. |
 
-`db.rs` and the change hooks are the exception until the last sub-task.
+The statements outside a service (`db.rs`, `db/template.rs`) are migration
+and file work on connections of their own, listed in "What stays on sqlx". The
+change hooks hold no SQL.
 
 ## The generated entity crate
 
@@ -120,7 +123,9 @@ The tool types a column by its declared type only:
   statement). It runs through SeaORM's raw interface
   (`Statement::from_sql_and_values` with `execute_raw` / `query_all_raw`),
   not through `sqlx::query`, with one line beside it saying what could not be
-  expressed.
+  expressed. A new `sqlx::query` is refused by the guard test
+  (`services/tests/what_stays_on_sqlx.rs`) unless it is added to its table and
+  to this page.
 - **Inserts use `exec_without_returning`.** This build has no `RETURNING`
   support (the `sqlite-use-returning-for-3_35` feature is off), so
   `Insert::exec` reports an insert that wrote nothing, such as an ignored
@@ -175,60 +180,38 @@ the change hooks exactly as one through sqlx.
 SeaORM 2.0.4 cannot share a transaction with sqlx: a `DatabaseTransaction`
 keeps its connection private, and nothing adopts a sqlx transaction. So:
 
-> **A transaction belongs to one side.** Whoever opens the transaction decides
-> the side. A function that joins its caller's transaction stays on sqlx until
-> the sub-task that moves the caller. When a caller moves, statements from
-> areas not yet moved run as the same SQL through SeaORM's raw-statement
-> interface (`Statement::from_sql_and_values` with `execute_raw` /
-> `query_all_raw`), each with a line naming the sub-task that will type it.
-
-The four transactions that touch a runner job or wait on one are moved
-openers: the job's finish (`Engine::complete_job`, `engine/runner_api.rs`),
-`Engine::ask_for_lumi` (`engine/lumi_questions.rs`), `expire_stuck`
-(`routines/clock.rs`) and `ReleaseWritingService::fail`. They open on
-`db.orm.begin()` and hand `lumi_complete`, `release_notes_complete` and
-`routine_complete` a `&DatabaseTransaction`. `RunnerJobService::finish_in`,
-`expire_queued_in`, `CommentService::add_in`, `LumiMessageService::reply_in`,
-`report_in` and `IssueService::claim_lumi_question_in` take any
-`ConnectionTrait` and write through the entity.
-`RoutineFiringService::running_in` and `finish_in` take any `ConnectionTrait`
-and read and write through the entity.
-
-`auth.rs`'s sign-up is a moved opener: it opens its transaction with
-`db.orm.begin()`, and `InviteService::spend_in`, `UserService::create_in` and
-`MemberService::join_in` take any `ConnectionTrait`, so the transaction and
-`&db.orm` both fit.
-
-`Engine::set_connector_plan` and the `create_project` mutation are moved
-openers too. `RepoService::create_in` and `CostService::save_plan_fee_in`
-insert through the entity, on the transaction they are given.
-
-`unlink_repo` (`tenancy.rs`) and the two openers in `repo_choice.rs` (a
-repository chosen, and the choice given back) are moved openers as well:
-they open on `db.orm.begin()`, and `IssueService::leave_repo_in`,
-`set_repo_in`, `set_repo_choice_in`, `forget_repo_choice_in`,
-`MemoryService::forget_repository_in` and `RepoService::delete_in` take any
-`ConnectionTrait`.
-
-The transaction that creates a run (`engine/runs.rs`) is a moved opener: it
-opens on `db.orm.begin()`, and `RunService::create_in`,
-`IssueService::count_run_in`, `let_through_in` and `enter_line` take any
-`ConnectionTrait`.
+> **A transaction belongs to one side.** Every transaction the server opens
+> is SeaORM's (`db.orm.begin()`, or `begin_with_options` for
+> `BEGIN IMMEDIATE`); a function that joins its caller's transaction is named
+> `…_in` and takes any `ConnectionTrait`, so the transaction and `&db.orm`
+> both fit. The quiet connection (`Db::quiet_connection`) is sqlx's own and
+> runs only the statements listed below.
 
 ## What stays on sqlx
 
-- Applying the SQL migrations (`sqlx::migrate!`), in
-  `crates/migration/src/sql.rs`, the one place that embeds them.
-- Full-text search (`memories_fts`).
-- Pragmas such as `pragma_foreign_key_check`.
-- The change hooks.
-- Functions that join a caller's sqlx transaction, until their caller moves.
-  None is left in runs, Lumi, comments or tasks.
-- `mark_events_archived` and `delete_events_batch` (`services/runs/archive.rs`):
-  they run on `Db::quiet_connection()`, a bare sqlx connection outside the
-  pool with no change hooks, so moving a run's events does not reload every
-  open screen. SeaORM only reaches the pool, where each row would be
-  announced.
+| File | Function | Reason |
+| --- | --- | --- |
+| `crates/migration/src/sql.rs` | `sql` | `sqlx::migrate!` applies the closed SQL migrations, the one place that embeds them. Not a query. |
+| `crates/server/src/db.rs` | `read_applied` (3) | Migration bookkeeping (`_sqlx_migrations`, `seaql_migrations`, `sqlite_master`) has no entity, and it is read on a read-only pool of its own from a database this binary may not know. |
+| `crates/server/src/db.rs` | `migrate_with` | `pragma_foreign_key_check`, on the one connection the migrations ran on. |
+| `crates/server/src/db/template.rs` | `migrated` | `pragma wal_checkpoint`, on a bare connection outside the pool (debug builds only). |
+| `crates/server/src/services/changes.rs` | `plan` | `pragma_table_info`: the change feed reads a table's columns from the schema. |
+| `crates/server/src/services/changes.rs` | `locate` | Built from the schema for a table not known by name; the change feed holds only the pool. |
+| `crates/server/src/services/storage.rs` | `sizes` | Pragmas (`page_count`, `freelist_count`, `page_size`) have no entity. |
+| `crates/server/src/services/storage.rs` | `vacuum`, `truncate_wal` | `vacuum` and `pragma wal_checkpoint`, on the quiet connection. |
+| `crates/server/src/services/runs/archive.rs` | `mark_events_archived`, `delete_events_batch` | On the quiet connection. |
+| `crates/server/src/services/memories/index.rs` | `matching_rows` | Full-text search (`memories_fts`). |
+| `crates/server/src/services/memories/search.rs` | `matching_ids` | Full-text search (`memories_fts`). |
+| `crates/server/src/services/memories/lumi.rs` | `shared_matching` (2) | Full-text search (`memories_fts`). |
+
+The quiet connection, `Db::quiet_connection()` (`db/quiet.rs`), is a bare sqlx
+connection outside the pool with no change hooks, so moving a run's events or
+vacuuming the file does not reload every open screen. SeaORM only reaches the
+pool, where each row would be announced.
+
+Each statement carries a `// sqlx:` line with its reason. The guard test
+(`services/tests/what_stays_on_sqlx.rs`) fails when the code, its table and
+this section differ, so a change to one changes all three.
 
 ## Migrations
 
@@ -318,6 +301,20 @@ Rules for a migration:
   triggers, schema-text edits.
 - **Never `PRAGMA foreign_keys`, `begin` or `commit`** inside a migration:
   `run` and the server own them.
+
+### Adding a table
+
+1. Write the migration ("Adding a migration").
+2. Run `just entity` and commit `crates/entity/src` in the same pull request.
+3. Add the service under `crates/server/src/services/<table>.rs`, with
+   `services/<table>/rows.rs` converting the entity's `Model` into the
+   server's type (`TryFrom<Model>`), and tests in `services/<table>/tests/`.
+4. Write its queries by the rules in "Queries": through `db.orm`, no
+   `sqlx::query`.
+5. Add the table to `SILENT` in `crates/server/src/changes.rs` only when
+   nobody should hear of its rows (sessions, tokens, locks); every other table
+   is announced without any code.
+6. Run `just ci`.
 
 ### Rebuilding a table on SQLite
 
