@@ -1,8 +1,6 @@
 //! The runner jobs service is written with SeaORM, and the four transactions
 //! that touch a runner job or wait on one open on `db.orm`. Their joiners
-//! take a SeaORM connection. Three of them belong to areas not moved yet
-//! (routines, releases) and run their SQL through SeaORM's raw interface,
-//! each with one `// Raw:` line saying why.
+//! take a SeaORM connection, and none of them runs a raw statement.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -39,12 +37,6 @@ const JOINERS: [(&str, &str); 9] = [
     ("services/routines/firings.rs", "running_in"),
     ("services/routines/firings.rs", "finish_in"),
     ("services/release_writings.rs", "end_in"),
-];
-
-/// The joiners that run raw, by file under `src/`.
-const RAW_JOINERS: [(&str, &str); 2] = [
-    ("services/routines/firings.rs", "running_in"),
-    ("services/routines/firings.rs", "finish_in"),
 ];
 
 /// The SeaORM calls that run a statement written by hand.
@@ -99,23 +91,6 @@ fn function(file: &str, name: &str) -> String {
     let source = code(file);
     let (start, end) = span(file, &source, name);
     let lines: Vec<&str> = source.lines().collect();
-    lines[start..=end].join("\n")
-}
-
-/// The function `name` with the comment and attribute lines right above its
-/// signature.
-fn function_with_header(file: &str, name: &str) -> String {
-    let source = code(file);
-    let (mut start, end) = span(file, &source, name);
-    let lines: Vec<&str> = source.lines().collect();
-    while start > 0 {
-        let above = lines[start - 1].trim_start();
-        if above.starts_with("//") || above.starts_with("#[") {
-            start -= 1;
-        } else {
-            break;
-        }
-    }
     lines[start..=end].join("\n")
 }
 
@@ -245,29 +220,9 @@ fn raw_calls() -> BTreeMap<(String, String), usize> {
 }
 
 #[test]
-fn exactly_the_two_waiting_joiners_run_raw() {
+fn no_joiner_runs_raw() {
     let places: Vec<(String, String)> = raw_calls().into_keys().collect();
-    let mut wanted: Vec<(String, String)> = RAW_JOINERS
-        .iter()
-        .map(|(file, name)| (file.to_string(), name.to_string()))
-        .collect();
-    wanted.sort();
-    assert_eq!(places, wanted, "the functions that run raw");
-}
-
-#[test]
-fn each_raw_joiner_says_why_in_one_line() {
-    for (file, name) in RAW_JOINERS {
-        let text = function_with_header(file, name);
-        let reasons = text
-            .lines()
-            .filter(|line| line.trim_start().starts_with("// Raw:"))
-            .count();
-        assert_eq!(
-            reasons, 1,
-            "{name} in {file} has one `// Raw:` line:\n{text}"
-        );
-    }
+    assert!(places.is_empty(), "the functions that run raw: {places:#?}");
 }
 
 #[test]

@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 /// A prompt Lumi is given on a schedule, for the person who asked for it.
-#[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]
+#[derive(Debug, Clone, serde::Serialize, SimpleObject)]
 #[graphql(complex)]
 pub struct Routine {
     pub id: Uuid,
@@ -66,7 +66,7 @@ pub struct RoutineEdit {
 
 /// One time a routine fired, or was due and could not: the run history, with
 /// why a firing failed or was skipped.
-#[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]
+#[derive(Debug, Clone, serde::Serialize, SimpleObject)]
 pub struct RoutineFiring {
     pub id: Uuid,
     #[graphql(skip)]

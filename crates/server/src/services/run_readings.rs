@@ -5,12 +5,19 @@
 use crate::db::{now_rfc3339, Db};
 use anyhow::Result;
 use chrono::{DateTime, Utc};
-use sqlx::FromRow;
+use hulahoop_entity::prelude::{Comments, Issues, RunReadings};
+use hulahoop_entity::run_readings::{ActiveModel, Column};
+use hulahoop_entity::{comments, issues};
+use sea_orm::sea_query::OnConflict;
+use sea_orm::ActiveValue::Set;
+use sea_orm::{ColumnTrait, EntityTrait, JoinType, QueryFilter, QuerySelect};
 use uuid::Uuid;
+
+mod rows;
 
 /// One run's reading, as stored. The sentences shown to a person are not
 /// stored; they are worded from `cause` and `action` when read.
-#[derive(Debug, Clone, PartialEq, FromRow)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RunReading {
     pub run_id: Uuid,
     /// A `stuck_cause` answer key.
@@ -52,46 +59,54 @@ impl<'a> RunReadingService<'a> {
     /// Store a run's reading. A run is read once, so a second reading of the
     /// same run is dropped and the first one stands.
     pub async fn record(&self, new: NewRunReading<'_>) -> Result<()> {
-        sqlx::query(
-            "insert into run_readings (run_id, cause, quote, quote_from, action, model, probability, created_at)
-             values (?, ?, ?, ?, ?, ?, ?, ?)
-             on conflict(run_id) do nothing",
-        )
-        .bind(new.run_id)
-        .bind(new.cause)
-        .bind(new.quote)
-        .bind(new.quote_from)
-        .bind(new.action)
-        .bind(new.model)
-        .bind(new.probability)
-        .bind(now_rfc3339())
-        .execute(&self.db.pool)
-        .await?;
+        let row = ActiveModel {
+            run_id: Set(new.run_id),
+            cause: Set(new.cause.to_string()),
+            quote: Set(new.quote.to_string()),
+            quote_from: Set(new.quote_from.to_string()),
+            action: Set(new.action.map(str::to_string)),
+            model: Set(new.model.to_string()),
+            probability: Set(new.probability),
+            created_at: Set(now_rfc3339()),
+        };
+        RunReadings::insert(row)
+            .on_conflict(OnConflict::column(Column::RunId).do_nothing().to_owned())
+            .exec_without_returning(&self.db.orm)
+            .await?;
         Ok(())
     }
 
     /// A run's reading, or `None` when it has none.
     pub async fn of_run(&self, run_id: Uuid) -> Result<Option<RunReading>> {
-        Ok(
-            sqlx::query_as::<_, RunReading>("select * from run_readings where run_id = ?")
-                .bind(run_id)
-                .fetch_optional(&self.db.pool)
-                .await?,
-        )
+        RunReadings::find_by_id(run_id)
+            .one(&self.db.orm)
+            .await?
+            .map(RunReading::try_from)
+            .transpose()
     }
 
     /// The reading of the failed run whose note is pinned on a blocked task.
     /// `None` once the task is not blocked, or another note took the pin.
     pub async fn of_blocked_issue(&self, issue_id: Uuid) -> Result<Option<RunReading>> {
-        Ok(sqlx::query_as::<_, RunReading>(
-            "select r.* from issues i
-               join comments c on c.id = i.pinned_comment_id
-               join run_readings r on r.run_id = c.run_id
-              where i.id = ? and i.status = 'blocked'",
-        )
-        .bind(issue_id)
-        .fetch_optional(&self.db.pool)
-        .await?)
+        // No foreign key from comments.run_id to run_readings, so the schema
+        // gives no relation.
+        let note = RunReadings::belongs_to(Comments)
+            .from(Column::RunId)
+            .to(comments::Column::RunId);
+        // The schema's issues-to-comments relation is the Lumi question, not
+        // the pin.
+        let task = Comments::belongs_to(Issues)
+            .from(comments::Column::Id)
+            .to(issues::Column::PinnedCommentId);
+        RunReadings::find()
+            .join(JoinType::InnerJoin, note.into())
+            .join(JoinType::InnerJoin, task.into())
+            .filter(issues::Column::Id.eq(issue_id))
+            .filter(issues::Column::Status.eq("blocked"))
+            .one(&self.db.orm)
+            .await?
+            .map(RunReading::try_from)
+            .transpose()
     }
 }
 

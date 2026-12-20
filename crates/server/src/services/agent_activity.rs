@@ -2,13 +2,20 @@
 //! worded from rows Hulahoop already keeps (runs, the agent's comments and
 //! the finished `open_pr` jobs). Nothing is written for it.
 
+mod moments;
 mod words;
 
 use crate::db::Db;
 use anyhow::Result;
 use async_graphql::SimpleObject;
 use chrono::{DateTime, Utc};
-use sqlx::{FromRow, QueryBuilder, Sqlite};
+use hulahoop_entity::prelude::{Comments, Runs};
+use hulahoop_entity::{comments, issues, runs};
+use moments::{julianday, Moment};
+use sea_orm::sea_query::Expr;
+use sea_orm::{
+    ColumnTrait, EntityTrait, JoinType, Order, QueryFilter, QueryOrder, QuerySelect, RelationTrait,
+};
 use std::collections::HashMap;
 use uuid::Uuid;
 use words::{AgentNote, RunFacts};
@@ -41,55 +48,6 @@ pub struct ActivityPage {
     pub more: bool,
 }
 
-/// A moment of a turn that gives a line: its start, its end or a push of
-/// its head to a pull request.
-#[derive(Debug, FromRow)]
-struct Moment {
-    arm: String,
-    at: DateTime<Utc>,
-    run_id: Uuid,
-    job_id: Option<Uuid>,
-    pr_number: Option<i64>,
-    first: bool,
-}
-
-/// The agent's started runs in its workspace, then one row per moment. A
-/// pull request belongs to the agent whose run's head was pushed; the job
-/// names that run by its hyphenated id, `runs.id` is the 16 bytes.
-const MOMENTS: &str = "
-with mine as (
-  select r.id, r.issue_id, r.started_at, r.finished_at, r.status
-    from runs r join issues i on i.id = r.issue_id join agents a on a.id = r.agent_id
-   where r.agent_id = ?1 and a.workspace_id = ?2 and i.workspace_id = ?2
-     and r.started_at is not null
-), moments as (
-  select 'start' as arm, started_at as at, id as run_id, null as job_id,
-         null as pr_number, 0 as first, hex(id) || ':start' as tie
-    from mine
-  union all
-  select 'end', finished_at, id, null, null, 0, hex(id) || ':end'
-    from mine
-   where finished_at is not null
-     and status in ('succeeded', 'failed', 'timed_out', 'cancelled')
-  union all
-  select 'pull', j.finished_at, m.id, j.id, json_extract(j.result, '$.pr_number'),
-         not exists (
-           select 1 from runner_jobs e
-            where e.issue_id = j.issue_id and e.kind = 'open_pr' and e.status = 'succeeded'
-              and json_extract(e.result, '$.pr_number') = json_extract(j.result, '$.pr_number')
-              and julianday(e.finished_at) < julianday(j.finished_at)),
-         'pull:' || hex(j.id)
-    from runner_jobs j
-    join mine m on m.issue_id = j.issue_id
-     and lower(hex(m.id)) = replace(lower(json_extract(j.payload, '$.run_id')), '-', '')
-   where j.kind = 'open_pr' and j.status = 'succeeded' and j.finished_at is not null
-     and json_extract(j.result, '$.pr_number') is not null
-)
-select arm, at, run_id, job_id, pr_number, first from moments
- where ?3 is null or julianday(at) < julianday(?3)
- order by julianday(at) desc, tie desc
- limit ?4";
-
 /// Reads an agent's activity log.
 pub struct AgentActivityService<'a> {
     db: &'a Db,
@@ -110,13 +68,8 @@ impl<'a> AgentActivityService<'a> {
         limit: i64,
     ) -> Result<ActivityPage> {
         let limit = limit.clamp(1, MAX_LIMIT);
-        let mut moments: Vec<Moment> = sqlx::query_as(MOMENTS)
-            .bind(agent_id)
-            .bind(workspace_id)
-            .bind(before.map(|at| at.to_rfc3339()))
-            .bind(limit + 1)
-            .fetch_all(&self.db.pool)
-            .await?;
+        let mut moments =
+            moments::read(&self.db.orm, agent_id, workspace_id, before, limit + 1).await?;
         let more = moments.len() as i64 > limit;
         moments.truncate(limit as usize);
         let mut run_ids: Vec<Uuid> = moments.iter().map(|moment| moment.run_id).collect();
@@ -136,13 +89,24 @@ impl<'a> AgentActivityService<'a> {
         if ids.is_empty() {
             return Ok(HashMap::new());
         }
-        let mut query = QueryBuilder::<Sqlite>::new(
-            "select r.id, r.status, r.summary, r.error, r.failure_category, r.additions,
-                    r.deletions, i.issue_key, i.title
-               from runs r join issues i on i.id = r.issue_id where r.id in ",
-        );
-        push_ids(&mut query, ids);
-        let rows: Vec<RunFacts> = query.build_query_as().fetch_all(&self.db.pool).await?;
+        let rows = Runs::find()
+            .select_only()
+            .columns([
+                runs::Column::Id,
+                runs::Column::Status,
+                runs::Column::Summary,
+                runs::Column::Error,
+                runs::Column::FailureCategory,
+                runs::Column::Additions,
+                runs::Column::Deletions,
+            ])
+            .column(issues::Column::IssueKey)
+            .column(issues::Column::Title)
+            .join(JoinType::InnerJoin, runs::Relation::Issues.def())
+            .filter(runs::Column::Id.is_in(ids.iter().copied()))
+            .into_model::<RunFacts>()
+            .all(&self.db.orm)
+            .await?;
         Ok(rows.into_iter().map(|run| (run.id, run)).collect())
     }
 
@@ -151,24 +115,31 @@ impl<'a> AgentActivityService<'a> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let mut query = QueryBuilder::<Sqlite>::new(
-            "select run_id, pinned, body from comments
-              where author_type = 'agent' and replies_to_comment_id is null and run_id in ",
-        );
-        push_ids(&mut query, ids);
-        query.push(" order by julianday(created_at), rowid");
-        Ok(query.build_query_as().fetch_all(&self.db.pool).await?)
+        let rows = Comments::find()
+            .select_only()
+            .column(comments::Column::RunId)
+            .column(comments::Column::Pinned)
+            .column(comments::Column::Body)
+            .filter(comments::Column::AuthorType.eq("agent"))
+            .filter(comments::Column::RepliesToCommentId.is_null())
+            .filter(comments::Column::RunId.is_in(ids.iter().copied()))
+            .order_by(
+                julianday(Expr::col(comments::Column::CreatedAt)),
+                Order::Asc,
+            )
+            .order_by(Expr::cust("rowid"), Order::Asc)
+            .into_tuple::<(Uuid, i64, String)>()
+            .all(&self.db.orm)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(run_id, pinned, body)| AgentNote {
+                run_id,
+                pinned: pinned != 0,
+                body,
+            })
+            .collect())
     }
-}
-
-/// Appends `(?, ?, …)` bound to `ids`.
-fn push_ids(query: &mut QueryBuilder<Sqlite>, ids: &[Uuid]) {
-    query.push("(");
-    let mut list = query.separated(", ");
-    for id in ids {
-        list.push_bind(*id);
-    }
-    list.push_unseparated(")");
 }
 
 /// The line a moment gives; `None` when its run's state gives none.

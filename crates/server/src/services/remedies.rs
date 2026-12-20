@@ -3,6 +3,10 @@
 
 use crate::db::{now_rfc3339, Db};
 use anyhow::Result;
+use hulahoop_entity::prelude::RunRemedies;
+use hulahoop_entity::run_remedies::{ActiveModel, Column};
+use sea_orm::ActiveValue::Set;
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
 use uuid::Uuid;
 
 /// The longest chain of automatic runs walked back; the bounds keep real
@@ -38,20 +42,19 @@ impl<'a> RemedyService<'a> {
 
     /// Record a remedy applied to a failed run.
     pub async fn record(&self, new: NewRemedy<'_>) -> Result<()> {
-        sqlx::query(
-            "insert into run_remedies (run_id, issue_id, reading, source, decision_id, remedy, next_run_id, created_at)
-             values (?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(new.run_id)
-        .bind(new.issue_id)
-        .bind(new.reading)
-        .bind(new.source)
-        .bind(new.decision_id)
-        .bind(new.remedy)
-        .bind(new.next_run_id)
-        .bind(now_rfc3339())
-        .execute(&self.db.pool)
-        .await?;
+        let row = ActiveModel {
+            run_id: Set(new.run_id),
+            issue_id: Set(new.issue_id),
+            reading: Set(new.reading.to_string()),
+            source: Set(new.source.to_string()),
+            decision_id: Set(new.decision_id),
+            remedy: Set(new.remedy.to_string()),
+            next_run_id: Set(new.next_run_id),
+            created_at: Set(now_rfc3339()),
+        };
+        RunRemedies::insert(row)
+            .exec_without_returning(&self.db.orm)
+            .await?;
         Ok(())
     }
 
@@ -62,11 +65,14 @@ impl<'a> RemedyService<'a> {
         let mut chain = Vec::new();
         let mut run = run_id;
         while chain.len() < CHAIN_STEPS {
-            let found: Option<(Uuid, String)> =
-                sqlx::query_as("select run_id, remedy from run_remedies where next_run_id = ?")
-                    .bind(run)
-                    .fetch_optional(&self.db.pool)
-                    .await?;
+            let found = RunRemedies::find()
+                .select_only()
+                .column(Column::RunId)
+                .column(Column::Remedy)
+                .filter(Column::NextRunId.eq(run))
+                .into_tuple::<(Uuid, String)>()
+                .one(&self.db.orm)
+                .await?;
             let Some((failed, remedy)) = found else {
                 break;
             };
