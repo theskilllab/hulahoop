@@ -7,7 +7,7 @@ use crate::engine::Engine;
 use crate::model::Run;
 use crate::services::repos::settings::Edit;
 use crate::services::repos::tool_folders::Asked;
-use crate::services::RepoService;
+use crate::services::{RepoService, RunService};
 use chrono::{Duration, Utc};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -72,9 +72,8 @@ async fn fixture() -> Fixture {
 }
 
 async fn spec(fixture: &Fixture, run: Uuid) -> Value {
-    let run: Run = sqlx::query_as("select * from runs where id = ?")
-        .bind(run)
-        .fetch_one(&fixture.state.engine.db.pool)
+    let run: Run = RunService::new(&fixture.state.engine.db)
+        .get(run)
         .await
         .unwrap();
     build_run_spec(&fixture.state.engine, &run).await.unwrap()

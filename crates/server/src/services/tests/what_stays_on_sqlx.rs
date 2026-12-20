@@ -20,7 +20,7 @@ const STAYS: [(&str, usize); 8] = [
     ("crates/server/src/services/memories/lumi.rs", 2),
 ];
 
-/// Holds `sqlx::migrate!`, which is not a query.
+/// Holds the SQL migrator (sqlx's `migrate!` macro), which is not a query.
 const MIGRATOR: &str = "crates/migration/src/sql.rs";
 
 /// What starts a sqlx statement on a code line.

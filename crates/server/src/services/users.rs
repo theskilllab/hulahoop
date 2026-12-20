@@ -4,13 +4,14 @@
 //! stored hash; hashing and checking are done in `auth`.
 
 use crate::db::{now_rfc3339, Db};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use hulahoop_entity::prelude::Users;
 use hulahoop_entity::users::{ActiveModel, Column};
 use sea_orm::sea_query::Expr;
 use sea_orm::ActiveValue::Set;
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, EntityTrait, PaginatorTrait, QueryFilter, QuerySelect, SqlErr,
+    ColumnTrait, ConnectionTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
+    QuerySelect, SqlErr,
 };
 use uuid::Uuid;
 
@@ -69,6 +70,20 @@ impl<'a> UserService<'a> {
             .count(&self.db.orm)
             .await?;
         Ok(with_password > 0)
+    }
+
+    /// The oldest user: the machine's own, which is `you` until the setup
+    /// link turns it into the first owner. An error when there is no user.
+    pub async fn oldest(&self) -> Result<Uuid> {
+        let first: Option<Uuid> = Users::find()
+            .select_only()
+            .column(Column::Id)
+            .order_by_asc(Column::CreatedAt)
+            .order_by_asc(Column::Id)
+            .into_tuple()
+            .one(&self.db.orm)
+            .await?;
+        first.context("the server has no user")
     }
 
     /// Give an existing user a name, an email and a password, inside the

@@ -4,8 +4,9 @@
 use crate::db::{now_rfc3339, Db};
 use crate::model::Workspace;
 use anyhow::{anyhow, bail, Context, Result};
-use hulahoop_entity::prelude::Workspaces;
-use hulahoop_entity::workspace_members::Column as MemberColumn;
+use hulahoop_entity::prelude::{Users, WorkspaceMembers, Workspaces};
+use hulahoop_entity::users::ActiveModel as UserRow;
+use hulahoop_entity::workspace_members::{ActiveModel as MemberRow, Column as MemberColumn};
 use hulahoop_entity::workspaces::{ActiveModel, Column, Model, Relation};
 use sea_orm::sea_query::Expr;
 use sea_orm::ActiveValue::Set;
@@ -77,6 +78,56 @@ impl<'a> WorkspaceService<'a> {
             .one(&self.db.orm)
             .await?;
         first.context("the server has no workspace")
+    }
+
+    /// One user, one workspace, one membership: local mode with rows that are
+    /// real, so remote mode does not need a migration. The workspace's id;
+    /// the one already there when there is one.
+    pub async fn seed_local(&self) -> Result<Uuid> {
+        let existing: Option<Uuid> = Workspaces::find()
+            .select_only()
+            .column(Column::Id)
+            .limit(1)
+            .into_tuple()
+            .one(&self.db.orm)
+            .await?;
+        if let Some(id) = existing {
+            return Ok(id);
+        }
+
+        let now = now_rfc3339();
+        let user_id = Uuid::now_v7();
+        let workspace_id = Uuid::now_v7();
+        // `Local` gives `LOC`, so an issue filed with no project reads `LOC-3`
+        // rather than `WS-3`. The name is the input; the prefix follows it.
+        let prefix: String = "Local".chars().take(3).collect::<String>().to_uppercase();
+        Users::insert(UserRow {
+            id: Set(user_id),
+            name: Set("you".to_string()),
+            email: Set(None),
+            created_at: Set(now.clone()),
+            ..Default::default()
+        })
+        .exec_without_returning(&self.db.orm)
+        .await?;
+        Workspaces::insert(ActiveModel {
+            id: Set(workspace_id),
+            name: Set("Local".to_string()),
+            slug: Set("local".to_string()),
+            default_prefix: Set(prefix),
+            created_at: Set(now),
+            ..Default::default()
+        })
+        .exec_without_returning(&self.db.orm)
+        .await?;
+        WorkspaceMembers::insert(MemberRow {
+            workspace_id: Set(workspace_id),
+            user_id: Set(user_id),
+            role: Set("owner".to_string()),
+        })
+        .exec_without_returning(&self.db.orm)
+        .await?;
+        Ok(workspace_id)
     }
 
     /// A slug for `name` that no workspace uses: `local`, then `local-2`,

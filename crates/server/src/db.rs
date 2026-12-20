@@ -1,4 +1,5 @@
 use crate::changes::Changes;
+use crate::services::{UserService, WorkspaceService};
 use anyhow::Context;
 use hulahoop_core::contract;
 use hulahoop_migration::sea_orm_migration::MigratorTrait;
@@ -132,6 +133,7 @@ pub async fn schema_version(data_dir: &Path) -> anyhow::Result<Option<SchemaVers
 /// Every released version has no `seaql_migrations`, and a database
 /// another tool made may have neither table: a missing table records none.
 async fn read_applied(pool: &SqlitePool) -> anyhow::Result<Applied> {
+    // sqlx: migration bookkeeping has no entity, and this read-only pool is of a database this binary may not know.
     let tables: Vec<String> = sqlx::query_scalar(
         "select name from sqlite_master where name in ('_sqlx_migrations', 'seaql_migrations')",
     )
@@ -139,6 +141,7 @@ async fn read_applied(pool: &SqlitePool) -> anyhow::Result<Applied> {
     .await?;
     let has = |name: &str| tables.iter().any(|table| table == name);
     let sql = if has("_sqlx_migrations") {
+        // sqlx: migration bookkeeping has no entity, and this read-only pool is of a database this binary may not know.
         sqlx::query_scalar("select version from _sqlx_migrations order by version")
             .fetch_all(pool)
             .await?
@@ -146,6 +149,7 @@ async fn read_applied(pool: &SqlitePool) -> anyhow::Result<Applied> {
         Vec::new()
     };
     let seaorm = if has("seaql_migrations") {
+        // sqlx: migration bookkeeping has no entity, and this read-only pool is of a database this binary may not know.
         sqlx::query_scalar("select version from seaql_migrations order by version")
             .fetch_all(pool)
             .await?
@@ -217,6 +221,7 @@ pub(crate) async fn migrate_with<M: MigratorTrait>(
         .await
         .context("opening the SQLite database")?;
     run::<M>(&pool).await?;
+    // sqlx: a pragma, on the one connection the migrations ran on.
     let dangling: Vec<(String, Option<i64>, String)> =
         sqlx::query_as("select \"table\", rowid, parent from pragma_foreign_key_check")
             .fetch_all(&pool)
@@ -295,52 +300,13 @@ impl Db {
     /// One user, one workspace, one membership: local mode with rows that are
     /// real, so remote mode does not need a migration.
     pub async fn seed_local(&self) -> anyhow::Result<uuid::Uuid> {
-        // Ids are stored as 16-byte blobs, which is what sqlx's Uuid decoder
-        // expects and what makes an index on `id` compact.
-        let existing: Option<(uuid::Uuid,)> = sqlx::query_as("select id from workspaces limit 1")
-            .fetch_optional(&self.pool)
-            .await?;
-        if let Some((id,)) = existing {
-            return Ok(id);
-        }
-
-        let now = chrono::Utc::now().to_rfc3339();
-        let user_id = uuid::Uuid::now_v7();
-        let workspace_id = uuid::Uuid::now_v7();
-        // `Local` gives `LOC`, so an issue filed with no project reads `LOC-3`
-        // rather than `WS-3`. The name is the input; the prefix follows it.
-        let prefix: String = "Local".chars().take(3).collect::<String>().to_uppercase();
-        sqlx::query("insert into users (id, name, email, created_at) values (?, 'you', null, ?)")
-            .bind(user_id)
-            .bind(&now)
-            .execute(&self.pool)
-            .await?;
-        sqlx::query(
-            "insert into workspaces (id, name, slug, default_prefix, created_at) values (?, 'Local', 'local', ?, ?)",
-        )
-        .bind(workspace_id)
-        .bind(&prefix)
-        .bind(&now)
-        .execute(&self.pool)
-        .await?;
-        sqlx::query(
-            "insert into workspace_members (workspace_id, user_id, role) values (?, ?, 'owner')",
-        )
-        .bind(workspace_id)
-        .bind(user_id)
-        .execute(&self.pool)
-        .await?;
-        Ok(workspace_id)
+        WorkspaceService::new(self).seed_local().await
     }
 
     /// The machine's own user: the oldest, which is `you` until the setup link
     /// turns it into the first owner.
     pub async fn local_user_id(&self) -> anyhow::Result<uuid::Uuid> {
-        let (id,): (uuid::Uuid,) =
-            sqlx::query_as("select id from users order by created_at, id limit 1")
-                .fetch_one(&self.pool)
-                .await?;
-        Ok(id)
+        UserService::new(self).oldest().await
     }
 }
 

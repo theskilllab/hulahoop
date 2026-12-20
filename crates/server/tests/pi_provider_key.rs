@@ -16,7 +16,7 @@ use hulahoop_server::api::ApiState;
 use hulahoop_server::db::Db;
 use hulahoop_server::engine::Engine;
 use hulahoop_server::model::Run;
-use hulahoop_server::services::RunnerJobService;
+use hulahoop_server::services::{RunService, RunnerJobService};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -116,11 +116,7 @@ impl Fixture {
     }
 
     async fn run(&self, id: Uuid) -> Run {
-        sqlx::query_as("select * from runs where id = ?")
-            .bind(id)
-            .fetch_one(&self.engine.db.pool)
-            .await
-            .unwrap()
+        RunService::new(&self.engine.db).get(id).await.unwrap()
     }
 
     async fn issue_status(&self, id: Uuid) -> String {

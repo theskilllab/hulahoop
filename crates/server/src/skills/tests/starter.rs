@@ -4,7 +4,7 @@ use crate::db::Db;
 use crate::engine::Engine;
 use crate::model::Agent;
 use crate::model::Skill;
-use crate::services::SkillService;
+use crate::services::{AgentService, SkillService};
 use std::path::PathBuf;
 use std::{env, fs};
 use uuid::Uuid;
@@ -39,11 +39,7 @@ impl World {
         sqlx::query("insert into agents (id, workspace_id, name, adapter, model, created_at, updated_at) values (?,?,?,'pi','model-x',?,?)")
                 .bind(id).bind(self.workspace).bind(name).bind(&now).bind(&now)
                 .execute(&self.engine.db.pool).await.unwrap();
-        sqlx::query_as("select * from agents where id = ?")
-            .bind(id)
-            .fetch_one(&self.engine.db.pool)
-            .await
-            .unwrap()
+        AgentService::new(&self.engine.db).get(id).await.unwrap()
     }
 
     async fn rules(&self) -> Option<Skill> {
@@ -297,9 +293,8 @@ async fn the_onboarding_note_has_its_own_section_in_the_prompt() {
         .execute(&world.engine.db.pool)
         .await
         .unwrap();
-    let agent: Agent = sqlx::query_as("select * from agents where id = ?")
-        .bind(agent.id)
-        .fetch_one(&world.engine.db.pool)
+    let agent: Agent = AgentService::new(&world.engine.db)
+        .get(agent.id)
         .await
         .unwrap();
     let onboarding = "Run `just test`.\nOne test: `cargo test name`.";

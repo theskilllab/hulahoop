@@ -9,6 +9,7 @@ use crate::connectors;
 use crate::db::Db;
 use crate::engine::Engine;
 use crate::model::{Run, RunnerJob};
+use crate::services::{RunService, RunnerJobService};
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::Json;
@@ -96,16 +97,13 @@ pub(super) async fn running_run(fixture: &Fixture, model: &str, chosen: Option<&
 }
 
 pub(super) async fn claim(fixture: &Fixture, run_id: Uuid) -> (Value, Run) {
-    let pool = &fixture.state.engine.db.pool;
-    let run: Run = sqlx::query_as("select * from runs where id = ?")
-        .bind(run_id)
-        .fetch_one(pool)
+    let run: Run = RunService::new(&fixture.state.engine.db)
+        .get(run_id)
         .await
         .unwrap();
     let spec = build_run_spec(&fixture.state.engine, &run).await.unwrap();
-    let run: Run = sqlx::query_as("select * from runs where id = ?")
-        .bind(run_id)
-        .fetch_one(pool)
+    let run: Run = RunService::new(&fixture.state.engine.db)
+        .get(run_id)
         .await
         .unwrap();
     (spec, run)
@@ -295,11 +293,7 @@ async fn a_host_login_run_records_no_connector_and_keeps_the_choice() {
     assert_eq!(again.billing_source.as_deref(), Some("unknown"));
 
     let pi = running_run(&fixture, "anthropic/claude-sonnet-4-5", Some("opencode-go")).await;
-    let run: Run = sqlx::query_as("select * from runs where id = ?")
-        .bind(pi)
-        .fetch_one(&engine.db.pool)
-        .await
-        .unwrap();
+    let run: Run = RunService::new(&engine.db).get(pi).await.unwrap();
     let refused = build_run_spec(engine, &run).await.unwrap_err().to_string();
     assert!(
         refused.contains("no Claude subscription or Claude API key is connected"),
@@ -319,9 +313,8 @@ pub(super) async fn job(fixture: &Fixture, kind: &str, payload: Value) -> Runner
     sqlx::query("insert into runner_jobs (id, repo_id, kind, payload, status, created_at) values (?,?,?,?,'running',?)")
             .bind(id).bind(fixture.repo).bind(kind).bind(payload.to_string()).bind(Utc::now())
             .execute(pool).await.unwrap();
-    sqlx::query_as("select * from runner_jobs where id = ?")
-        .bind(id)
-        .fetch_one(pool)
+    RunnerJobService::new(&fixture.state.engine.db)
+        .get(id)
         .await
         .unwrap()
 }

@@ -4,6 +4,7 @@ use super::build_run_spec;
 use crate::db::Db;
 use crate::engine::Engine;
 use crate::model::Run;
+use crate::services::RunService;
 use chrono::{Duration, Utc};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -77,11 +78,7 @@ impl World {
             .bind(run_id).bind(issue).bind(repo).bind(self.agent).bind(bookmark)
             .bind(artifacts.to_string_lossy().to_string()).bind(now)
             .execute(&self.engine.db.pool).await.unwrap();
-        let run: Run = sqlx::query_as("select * from runs where id = ?")
-            .bind(run_id)
-            .fetch_one(&self.engine.db.pool)
-            .await
-            .unwrap();
+        let run: Run = RunService::new(&self.engine.db).get(run_id).await.unwrap();
         build_run_spec(&self.engine, &run).await.unwrap()
     }
 

@@ -8,7 +8,6 @@ use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use serde::{Deserialize, Serialize};
-use sqlx::FromRow;
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
@@ -24,7 +23,7 @@ pub const LOG_GZ: &str = "agent.jsonl.gz";
 
 /// One event as the table stores it. `payload` and `created_at` are kept as
 /// the stored text, so what is read back is byte-identical to the column.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, FromRow)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StoredEvent {
     pub id: Uuid,
     pub seq: i64,

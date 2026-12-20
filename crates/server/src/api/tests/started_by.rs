@@ -7,6 +7,7 @@ use super::build_run_spec;
 use crate::db::Db;
 use crate::engine::Engine;
 use crate::model::Run;
+use crate::services::RunService;
 use chrono::{Duration, Utc};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -71,11 +72,7 @@ impl Fixture {
     }
 
     async fn claim(&self, run: Uuid) -> Handed {
-        let run: Run = sqlx::query_as("select * from runs where id = ?")
-            .bind(run)
-            .fetch_one(&self.engine.db.pool)
-            .await
-            .unwrap();
+        let run: Run = RunService::new(&self.engine.db).get(run).await.unwrap();
         let envelope = build_run_spec(&self.engine, &run).await.unwrap();
         let directory = Path::new(&run.artifact_dir);
         Handed {

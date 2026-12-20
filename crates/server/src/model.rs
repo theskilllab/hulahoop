@@ -1,5 +1,5 @@
-//! Row types. Each struct is both the `sqlx` decode target and the GraphQL
-//! object, so a column and its field can never drift apart silently.
+//! Row types. Each struct is the GraphQL object and what a service returns
+//! for the row, converted from its entity in the service's rows.rs.
 
 use crate::db;
 use crate::engine::Engine;
@@ -11,7 +11,7 @@ use uuid::Uuid;
 mod repo_names;
 mod room;
 
-#[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]
+#[derive(Debug, Clone, serde::Serialize, SimpleObject)]
 pub struct Workspace {
     pub id: Uuid,
     pub name: String,
@@ -29,7 +29,7 @@ pub struct Workspace {
 /// One turn of the Lumi conversation. A `user` row is the question; a `lumi`
 /// row is the answer; what Lumi did while answering is the record of its tool calls.
 // `complex` lets `gql/lumi.rs` add what Lumi is reading and its sources.
-#[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]
+#[derive(Debug, Clone, serde::Serialize, SimpleObject)]
 #[graphql(complex)]
 pub struct LumiMessage {
     pub id: Uuid,
@@ -67,7 +67,7 @@ pub struct LumiMessage {
 }
 
 // `complex` lets the resolvers in `gql.rs` add the nested reads to this object.
-#[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]
+#[derive(Debug, Clone, serde::Serialize, SimpleObject)]
 #[graphql(complex)]
 pub struct Project {
     pub id: Uuid,
@@ -92,7 +92,7 @@ impl Project {
 }
 
 // `complex` lets `gql/repository.rs` add who set the recorded values.
-#[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]
+#[derive(Debug, Clone, serde::Serialize, SimpleObject)]
 #[graphql(complex)]
 pub struct Repo {
     pub id: Uuid,
@@ -154,7 +154,7 @@ impl Repo {
     }
 }
 
-#[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]
+#[derive(Debug, Clone, serde::Serialize, SimpleObject)]
 #[graphql(complex)]
 pub struct Agent {
     pub id: Uuid,
@@ -173,7 +173,7 @@ pub struct Agent {
 
 /// A skill is reusable knowledge, kept in one place and attached to agents that
 /// need it: a convention, a checklist, a house rule with the story behind it.
-#[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]
+#[derive(Debug, Clone, serde::Serialize, SimpleObject)]
 pub struct Skill {
     pub id: Uuid,
     pub workspace_id: Uuid,
@@ -185,7 +185,7 @@ pub struct Skill {
     pub updated_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]
+#[derive(Debug, Clone, serde::Serialize, SimpleObject)]
 pub struct AgentPreflight {
     pub agent_id: Uuid,
     pub repo_id: Uuid,
@@ -196,7 +196,7 @@ pub struct AgentPreflight {
 
 /// A person on a workspace, joined with their row in `users` so the UI can name
 /// them. Local mode has exactly one.
-#[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]
+#[derive(Debug, Clone, serde::Serialize, SimpleObject)]
 pub struct WorkspaceMember {
     pub user_id: Uuid,
     pub name: String,
@@ -214,7 +214,7 @@ pub struct Me {
 }
 
 /// A personal API token as listed: never its value, which is shown once.
-#[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]
+#[derive(Debug, Clone, serde::Serialize, SimpleObject)]
 pub struct ApiToken {
     pub id: Uuid,
     pub name: String,
@@ -229,7 +229,7 @@ pub struct CreatedApiToken {
 }
 
 /// One status move on a task and who made it (`null`: the server itself).
-#[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]
+#[derive(Debug, Clone, serde::Serialize, SimpleObject)]
 pub struct IssueEventEntry {
     pub kind: String,
     pub from_status: Option<String>,
@@ -239,7 +239,7 @@ pub struct IssueEventEntry {
 }
 
 // `complex` lets the resolvers in `gql.rs` add the nested reads to this object.
-#[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]
+#[derive(Debug, Clone, serde::Serialize, SimpleObject)]
 #[graphql(complex)]
 pub struct Issue {
     pub id: Uuid,
@@ -335,7 +335,7 @@ impl Issue {
     }
 }
 
-#[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]
+#[derive(Debug, Clone, serde::Serialize, SimpleObject)]
 #[graphql(complex)]
 pub struct Run {
     pub id: Uuid,
@@ -489,7 +489,7 @@ impl Run {
     }
 }
 
-#[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]
+#[derive(Debug, Clone, serde::Serialize, SimpleObject)]
 pub struct Review {
     pub id: Uuid,
     pub issue_id: Uuid,
@@ -500,7 +500,7 @@ pub struct Review {
     pub created_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]
+#[derive(Debug, Clone, serde::Serialize, SimpleObject)]
 #[graphql(complex)]
 pub struct Comment {
     pub id: Uuid,
@@ -522,7 +522,7 @@ pub struct Comment {
     pub replies_to_comment_id: Option<Uuid>,
 }
 
-#[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]
+#[derive(Debug, Clone, serde::Serialize, SimpleObject)]
 #[graphql(complex)]
 pub struct Approval {
     pub id: Uuid,
@@ -540,7 +540,7 @@ pub struct Approval {
 
 /// Runner work that is not an agent turn: preflight probes, fetches, pull
 /// request chores, Lumi answers and checkout cleanups.
-#[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]
+#[derive(Debug, Clone, serde::Serialize, SimpleObject)]
 pub struct RunnerJob {
     pub id: Uuid,
     /// Null for jobs that touch no repository, such as Lumi questions about a
@@ -595,7 +595,7 @@ pub struct ConnectorPlan {
 }
 
 /// The stored row: the credentials as vault ciphertext, never as plaintext.
-#[derive(Debug, Clone, sqlx::FromRow)]
+#[derive(Debug, Clone)]
 pub struct ConnectorRow {
     pub id: Uuid,
     pub provider: String,
@@ -613,7 +613,7 @@ pub struct ConnectorRow {
     pub updated_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]
+#[derive(Debug, Clone, serde::Serialize, SimpleObject)]
 pub struct Milestone {
     pub id: Uuid,
     pub workspace_id: Uuid,
@@ -626,7 +626,7 @@ pub struct Milestone {
     pub updated_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]
+#[derive(Debug, Clone, serde::Serialize, SimpleObject)]
 #[graphql(complex)]
 pub struct Artifact {
     pub id: Uuid,
@@ -649,7 +649,7 @@ pub struct Artifact {
 }
 
 /// One file held by an artifact. A migrated file shares its artifact's id.
-#[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]
+#[derive(Debug, Clone, serde::Serialize, SimpleObject)]
 pub struct ArtifactFile {
     pub id: Uuid,
     pub artifact_id: Uuid,
@@ -670,7 +670,7 @@ pub struct SkillUsage {
 }
 
 /// One MCP `tools/call`, as `mcpCalls` shows it.
-#[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]
+#[derive(Debug, Clone, serde::Serialize, SimpleObject)]
 pub struct McpCall {
     pub id: Uuid,
     pub run_id: Option<Uuid>,
@@ -687,7 +687,7 @@ pub struct McpCall {
 }
 
 /// A memory as the desktop shows it, with the key of the task it came from.
-#[derive(Debug, Clone, serde::Serialize, SimpleObject, sqlx::FromRow)]
+#[derive(Debug, Clone, serde::Serialize, SimpleObject)]
 pub struct Memory {
     pub id: Uuid,
     pub workspace_id: Uuid,
