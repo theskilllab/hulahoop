@@ -8,6 +8,7 @@ mod projects_and_connectors;
 mod pull_requests_and_costs;
 mod releases;
 mod repositories;
+mod routines_readings_activity;
 mod runner_jobs_and_job_finish;
 mod runs_life_reports_resume;
 mod runs_queue_turns;
