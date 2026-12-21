@@ -34,6 +34,11 @@ Find out which test failed, and with what message, before changing anything.
 - **Not every job stores one.** A job that runs no tests has none, and an
   upload can fail. Then read the job's failed step:
   `gh run view <run id> --log-failed`.
+- **A test still running after 3 minutes is ended.** nextest's `ci` profile
+  marks it `SLOW` at 60 s and 120 s, then ends it: the log shows it as
+  `TIMEOUT` and counts it as `timed out`, and `junit.xml` holds it as a
+  `<testcase>` with `<failure type="test timeout"/>`. It means the test hung,
+  usually on a wait that never came, not that it is slow.
 - **Say what you found.** Name the failed test and quote its message in the
   hand-over. A test that failed in the check and passes locally at the same
   commit is reported as that; do not change code to make it pass by guessing.
