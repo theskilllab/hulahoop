@@ -41,10 +41,10 @@ const repo = (id: string, name: string, baseBookmark = "main") => ({ id, name, b
 const repos = [repo("repo-a", "app"), repo("repo-b", "server", "trunk")];
 
 const appTasks = [
-  { issueId: "i3", key: "EX-3", title: "Sort the inbox by age" },
-  { issueId: "i4", key: "EX-4", title: "Keep the last filter" },
+  { issueId: "i3", key: "EX-3", title: "Sort the inbox by age", status: "done", prNumber: 41 },
+  { issueId: "i4", key: "EX-4", title: "Keep the last filter", status: "done", prNumber: null },
 ];
-const serverTasks = [{ issueId: "i9", key: "EX-9", title: "Faster start" }];
+const serverTasks = [{ issueId: "i9", key: "EX-9", title: "Faster start", status: "done", prNumber: 7 }];
 
 const none = { state: "none", written: false, reason: null, taskCount: 0 } as const;
 
@@ -127,6 +127,26 @@ describe("ReleaseSheet, a new release", () => {
     expect(screen.queryByRole("button", { name: "Delete draft" })).toBeNull();
   });
 
+  it("renders Version, Name and Target as text fields, so the theme's form rule reaches them", async () => {
+    setup();
+    await waitFor(() => expect(version().value).toBe("v1.2.4"));
+    expect(version().getAttribute("type")).toBe("text");
+    expect(screen.getByLabelText(/^Name/).getAttribute("type")).toBe("text");
+    expect(target().getAttribute("type")).toBe("text");
+  });
+
+  it("puts Version and Name in one row, and the repository picker beside Target in another", async () => {
+    setup();
+    await waitFor(() => expect(version().value).toBe("v1.2.4"));
+    const ident = version().closest(".rel-sheet-ident") as HTMLElement;
+    expect(ident).not.toBeNull();
+    expect(ident.contains(screen.getByLabelText(/^Name/))).toBe(true);
+    const place = target().closest(".rel-sheet-place") as HTMLElement;
+    expect(place).not.toBeNull();
+    expect(place.contains(screen.getByRole("button", { name: "Repository" }))).toBe(true);
+    expect(screen.getByRole("dialog", { name: "New release" }).querySelector(".new-milestone-pair")).toBeNull();
+  });
+
   it("changes the version and tasks with the repository", async () => {
     setup();
     await waitFor(() => expect(version().value).toBe("v1.2.4"));
@@ -154,6 +174,12 @@ describe("ReleaseSheet, a new release", () => {
     setup(null, [repos[0]]);
     await waitFor(() => expect(version().value).toBe("v1.2.4"));
     expect(screen.queryByRole("button", { name: "Repository" })).toBeNull();
+    const place = target().closest(".rel-sheet-place") as HTMLElement;
+    expect(place).not.toBeNull();
+    const repository = within(place).getByText("Repository");
+    const field = repository.closest(".field") as HTMLElement;
+    expect(field.contains(target())).toBe(false);
+    expect(within(field).getByText("app")).toBeTruthy();
   });
 
   it("re-asks the prefill with an unticked task left out and shows the new notes", async () => {

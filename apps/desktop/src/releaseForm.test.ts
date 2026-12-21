@@ -7,8 +7,8 @@ import { initialForm, releaseForm, type FormAction, type FormState } from "./rel
 // version (D4) and version/target follow the repository until typed in (D5).
 
 const tasks = [
-  { issueId: "i3", key: "EX-3", title: "Sort the inbox by age" },
-  { issueId: "i4", key: "EX-4", title: "Keep the last filter" },
+  { issueId: "i3", key: "EX-3", title: "Sort the inbox by age", status: "done", prNumber: null },
+  { issueId: "i4", key: "EX-4", title: "Keep the last filter", status: "done", prNumber: null },
 ];
 
 const preview = (over: Partial<ReleasePreview> = {}): ReleasePreview => ({

@@ -7,8 +7,8 @@ import { initialForm, notesToSave, releaseForm, type FormAction, type FormState 
 // themselves; Replace (notesReset) gives the notes back to the server.
 
 const tasks = [
-  { issueId: "i3", key: "EX-3", title: "Sort the inbox by age" },
-  { issueId: "i4", key: "EX-4", title: "Keep the last filter" },
+  { issueId: "i3", key: "EX-3", title: "Sort the inbox by age", status: "done", prNumber: null },
+  { issueId: "i4", key: "EX-4", title: "Keep the last filter", status: "done", prNumber: null },
 ];
 
 const writing = (over: Partial<NotesWriting> = {}): NotesWriting => ({ state: "writing", written: false, reason: null, taskCount: 2, ...over });
