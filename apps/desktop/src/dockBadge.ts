@@ -1,10 +1,11 @@
 /**
- * The Inbox count on the app's icon (the Dock badge on macOS). The page owns
- * the number; the shell (src-tauri/src/dock/) only draws it. Zero clears it.
+ * The Inbox count on the app's icon: the Dock badge on macOS, the icon's badge
+ * on iPhone and iPad. The page owns the number; the shell
+ * (src-tauri/src/dock/, in both shells) only draws it. Zero clears it.
  */
 import { useEffect } from "react";
 import { invoke } from "./api";
-import { hasShell } from "./menu";
+import { shellKind } from "./shell";
 
 let lastSent: number | null = null;
 
@@ -15,7 +16,7 @@ export function forgetSentBadge(): void {
 
 /** Hands the shell the count unless it equals the last one sent. Without a shell it does nothing. */
 export function syncDockBadge(count: number): void {
-  if (!hasShell() || count === lastSent) return;
+  if (shellKind() === "none" || count === lastSent) return;
   lastSent = count;
   // An older shell without the command must not break the page; the next sync tries again.
   invoke("set_dock_badge", { count }).catch(() => {

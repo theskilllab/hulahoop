@@ -4,7 +4,6 @@
 
 #[cfg(desktop)]
 mod desktop;
-#[cfg(desktop)]
 mod dock;
 mod info;
 #[cfg(desktop)]

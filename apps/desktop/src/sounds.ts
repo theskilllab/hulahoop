@@ -18,9 +18,22 @@ export function soundsOn(): boolean {
   return localStorage.getItem(SOUNDS_KEY) !== "off";
 }
 
-/** Keeps "Play sounds" on this device. */
+const soundsListeners = new Set<() => void>();
+
+/** Keeps "Play sounds" on this device and tells every listener. */
 export function setSoundsOn(on: boolean): void {
   localStorage.setItem(SOUNDS_KEY, on ? "on" : "off");
+  for (const listener of soundsListeners) listener();
+}
+
+/**
+ * Calls `listener` whenever "Play sounds" is switched in this window, and
+ * returns the means to stop. A `storage` event would not do: it never fires in
+ * the window that wrote the key.
+ */
+export function onSoundsChange(listener: () => void): () => void {
+  soundsListeners.add(listener);
+  return () => soundsListeners.delete(listener);
 }
 
 /** What the last list held: the Inbox count and each task's status. */

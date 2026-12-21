@@ -112,12 +112,76 @@ folder, and the Xcode project copies `assets` into the app, so a clone
 without the file does not build. `just test` fails when it is missing
 (`crates/cli/tests/ios_assets_folder.rs`).
 
+## Push notifications
+
+The app is told about a question, a stopped task, a pull request to review
+and a Done task while it is closed or in the background. The server decides
+what to push (the same rule as the Inbox, held to `fixtures/inbox-rule.json`)
+and sends it through the push relay, which holds the APNs key and the fixed
+lines of text. The app holds no notification text.
+
+- **Plugin.** `tauri-plugin-notifications` (Rust, iOS only, feature
+  `push-notifications`) and `@choochmeque/tauri-plugin-notifications-api`
+  (npm), both pinned to `0.5.0-rc.18`: 0.5 has only release candidates, and a
+  candidate may change between candidates. Move both to `0.5` once it is
+  released. The plugin is added in `mobile::run()`, and its permission
+  `notifications:default` is granted to the `main` window by a capability in
+  `tauri.ios.conf.json`, so the Mac build never sees it.
+- **Commands.** The mobile shell registers `shell_info`, `set_dock_badge`
+  (the icon's badge, from the same `dock` module as the Mac's) and
+  `push_environment`, which answers `sandbox` in a debug build and
+  `production` otherwise: a device token works only on the APNs host it was
+  issued for.
+- **When the app asks.** With permission already granted it registers at
+  every start and sign-in. Never asked (`hulahoop.push.asked` in
+  `localStorage`), it asks the first time the workspace has a task in
+  progress, in review or blocked. After a refusal it never asks again; a
+  grant made later in iOS Settings is picked up at the next start.
+- **What it sends.** `PUT /auth/device` (`docs/AUTH.md`) with the workspace on
+  screen, `apple`, the token, the environment and the Sounds switch; again
+  when the workspace, the token or the switch changes. Any failure, a 404 from
+  an older server included, is ignored.
+- **A tap** on a Done task opens the task; any other opens the Inbox on the
+  item. A tap that started the app waits until the task list is loaded.
+- **The badge** is the Inbox count, as on the Mac. iOS draws it only once
+  notifications are allowed.
+- **In front**, a notification shows nothing and plays nothing; the app is
+  already on screen.
+- Registering a device is not something a person does or reads in the app,
+  and Lumi has no device, so there is no person tool for it.
+
+### What `gen/apple` needs
+
+`hulahoop-desktop_iOS.entitlements` holds `aps-environment` =
+`development`; Xcode writes `production` when it signs for the store.
+`tauri ios init` writes an empty file over it, so write the key back after
+regenerating. `just test` fails without it
+(`crates/cli/tests/ios_push.rs`), and also when the capability leaves
+`tauri.ios.conf.json`.
+
+### The owner's steps
+
+1. Apple developer account, Identifiers, `dev.hulahoop.ui`: enable Push
+   Notifications. No certificate.
+2. Keys: create a key with Apple Push Notifications service. The `.p8` file
+   goes into the relay only (the relay README's step 4), with the team ID and
+   the topic `dev.hulahoop.ui`. No step asks to see it.
+3. Deploy the relay as its README says and check `/health`.
+4. Start the server with `--push-relay <address>` or `HULAHOOP_PUSH_RELAY`
+   until the address is the built-in default.
+5. `gh workflow run ios.yml`, then `gh workflow run testflight.yml`; install,
+   sign in, start a task, allow notifications.
+6. Confirm on the device: banner and sound for a question and a Done task,
+   the badge equal to the Inbox count, a tap opening the item, the Sounds
+   switch silencing the sound.
+
 ## What the iOS app does not have
 
-The mobile shell (`src-tauri/src/mobile`) registers one command, `shell_info`.
-The page asks it once at start and turns off everything that needs the desktop
-shell. So on iOS there is no local server ("This Mac"), updater, menu, tray,
-dock badge, sounds or traffic lights, and links do not open in the browser yet.
+The mobile shell (`src-tauri/src/mobile`) registers only the three commands
+above. The page asks `shell_info` once at start and turns off everything that
+needs the desktop shell. So on iOS there is no local server ("This Mac"),
+updater, menu, tray, in-app sounds or traffic lights, and links do not open in
+the browser yet.
 An address typed without a scheme means `https`, because iOS refuses plain
 `http`.
 

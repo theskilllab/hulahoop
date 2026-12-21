@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { forgetSentBadge, syncDockBadge } from "./dockBadge";
+import { loadShell } from "./shell";
 
 type Bridge = { invoke: ReturnType<typeof vi.fn> };
 const shellWindow = window as unknown as { __TAURI_INTERNALS__?: Bridge };
@@ -72,5 +73,24 @@ describe("syncDockBadge", () => {
     syncDockBadge(3);
     await flush();
     expect(sent(bridge)).toHaveLength(2);
+  });
+});
+
+describe("syncDockBadge under the mobile shell", () => {
+  afterEach(async () => {
+    // A shell that does not know `shell_info` is a desktop one: the next test starts there again.
+    withShell(vi.fn().mockRejectedValue(new Error("unknown command")));
+    await loadShell();
+    delete shellWindow.__TAURI_INTERNALS__;
+  });
+
+  it("hands the iPhone or iPad the count for its icon", async () => {
+    const bridge = withShell(
+      vi.fn((command: string) => Promise.resolve(command === "shell_info" ? { kind: "mobile" } : null)),
+    );
+    await loadShell();
+    syncDockBadge(4);
+    await flush();
+    expect(sent(bridge)).toEqual([["set_dock_badge", { count: 4 }]]);
   });
 });

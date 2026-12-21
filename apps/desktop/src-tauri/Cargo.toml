@@ -23,6 +23,10 @@ serde_json = "1"
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-updater = "2"
 
+# A release candidate, pinned exactly: 0.5 is not released yet (docs/IOS.md, "Push notifications").
+[target.'cfg(target_os = "ios")'.dependencies]
+tauri-plugin-notifications = { version = "=0.5.0-rc.18", default-features = false, features = ["push-notifications"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.5"
 

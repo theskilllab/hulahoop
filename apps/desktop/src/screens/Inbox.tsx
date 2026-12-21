@@ -38,6 +38,8 @@ export default function Inbox({
   onOpenSettings,
   onChanged,
   onProposalsChanged,
+  openId = null,
+  onOpened,
 }: {
   issues: IssueSummary[];
   /** The open tasks agents proposed. */
@@ -52,6 +54,9 @@ export default function Inbox({
   onChanged: () => void;
   /** A proposal was accepted or dismissed: load them again. */
   onProposalsChanged: () => Promise<void>;
+  /** An item to open, from a tapped notification; `onOpened` is called once it was dealt with, listed or not. */
+  openId?: string | null;
+  onOpened?: () => void;
 }) {
   const items = useMemo(() => inboxItems(issues), [issues]);
   const [toast, showToast] = useToast();
@@ -138,10 +143,16 @@ export default function Inbox({
     );
   }
 
-  const pick = (id: string) => {
-    selected.select(id);
-    pane.show();
-  };
+  const { select } = selected;
+  const { show: showPane } = pane;
+  const pick = useCallback(
+    (id: string) => {
+      select(id);
+      showPane();
+    },
+    [select, showPane],
+  );
+  useOpenItem({ openId, items, open: phone ? setOpenedId : pick, showAll: triage.setFilter, onOpened });
   const current = entries.find((entry) => entryId(entry) === shownId);
   const filed = triage.filed.length > 0 ? <ProposalFiled tasks={triage.filed} onOpenTask={onOpenTask} /> : null;
   const proposed = proposals.length > 0 ? ` · ${proposals.length} proposed` : "";
@@ -205,6 +216,35 @@ export default function Inbox({
       {toast}
     </section>
   );
+}
+
+/**
+ * Opens `openId` once, with every item shown, when the list holds it; an item
+ * no longer listed leaves the list as it is. Either way `onOpened` is called.
+ */
+function useOpenItem({
+  openId,
+  items,
+  open,
+  showAll,
+  onOpened,
+}: {
+  openId: string | null;
+  items: InboxItem[];
+  open: (id: string) => void;
+  showAll: (filter: "all") => void;
+  onOpened?: () => void;
+}) {
+  const handled = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (openId === handled.current) return;
+    handled.current = openId;
+    if (!openId) return;
+    showAll("all");
+    if (items.some((item) => item.id === openId)) open(openId);
+    onOpened?.();
+  }, [openId, items, open, showAll, onOpened]);
 }
 
 /** The selected row: the first on open, and the one that takes its place when it leaves the list. */

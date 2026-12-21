@@ -1,4 +1,5 @@
-//! The Inbox count on the app's icon (the Dock badge on macOS).
+//! The Inbox count on the app's icon: the Dock badge on macOS, the icon's
+//! badge on iPhone and iPad.
 //!
 //! The page decides the number (`apps/desktop/src/dockBadge.ts`) and hands it
 //! over with `set_dock_badge`; this module only puts it on the icon.
@@ -6,7 +7,7 @@
 #[cfg(test)]
 mod tests;
 
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, Runtime};
 
 /// What the icon carries for `count`: nothing at zero, else the true number.
 pub(crate) fn badge(count: u32) -> Option<i64> {
@@ -17,7 +18,7 @@ pub(crate) fn badge(count: u32) -> Option<i64> {
 /// window still exists while hidden, so this works with the app in the
 /// background.
 #[tauri::command]
-pub fn set_dock_badge(app: AppHandle, count: u32) {
+pub fn set_dock_badge<R: Runtime>(app: AppHandle<R>, count: u32) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };

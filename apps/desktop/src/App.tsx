@@ -59,6 +59,7 @@ import { commandForKey, GO_VIEWS, hasShell, syncThemeMenu, type MenuCommand } fr
 import { inboxItems } from "./inbox";
 import { statusTarget } from "./statusMenu";
 import { useStatusMenu } from "./useStatusMenu";
+import { usePush } from "./usePush";
 import { useSounds } from "./useSounds";
 import { useDockBadge } from "./dockBadge";
 import { useProposals } from "./useProposals";
@@ -355,10 +356,16 @@ export default function App() {
     agents,
     milestones,
   });
-  useSounds({
-    workspaceId: connected && view.name !== "connect" && listFor === workspaceId ? workspaceId : null,
+  const listedWorkspace = connected && view.name !== "connect" && listFor === workspaceId ? workspaceId : null;
+  useSounds({ workspaceId: listedWorkspace, issues, onInbox: view.name === "inbox" });
+  const push = usePush({
+    workspaceId: listedWorkspace,
     issues,
-    onInbox: view.name === "inbox",
+    onOpen: (target) => {
+      setLumi(false);
+      setSettingsTab(null);
+      setView(target.view === "issue" ? { name: "issue", id: target.id } : { name: "inbox" });
+    },
   });
   const { proposals, reload: reloadProposals } = useProposals(connected && view.name !== "connect" ? workspaceId : null);
   const { routines, reload: reloadRoutines } = useRoutines(connected && view.name !== "connect" ? workspaceId : null);
@@ -722,6 +729,8 @@ export default function App() {
             onOpenTask={(id) => setView({ name: "issue", id })}
             onOpenSettings={openPersonalSettings}
             onChanged={refreshQuietly}
+            openId={push.openId}
+            onOpened={push.opened}
           />
         )}
 
