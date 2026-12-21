@@ -7,8 +7,10 @@ use crate::api::ApiState;
 use crate::db::sha256_hex;
 use crate::services::push_devices::NewDevice;
 use crate::services::{MemberService, PushDeviceService, SessionService};
+use axum::extract::rejection::JsonRejection;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
+use axum::Json;
 use serde::Deserialize;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -20,7 +22,7 @@ const ENVIRONMENTS: [&str; 2] = ["production", "sandbox"];
 /// The body, held to what the relay accepts for a device.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct DeviceBody {
+pub(super) struct DeviceBody {
     workspace: Uuid,
     platform: String,
     token: String,
@@ -28,9 +30,10 @@ struct DeviceBody {
     sound: Option<bool>,
 }
 
-fn parse(body: &str) -> Result<DeviceBody, AuthError> {
-    let device: DeviceBody = serde_json::from_str(body)
-        .map_err(|_| AuthError::Invalid("the body is not a device".into()))?;
+/// Holds a body axum has read to the relay's limits; any rejection of the
+/// body itself is the same `400`.
+fn parse(body: Result<Json<DeviceBody>, JsonRejection>) -> Result<DeviceBody, AuthError> {
+    let Json(device) = body.map_err(|_| AuthError::Invalid("the body is not a device".into()))?;
     let platform_ok = (1..=MAX_PLATFORM).contains(&device.platform.len())
         && device
             .platform
@@ -59,7 +62,7 @@ fn parse(body: &str) -> Result<DeviceBody, AuthError> {
 pub(super) async fn register_route(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
-    body: String,
+    body: Result<Json<DeviceBody>, JsonRejection>,
 ) -> Result<StatusCode, AuthError> {
     let db = &state.engine.db;
     let session_hash = sha256_hex(bearer(&headers).as_bytes());
@@ -68,7 +71,7 @@ pub(super) async fn register_route(
         .await?;
     let user =
         user.ok_or_else(|| AuthError::Forbidden("only a signed-in device registers".into()))?;
-    let device = parse(&body)?;
+    let device = parse(body)?;
     if !MemberService::new(db)
         .is_member(device.workspace, user)
         .await?

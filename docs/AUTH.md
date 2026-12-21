@@ -30,7 +30,9 @@ yet covered.
 push relay (see [DATA-MODEL.md](DATA-MODEL.md), "Devices that hear of the Inbox").
 Only a session token counts: the server token, a personal token, a run token or no
 bearer is `403`, and so is a session whose person is not a member of the named
-workspace. The body is `{"workspace", "platform", "token", "environment"?, "sound"?}`:
+workspace. The request carries `Content-Type: application/json`; without it the
+body is not read and the answer is `400`. The body is
+`{"workspace", "platform", "token", "environment"?, "sound"?}`:
 `platform` is 1 to 32 of `a-z`, `0-9`, `_` and `-`; `token` is 1 to 4096 characters;
 `environment` is absent, `production` or `sandbox`; `sound` defaults to `true`. Any
 other field, or a body that breaks these, is `400`. A stored device is `204`; the same
