@@ -169,9 +169,10 @@ fn the_note_for_a_choice_to_overrule_names_that_reason() {
     let reading = read_as(Some(("handing_over", 0.61)), Some(("an_overrule", 0.78)));
     let stop = stop_for(&reading).expect("a choice to overrule stops");
     let note = stop_note("typesafe/jev-1.14", "Architect", Some("Builder"), &stop);
+    assert!(!note.contains("above"), "{note}");
     assert_eq!(
         note,
-        "Jev read Architect's closing message as having made a choice you may want to overrule (0.78), though the turn was recorded as done, so the task waits for you instead of going to the next agent. The message is above. Send an answer to Architect to give it another turn with your answer, or continue to Builder if the turn was finished."
+        "Jev read Architect's closing message as having made a choice you may want to overrule (0.78), though the turn was recorded as done, so the task waits for you instead of going to the next agent. The message is Architect's last message. Send an answer to Architect to give it another turn with your answer, or continue to Builder if the turn was finished."
     );
 }
 
@@ -185,9 +186,10 @@ fn the_note_with_no_next_agent_says_continue() {
         read: "unable to go on until you answer".to_string(),
     };
     let note = stop_note("typesafe/jev-1.14", "Proofer", None, &stop);
+    assert!(!note.contains("above"), "{note}");
     assert_eq!(
         note,
-        "Jev read Proofer's closing message as unable to go on until you answer (0.81), though the turn was recorded as done, so the task waits for you instead of going to the next agent. The message is above. Send an answer to Proofer to give it another turn with your answer, or continue if the turn was finished."
+        "Jev read Proofer's closing message as unable to go on until you answer (0.81), though the turn was recorded as done, so the task waits for you instead of going to the next agent. The message is Proofer's last message. Send an answer to Proofer to give it another turn with your answer, or continue if the turn was finished."
     );
 }
 

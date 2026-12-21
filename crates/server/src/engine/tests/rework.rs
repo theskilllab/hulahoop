@@ -616,9 +616,10 @@ async fn a_review_without_a_verdict_is_posted_and_left_to_a_person() {
     assert!(pinned, "the note is what the blocked task shows");
     assert_eq!(
             note,
-            "Reviewer ended its turn without recording a verdict or a question. Its closing message is above. Answer here to give it another turn with your answer, or move the task yourself."
+            "Reviewer ended its turn without recording a verdict or a question. Its closing message is Reviewer's last message. Answer here to give it another turn with your answer, or move the task yourself."
         );
     assert!(!note.contains("said nothing"));
+    assert!(!note.contains("above"), "{note}");
     assert_eq!(waiting(&engine, issue).await, 0, "nothing else was started");
 
     let _ = fs::remove_dir_all(directory);

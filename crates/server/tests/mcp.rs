@@ -612,7 +612,7 @@ async fn a_recorded_verdict_moves_the_task() {
 /// The text of the note a turn that recorded no result leaves on its task.
 fn waiting_note(again: bool) -> String {
     format!(
-        "Reviewer ended its turn without recording a verdict or a question{}. Its closing message is above. Answer here to give it another turn with your answer, or move the task yourself.",
+        "Reviewer ended its turn without recording a verdict or a question{}. Its closing message is Reviewer's last message. Answer here to give it another turn with your answer, or move the task yourself.",
         if again { ", and did not when asked once more" } else { "" }
     )
 }

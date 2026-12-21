@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Comment, Issue } from "./api";
-import { answerText, commentRoles, underTheirComments } from "./questionAnswer";
+import { answerText, commentRoles, openCardComment, underTheirComments } from "./questionAnswer";
 
 const comment = (over: Partial<Comment> & { id: string }): Comment => ({
   author: "you",
@@ -161,5 +161,31 @@ describe("underTheirComments", () => {
     const entries = [of(reply), of(asked)];
     underTheirComments(entries);
     expect(keys(entries)).toEqual(["r1", "p1"]);
+  });
+});
+
+describe("openCardComment", () => {
+  type Card = Pick<Issue, "status" | "pinnedCommentId" | "comments" | "waitsOnSubTasks">;
+  const card = (over: Partial<Card>): Card => ({ status: "blocked", pinnedCommentId: "q1", comments: [answer, question], waitsOnSubTasks: false, ...over });
+
+  it("is the pinned comment while the task is blocked on it", () => {
+    expect(openCardComment(card({}))).toBe(question);
+    expect(openCardComment(card({ pinnedCommentId: "s1", comments: [reason] }))).toBe(reason);
+  });
+
+  it("is nothing once the task is no longer blocked, though the pin stays", () => {
+    expect(openCardComment(card({ status: "in_progress" }))).toBeNull();
+  });
+
+  it("is nothing on a blocked task without a pin", () => {
+    expect(openCardComment(card({ pinnedCommentId: null }))).toBeNull();
+  });
+
+  it("is nothing on a parent that waits on its sub-tasks", () => {
+    expect(openCardComment(card({ waitsOnSubTasks: true }))).toBeNull();
+  });
+
+  it("is nothing when the pin names a comment the task does not hold", () => {
+    expect(openCardComment(card({ pinnedCommentId: "gone" }))).toBeNull();
   });
 });

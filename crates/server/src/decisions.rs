@@ -674,7 +674,7 @@ pub(crate) mod tests {
     /// decision model's reading as `suggestion` (empty without one).
     fn waiting_note(suggestion: &str) -> String {
         format!(
-            "Developer ended its turn without recording a verdict or a question. Its closing message is above.{suggestion} Answer here to give it another turn with your answer, or move the task yourself."
+            "Developer ended its turn without recording a verdict or a question. Its closing message is Developer's last message.{suggestion} Answer here to give it another turn with your answer, or move the task yourself."
         )
     }
 
