@@ -5,6 +5,7 @@
 
 mod m20261217_000001_seaorm_migrations_begin;
 mod m20261218_214241_pull_request_reruns;
+mod m20261221_112217_push_devices;
 mod run;
 mod sql;
 
@@ -30,6 +31,7 @@ impl MigratorTrait for Migrator {
         vec![
             Box::new(m20261217_000001_seaorm_migrations_begin::Migration),
             Box::new(m20261218_214241_pull_request_reruns::Migration),
+            Box::new(m20261221_112217_push_devices::Migration),
         ]
     }
 }

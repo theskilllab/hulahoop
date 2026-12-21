@@ -6,6 +6,7 @@ use crate::db::{kill_process_group, sha256_hex, Db};
 use crate::github::StoredApp;
 use crate::model::ConnectorRow;
 use crate::model::*;
+use crate::push;
 use crate::services::runs::RunMetrics;
 pub use crate::services::runs::TurnResult;
 use crate::services::RunService;
@@ -294,6 +295,11 @@ pub struct Engine {
     /// Wakes every `ask_for_build_room` call that waits, when a claim grants
     /// room or a run ends; each reads its own run again.
     pub(crate) room_granted: Notify,
+    /// The push relay's address; empty sends nothing. A field so a test can
+    /// point one engine at its own fake relay.
+    pub push_relay: String,
+    /// What the push watcher saw at its last look at each workspace.
+    pub(crate) push: push::State,
 }
 
 /// A stored OAuth login closer than this to expiring is refreshed before a run
@@ -342,6 +348,8 @@ impl Engine {
             release: release::version(),
             update_hold: RwLock::default(),
             room_granted: Notify::new(),
+            push_relay: push::relay_address(),
+            push: push::State::default(),
         }
     }
 

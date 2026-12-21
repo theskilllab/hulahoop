@@ -8,11 +8,12 @@ use anyhow::{Context, Result};
 use hulahoop_entity::issue_links::{ActiveModel, Column, Model, Relation};
 use hulahoop_entity::issues;
 use hulahoop_entity::prelude::{IssueLinks, Issues};
-use sea_orm::sea_query::{Expr, Func};
+use sea_orm::sea_query::{Expr, ExprTrait, Func};
 use sea_orm::ActiveValue::Set;
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, EntityTrait, JoinType, QueryFilter, QueryOrder, QuerySelect,
-    QueryTrait, RelationTrait, SqliteTransactionMode, TransactionOptions, TransactionTrait,
+    ColumnTrait, Condition, ConnectionTrait, EntityTrait, JoinType, QueryFilter, QueryOrder,
+    QuerySelect, QueryTrait, RelationTrait, SqliteTransactionMode, TransactionOptions,
+    TransactionTrait,
 };
 use uuid::Uuid;
 
@@ -23,6 +24,14 @@ pub(super) fn in_order<Q: QueryOrder>(query: Q) -> Q {
         .order_by_asc(Column::Position)
         .order_by_asc(Column::CreatedAt)
         .order_by_asc(Column::IssueId)
+}
+
+/// The `issue_links` rows that make `parent` a parent, one per sub-task.
+/// Whatever asks whether a task has sub-tasks asks this.
+pub(crate) fn sub_task_link(parent: Expr) -> Condition {
+    Condition::all()
+        .add(Expr::col((IssueLinks, Column::LinkedId)).eq(parent))
+        .add(Expr::col((IssueLinks, Column::Kind)).eq("part_of"))
 }
 
 /// Which end of a `part_of` link a list of ids names.
@@ -126,8 +135,7 @@ impl IssueLinkService<'_> {
         let one: Option<Uuid> = IssueLinks::find()
             .select_only()
             .column(Column::IssueId)
-            .filter(Column::LinkedId.eq(issue_id))
-            .filter(Column::Kind.eq("part_of"))
+            .filter(sub_task_link(Expr::val(issue_id)))
             .limit(1)
             .into_tuple()
             .one(&self.db.orm)

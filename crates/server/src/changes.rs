@@ -57,6 +57,7 @@ const SILENT: &[&str] = &[
     "invites",
     "repo_locks",
     "checkouts",
+    "push_devices",
 ];
 
 /// One row a committed transaction inserted, updated or deleted.

@@ -451,6 +451,25 @@ carry its id, and a server can hold several.
   (`Bali` → `BAL`). Switching reloads projects, issues, milestones and artifacts, and
   the choice is remembered between reloads.
 
+## Devices that hear of the Inbox
+
+`push_devices` holds one row per phone that registered through `PUT /auth/device`
+([AUTH.md](AUTH.md)): the session that registered it (`session_hash`), its person,
+its workspace, `platform`, `token`, `environment` and `sound`. `(platform, token)` is
+unique. No code deletes a row at sign-out, expiry or a person's removal: the foreign
+keys to `sessions`, `users` and `workspaces` cascade. A device whose person is no
+longer a member of its workspace is not sent to; one the relay answers
+`invalid_token` is forgotten. The table is silent in the change feed.
+
+The server watches its own change feed (`crates/server/src/push/`) and hands the relay
+one message per event: a new Inbox item (`question`, `ask`, `stopped`, `review`, by
+the same rule as the app's Inbox, held to `fixtures/inbox-rule.json`) or a task that
+reached `done`. The message carries only the kind, the item's id (the task id or
+`ask:<task id>`), the badge and the devices. Three settings in `meta` go with it:
+`push_relay_key` (the relay's key, sealed with the vault), `push_relay_of` (the
+address that issued it; another address registers again) and `push_paused_until`
+(RFC 3339; while it is in the future nothing is sent, after the relay's `429`).
+
 ## Id columns
 
 Every id is a 16-byte value, as sqlx's `Uuid` writes it, and every column that

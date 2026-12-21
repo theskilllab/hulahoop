@@ -31,6 +31,7 @@ pub mod pull_request_comments;
 pub mod pull_request_repos;
 pub mod pull_request_reruns;
 pub mod pull_requests;
+pub mod push_devices;
 pub mod release_left_out;
 pub mod release_writings;
 pub mod releases;

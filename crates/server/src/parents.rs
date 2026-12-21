@@ -7,6 +7,7 @@ mod derive;
 mod follow;
 mod moves;
 
+pub(crate) use follow::waits_on_sub_tasks;
 pub(crate) use moves::not_by_hand;
 pub use moves::ParentMove;
 

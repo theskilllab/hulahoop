@@ -86,6 +86,13 @@ host.
 advertises the first outside address the host has, which is the address to give the
 Mac; opening a port is a decision, never a default.
 
+`--push-relay <url>` (or `HULAHOOP_PUSH_RELAY`) names the relay that sends
+notifications to signed-in phones. It is empty by default, and then nothing is sent
+and nothing is read for it. `hulahoop up` has no option for it: `serve` takes the
+address from the environment it inherits. The server registers with the relay once,
+keeps the key it is given sealed in its vault, and stops sending until the relay's
+daily limit lifts when it is reached.
+
 The app reaches that address over plain HTTP. Its content-security policy permits
 `http://` and `ws://` to any host, and macOS asks for Local Network permission the
 first time an app really opens a socket to the LAN — an entry can only appear after

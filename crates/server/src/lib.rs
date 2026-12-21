@@ -27,6 +27,7 @@ pub mod models;
 pub mod parents;
 pub mod proposals;
 pub mod pulls;
+mod push;
 pub mod rank;
 pub mod release_drafts;
 pub mod release_notes;
@@ -98,6 +99,7 @@ pub async fn serve(args: Vec<String>) -> anyhow::Result<()> {
     let mut print_connection = false;
     let mut registration = env::var("HULAHOOP_REGISTRATION").ok();
     let mut agent_sandbox = env::var("HULAHOOP_AGENT_SANDBOX").ok();
+    let mut push_relay: Option<String> = None;
 
     let mut index = 0;
     while index < args.len() {
@@ -138,6 +140,14 @@ pub async fn serve(args: Vec<String>) -> anyhow::Result<()> {
                         .clone(),
                 );
             }
+            "--push-relay" => {
+                index += 1;
+                push_relay = Some(
+                    args.get(index)
+                        .context("--push-relay needs an address")?
+                        .clone(),
+                );
+            }
             "--print-connection" => print_connection = true,
             other => anyhow::bail!("unknown argument {other}"),
         }
@@ -169,6 +179,9 @@ pub async fn serve(args: Vec<String>) -> anyhow::Result<()> {
     // laptop that woke up — does not sign every client out of its own workspace.
     let mut engine = engine::Engine::new(database);
     engine.agent_sandbox = agent_sandbox;
+    if let Some(address) = push_relay {
+        engine.push_relay = address.trim_end_matches('/').to_string();
+    }
     if !agent_sandbox {
         tracing::warn!("the agent sandbox is OFF: agents run with the runner's own file access");
     }
@@ -295,6 +308,9 @@ pub async fn serve(args: Vec<String>) -> anyhow::Result<()> {
 
     // Routines fire on this clock; nothing else looks at their times.
     tokio::spawn(engine.clone().routine_loop());
+
+    // Devices hear of their workspace's Inbox from what the change feed says moved.
+    tokio::spawn(engine.clone().push_loop());
 
     // Tasks left Done with a merged pull request and no merge recorded are
     // repaired once; start does not wait on GitHub for it.

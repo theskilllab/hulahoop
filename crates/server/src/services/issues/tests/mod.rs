@@ -11,6 +11,7 @@ use crate::tenancy::PROJECT_COLORS;
 use sea_orm::TransactionTrait;
 
 mod finish;
+mod inbox;
 mod reads;
 mod rows;
 mod workflow;

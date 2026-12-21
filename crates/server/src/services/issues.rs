@@ -4,8 +4,9 @@
 //! the workflow writes on a task, `fields.rs` holds what a person does to one,
 //! the keys tasks are named by, and the lists, `merges.rs` holds its merge
 //! record, `repo_choice.rs` holds the repository an agent chose for it,
-//! `lumi_questions.rs` holds Lumi's open question on it, and `reads.rs` holds
-//! its history and what changed in a workspace.
+//! `lumi_questions.rs` holds Lumi's open question on it, `reads.rs` holds
+//! its history and what changed in a workspace, and `inbox.rs` what may wait
+//! in a workspace's Inbox.
 
 use crate::db::Db;
 use crate::model::Issue;
@@ -43,6 +44,7 @@ impl<'a> IssueService<'a> {
 }
 
 mod fields;
+mod inbox;
 mod lumi_questions;
 mod merges;
 mod onboarding;
@@ -52,6 +54,7 @@ mod rows;
 mod workflow;
 
 pub use fields::{IssueRecord, TextField};
+pub use inbox::Waits;
 pub use merges::MissedMerge;
 pub use reads::{Moved, Ready, Waiting, OPEN_STATUSES};
 pub use repo_choice::NewRepoChoice;

@@ -29,6 +29,7 @@ pub use super::pull_request_comments::Entity as PullRequestComments;
 pub use super::pull_request_repos::Entity as PullRequestRepos;
 pub use super::pull_request_reruns::Entity as PullRequestReruns;
 pub use super::pull_requests::Entity as PullRequests;
+pub use super::push_devices::Entity as PushDevices;
 pub use super::release_left_out::Entity as ReleaseLeftOut;
 pub use super::release_writings::Entity as ReleaseWritings;
 pub use super::releases::Entity as Releases;
