@@ -29,7 +29,8 @@ export interface InboxItem {
 const KIND_ORDER: InboxKind[] = ["question", "ask", "stopped", "review"];
 
 function kindOf(issue: IssueSummary): InboxKind | null {
-  if (issue.status === "in_review") return "review";
+  // A parent has no pull request of its own; its sub-tasks in review are listed themselves.
+  if (issue.status === "in_review") return (issue.subTasks?.length ?? 0) > 0 ? null : "review";
   if (issue.status !== "blocked") return null;
   // A parent blocked through its sub-tasks has nothing to answer; the sub-tasks are listed themselves.
   if (issue.waitsOnSubTasks) return null;

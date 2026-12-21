@@ -2,68 +2,83 @@
   "cases": [
     {
       "name": "a task in review",
-      "task": { "status": "in_review", "pinned_author": null, "waits_on_sub_tasks": false, "lumi_question": false },
+      "task": { "status": "in_review", "pinned_author": null, "waits_on_sub_tasks": false, "has_sub_tasks": false, "lumi_question": false },
       "items": [{ "id": "task", "kind": "review" }]
     },
     {
       "name": "an agent's question",
-      "task": { "status": "blocked", "pinned_author": "agent", "waits_on_sub_tasks": false, "lumi_question": false },
+      "task": { "status": "blocked", "pinned_author": "agent", "waits_on_sub_tasks": false, "has_sub_tasks": false, "lumi_question": false },
       "items": [{ "id": "task", "kind": "question" }]
     },
     {
       "name": "stopped by the server",
-      "task": { "status": "blocked", "pinned_author": "server", "waits_on_sub_tasks": false, "lumi_question": false },
+      "task": { "status": "blocked", "pinned_author": "server", "waits_on_sub_tasks": false, "has_sub_tasks": false, "lumi_question": false },
       "items": [{ "id": "task", "kind": "stopped" }]
     },
     {
       "name": "stopped with a person's pin",
-      "task": { "status": "blocked", "pinned_author": "user", "waits_on_sub_tasks": false, "lumi_question": false },
+      "task": { "status": "blocked", "pinned_author": "user", "waits_on_sub_tasks": false, "has_sub_tasks": false, "lumi_question": false },
       "items": [{ "id": "task", "kind": "stopped" }]
     },
     {
       "name": "stopped with no pin",
-      "task": { "status": "blocked", "pinned_author": null, "waits_on_sub_tasks": false, "lumi_question": false },
+      "task": { "status": "blocked", "pinned_author": null, "waits_on_sub_tasks": false, "has_sub_tasks": false, "lumi_question": false },
       "items": [{ "id": "task", "kind": "stopped" }]
     },
     {
       "name": "a parent blocked through its sub-tasks",
-      "task": { "status": "blocked", "pinned_author": null, "waits_on_sub_tasks": true, "lumi_question": false },
+      "task": { "status": "blocked", "pinned_author": null, "waits_on_sub_tasks": true, "has_sub_tasks": true, "lumi_question": false },
       "items": []
     },
     {
       "name": "Lumi's question alone",
-      "task": { "status": "todo", "pinned_author": null, "waits_on_sub_tasks": false, "lumi_question": true },
+      "task": { "status": "todo", "pinned_author": null, "waits_on_sub_tasks": false, "has_sub_tasks": false, "lumi_question": true },
       "items": [{ "id": "ask", "kind": "ask" }]
     },
     {
       "name": "a review and Lumi's question",
-      "task": { "status": "in_review", "pinned_author": null, "waits_on_sub_tasks": false, "lumi_question": true },
+      "task": { "status": "in_review", "pinned_author": null, "waits_on_sub_tasks": false, "has_sub_tasks": false, "lumi_question": true },
       "items": [{ "id": "task", "kind": "review" }, { "id": "ask", "kind": "ask" }]
     },
     {
       "name": "Lumi's question on a done task",
-      "task": { "status": "done", "pinned_author": null, "waits_on_sub_tasks": false, "lumi_question": true },
+      "task": { "status": "done", "pinned_author": null, "waits_on_sub_tasks": false, "has_sub_tasks": false, "lumi_question": true },
       "items": []
     },
     {
       "name": "Lumi's question on a cancelled task",
-      "task": { "status": "cancelled", "pinned_author": null, "waits_on_sub_tasks": false, "lumi_question": true },
+      "task": { "status": "cancelled", "pinned_author": null, "waits_on_sub_tasks": false, "has_sub_tasks": false, "lumi_question": true },
       "items": []
     },
     {
       "name": "a task to do",
-      "task": { "status": "todo", "pinned_author": null, "waits_on_sub_tasks": false, "lumi_question": false },
+      "task": { "status": "todo", "pinned_author": null, "waits_on_sub_tasks": false, "has_sub_tasks": false, "lumi_question": false },
       "items": []
     },
     {
       "name": "a task in progress",
-      "task": { "status": "in_progress", "pinned_author": null, "waits_on_sub_tasks": false, "lumi_question": false },
+      "task": { "status": "in_progress", "pinned_author": null, "waits_on_sub_tasks": false, "has_sub_tasks": false, "lumi_question": false },
       "items": []
     },
     {
       "name": "a task in the backlog",
-      "task": { "status": "backlog", "pinned_author": null, "waits_on_sub_tasks": false, "lumi_question": false },
+      "task": { "status": "backlog", "pinned_author": null, "waits_on_sub_tasks": false, "has_sub_tasks": false, "lumi_question": false },
       "items": []
+    },
+    {
+      "name": "a parent in review through its sub-tasks",
+      "task": { "status": "in_review", "pinned_author": null, "waits_on_sub_tasks": false, "has_sub_tasks": true, "lumi_question": false },
+      "items": []
+    },
+    {
+      "name": "a parent in review with Lumi's question",
+      "task": { "status": "in_review", "pinned_author": null, "waits_on_sub_tasks": false, "has_sub_tasks": true, "lumi_question": true },
+      "items": [{ "id": "ask", "kind": "ask" }]
+    },
+    {
+      "name": "a parent blocked on its own account",
+      "task": { "status": "blocked", "pinned_author": "agent", "waits_on_sub_tasks": false, "has_sub_tasks": true, "lumi_question": false },
+      "items": [{ "id": "task", "kind": "question" }]
     }
   ]
 }

@@ -192,7 +192,9 @@ The engine decides this in `waits.rs`; the reads are in
   (`parents/`): Done, with `merged_at`, once every one has finished, and
   otherwise what the rule in `docs/WORKFLOW.md` ("A parent's status") gives.
   A derived Blocked has no `status_before_blocked`; a parent blocked on its
-  own question keeps it and is left alone.
+  own question keeps it and is left alone. A parent that is Blocked or In
+  review through its sub-tasks is not an Inbox item and is not pushed; its
+  sub-tasks are.
 - A sub-task's run input carries the parent's key, title, description and
   plan as `part_of`.
 

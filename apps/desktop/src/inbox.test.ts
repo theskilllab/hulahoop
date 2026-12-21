@@ -193,3 +193,31 @@ describe("inboxItems: a parent blocked by its sub-tasks", () => {
     expect(inboxItems([parent, blockedSub]).map((item) => item.issue.key).sort()).toEqual(["HUL-101", "HUL-192"]);
   });
 });
+
+// A parent never has a pull request of its own: in review through its
+// sub-tasks it is no Inbox item, and the sub-task in review is the one to look at.
+describe("inboxItems: a parent in review through its sub-tasks", () => {
+  const parentRef = { id: "t101", key: "HUL-101", priority: "medium" };
+  const reviewSub = task(266, { status: "in_review", parent: parentRef } as Partial<IssueSummary>);
+  const subTasks = [{ id: "t266", key: "HUL-266", title: "Task 266", status: "in_review", assignee: null, currentRun: null }];
+
+  it("lists the sub-task in review and not its parent, as one review", () => {
+    const parent = task(101, { status: "in_review", waitsOnSubTasks: false, subTasks } as Partial<IssueSummary>);
+    expect(inboxItems([parent, reviewSub]).map((item) => [item.kind, item.issue.key])).toEqual([["review", "HUL-266"]]);
+  });
+
+  it("lists only Lumi's question on a parent in review", () => {
+    const lumiQuestion = { id: "c-lumi", body: "Which one?", createdAt: minutesAgo(3) };
+    const parent = task(101, { status: "in_review", subTasks, lumiQuestion } as Partial<IssueSummary>);
+    expect(inboxItems([parent]).map((item) => [item.id, item.kind])).toEqual([["ask:t101", "ask"]]);
+  });
+
+  it("still lists a task in review that has no sub-tasks", () => {
+    const empty = task(7, { status: "in_review", subTasks: [] } as Partial<IssueSummary>);
+    const absent = task(8, { status: "in_review" });
+    expect(inboxItems([empty, absent]).map((item) => [item.kind, item.issue.key])).toEqual([
+      ["review", "HUL-7"],
+      ["review", "HUL-8"],
+    ]);
+  });
+});

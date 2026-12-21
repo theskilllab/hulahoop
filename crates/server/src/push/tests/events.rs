@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::services::task_proposals::{NewTaskProposal, TaskProposalService};
+use crate::services::IssueService;
 
 #[tokio::test]
 async fn each_kind_of_event_sends_one_message() {
@@ -78,6 +79,39 @@ async fn a_cancelled_task_and_a_proposal_send_nothing() {
     world.propose(proposer).await;
     world.observe().await;
     assert!(world.requests().is_empty(), "{:?}", world.requests());
+}
+
+#[tokio::test]
+async fn a_parent_in_review_through_its_sub_task_sends_one_review() {
+    let world = world().await;
+    let parent = world.task("Parent").await;
+    let sub = world
+        .engine
+        .create_sub_task(parent, "The part with the pull request")
+        .await
+        .unwrap();
+    world.observe().await;
+    assert!(world.sends().is_empty(), "tasks in Backlog wait for nobody");
+
+    world
+        .engine
+        .move_to(sub.id, IssueStatus::InReview)
+        .await
+        .unwrap();
+    let parent_now = IssueService::new(&world.engine.db)
+        .get(parent)
+        .await
+        .unwrap();
+    assert_eq!(
+        parent_now.status, "in_review",
+        "the parent follows its sub-task"
+    );
+    world.observe().await;
+
+    assert_eq!(world.sent(), [("review".to_string(), sub.id.to_string())]);
+    let sends = world.sends();
+    assert_eq!(sends.len(), 1, "{sends:?}");
+    assert_eq!(sends[0]["badge"], 1, "one pull request waits: {}", sends[0]);
 }
 
 impl World {
