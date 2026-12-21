@@ -4,25 +4,10 @@
 use super::material::{Material, Place, Sources};
 use super::questions::questions;
 use super::*;
-use chrono::Utc;
 use hulahoop_core::redact::Redactor;
 use serde_json::{json, Value};
-use uuid::Uuid;
 
 const SECRET: &str = "sk-test-0123456789abcdefghijklmnopqrstuv";
-
-fn reading(action: Option<&str>) -> RunReading {
-    RunReading {
-        run_id: Uuid::now_v7(),
-        cause: "conflict".to_string(),
-        quote: "CONFLICT (content): Merge conflict in Cargo.lock".to_string(),
-        quote_from: "setup_log".to_string(),
-        action: action.map(str::to_string),
-        model: "typesafe/jev-1.14".to_string(),
-        probability: 0.912,
-        created_at: Utc::now(),
-    }
-}
 
 fn knowing_the_secret() -> Redactor {
     let redactor = Redactor::default();
@@ -40,20 +25,42 @@ fn gather(error: &str, setup_log: &str, run_log: &str) -> Material {
 }
 
 #[test]
-fn the_head_names_the_reader_the_cause_the_line_and_the_action() {
+fn a_cause_clause_is_its_sentence_without_the_capital_and_full_stop() {
     assert_eq!(
-        head(&reading(Some("resume"))),
-        "**Why, as Jev reads it (0.91):** A file was left in a version-control conflict. \
-         It points at this line of the setup log:\n\n\
-         > CONFLICT (content): Merge conflict in Cargo.lock\n\n\
-         Resume the task to run the turn again.\n\n---\n\n"
+        cause_clause("timeout"),
+        "the run took longer than it was allowed"
+    );
+    assert_eq!(
+        cause_clause("gremlins"),
+        "the run stopped for a reason outside Hulahoop's list"
     );
 }
 
+/// The clause is made by lowercasing the first letter and dropping the full
+/// stop, so every sentence must start with a capital and end with one stop.
 #[test]
-fn a_head_without_a_sure_action_has_no_action_sentence() {
-    let head = head(&reading(None));
-    assert!(head.ends_with("Cargo.lock\n\n---\n\n"), "{head}");
+fn every_cause_sentence_can_sit_inside_the_opening() {
+    for cause in &CAUSES {
+        let sentence = cause.sentence;
+        assert!(
+            sentence.starts_with(|first: char| first.is_ascii_uppercase()),
+            "{sentence}"
+        );
+        assert!(
+            sentence.ends_with('.') && !sentence.ends_with(".."),
+            "{sentence}"
+        );
+        let clause = cause_clause(cause.key);
+        assert_eq!(
+            format!("{}{}.", clause[..1].to_uppercase(), &clause[1..]),
+            sentence.to_string(),
+            "{clause}"
+        );
+        assert!(
+            clause.starts_with(|first: char| first.is_ascii_lowercase()),
+            "{clause}"
+        );
+    }
 }
 
 #[test]
