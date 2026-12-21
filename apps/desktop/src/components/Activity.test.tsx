@@ -358,7 +358,8 @@ describe("a question and its answer in the thread", () => {
 
   it("says an open question waits for an answer, and an answered one is answered and still a question", () => {
     show(task([ask], { status: "blocked", pinnedCommentId: "q1" }));
-    expect(item("q1").textContent).toContain("Waiting for an answer");
+    expect(screen.getByRole("region", { name: "Question from the agent" }).textContent).toContain("Waiting for an answer");
+    expect(item("q1")).toBeNull();
     cleanup();
     show(task([after, reply, ask], { pinnedCommentId: "q1" }));
     expect(item("q1").classList.contains("qa-question")).toBe(true);

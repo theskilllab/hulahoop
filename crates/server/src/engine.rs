@@ -119,9 +119,9 @@ fn waiting_note(
         ""
     };
     let shown = if said_something {
-        "Its closing message is above."
+        format!("Its closing message is {agent}'s last message.")
     } else {
-        "It left no closing message."
+        "It left no closing message.".to_string()
     };
     let suggestion = reading
         .and_then(|reading| {

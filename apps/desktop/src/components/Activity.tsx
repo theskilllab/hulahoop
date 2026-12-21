@@ -2,7 +2,7 @@ import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { gql, type Agent, type Comment, type Issue, type Run } from "../api";
 import type { LumiAction } from "../lumiApi";
 import { shownRuns, taskOfRun, useRollMode } from "../effortRoll";
-import { answerText, commentRoles, underTheirComments, type CommentRole } from "../questionAnswer";
+import { answerText, commentRoles, openCardComment, underTheirComments, type CommentRole } from "../questionAnswer";
 import { sendComment } from "../commentResumeApi";
 import { sendOnIssue } from "../sendOnApi";
 import { useSplitProposal } from "../splitApi";
@@ -365,14 +365,15 @@ export default function Activity({
   const mentionNames = useMemo(() => candidates.map((entry) => entry.name), [candidates]);
 
   const question = issue.comments.find((comment) => comment.id === issue.pinnedCommentId) ?? null;
+  const shown = openCardComment(issue);
   const roles = useMemo(() => commentRoles(issue), [issue]);
   const entries = useMemo(() => {
     const list: { at: string; comment?: Comment; run?: Run; lumi?: LumiAction }[] = [];
-    if (filter !== "runs") for (const comment of issue.comments) list.push({ at: comment.createdAt, comment });
+    if (filter !== "runs") for (const comment of issue.comments) if (comment.id !== shown?.id) list.push({ at: comment.createdAt, comment });
     if (filter !== "runs") for (const action of issue.lumiActions ?? []) list.push({ at: action.createdAt, lumi: action });
     if (filter !== "comments") for (const run of runs) list.push({ at: run.startedAt ?? run.createdAt ?? "", run });
     return underTheirComments(list.sort((a, b) => b.at.localeCompare(a.at)));
-  }, [issue.comments, issue.lumiActions, runs, filter]);
+  }, [issue.comments, issue.lumiActions, runs, filter, shown?.id]);
   // Runs whose summary the agent also posted as a comment: the comment carries
   // the text — the run card only the run. A pinned question or a server note
   // from the run is not its summary.
@@ -446,7 +447,7 @@ export default function Activity({
         <h3 id="activity-head">
           Activity{" "}
           <span className="dim">
-            · {plural(issue.comments.length, "comment")}, {plural(runs.length, "run")}
+            · {plural(issue.comments.length - (shown ? 1 : 0), "comment")}, {plural(runs.length, "run")}
           </span>
         </h3>
         <Seg<Filter>
@@ -463,7 +464,7 @@ export default function Activity({
       </div>
       <EffortRoll issue={issue} mode={mode} onMode={setMode} onOpen={onOpenTask} />
       {issue.waitsOnSubTasks ? <WaitingOnSubTasks issue={issue} onOpen={onOpenTask} /> : null}
-      {issue.status === "blocked" && !issue.waitsOnSubTasks ? <BlockedQuestion issue={issue} question={question} onChanged={onChanged} onError={onError} /> : null}
+      {issue.status === "blocked" && !issue.waitsOnSubTasks ? <BlockedQuestion issue={issue} question={shown} onChanged={onChanged} onError={onError} /> : null}
       <div className="composer">
         <MentionEditor value={draft} onChange={(value) => onDraft(() => value)} candidates={candidates} onSubmit={() => void send()} />
         <ComposerFoot blocked={issue.status === "blocked"} asked={question?.authorType === "agent" && !issue.waitsOnSubTasks} resumeOffered={!!issue.resumeOffered} disabled={sending || !draft.trim()} onSend={(resume) => void send(resume)} />
@@ -488,7 +489,7 @@ export default function Activity({
             ) : null,
           )}
         </ol>
-      ) : (
+      ) : shown ? null : (
         <p className="dim small">Nothing yet. Comments and agent runs show up here, newest first.</p>
       )}
     </section>

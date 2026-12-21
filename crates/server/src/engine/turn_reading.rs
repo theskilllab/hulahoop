@@ -110,7 +110,7 @@ fn stop_note(model: &str, agent: &str, next: Option<&str>, stop: &Stop) -> Strin
         None => "continue".to_string(),
     };
     format!(
-        "{reader} read {agent}'s closing message as {read} ({p:.2}), though the turn was recorded as done, so the task waits for you instead of going to the next agent. The message is above. Send an answer to {agent} to give it another turn with your answer, or {continue_to} if the turn was finished.",
+        "{reader} read {agent}'s closing message as {read} ({p:.2}), though the turn was recorded as done, so the task waits for you instead of going to the next agent. The message is {agent}'s last message. Send an answer to {agent} to give it another turn with your answer, or {continue_to} if the turn was finished.",
         reader = decision::short_name(model),
         read = stop.read,
         p = stop.probability,
