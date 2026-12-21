@@ -88,6 +88,12 @@
 [data-device="tablet"] .stage { overflow: hidden; }
 [data-device="tablet"] .screen { flex: 1 1 0; min-height: 0; min-width: 0; }
 [data-device="tablet"] .settings-content { overflow-y: auto; }
+/* A header's tools that outgrow the stage scroll sideways, as on the phone, and keep the title in view. */
+[data-device="tablet"] .page-tools {
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
 
 /* The sidebar's column: open with labels, folded to icons. */
 [data-device="tablet"] .shell.tablet { grid-template-columns: 224px minmax(0, 1fr); }
@@ -111,6 +117,20 @@
   max-width: 720px;
   margin-inline: auto;
 }
+
+/* A form is a tall sheet in the middle of the screen, ending above the keyboard. */
+[data-device="tablet"] dialog.settings-dialog:not(.link-tasks-dialog) {
+  inset: 4% 0 auto 0;
+  width: min(720px, 94vw);
+  height: calc(92% - var(--keyboard-h));
+  max-height: none;
+  border-top: 1px solid var(--line);
+  border-radius: var(--r-lg);
+}
+/* The fields take the room between the title and the buttons, and start at the top. */
+[data-device="tablet"] dialog.settings-dialog .settings-form,
+[data-device="tablet"] dialog.settings-dialog .settings-content { flex: 1 1 0; }
+[data-device="tablet"] dialog.settings-dialog .settings-content { align-content: start; }
 
 @media (min-width: 1000px) {
   [data-device="tablet"] { --pane-list-w: 360px; }

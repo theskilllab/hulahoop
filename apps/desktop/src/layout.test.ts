@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import inboxCss from "./components/InboxList.css?raw";
 import railBadgeCss from "./components/RailBadge.css?raw";
+import sheetCss from "./components/Sheet.css?raw";
 import splitPaneCss from "./components/SplitPane.css?raw";
 import subTasksCss from "./components/SubTasksSection.css?raw";
 import welcomeCss from "./components/Welcome.css?raw";
@@ -446,9 +447,41 @@ describe("the tablet stylesheet", () => {
     expect(bodiesFor(tabletCss, `${work} > :not(.side-panel)`).some((body) => declares(body, "width", "var(--pane-list-w)"))).toBe(true);
   });
 
+  it("makes every form but Link tasks a tall centred sheet: min(720px, 94vw) wide, 92% tall above the keyboard", () => {
+    const body = bodiesFor(tabletCss, `${TABLET} dialog.settings-dialog:not(.link-tasks-dialog)`).join(";");
+    for (const [property, value] of [
+      ["width", "min(720px, 94vw)"],
+      ["height", "calc(92% - var(--keyboard-h))"],
+      ["inset", "4% 0 auto 0"],
+      ["max-height", "none"],
+      ["border-radius", "var(--r-lg)"],
+    ]) {
+      expect(body.split(";").some((part) => declares(part, property, value)), `${property}: ${value}`).toBe(true);
+    }
+  });
+
   it("is imported after the phone sheets", () => {
     const at = mainTsx.indexOf("./tablet.css");
     expect(at, "main.tsx imports ./tablet.css").toBeGreaterThan(-1);
     expect(at).toBeGreaterThan(mainTsx.indexOf("./phone.cost.css"));
+  });
+});
+
+describe("the sheet on a tablet", () => {
+  it("is a centred card: min(560px, 92vw) wide, 8% from the top, at most 84% tall, rounded, no home-indicator padding", () => {
+    const body = bodiesFor(sheetCss, `${TABLET} .bottom-sheet`).join(";");
+    for (const [property, value] of [
+      ["width", "min(560px, 92vw)"],
+      ["inset", "8% 0 auto 0"],
+      ["max-height", "calc(84% - var(--keyboard-h))"],
+      ["padding", "0"],
+      ["border-radius", "var(--r-lg)"],
+    ]) {
+      expect(body.split(";").some((part) => declares(part, property, value)), `${property}: ${value}`).toBe(true);
+    }
+  });
+
+  it("keeps the phone's sheet clear of the home indicator", () => {
+    expect(bodiesFor(sheetCss, ".bottom-sheet").some((body) => body.includes("var(--safe-bottom)"))).toBe(true);
   });
 });

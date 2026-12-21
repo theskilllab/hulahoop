@@ -1,6 +1,6 @@
 /**
  * The measuring check's setup: a Vite dev server for the app, a browser on it,
- * and the app at an iPhone's size inside it.
+ * and the app at a device's size inside it (an iPhone unless told otherwise).
  */
 import { expect } from "vitest";
 import { createServer, type ViteDevServer } from "vite";
@@ -25,16 +25,23 @@ async function startVite(): Promise<{ server: ViteDevServer; url: string }> {
   return { server, url: `http://127.0.0.1:${port}` };
 }
 
-/** Starts Vite and the browser and opens the app `width` wide; the first tab screen is up when it resolves. */
-export async function openApp(width = W): Promise<MeasuredApp> {
+/** The app's shell in the frame: a plain browser, or the iPhone and iPad app's. */
+export type MeasureShell = "none" | "mobile";
+
+/** Starts Vite and the browser and opens the app `width` by `height` under `shell`; the first screen is up when it resolves. */
+export async function openApp(width = W, height = H, shell: MeasureShell = "none"): Promise<MeasuredApp> {
   const vite = await startVite();
   let browser: Browser | undefined;
   try {
     browser = await startBrowser();
     const page = browser.session;
-    await page.navigate(`${vite.url}/measure.html?w=${width}`);
+    const shellParam = shell === "mobile" ? "&shell=mobile" : "";
+    await page.navigate(`${vite.url}/measure.html?w=${width}&h=${height}${shellParam}`);
     await page.enterFrame();
-    await waitFor(page, "return !!document.querySelector('.tab-bar') || (window.__measure?.missing.length ?? 0) > 0");
+    await waitFor(
+      page,
+      "return !!document.querySelector('.tab-bar, .tablet-rail') || (window.__measure?.missing.length ?? 0) > 0",
+    );
     const started = browser;
     return {
       page,
@@ -98,6 +105,13 @@ export async function showTab(page: Session, label: string, title: string): Prom
   const clicked = await read<boolean>(page, "click", ".tab-bar-tab", label);
   if (!clicked) throw new Error(`no tab labelled "${label}"`);
   await waitForReading(page, "titled", title);
+  await settle();
+}
+
+/** Picks an iPad sidebar row by the start of its label and waits for it to be the current one. */
+export async function showRail(page: Session, label: string): Promise<void> {
+  await press(page, ".tablet-rail-row", label);
+  await waitForReading(page, "box", '.tablet-rail-row[aria-current="page"]', label);
   await settle();
 }
 
