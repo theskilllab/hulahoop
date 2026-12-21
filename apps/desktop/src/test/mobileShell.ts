@@ -6,7 +6,9 @@ const shellWindow = window as unknown as { __TAURI_INTERNALS__?: Bridge };
 /**
  * Installs the mobile shell's bridge: it answers `shell_info` with
  * `{ kind: "mobile" }` and refuses every other command, as Tauri does for a
- * command the shell does not register. Call `loadShell()` after it.
+ * command the shell does not register. The real shell also has
+ * `set_dock_badge` and `push_environment`; the page ignores their refusal.
+ * Call `loadShell()` after it.
  */
 export function installMobileShell(): Bridge {
   const bridge: Bridge = {

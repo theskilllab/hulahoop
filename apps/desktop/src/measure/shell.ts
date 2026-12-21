@@ -3,7 +3,11 @@
  * and cannot import `vi`: the same answers as `src/test/mobileShell.ts`.
  */
 
-/** Answers `shell_info` with the mobile shell and refuses every other command, as Tauri does for one it does not register. */
+/**
+ * Answers `shell_info` with the mobile shell and refuses every other command,
+ * as Tauri does for one it does not register. The real shell also has
+ * `set_dock_badge` and `push_environment`; the page ignores their refusal.
+ */
 export function installMeasureShell(): void {
   const invoke = (command: string) => {
     if (command === "shell_info") return Promise.resolve({ kind: "mobile" });

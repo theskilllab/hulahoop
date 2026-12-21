@@ -1,7 +1,12 @@
 {
   "identifier": "dev.hulahoop.ui",
   "app": {
-    "windows": [{ "title": "Hulahoop" }]
+    "windows": [{ "title": "Hulahoop" }],
+    "security": {
+      "capabilities": [
+        { "identifier": "push", "windows": ["main"], "permissions": ["notifications:default"] }
+      ]
+    }
   },
   "bundle": {
     "externalBin": [],

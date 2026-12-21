@@ -7,9 +7,10 @@ use tauri::webview::InvokeRequest;
 use tauri::{WebviewWindow, WebviewWindowBuilder};
 
 use super::builder;
+use super::push::environment;
 
-/// Every command the desktop shell registers. None of them may answer on a phone.
-const DESKTOP_COMMANDS: [&str; 12] = [
+/// Every command only the desktop shell registers. None of them may answer on a phone.
+const DESKTOP_COMMANDS: [&str; 11] = [
     "connection",
     "start_drag",
     "set_traffic_lights",
@@ -17,7 +18,6 @@ const DESKTOP_COMMANDS: [&str; 12] = [
     "play_sound",
     "set_theme_menu",
     "set_status",
-    "set_dock_badge",
     "update_check",
     "update_download",
     "update_install",
@@ -35,12 +35,20 @@ fn mobile_window() -> WebviewWindow<MockRuntime> {
 }
 
 fn call(window: &WebviewWindow<MockRuntime>, command: &str) -> Result<Value, Value> {
+    call_with(window, command, json!({}))
+}
+
+fn call_with(
+    window: &WebviewWindow<MockRuntime>,
+    command: &str,
+    args: Value,
+) -> Result<Value, Value> {
     let request = InvokeRequest {
         cmd: command.into(),
         callback: CallbackFn(0),
         error: CallbackFn(1),
         url: "tauri://localhost".parse().expect("a valid url"),
-        body: InvokeBody::default(),
+        body: InvokeBody::Json(args),
         headers: Default::default(),
         invoke_key: INVOKE_KEY.to_string(),
     };
@@ -66,4 +74,27 @@ fn no_desktop_command_is_registered() {
             "{command} was answered or refused for another reason: {refusal}"
         );
     }
+}
+
+#[test]
+fn push_environment_answers_the_build_s_apns_host() {
+    let window = mobile_window();
+    let expected = environment(cfg!(debug_assertions));
+    assert_eq!(call(&window, "push_environment"), Ok(json!(expected)));
+}
+
+// A debug build's device token belongs to APNs' sandbox host, a release build's to production.
+#[test]
+fn environment_is_sandbox_for_a_debug_build_and_production_otherwise() {
+    assert_eq!(environment(true), "sandbox");
+    assert_eq!(environment(false), "production");
+}
+
+#[test]
+fn set_dock_badge_is_answered_on_a_phone() {
+    let window = mobile_window();
+    assert_eq!(
+        call_with(&window, "set_dock_badge", json!({ "count": 3 })),
+        Ok(Value::Null)
+    );
 }

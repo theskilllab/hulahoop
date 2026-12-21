@@ -5,7 +5,7 @@ import Icon from "../Icon";
 import LumiNotes from "../components/LumiNotes";
 import Switch from "../components/Switch";
 import PageHeader from "../PageHeader";
-import { hasDesktopShell } from "../shell";
+import { hasDesktopShell, isMobileShell } from "../shell";
 import { playSound, setSoundsOn, soundsOn } from "../sounds";
 import { applyTheme, resolvedTheme, savedPalette, THEME_GROUPS, THEMES, type ThemeChoice } from "../theme";
 import { closeModal } from "../useModal";
@@ -60,7 +60,11 @@ function Sounds() {
     <Group title="Sounds">
       <GroupRow
         title="Play sounds"
-        sub="We notify you when tasks reach your Inbox or when they are done."
+        sub={
+          isMobileShell()
+            ? "Notifications about your Inbox and finished tasks play a sound."
+            : "We notify you when tasks reach your Inbox or when they are done."
+        }
         trail={<Switch label="Play sounds" checked={on} onChange={toggle} />}
       />
       {hasDesktopShell() ? (

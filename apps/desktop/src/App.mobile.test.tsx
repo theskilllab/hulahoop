@@ -1,8 +1,9 @@
 /**
- * The page under the mobile shell, which registers `shell_info` and nothing
- * else: App must not call a single desktop command, so no updater banner, no
- * local server, no menu, dock, tray, sound or traffic lights. Screens are
- * stand-ins, as in App.menu.test.tsx.
+ * The page under the mobile shell, which registers `shell_info`,
+ * `set_dock_badge` and `push_environment` and loads the notifications plugin:
+ * App must call no other command, so no updater banner, no local server, no
+ * menu, tray, sound or traffic lights. Screens are stand-ins, as in
+ * App.menu.test.tsx.
  */
 import { act, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -65,6 +66,10 @@ const SAVED = { url: "https://hulahoop.example", token: "t" };
 /** Every command but `shell_info`, in the order the page asked for it. */
 let asked: string[] = [];
 
+/** What the mobile shell has besides `shell_info`: the icon's badge, the APNs host and the notifications plugin. */
+const MOBILE_COMMAND = /^(set_dock_badge|push_environment|plugin:notifications\|.+)$/;
+const desktopAsked = () => asked.filter((command) => !MOBILE_COMMAND.test(command));
+
 /** The mobile shell: it knows `shell_info` and refuses everything else, as Tauri does. */
 function installMobileShell(): Bridge {
   const bridge: Bridge = {
@@ -123,7 +128,7 @@ describe("App under the mobile shell", () => {
     render(<App />);
     await screen.findByTestId("screen-tasks");
     await settle();
-    expect(asked).toEqual([]);
+    expect(desktopAsked()).toEqual([]);
     expect(document.querySelector(".update-banner")).toBeNull();
   });
 
@@ -135,6 +140,6 @@ describe("App under the mobile shell", () => {
     expect(api.connect).not.toHaveBeenCalled();
     expect(api.loadWorkspace).not.toHaveBeenCalled();
     expect(screen.getByTestId("screen-connect")).toBeTruthy();
-    expect(asked).toEqual([]);
+    expect(desktopAsked()).toEqual([]);
   });
 });
