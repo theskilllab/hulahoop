@@ -17,3 +17,17 @@
     display: none;
   }
 }
+
+/* A tablet always docks the panel and gives it what the board leaves, from
+   the narrowest tablet up; it outranks the 720px full-width rule. */
+[data-device="tablet"] .side-panel.docked {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  width: auto;
+  max-width: none;
+  z-index: auto;
+  box-shadow: none;
+  animation: none;
+  transition: none;
+}

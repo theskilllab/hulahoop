@@ -16,26 +16,30 @@ export interface PushedDetail {
 /**
  * A list on the left beside the item being read on the right; stacked on
  * narrow windows. Given `pushed`, a phone shows the list alone and pushes the
- * detail over it while it is open.
+ * detail over it while it is open. With `nodetail` (a tablet whose detail
+ * was closed) the list stands alone; a phone that pushes ignores it.
  */
 export default function SplitPane({
   list,
   detail,
   label,
   pushed,
+  nodetail,
 }: {
   list: ReactNode;
   detail: ReactNode;
   label: string;
   pushed?: PushedDetail;
+  nodetail?: boolean;
 }) {
   const pushes = useDevice() === "phone" && pushed !== undefined;
+  const alone = Boolean(nodetail) && !pushes;
   return (
-    <div className={pushes ? "split-pane pushes" : "split-pane"}>
+    <div className={pushes ? "split-pane pushes" : alone ? "split-pane nodetail" : "split-pane"}>
       <div className="split-pane-list" role="region" aria-label={label}>
         {list}
       </div>
-      {!pushes ? <div className="split-pane-detail">{detail}</div> : null}
+      {!pushes && !alone ? <div className="split-pane-detail">{detail}</div> : null}
       {pushes && pushed.open ? <Pushed back={pushed.back} onBack={pushed.onBack}>{detail}</Pushed> : null}
     </div>
   );

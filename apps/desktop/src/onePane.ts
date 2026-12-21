@@ -1,4 +1,6 @@
 import { useSyncExternalStore } from "react";
+import { deviceFor } from "./devices";
+import { isMobileShell } from "./shell";
 
 /**
  * The widest window that shows a pull request's list or its detail, not both.
@@ -11,9 +13,10 @@ function subscribe(onChange: () => void) {
   return () => window.removeEventListener("resize", onChange);
 }
 
-const snapshot = () => window.innerWidth <= PR_ONE_PANE;
+// A tablet always shows the list and the detail together, whatever its width.
+const snapshot = () => window.innerWidth <= PR_ONE_PANE && deviceFor(window.innerWidth, isMobileShell()) !== "tablet";
 
-/** Whether the Pull requests screen shows one pane at a time now; changes as the window is resized. */
+/** Whether the Pull requests screen shows one pane at a time now (never on a tablet); changes as the window is resized. */
 export function useOnePane(): boolean {
   return useSyncExternalStore(subscribe, snapshot);
 }

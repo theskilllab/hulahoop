@@ -39,7 +39,8 @@ function edgeSwipe(target: Element) {
   fireEvent.touchEnd(target, { changedTouches: [{ clientX: 300, clientY: 410 }] });
 }
 
-const noBack = () => expect(screen.queryByRole("button", { name: /back/i })).toBeNull();
+// A word match: a fixture's title says "backoff".
+const noBack = () => expect(screen.queryByRole("button", { name: /\bback\b/i })).toBeNull();
 
 const run = {
   id: "r1",

@@ -98,7 +98,7 @@ beforeEach(async () => {
   api.loadPullRequestSyncStatus.mockResolvedValue({ syncedAt: new Date().toISOString(), problems: [] });
   api.loadGithubAccount.mockResolvedValue(null);
   api.loadConnections.mockResolvedValue([{ id: "github", connected: true }]);
-  api.loadPullRequest.mockImplementation((id: string) => Promise.resolve(detailOf(id === second.id ? second : first)));
+  api.loadPullRequest.mockImplementation((_repoId: string, number: number) => Promise.resolve(detailOf(number === second.number ? second : first)));
   api.syncPullRequests.mockResolvedValue(undefined);
   await atTablet();
 });
@@ -122,7 +122,7 @@ describe("Pull requests on a tablet", () => {
     await screen.findByText("src/pr12.ts");
     await userEvent.click(row(/Log every delivery attempt/));
     await screen.findByText("src/pr13.ts");
-    expect(screen.queryByRole("button", { name: /back/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /\bback\b/i })).toBeNull();
     expect(document.querySelector(".prback")).toBeNull();
   });
 
