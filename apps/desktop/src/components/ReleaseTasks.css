@@ -1,9 +1,11 @@
 /* The ticked task list of the release sheet. */
-.rel-tasks { display: grid; gap: var(--s1); }
-.rel-task-list { margin: 0; padding: 0; list-style: none; border-top: 0.5px solid var(--line); }
+.rel-tasks { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s1); }
+.rel-task-list { margin: 0; padding: 0; list-style: none; border-top: 0.5px solid var(--line); max-height: 160px; overflow-x: hidden; overflow-y: auto; }
 .rel-task-list > li { border-bottom: 0.5px solid var(--line); }
-.rel-task { display: flex; align-items: center; gap: var(--s2); padding: var(--s1) 0; font-size: var(--fs-sm); }
+.rel-task { display: flex; align-items: center; gap: var(--s2); min-height: var(--h-row); padding: 0 var(--s2); font-size: var(--fs-sm); }
+.rel-task input { flex: none; accent-color: var(--accent); }
 .rel-task-key { flex: none; white-space: nowrap; }
-.rel-task-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rel-task-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rel-task-pr { flex: none; white-space: nowrap; font-size: var(--fs-xs); }
 .rel-tasks-hint,
 .rel-tasks-empty { margin: 0; font-size: var(--fs-xs); }

@@ -44,8 +44,8 @@ beforeAll(() => {
 
 const repos = [{ id: "repo-a", name: "app", baseBookmark: "main" } as unknown as Repo];
 const tasks = [
-  { issueId: "i3", key: "EX-3", title: "Sort the inbox by age" },
-  { issueId: "i4", key: "EX-4", title: "Keep the last filter" },
+  { issueId: "i3", key: "EX-3", title: "Sort the inbox by age", status: "done", prNumber: null },
+  { issueId: "i4", key: "EX-4", title: "Keep the last filter", status: "done", prNumber: null },
 ];
 const PLAIN = "- Sort the inbox by age\n- Keep the last filter";
 const WRITTEN = "The inbox sorts by age now.";

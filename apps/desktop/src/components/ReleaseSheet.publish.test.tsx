@@ -42,7 +42,7 @@ beforeAll(() => {
 });
 
 const repos = [{ id: "repo-a", name: "app", baseBookmark: "main" } as unknown as Repo];
-const tasks = [{ issueId: "i3", key: "EX-3", title: "Sort the inbox by age" }];
+const tasks = [{ issueId: "i3", key: "EX-3", title: "Sort the inbox by age", status: "done", prNumber: null }];
 const none = { state: "none", written: false, reason: null, taskCount: 0 } as const;
 const preview: ReleasePreview = { version: "v1.3.0", target: "main", tasks, notes: "App notes.", writing: none };
 

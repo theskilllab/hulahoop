@@ -1,4 +1,5 @@
 import type { ReleaseTask } from "../releaseApi";
+import { StatusIcon } from "./TaskBits";
 import "./ReleaseTasks.css";
 
 interface Props {
@@ -16,7 +17,7 @@ export default function ReleaseTasks({ tasks, leftOut, onTick, disabled = false 
   return (
     <div className="rel-tasks">
       <span className="field-label">
-        In the notes · {ticked} of {tasks.length}
+        Included tasks · {ticked} of {tasks.length}
       </span>
       <ul className="rel-task-list">
         {tasks.map((task) => (
@@ -28,13 +29,15 @@ export default function ReleaseTasks({ tasks, leftOut, onTick, disabled = false 
                 disabled={disabled}
                 onChange={() => onTick(task.issueId)}
               />
+              <StatusIcon status={task.status} />
               <span className="mono muted rel-task-key">{task.key}</span>
               <span className="rel-task-title">{task.title}</span>
+              {task.prNumber !== null ? <span className="muted rel-task-pr">#{task.prNumber}</span> : null}
             </label>
           </li>
         ))}
       </ul>
-      <p className="dim rel-tasks-hint">Unticked tasks stay out of the release notes.</p>
+      <p className="dim rel-tasks-hint">Unticked tasks stay out of the release notes. Use this for fixes you don't want to announce.</p>
     </div>
   );
 }
