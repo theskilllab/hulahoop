@@ -13,6 +13,7 @@ import "./phone.css";
 import "./phone.tasks.css";
 import "./phone.pulls.css";
 import "./phone.cost.css";
+import "./tablet.css";
 
 import { isMobileShell, loadShell, shellKind } from "./shell";
 import { applyTheme, watchSystemTheme } from "./theme";

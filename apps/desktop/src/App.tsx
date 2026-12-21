@@ -67,9 +67,12 @@ import { navName } from "./railCount";
 import RailBadge from "./components/RailBadge";
 import { applyTheme, THEMES } from "./theme";
 import { isMobileShell } from "./shell";
-import { navOf, SCREEN_INFO, screenLabelOf, shows, showsView, type ScreenName } from "./devices";
+import { navOf, SCREEN_INFO, screenLabelOf, shows, stageShows, type ScreenName } from "./devices";
 import { useDevice } from "./useDevice";
 import TabBar from "./components/TabBar";
+import TabletRail from "./components/TabletRail";
+import { useRailFold } from "./railFold";
+import { useLookedAt } from "./lumiContext";
 
 /** The tables behind what the rail and the board draw: tasks, runs, shelves and counts. */
 const SHELL_TABLES = [
@@ -103,6 +106,8 @@ type View =
   | { name: "prs" }
   | { name: "activity" }
   | { name: "issue"; id: string }
+  | { name: "lumi" }
+  | { name: "settings" }
   | { name: "connect" };
 
 const RAIL_KEY = "hulahoop.rail";
@@ -179,12 +184,19 @@ export default function App() {
   const [creatingWorkspace, setCreatingWorkspace] = useState(false);
   const settingsReturnFocus = useRef<HTMLElement | null>(null);
   const device = useDevice();
+  const tablet = device === "tablet";
+  const fold = useRailFold();
+  const [lumiUnread, setLumiUnread] = useState(0);
   const workspaceSettings = shows(device, "workspace-settings");
   const openSettings = useCallback((tab: "personal" | "workspace" = "personal") => {
     settingsReturnFocus.current = document.activeElement as HTMLElement | null;
     setPalette(false);
+    // A tablet's Settings is a screen with the personal settings only, whatever tab was asked for.
+    if (tablet) return setView({ name: "settings" });
     setSettingsTab(workspaceSettings ? tab : "personal");
-  }, [workspaceSettings]);
+  }, [tablet, workspaceSettings]);
+  /** Lumi on a tablet is a screen; elsewhere it is the panel over the page. */
+  const showLumi = () => (tablet ? setView({ name: "lumi" }) : setLumi(true));
 
   useEffect(() => {
     document.documentElement.dataset.device = device;
@@ -192,8 +204,14 @@ export default function App() {
 
   // A screen the device does not have falls back to Tasks.
   useEffect(() => {
-    if (!showsView(device, view.name)) setView({ name: "tasks" });
+    if (!stageShows(device, view.name)) setView({ name: "tasks" });
   }, [device, view.name]);
+  // Settings opened at a phone width stays open as the tablet's screen, so the dialog never mounts there.
+  useEffect(() => {
+    if (!tablet || !settingsTab) return;
+    setSettingsTab(null);
+    setView({ name: "settings" });
+  }, [tablet, settingsTab]);
   const openPersonalSettings = useCallback(() => openSettings("personal"), [openSettings]);
   const closeSettings = () => {
     setSettingsTab(null);
@@ -361,12 +379,12 @@ export default function App() {
     }
     if (!workspace || !connected || view.name === "connect" || settingsTab) return;
     if (id === "settings") return openSettings();
-    if (id === "view.sidebar") return toggleRail();
+    if (id === "view.sidebar") return tablet ? fold.toggle() : toggleRail();
     if (id === "view.search") return setPalette((was) => !was);
-    if (id === "view.lumi") return setLumi((was) => !was);
+    if (id === "view.lumi") return tablet ? showLumi() : setLumi((was) => !was);
     const status = statusTarget(id);
     // The menu bar's Ask Lumi always opens, where the View menu's item toggles.
-    if (status?.kind === "lumi") return setLumi(true);
+    if (status?.kind === "lumi") return showLumi();
     if (document.querySelector("dialog[open]")) return;
     if (id === "new.task" || status?.kind === "new_task") return setCreatingTask(true);
     if (status) {
@@ -460,6 +478,15 @@ export default function App() {
       : openDetail?.id === view.id
         ? openDetail
         : (issues.find((issue) => issue.id === view.id) ?? null);
+  /** What Lumi is told the person is looking at. */
+  const lumiContext = useLookedAt(
+    view.name === "issue" && openIssue
+      ? `Task ${openIssue.key} — ${openIssue.title}`
+      : view.name === "tasks"
+        ? "the board"
+        : view.name,
+    view.name === "lumi",
+  );
   const filterProjectId = projectFilter.find((id) => id !== "none") ?? null;
   const project = useMemo(
     () => projects.find((entry) => entry.id === filterProjectId) ?? projects[0] ?? null,
@@ -540,19 +567,86 @@ export default function App() {
 
   const initial = workspaces.find((entry) => entry.id === workspace.id)?.name?.[0] ?? "H";
 
-  /** What Lumi is told the person is looking at. */
-  const lumiContext =
-    view.name === "issue" && openIssue
-      ? `Task ${openIssue.key} — ${openIssue.title}`
-      : view.name === "tasks"
-        ? "the board"
-        : view.name;
+  /** The workspace button and its menu, at the end of either sidebar. */
+  const workspaceFooter = (folded: boolean) => (
+    <footer className="ws-foot">
+      <button
+        className="ws-btn"
+        onClick={() => setWsMenu(!wsMenu)}
+        aria-haspopup="menu"
+        aria-expanded={wsMenu}
+        title={folded ? workspace.name : "Switch workspace"}
+      >
+        <span className="ws-av">{initial}</span>
+        {!folded ? (
+          <>
+            <span className="ws-name">{workspace.name}</span>
+            <Icon name="updown" size={13} />
+          </>
+        ) : null}
+      </button>
+
+      {wsMenu ? (
+        <WorkspaceMenu
+          workspaces={workspaces}
+          currentId={workspace.id}
+          onSwitch={(id) => void switchWorkspace(id)}
+          onSettings={() => {
+            setWsMenu(false);
+            openSettings();
+          }}
+          onCreate={() => {
+            setWsMenu(false);
+            setPalette(false);
+            setCreatingWorkspace(true);
+          }}
+          onLogOut={() => void logOut()}
+        />
+      ) : null}
+    </footer>
+  );
+
+  const shellClass = phone ? "shell phone" : tablet ? (fold.open ? "shell tablet" : "shell tablet rail-folded") : collapsed ? "shell collapsed" : "shell";
+  const lumiPanel = (
+    <Lumi
+      workspace={workspace}
+      context={lumiContext}
+      open={tablet ? view.name === "lumi" : lumi}
+      screen={tablet}
+      onToggle={setLumi}
+      onUnread={setLumiUnread}
+      onActed={() => void refresh()}
+      onOpenSettings={tablet ? undefined : () => openSettings("workspace")}
+      onOpenIssue={(id) => {
+        if (phone) setLumi(false);
+        setView({ name: "issue", id });
+      }}
+      onOpenArtifact={(id) => {
+        setOpenArtifactId(id);
+        setView({ name: "artifacts" });
+      }}
+      onOpenRoutine={(id) => setView({ name: "routines", selected: id })}
+      focusMessage={lumiFocus}
+      onFocused={() => setLumiFocus(null)}
+      back={phone ? screenLabelOf(view.name) : undefined}
+    />
+  );
 
   return (
-    <div className={phone ? "shell phone" : collapsed ? "shell collapsed" : "shell"}>
+    <div className={shellClass}>
       <ConnectionBanner onSignIn={() => void logOut()} />
       <UpdateBanner />
-      {phone ? null : <aside className={collapsed ? "rail collapsed" : "rail"}>
+      {tablet ? (
+        <TabletRail
+          open={fold.open}
+          onToggle={fold.toggle}
+          current={view.name === "issue" ? "tasks" : view.name}
+          counts={{ inbox: inboxCount, prs: openPrs, lumi: lumiUnread }}
+          onPick={(name) => (name === "settings" ? openSettings() : setView({ name } as View))}
+          footer={workspaceFooter(!fold.open)}
+        />
+      ) : null}
+      {phone || tablet ? null : <aside className={collapsed ? "rail collapsed" : "rail"}>
         <div className="brand" data-drag>
           {collapsed ? null : <Logo />}
           {collapsed ? null : <span className="name">Hulahoop</span>}
@@ -590,41 +684,7 @@ export default function App() {
           })}
         </nav>
 
-        <footer className="ws-foot">
-          <button
-            className="ws-btn"
-            onClick={() => setWsMenu(!wsMenu)}
-            aria-haspopup="menu"
-            aria-expanded={wsMenu}
-            title={collapsed ? workspace.name : "Switch workspace"}
-          >
-            <span className="ws-av">{initial}</span>
-            {!collapsed ? (
-              <>
-                <span className="ws-name">{workspace.name}</span>
-                <Icon name="updown" size={13} />
-              </>
-            ) : null}
-          </button>
-
-          {wsMenu ? (
-            <WorkspaceMenu
-              workspaces={workspaces}
-              currentId={workspace.id}
-              onSwitch={(id) => void switchWorkspace(id)}
-              onSettings={() => {
-                setWsMenu(false);
-                openSettings();
-              }}
-              onCreate={() => {
-                setWsMenu(false);
-                setPalette(false);
-                setCreatingWorkspace(true);
-              }}
-              onLogOut={() => void logOut()}
-            />
-          ) : null}
-        </footer>
+        {workspaceFooter(collapsed)}
       </aside>}
 
       {palette ? (
@@ -714,7 +774,7 @@ export default function App() {
             onChanged={reloadRoutines}
             onOpenReport={(messageId) => {
               setLumiFocus(messageId);
-              setLumi(true);
+              showLumi();
             }}
           />
         )}
@@ -812,6 +872,17 @@ export default function App() {
           />
         )}
 
+        {tablet && view.name === "settings" && (
+          <PhoneSettings
+            key={workspace.id}
+            tablet
+            workspace={workspace}
+            onChanged={reload}
+            onSignOut={() => void logOut()}
+          />
+        )}
+
+        {tablet ? lumiPanel : null}
       </main>
 
       {phone && !lumi ? (
@@ -887,26 +958,7 @@ export default function App() {
         />
       )}
 
-      <Lumi
-        workspace={workspace}
-        context={lumiContext}
-        open={lumi}
-        onToggle={setLumi}
-        onActed={() => void refresh()}
-        onOpenSettings={() => openSettings("workspace")}
-        onOpenIssue={(id) => {
-          if (phone) setLumi(false);
-          setView({ name: "issue", id });
-        }}
-        onOpenArtifact={(id) => {
-          setOpenArtifactId(id);
-          setView({ name: "artifacts" });
-        }}
-        onOpenRoutine={(id) => setView({ name: "routines", selected: id })}
-        focusMessage={lumiFocus}
-        onFocused={() => setLumiFocus(null)}
-        back={phone ? screenLabelOf(view.name) : undefined}
-      />
+      {tablet ? null : lumiPanel}
     </div>
   );
 }

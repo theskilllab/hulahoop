@@ -313,6 +313,7 @@
     },
     "clearGithubToken": {
       "screens": [
+        "Phone settings",
         "Settings"
       ],
       "types": []
@@ -386,6 +387,7 @@
       },
       "screens": [
         "Api tokens",
+        "Phone settings",
         "Settings"
       ],
       "types": [
@@ -1610,6 +1612,7 @@
       },
       "screens": [
         "Api tokens",
+        "Phone settings",
         "Settings"
       ],
       "types": [
@@ -1855,6 +1858,7 @@
         "validatedAt": {}
       },
       "screens": [
+        "Phone settings",
         "Settings"
       ],
       "types": [
@@ -2564,6 +2568,7 @@
       },
       "screens": [
         "Api tokens",
+        "Phone settings",
         "Settings"
       ],
       "types": []
@@ -2690,6 +2695,7 @@
         "validatedAt": {}
       },
       "screens": [
+        "Phone settings",
         "Pull requests",
         "Settings"
       ],

@@ -331,3 +331,67 @@ describe("the pushed Inbox detail", () => {
     expect(bodiesFor(splitPaneCss, ".split-pane-scroll").join(";")).toMatch(/var\(--safe-bottom\)/);
   });
 });
+
+// Contract: the iPad plan's `src/tablet.css` (D8) and the grid it gives the sidebar.
+// Read through a glob so the file's absence fails these tests, not the others.
+const tabletSheets = import.meta.glob<string>("./tablet.css", { query: "?raw", import: "default", eager: true });
+const tabletCss = tabletSheets["./tablet.css"] ?? "";
+const mainSources = import.meta.glob<string>("./main.tsx", { query: "?raw", import: "default", eager: true });
+const mainTsx = mainSources["./main.tsx"] ?? "";
+const TABLET = '[data-device="tablet"]';
+
+describe("the tablet stylesheet", () => {
+  it("exists and is read as text by the tests", () => {
+    expect(tabletCss.trim().length).toBeGreaterThan(0);
+  });
+
+  it("scopes every selector to the tablet, with no width media query", () => {
+    const all = rules(tabletCss);
+    expect(all.length).toBeGreaterThan(0);
+    for (const rule of all) for (const selector of rule.selectors) expect(selector.startsWith(TABLET), selector).toBe(true);
+    expect(tabletCss).not.toMatch(/@media[^{]*width/);
+  });
+
+  it("re-values the tokens for touch: 16px body text and 44px tap targets, without the tab bar's", () => {
+    const tokens = bodiesFor(tabletCss, TABLET).join(";");
+    expect(declares(tokens.split(";").find((part) => part.includes("--fs-body")) ?? "", "--fs-body", "16px")).toBe(true);
+    expect(declares(tokens.split(";").find((part) => part.includes("--h-tap")) ?? "", "--h-tap", "44px")).toBe(true);
+    expect(tokens).not.toMatch(/--tabbar-/);
+    expect(tokens).toMatch(/(^|[;\s])text-size-adjust:\s*100%/);
+  });
+
+  it("gives buttons and controls a tap floor of --h-tap", () => {
+    const floor = rules(tabletCss).filter(
+      (rule) => rule.selectors.some((selector) => selector.startsWith(`${TABLET} :is(`) && selector.includes("button")) && declares(rule.body, "min-height", "var(--h-tap)"),
+    );
+    expect(floor.length).toBeGreaterThan(0);
+  });
+
+  it("sets fields at 16px, so iOS does not zoom into them", () => {
+    const fields = rules(tabletCss).filter(
+      (rule) => rule.selectors.some((selector) => selector.startsWith(`${TABLET} input`)) && declares(rule.body, "font-size", "var(--fs-body)"),
+    );
+    expect(fields.length).toBeGreaterThan(0);
+  });
+
+  it("hides keyboard hints, since the mobile shell has no shortcuts", () => {
+    expect(bodiesFor(tabletCss, `${TABLET} kbd`).some((body) => declares(body, "display", "none"))).toBe(true);
+  });
+
+  it("never scrolls the page", () => {
+    expect(bodiesFor(tabletCss, `${TABLET} body`).some((body) => declares(body, "overflow", "hidden"))).toBe(true);
+  });
+
+  it("gives the sidebar a 224px column open and a 76px column folded", () => {
+    const open = bodiesFor(tabletCss, `${TABLET} .shell.tablet`).join(";");
+    const folded = bodiesFor(tabletCss, `${TABLET} .shell.tablet.rail-folded`).join(";");
+    expect(open).toMatch(/grid-template-columns:[^;]*\b224px\b/);
+    expect(folded).toMatch(/grid-template-columns:[^;]*\b76px\b/);
+  });
+
+  it("is imported after the phone sheets", () => {
+    const at = mainTsx.indexOf("./tablet.css");
+    expect(at, "main.tsx imports ./tablet.css").toBeGreaterThan(-1);
+    expect(at).toBeGreaterThan(mainTsx.indexOf("./phone.cost.css"));
+  });
+});

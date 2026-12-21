@@ -71,7 +71,8 @@ const MAC_SCREENS: readonly ScreenName[] = [
 /** The screens each device shows, in the order of its navigation. */
 export const DEVICE_SCREENS: Record<Device, readonly ScreenName[]> = {
   desktop: MAC_SCREENS,
-  // Workspace settings are a Mac-only screen; the iPad layout is not built yet.
+  // Workspace settings are a Mac-only screen. The tablet's sidebar draws
+  // TABLET_RAIL, and its stage draws Lumi and Settings as screens (stageShows).
   tablet: MAC_SCREENS.filter((name) => name !== "workspace-settings"),
   phone: ["inbox", "tasks", "prs", "cost", "settings", "lumi"],
 };
@@ -92,6 +93,24 @@ export function showsView(device: Device, view: string): boolean {
   if (view === "connect") return true;
   const screen = view === "issue" ? "tasks" : view;
   return (DEVICE_SCREENS[device] as readonly string[]).includes(screen);
+}
+
+/** From this width the tablet's sidebar starts open; below it, folded to icons. */
+export const RAIL_OPEN_FROM = 1000;
+
+/** The tablet sidebar's rows, in order: the main group, then the group named Workspace. */
+export const TABLET_RAIL: { main: readonly ScreenName[]; workspace: readonly ScreenName[] } = {
+  main: ["inbox", "tasks", "lumi", "prs", "cost"],
+  workspace: ["projects", "milestones", "artifacts", "agents", "skills", "routines", "workflow", "activity", "connectors", "settings"],
+};
+
+/** Views only a tablet draws in its stage; elsewhere Lumi is the pill or a full screen, and Settings a dialog. */
+const TABLET_STAGE_ONLY: readonly string[] = ["lumi", "settings"];
+
+/** True when App's stage draws `view` on `device`: as `showsView`, except that Lumi and Settings are screens on a tablet only. */
+export function stageShows(device: Device, view: string): boolean {
+  if (TABLET_STAGE_ONLY.includes(view)) return device === "tablet";
+  return showsView(device, view);
 }
 
 /** Screens reached from somewhere other than the navigation on every device. */
