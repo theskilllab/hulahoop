@@ -12,6 +12,8 @@ import {
 } from "../api";
 import Icon from "../Icon";
 import PageHeader from "../PageHeader";
+import DetailPane from "../components/DetailPane";
+import { useDetailPane } from "../detailPane";
 import { RichText } from "../components/prose";
 
 /** The file a new skill starts from, so the front matter is right without being
@@ -73,6 +75,7 @@ export default function Skills({ workspaceId }: { workspaceId: string }) {
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const pane = useDetailPane("skills");
   // "Saves as you type" is a promise the pane keeps: a pause in typing writes,
   // and so does leaving the skill for another one.
   const [status, setStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
@@ -228,6 +231,12 @@ export default function Skills({ workspaceId }: { workspaceId: string }) {
     }
   }
 
+  // Closing unmounts the editor; the last edit must not wait on the timer.
+  function closeDetail() {
+    flush();
+    pane.close();
+  }
+
   function edit(change: Partial<Skill>) {
     if (!skill) return;
     setSkills((all) => all.map((entry) => (entry.id === skill.id ? { ...entry, ...change } : entry)));
@@ -250,7 +259,7 @@ export default function Skills({ workspaceId }: { workspaceId: string }) {
 
       {error ? <p className="error">{error}</p> : null}
 
-      <div className="skills-body">
+      <div className={pane.open ? "skills-body" : "skills-body nodetail"}>
         <div className="skills-roster">
           <p className="skill-meta">
             Skills are shared. Put one on as many agents as you like. AGENTS.md is read on every
@@ -261,11 +270,12 @@ export default function Skills({ workspaceId }: { workspaceId: string }) {
               key={entry.id}
               type="button"
               className="skill"
-              aria-selected={selected === entry.id}
+              aria-selected={pane.open && selected === entry.id}
               onClick={() => {
                 flush();
                 setSelected(entry.id);
                 setConfirmDelete(null);
+                pane.show();
               }}
             >
               <strong className="truncate">{entry.name}</strong>
@@ -279,118 +289,122 @@ export default function Skills({ workspaceId }: { workspaceId: string }) {
           ))}
         </div>
 
-        {skill ? (
-          <div className="skills-pane">
-            <div>
-              <h2>{skill.name}</h2>
-              {skill.description ? <p className="skill-desc title">{skill.description}</p> : null}
-              {issues.length ? (
-                <ul className="skill-issues" role="alert">
-                  {issues.map((issue) => (
-                    <li key={issue}>{issue}</li>
-                  ))}
-                </ul>
-              ) : null}
-            </div>
-
-            <div className="field">
-              <div className="row spread">
-                <span className="field-label" id={`skill-used-${skill.id}`}>
-                  Used by
-                </span>
-                <span className="skill-meta">
-                  {carried(skill.id).length} of {roster.length} agents
-                </span>
-              </div>
-              <div className="tgl-group" role="group" aria-labelledby={`skill-used-${skill.id}`}>
-                {roster.map((agent) => {
-                  const carries = agent.skills.some((picked) => picked.id === skill.id);
-                  return (
-                    <button
-                      key={agent.id}
-                      type="button"
-                      className="tgl"
-                      aria-pressed={carries}
-                      onClick={() => void toggle(agent.id, skill.id)}
-                    >
-                      {agent.name}
-                    </button>
-                  );
-                })}
-              </div>
-              <p className="skill-meta">
-                Edit the text once and every agent that uses this skill gets the change.
-              </p>
-            </div>
-
-              <>
-                <div className="field">
-                  <span className="field-label">Name</span>
-                  <input type="text" value={skill.name} onChange={(event) => edit({ name: event.target.value })} />
-                </div>
-                <div className="field">
-                  <span className="field-label">Description</span>
-                  <input
-                    type="text"
-                    placeholder="one line: the task it fits"
-                    value={skill.description}
-                    onChange={(event) => edit({ description: event.target.value })}
-                  />
-                </div>
-                <div className="field">
-                  <div className="row spread">
-                    <span className="field-label">SKILL.md</span>
-                    <span className={status === "error" ? "skill-meta bad" : "skill-meta"}>
-                      {status === "saving"
-                        ? "Saving…"
-                        : status === "saved"
-                          ? "Saved"
-                          : status === "error"
-                            ? "Not saved"
-                            : "Saves as you type"}
-                    </span>
-                  </div>
-                  <RichText
-                    value={skill.source}
-                    ariaLabel={`${skill.name} body`}
-                    placeholder="The knowledge itself, in markdown."
-                    minHeight={320}
-                    onChange={(source) => edit({ source })}
-                  />
-                </div>
-                <div className="row">
-                  {confirmDelete === skill.id ? null : (
-                    <button className="ghost" disabled={busy} onClick={() => setConfirmDelete(skill.id)}>
-                      Delete skill
-                    </button>
-                  )}
-                </div>
-                {confirmDelete === skill.id ? (
-                  <div className="review-bar" role="alert">
-                    <span className="od-fill">
-                      <strong>Delete “{skill.name}”?</strong>{" "}
-                      {carried(skill.id).length
-                        ? `${plural(carried(skill.id).length, "agent")} will lose it.`
-                        : "No agent uses it."}
-                    </span>
-                    <button className="ghost" onClick={() => setConfirmDelete(null)}>
-                      Cancel
-                    </button>
-                    <button className="danger" disabled={busy} onClick={() => void remove(skill)}>
-                      Delete
-                    </button>
-                  </div>
+        {pane.open ? (
+          <DetailPane closable={pane.closable} title="Skill" label="Close Skills detail" onClose={closeDetail}>
+          {skill ? (
+            <div className="skills-pane">
+              <div>
+                <h2>{skill.name}</h2>
+                {skill.description ? <p className="skill-desc title">{skill.description}</p> : null}
+                {issues.length ? (
+                  <ul className="skill-issues" role="alert">
+                    {issues.map((issue) => (
+                      <li key={issue}>{issue}</li>
+                    ))}
+                  </ul>
                 ) : null}
-              </>
-          </div>
-        ) : (
-          <div className="skills-pane">
-            <div className="empty">
-              <strong>No skills yet</strong>
-              <span className="dim small">Create one to share a way of working between agents.</span>
+              </div>
+
+              <div className="field">
+                <div className="row spread">
+                  <span className="field-label" id={`skill-used-${skill.id}`}>
+                    Used by
+                  </span>
+                  <span className="skill-meta">
+                    {carried(skill.id).length} of {roster.length} agents
+                  </span>
+                </div>
+                <div className="tgl-group" role="group" aria-labelledby={`skill-used-${skill.id}`}>
+                  {roster.map((agent) => {
+                    const carries = agent.skills.some((picked) => picked.id === skill.id);
+                    return (
+                      <button
+                        key={agent.id}
+                        type="button"
+                        className="tgl"
+                        aria-pressed={carries}
+                        onClick={() => void toggle(agent.id, skill.id)}
+                      >
+                        {agent.name}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="skill-meta">
+                  Edit the text once and every agent that uses this skill gets the change.
+                </p>
+              </div>
+
+                <>
+                  <div className="field">
+                    <span className="field-label">Name</span>
+                    <input type="text" value={skill.name} onChange={(event) => edit({ name: event.target.value })} />
+                  </div>
+                  <div className="field">
+                    <span className="field-label">Description</span>
+                    <input
+                      type="text"
+                      placeholder="one line: the task it fits"
+                      value={skill.description}
+                      onChange={(event) => edit({ description: event.target.value })}
+                    />
+                  </div>
+                  <div className="field">
+                    <div className="row spread">
+                      <span className="field-label">SKILL.md</span>
+                      <span className={status === "error" ? "skill-meta bad" : "skill-meta"}>
+                        {status === "saving"
+                          ? "Saving…"
+                          : status === "saved"
+                            ? "Saved"
+                            : status === "error"
+                              ? "Not saved"
+                              : "Saves as you type"}
+                      </span>
+                    </div>
+                    <RichText
+                      value={skill.source}
+                      ariaLabel={`${skill.name} body`}
+                      placeholder="The knowledge itself, in markdown."
+                      minHeight={320}
+                      onChange={(source) => edit({ source })}
+                    />
+                  </div>
+                  <div className="row">
+                    {confirmDelete === skill.id ? null : (
+                      <button className="ghost" disabled={busy} onClick={() => setConfirmDelete(skill.id)}>
+                        Delete skill
+                      </button>
+                    )}
+                  </div>
+                  {confirmDelete === skill.id ? (
+                    <div className="review-bar" role="alert">
+                      <span className="od-fill">
+                        <strong>Delete “{skill.name}”?</strong>{" "}
+                        {carried(skill.id).length
+                          ? `${plural(carried(skill.id).length, "agent")} will lose it.`
+                          : "No agent uses it."}
+                      </span>
+                      <button className="ghost" onClick={() => setConfirmDelete(null)}>
+                        Cancel
+                      </button>
+                      <button className="danger" disabled={busy} onClick={() => void remove(skill)}>
+                        Delete
+                      </button>
+                    </div>
+                  ) : null}
+                </>
             </div>
-          </div>
-        )}
+          ) : (
+            <div className="skills-pane">
+              <div className="empty">
+                <strong>No skills yet</strong>
+                <span className="dim small">Create one to share a way of working between agents.</span>
+              </div>
+            </div>
+          )}
+          </DetailPane>
+        ) : null}
       </div>
 
       {creating ? (
@@ -401,6 +415,7 @@ export default function Skills({ workspaceId }: { workspaceId: string }) {
           onClose={() => setCreating(false)}
           onCreated={async (id) => {
             setCreating(false);
+            pane.show();
             await reload(id);
           }}
         />

@@ -15,6 +15,11 @@ export function requestRelease(request: ReleaseRequest): void {
   pending = request;
 }
 
+/** Whether a release request is waiting. */
+export function releaseWaiting(): boolean {
+  return pending !== null;
+}
+
 /** The waiting request, handed over once. */
 export function takeRequest(): ReleaseRequest | null {
   const request = pending;

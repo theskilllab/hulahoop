@@ -61,7 +61,7 @@ describe("Skills on a tablet", () => {
     expect(detail.querySelector(".detail-pane-title")?.textContent).toBe("Skill");
     expect(within(detail).getByRole("button", { name: "Close Skills detail" })).toBeTruthy();
     expect(detail.contains(pane())).toBe(true);
-    expect(within(detail).getByRole("heading", { name: "tests-first" })).toBeTruthy();
+    expect(within(detail).getByRole("heading", { level: 2, name: "tests-first" })).toBeTruthy();
     expect(body().classList.contains("nodetail")).toBe(false);
     expect(marked().map((row) => row.textContent?.includes("tests-first"))).toEqual([true]);
   });
@@ -83,7 +83,7 @@ describe("Skills on a tablet", () => {
     await userEvent.click(closeButton()!);
     await userEvent.click(rowFor("careful-review"));
     expect(body().classList.contains("nodetail")).toBe(false);
-    expect(within(pane()!).getByRole("heading", { name: "careful-review" })).toBeTruthy();
+    expect(within(pane()!).getByRole("heading", { level: 2, name: "careful-review" })).toBeTruthy();
     expect(closeButton()).toBeTruthy();
     expect(marked().map((row) => row.textContent?.includes("careful-review"))).toEqual([true]);
   });

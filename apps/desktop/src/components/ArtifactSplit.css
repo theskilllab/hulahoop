@@ -1,0 +1,12 @@
+.screen.page > .asplit { padding: 0; }
+.asplit { flex: 1 1 0; min-height: 0; display: grid; grid-template-columns: var(--pane-list-w) minmax(0, 1fr); }
+.asplit.nodetail { grid-template-columns: minmax(0, 1fr); }
+.asplit-list { overflow-y: auto; min-height: 0; border-right: 1px solid var(--line); }
+.asplit.nodetail .asplit-list { border-right: 0; }
+.asplit-detail { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+/* Beside an open artifact a row is its first column, with no head. */
+.asplit:not(.nodetail) .arow { grid-template-columns: minmax(0, 1fr); }
+.asplit:not(.nodetail) .arow > :nth-child(n + 2),
+.asplit:not(.nodetail) .arow.head { display: none; }
+/* The pane is too narrow for the side column: it goes under the content. */
+.asplit .art-detail { grid-template-columns: minmax(0, 1fr); overflow-y: auto; }

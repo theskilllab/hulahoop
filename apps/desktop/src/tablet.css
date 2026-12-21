@@ -139,7 +139,10 @@
 [data-device="tablet"] .msplit { flex: 1 1 0; }
 [data-device="tablet"] .mslist { max-height: none; border-right: 1px solid var(--line); border-bottom: 0; }
 [data-device="tablet"] .split-pane.nodetail .split-pane-list,
-[data-device="tablet"] .prsplit.nodetail .prlist { border-right: 0; }
+[data-device="tablet"] .prsplit.nodetail .prlist,
+[data-device="tablet"] .split.nodetail .roster,
+[data-device="tablet"] .msplit.nodetail .mslist,
+[data-device="tablet"] .skills-body.nodetail .skills-roster { border-right: 0; }
 
 /* An open task docked beside the board or list, from the narrowest tablet up. */
 [data-device="tablet"] .tasks-screen > .tasks-work:has(> .side-panel.docked) { flex-direction: row; }

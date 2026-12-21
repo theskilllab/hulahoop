@@ -7,6 +7,9 @@ import LinkTasksDialog from "../components/LinkTasksDialog";
 import ActiveAllSeg from "../components/ActiveAllSeg";
 import NewMilestoneDialog from "../components/NewMilestoneDialog";
 import MilestoneReleases from "../components/MilestoneReleases";
+import DetailPane from "../components/DetailPane";
+import { useDetailPane } from "../detailPane";
+import { releaseWaiting } from "../releaseOpen";
 import { MarkdownView } from "../components/prose";
 import { daysUntilDue, parseDate } from "../milestoneDue";
 import { useShowAllMilestones } from "../milestoneScope";
@@ -93,6 +96,12 @@ export default function Milestones({ workspaceId, projects, milestones, issues, 
   const [actionError, setActionError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [showAll, setShowAll] = useShowAllMilestones();
+  const pane = useDetailPane("milestones");
+  const { show } = pane;
+  // The releases section takes a waiting request, and it is only mounted while the pane is open.
+  useEffect(() => {
+    if (releaseWaiting()) show();
+  }, [show]);
 
   /** Run a mutation from the detail pane; a failure is shown there instead of vanishing. */
   async function act(change: () => Promise<unknown>, refreshOnError = false) {
@@ -167,6 +176,7 @@ export default function Milestones({ workspaceId, projects, milestones, issues, 
   const showMilestone = (id: string) => {
     if (!visible.some((entry) => entry.id === id)) setShowAll(true);
     setSelected(id);
+    show();
   };
   const members = current
     ? issues.filter((issue) => issue.milestoneId === current.id).sort((a, b) => statusRank(order, a.status) - statusRank(order, b.status))
@@ -212,13 +222,14 @@ export default function Milestones({ workspaceId, projects, milestones, issues, 
           projects={projects}
           onCreated={async (created) => {
             setSelected(created.id);
+            show();
             await onChanged();
           }}
           onClose={() => setCreating(false)}
         />
       ) : null}
 
-      <div className="msplit">
+      <div className={pane.open ? "msplit" : "msplit nodetail"}>
         <div className="mslist">
           {ordered.length === 0 && (
             <div className="empty">
@@ -239,10 +250,11 @@ export default function Milestones({ workspaceId, projects, milestones, issues, 
                 key={entry.id}
                 type="button"
                 className="msrow"
-                aria-current={entry.id === current?.id}
+                aria-current={pane.open && entry.id === current?.id}
                 onClick={() => {
                   setSelected(entry.id);
                   setActionError(null);
+                  show();
                 }}
               >
                 <span className="od-row">
@@ -274,31 +286,35 @@ export default function Milestones({ workspaceId, projects, milestones, issues, 
           })}
         </div>
 
-        <div className="msdetail">
-          {current ? (
-            <Detail
-              milestone={current}
-              columns={columns}
-              order={order}
-              members={members}
-              candidates={candidates}
-              files={files}
-              milestoneTitles={new Map(milestones.map((entry) => [entry.id, entry.title]))}
-              project={projects.find((entry) => entry.id === current.projectId)}
-              busy={busy}
-              error={actionError}
-              linking={linking === current.id}
-              setLinking={(on) => setLinking(on ? current.id : null)}
-              onToggle={() => void close(current.id, current.status === "open" ? "closed" : "open")}
-              onLink={(issueIds) => void link(issueIds, current.id)}
-              onUnlink={(issueId) => void unlink(issueId)}
-              onOpenIssue={onOpenIssue}
-              onOpenArtifacts={onOpenArtifacts}
-              onNewArtifact={() => onNewArtifact(current.id)}
-              releases={<MilestoneReleases milestone={current} projects={projects} releases={releases} onSelect={showMilestone} />}
-            />
-          ) : null}
-        </div>
+        {pane.open ? (
+          <DetailPane closable={pane.closable} title="Milestone" label="Close Milestones detail" onClose={pane.close}>
+          <div className="msdetail">
+            {current ? (
+              <Detail
+                milestone={current}
+                columns={columns}
+                order={order}
+                members={members}
+                candidates={candidates}
+                files={files}
+                milestoneTitles={new Map(milestones.map((entry) => [entry.id, entry.title]))}
+                project={projects.find((entry) => entry.id === current.projectId)}
+                busy={busy}
+                error={actionError}
+                linking={linking === current.id}
+                setLinking={(on) => setLinking(on ? current.id : null)}
+                onToggle={() => void close(current.id, current.status === "open" ? "closed" : "open")}
+                onLink={(issueIds) => void link(issueIds, current.id)}
+                onUnlink={(issueId) => void unlink(issueId)}
+                onOpenIssue={onOpenIssue}
+                onOpenArtifacts={onOpenArtifacts}
+                onNewArtifact={() => onNewArtifact(current.id)}
+                releases={<MilestoneReleases milestone={current} projects={projects} releases={releases} onSelect={showMilestone} />}
+              />
+            ) : null}
+          </div>
+          </DetailPane>
+        ) : null}
       </div>
     </section>
   );

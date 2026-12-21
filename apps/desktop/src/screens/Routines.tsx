@@ -1,9 +1,11 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import PageHeader from "../PageHeader";
+import DetailPane from "../components/DetailPane";
 import RoutineList from "../components/RoutineList";
 import RoutinePane from "../components/RoutinePane";
 import Seg from "../components/Seg";
 import { plural } from "../components/TaskBits";
+import { useDetailPane } from "../detailPane";
 import { deleteRoutine, runRoutineNow, startRoutine, stopRoutine, type Routine } from "../routineApi";
 
 type Filter = "all" | "active" | "stopped";
@@ -53,6 +55,12 @@ export default function Routines({
   const [selectedId, setSelectedId] = useState<string | null>(initialSelectedId);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const pane = useDetailPane("routines");
+  const { show } = pane;
+  // Arriving on a named routine (from Lumi) is asking to see it.
+  useEffect(() => {
+    if (initialSelectedId) show();
+  }, [initialSelectedId, show]);
   const now = new Date();
   const visible = shown(routines, filter);
   // A routine the filter now hides stays open until another is picked.
@@ -114,10 +122,20 @@ export default function Routines({
       {routines.length === 0 ? (
         <NoRoutines />
       ) : (
-        <div className="skills-body">
-          <RoutineList routines={visible} selectedId={selected?.id ?? null} onSelect={setSelectedId} now={now} />
-          {selected ? (
-            <RoutinePane key={selected.id} routine={selected} now={now} busy={busy} actions={actionsOn(selected)} />
+        <div className={pane.open ? "skills-body" : "skills-body nodetail"}>
+          <RoutineList
+            routines={visible}
+            selectedId={pane.open ? (selected?.id ?? null) : null}
+            onSelect={(id) => {
+              setSelectedId(id);
+              show();
+            }}
+            now={now}
+          />
+          {pane.open && selected ? (
+            <DetailPane closable={pane.closable} title="Routine" label="Close Routines detail" onClose={pane.close}>
+              <RoutinePane key={selected.id} routine={selected} now={now} busy={busy} actions={actionsOn(selected)} />
+            </DetailPane>
           ) : null}
         </div>
       )}
