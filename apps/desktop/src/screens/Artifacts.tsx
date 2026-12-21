@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
 import { deleteArtifact, type Artifact, type IssueSummary, type Milestone, type Project } from "../api";
 import { ARTIFACT_TYPES, typeLabel } from "../artifactBits";
+import ArtifactSplit from "../components/ArtifactSplit";
 import ContextMenu from "../components/ContextMenu";
+import DetailPane from "../components/DetailPane";
 import NewArtifactDialog from "../components/NewArtifactDialog";
 import Select from "../components/Select";
 import { StatusIcon } from "../components/TaskBits";
 import { useToast } from "../components/Toast";
 import Icon from "../Icon";
 import PageHeader from "../PageHeader";
+import { useDevice } from "../useDevice";
 import ArtifactDetail from "./ArtifactDetail";
 
 interface Props {
@@ -41,6 +44,7 @@ export default function Artifacts({ workspaceId, projects, milestones, issues, a
   const [menu, setMenu] = useState<{ x: number; y: number; artifact: Artifact } | null>(null);
   const [confirming, setConfirming] = useState<Artifact | null>(null);
   const [toast, showToast] = useToast();
+  const tablet = useDevice() === "tablet";
 
   useEffect(() => setOpenId(initialOpenId), [initialOpenId]);
   useEffect(() => {
@@ -97,6 +101,101 @@ export default function Artifacts({ workspaceId, projects, milestones, issues, a
     </div>
   );
 
+  const detail = opened ? (
+    <ArtifactDetail
+      artifact={opened}
+      projects={projects}
+      milestones={milestones}
+      issues={issues}
+      onChanged={onChanged}
+      onOpenIssue={(id) => onOpenIssue?.(id)}
+      onOpenMilestone={() => onOpenMilestones?.()}
+      onAskDelete={() => setConfirming(opened)}
+      onToast={showToast}
+    />
+  ) : null;
+  const table =
+    shown.length === 0 ? (
+      <div className="empty">
+        <strong>{artifacts.length === 0 ? "No artifacts yet" : "No artifacts match these filters"}</strong>
+        {EMPTY_COPY}
+      </div>
+    ) : (
+      <div className="alist">
+        <div className="arow head">
+          <span>Artifact</span>
+          <span>Belongs to</span>
+          <span>Status</span>
+          <span>Updated</span>
+        </div>
+        {shown.map((artifact) => {
+          const issue = issueOf(artifact);
+          const milestone = milestoneOf(artifact);
+          const project = projectOf(artifact);
+          return (
+            <div
+              key={artifact.id}
+              className={`arow${artifact.id === openId ? " sel" : ""}`}
+              tabIndex={0}
+              onClick={() => setOpenId(artifact.id)}
+              onKeyDown={(event) => event.key === "Enter" && setOpenId(artifact.id)}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                setMenu({ x: event.clientX, y: event.clientY, artifact });
+              }}
+            >
+              <div>
+                <div className="a-title">
+                  {artifact.title}
+                  {artifact.files.length > 0 && (
+                    <span className="count" data-n={artifact.files.length} title={`${artifact.files.length} files`}>
+                      <Icon name="clip" size={11} />
+                    </span>
+                  )}
+                </div>
+                <div className="a-sub">
+                  <span className={`chip ${typeTone(artifact.type)}`}>{typeLabel(artifact.type)}</span>
+                  {artifact.author && <span>{artifact.author}{artifact.authorIsAgent ? " · agent" : ""}</span>}
+                </div>
+              </div>
+              <div>
+                <div className="a-owner">
+                  {project ? (
+                    <>
+                      <span className="dot" style={{ background: project.color }} /> {project.name}
+                    </>
+                  ) : (
+                    "All projects"
+                  )}
+                </div>
+                <div className="a-sub">
+                  {issue ? (
+                    <>
+                      <span className="mono">{issue.key}</span> {issue.title}
+                    </>
+                  ) : milestone ? (
+                    <>
+                      <Icon name="flag" size={11} /> {milestone.title}
+                    </>
+                  ) : null}
+                </div>
+              </div>
+              <div className="a-status">
+                {issue ? (
+                  <>
+                    <StatusIcon status={issue.status} size={14} /> {statusLabel(issue.status)}
+                  </>
+                ) : milestone ? (
+                  <span className={`chip ${milestone.status === "done" ? "ok" : ""}`}>{statusLabel(milestone.status)}</span>
+                ) : null}
+              </div>
+              <div className="a-updated">{shortDate(artifact.updatedAt)}</div>
+            </div>
+          );
+        })}
+      </div>
+    );
+
   return (
     <section className="screen page">
       <PageHeader
@@ -128,97 +227,19 @@ export default function Artifacts({ workspaceId, projects, milestones, issues, a
       />
       {alert}
 
-      {opened ? (
-        <ArtifactDetail
-          artifact={opened}
-          projects={projects}
-          milestones={milestones}
-          issues={issues}
-          onChanged={onChanged}
-          onOpenIssue={(id) => onOpenIssue?.(id)}
-          onOpenMilestone={() => onOpenMilestones?.()}
-          onAskDelete={() => setConfirming(opened)}
-          onToast={showToast}
+      {tablet ? (
+        <ArtifactSplit
+          list={table}
+          detail={
+            detail ? (
+              <DetailPane closable title="Artifact" label="Close Artifacts detail" onClose={() => setOpenId(null)}>
+                {detail}
+              </DetailPane>
+            ) : null
+          }
         />
-      ) : shown.length === 0 ? (
-        <div className="empty">
-          <strong>{artifacts.length === 0 ? "No artifacts yet" : "No artifacts match these filters"}</strong>
-          {EMPTY_COPY}
-        </div>
       ) : (
-        <div className="alist">
-          <div className="arow head">
-            <span>Artifact</span>
-            <span>Belongs to</span>
-            <span>Status</span>
-            <span>Updated</span>
-          </div>
-          {shown.map((artifact) => {
-            const issue = issueOf(artifact);
-            const milestone = milestoneOf(artifact);
-            const project = projectOf(artifact);
-            return (
-              <div
-                key={artifact.id}
-                className={`arow${artifact.id === openId ? " sel" : ""}`}
-                tabIndex={0}
-                onClick={() => setOpenId(artifact.id)}
-                onKeyDown={(event) => event.key === "Enter" && setOpenId(artifact.id)}
-                onContextMenu={(event) => {
-                  event.preventDefault();
-                  setMenu({ x: event.clientX, y: event.clientY, artifact });
-                }}
-              >
-                <div>
-                  <div className="a-title">
-                    {artifact.title}
-                    {artifact.files.length > 0 && (
-                      <span className="count" data-n={artifact.files.length} title={`${artifact.files.length} files`}>
-                        <Icon name="clip" size={11} />
-                      </span>
-                    )}
-                  </div>
-                  <div className="a-sub">
-                    <span className={`chip ${typeTone(artifact.type)}`}>{typeLabel(artifact.type)}</span>
-                    {artifact.author && <span>{artifact.author}{artifact.authorIsAgent ? " · agent" : ""}</span>}
-                  </div>
-                </div>
-                <div>
-                  <div className="a-owner">
-                    {project ? (
-                      <>
-                        <span className="dot" style={{ background: project.color }} /> {project.name}
-                      </>
-                    ) : (
-                      "All projects"
-                    )}
-                  </div>
-                  <div className="a-sub">
-                    {issue ? (
-                      <>
-                        <span className="mono">{issue.key}</span> {issue.title}
-                      </>
-                    ) : milestone ? (
-                      <>
-                        <Icon name="flag" size={11} /> {milestone.title}
-                      </>
-                    ) : null}
-                  </div>
-                </div>
-                <div className="a-status">
-                  {issue ? (
-                    <>
-                      <StatusIcon status={issue.status} size={14} /> {statusLabel(issue.status)}
-                    </>
-                  ) : milestone ? (
-                    <span className={`chip ${milestone.status === "done" ? "ok" : ""}`}>{statusLabel(milestone.status)}</span>
-                  ) : null}
-                </div>
-                <div className="a-updated">{shortDate(artifact.updatedAt)}</div>
-              </div>
-            );
-          })}
-        </div>
+        (detail ?? table)
       )}
 
       {menu && (

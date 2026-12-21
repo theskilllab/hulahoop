@@ -11,3 +11,8 @@
 /* Where the phone's Back sits, so the title stays centred in the bar. */
 .detail-pane-close { position: absolute; inset-inline-start: var(--s2); }
 .detail-pane-title { font-size: var(--fs-md); font-weight: 600; }
+/* The detail roots that scroll themselves fill the room under the bar. */
+.detail-pane > .agent-pane,
+.detail-pane > .msdetail,
+.detail-pane > .skills-pane,
+.detail-pane > .art-detail { flex: 1 1 0; min-height: 0; }

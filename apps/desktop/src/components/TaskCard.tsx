@@ -2,6 +2,7 @@ import type { DragEvent, MouseEvent } from "react";
 import type { IssueSummary } from "../api";
 import Icon from "../Icon";
 import { useRunnerOnline } from "../runnerCapacity";
+import { useDevice } from "../useDevice";
 import SubTaskMarker from "./SubTaskMarker";
 import { Avatar, PriorityIcon, RunDot, fmtDue, isOverdue, shownPriority } from "./TaskBits";
 
@@ -90,6 +91,7 @@ export default function TaskCard({
   onDragEnd: () => void;
   onSubTasks?: OnSubTasks;
 }) {
+  const tablet = useDevice() === "tablet";
   return (
     <button
       type="button"
@@ -97,7 +99,8 @@ export default function TaskCard({
       aria-current={selected ? "true" : undefined}
       data-issue-id={issue.id}
       data-panel-opener=""
-      draggable
+      // A drag started by a touch is not dependable in the iOS web view; the Status field moves the task.
+      draggable={!tablet}
       onClick={() => onOpen(issue.id)}
       onContextMenu={(event) => {
         event.preventDefault();

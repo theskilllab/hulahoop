@@ -4,6 +4,7 @@ import Icon from "../Icon";
 import { detachSubTask, linkSubTask, reorderSubTasks } from "../subTaskApi";
 import { errorText, moveTo, undoThen } from "../subTaskPanel";
 import { rollUp } from "../subTasks";
+import { useDevice } from "../useDevice";
 import ContextMenu, { type MenuItem } from "./ContextMenu";
 import SubTaskAdd from "./SubTaskAdd";
 import SubTaskBlocked from "./SubTaskBlocked";
@@ -55,6 +56,7 @@ export default function SubTasksSection({ issue, issues, columns, projects, onOp
   const [mark, setMark] = useState<Mark | null>(null);
   const refocus = useRef<string | null>(null);
   const list = useRef<HTMLDivElement>(null);
+  const tablet = useDevice() === "tablet";
 
   const subs = inOrder(issue.subTasks ?? [], order);
   const ids = subs.map((sub) => sub.id);
@@ -140,7 +142,7 @@ export default function SubTasksSection({ issue, issues, columns, projects, onOp
   };
 
   const rowClass = (id: string) =>
-    ["mt-row", "sub-row", dragging === id ? "drag" : "", mark?.id === id ? (mark.after ? "drop-a" : "drop-b") : ""].filter(Boolean).join(" ");
+    ["mt-row", "sub-row", tablet ? "no-grip" : "", dragging === id ? "drag" : "", mark?.id === id ? (mark.after ? "drop-a" : "drop-b") : ""].filter(Boolean).join(" ");
 
   return (
     <section className="tsec sub-section" aria-labelledby="sub-tasks-head">
@@ -161,8 +163,8 @@ export default function SubTasksSection({ issue, issues, columns, projects, onOp
                 key={sub.id}
                 className={rowClass(sub.id)}
                 data-sub={sub.id}
-                draggable
-                title="Drag to reorder"
+                draggable={!tablet}
+                title={tablet ? undefined : "Drag to reorder"}
                 onKeyDown={(event) => onRowKey(event, sub.id)}
                 onContextMenu={(event) => {
                   event.preventDefault();
@@ -184,9 +186,11 @@ export default function SubTasksSection({ issue, issues, columns, projects, onOp
                   setMark(null);
                 }}
               >
-                <span className="sub-grip" aria-hidden="true">
-                  <Icon name="grip" size={12} />
-                </span>
+                {tablet ? null : (
+                  <span className="sub-grip" aria-hidden="true">
+                    <Icon name="grip" size={12} />
+                  </span>
+                )}
                 <SubTaskRow sub={sub} priority={issue.priority} statusTitle={statusTitle(sub.status)} onOpen={() => onOpen(sub.id)} />
                 <button
                   type="button"

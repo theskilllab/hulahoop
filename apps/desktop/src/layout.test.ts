@@ -409,6 +409,19 @@ describe("the tablet stylesheet", () => {
     }
   });
 
+  it("drops the list's divider when a wired screen's detail is closed, in the rule that does it for Inbox", () => {
+    const divider = rules(tabletCss).find((rule) => rule.selectors.includes(`${TABLET} .split-pane.nodetail .split-pane-list`));
+    expect(divider, "the closed Inbox divider rule").toBeTruthy();
+    expect(declares(divider?.body ?? "", "border-right", "0")).toBe(true);
+    for (const selector of [
+      `${TABLET} .split.nodetail .roster`,
+      `${TABLET} .msplit.nodetail .mslist`,
+      `${TABLET} .skills-body.nodetail .skills-roster`,
+    ]) {
+      expect(divider?.selectors ?? [], selector).toContain(selector);
+    }
+  });
+
   it("makes --pane-list-w 340px, and 360px inside the one (min-width: 1000px) query, which holds nothing else", () => {
     const plain = tabletCss.replace(/\/\*[\s\S]*?\*\//g, "");
     const wide = /@media\s*\(min-width:\s*1000px\)\s*\{((?:[^{}]*\{[^{}]*\})*)[^{}]*\}/.exec(plain);

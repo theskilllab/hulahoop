@@ -7,6 +7,8 @@ import Icon from "../Icon";
 import PageHeader from "../PageHeader";
 import AgentDialog from "./AgentDialog";
 import AgentLog from "../components/AgentLog";
+import DetailPane from "../components/DetailPane";
+import { useDetailPane } from "../detailPane";
 import { DiffTab, TranscriptTab } from "./AgentTabs";
 import { harnessOf } from "./agentHarness";
 
@@ -111,6 +113,8 @@ export default function Agents({
   const [confirmStop, setConfirmStop] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [toast, showToast] = useToast();
+  const pane = useDetailPane("agents");
+  const { show } = pane;
 
   async function loadPreflight() {
     if (!projectId) return;
@@ -145,9 +149,10 @@ export default function Agents({
   useEffect(() => {
     if (!focusAgentId || !agents.some((entry) => entry.id === focusAgentId)) return;
     select(focusAgentId);
+    show();
     setTab(focusTab ?? "tx");
     onFocusHandled?.();
-  }, [focusAgentId, focusTab, agents, onFocusHandled]);
+  }, [focusAgentId, focusTab, agents, onFocusHandled, show]);
 
   function select(id: string) {
     setSelected(id);
@@ -197,7 +202,7 @@ export default function Agents({
 
       {failure ? <p className="error">{failure}</p> : null}
 
-      <div className="split">
+      <div className={pane.open ? "split" : "split nodetail"}>
         <div className="roster">
           {agents.map((entry) => {
             const entryLink = harnessOf(entry.adapter);
@@ -205,7 +210,15 @@ export default function Agents({
             const entryLost = !connected(entryLink?.harness ?? "");
             const harnessName = entryLink?.name ?? entry.adapter;
             return (
-              <button key={entry.id} className="acard" aria-selected={entry.id === selected} onClick={() => select(entry.id)}>
+              <button
+                key={entry.id}
+                className="acard"
+                aria-selected={pane.open && entry.id === selected}
+                onClick={() => {
+                  select(entry.id);
+                  show();
+                }}
+              >
                 <span className="row spread">
                   <span className="avatar">
                     <Icon name="bot" size={14} />
@@ -232,142 +245,146 @@ export default function Agents({
           ) : null}
         </div>
 
-        {agent ? (
-          <div className="agent-pane">
-            <div className="ahead">
-              <div className="row spread">
-                <span className="avatar">
-                  <Icon name="bot" size={16} />
-                </span>
-                <h2 className="fill truncate">{agent.name}</h2>
-                <StateChip state={state} />
-              </div>
-
-              <div className="pillrow">
-                <span className="chip">{link?.name ?? agent.adapter}</span>
-                <span className="chip">{agent.model || "default model"}</span>
-                {lost ? <span className="chip warn">Not connected</span> : null}
-                <button className="linkbtn" onClick={() => setEditing(agent.id)}>
-                  AGENTS.md
-                </button>
-                {agent.skills.slice(0, 4).map((skill) => (
-                  <span className="chip" key={skill.id} title="Skill">
-                    {skill.name}
+        {pane.open ? (
+          <DetailPane closable={pane.closable} title="Agent" label="Close Agents detail" onClose={pane.close}>
+          {agent ? (
+            <div className="agent-pane">
+              <div className="ahead">
+                <div className="row spread">
+                  <span className="avatar">
+                    <Icon name="bot" size={16} />
                   </span>
-                ))}
-                {agent.skills.length > 4 ? <span className="chip">+{agent.skills.length - 4}</span> : null}
-              </div>
-
-              <div className="pillrow">
-                {run && issue ? (
-                  <>
-                    <button className="chip info mono" onClick={() => onOpenIssue(issue.id)}>
-                      {issue.key}
-                    </button>
-                    <span className="truncate agent-task">{issue.title}</span>
-                    {run.headBookmark ? (
-                      <span className="chip mono">
-                        <Icon name="branch" size={12} /> {run.headBookmark}
-                      </span>
-                    ) : null}
-                  </>
-                ) : (
-                  <span className="dim small">No task assigned. Planning a task in To do hands it to an agent.</span>
-                )}
-              </div>
-
-              {state === "blocked" && issue ? (
-                <div className="callout warn" role="status">
-                  <span className="fill">{issue.blockedBy}</span>
-                  <button className="primary" onClick={() => onOpenIssue(issue.id)}>
-                    Answer on {issue.key}
-                  </button>
+                  <h2 className="fill truncate">{agent.name}</h2>
+                  <StateChip state={state} />
                 </div>
-              ) : null}
 
-              <div className="row">
-                {state === "running" && run ? (
-                  confirmStop ? (
+                <div className="pillrow">
+                  <span className="chip">{link?.name ?? agent.adapter}</span>
+                  <span className="chip">{agent.model || "default model"}</span>
+                  {lost ? <span className="chip warn">Not connected</span> : null}
+                  <button className="linkbtn" onClick={() => setEditing(agent.id)}>
+                    AGENTS.md
+                  </button>
+                  {agent.skills.slice(0, 4).map((skill) => (
+                    <span className="chip" key={skill.id} title="Skill">
+                      {skill.name}
+                    </span>
+                  ))}
+                  {agent.skills.length > 4 ? <span className="chip">+{agent.skills.length - 4}</span> : null}
+                </div>
+
+                <div className="pillrow">
+                  {run && issue ? (
                     <>
-                      <span className="small">Stop this run?</span>
-                      <button className="danger" onClick={() => void stop(run.id)}>
-                        Stop run
+                      <button className="chip info mono" onClick={() => onOpenIssue(issue.id)}>
+                        {issue.key}
                       </button>
-                      <button className="ghost" onClick={() => setConfirmStop(false)}>
-                        Keep running
-                      </button>
+                      <span className="truncate agent-task">{issue.title}</span>
+                      {run.headBookmark ? (
+                        <span className="chip mono">
+                          <Icon name="branch" size={12} /> {run.headBookmark}
+                        </span>
+                      ) : null}
                     </>
                   ) : (
-                    <button className="danger" onClick={() => setConfirmStop(true)}>
-                      Stop
+                    <span className="dim small">No task assigned. Planning a task in To do hands it to an agent.</span>
+                  )}
+                </div>
+
+                {state === "blocked" && issue ? (
+                  <div className="callout warn" role="status">
+                    <span className="fill">{issue.blockedBy}</span>
+                    <button className="primary" onClick={() => onOpenIssue(issue.id)}>
+                      Answer on {issue.key}
                     </button>
-                  )
+                  </div>
                 ) : null}
-                {lost ? (
-                  <button className="primary" onClick={onOpenConnectors}>
-                    Connect {link?.name ?? agent.adapter}
+
+                <div className="row">
+                  {state === "running" && run ? (
+                    confirmStop ? (
+                      <>
+                        <span className="small">Stop this run?</span>
+                        <button className="danger" onClick={() => void stop(run.id)}>
+                          Stop run
+                        </button>
+                        <button className="ghost" onClick={() => setConfirmStop(false)}>
+                          Keep running
+                        </button>
+                      </>
+                    ) : (
+                      <button className="danger" onClick={() => setConfirmStop(true)}>
+                        Stop
+                      </button>
+                    )
+                  ) : null}
+                  {lost ? (
+                    <button className="primary" onClick={onOpenConnectors}>
+                      Connect {link?.name ?? agent.adapter}
+                    </button>
+                  ) : null}
+                  <button className="btn" onClick={() => setEditing(agent.id)}>
+                    <Icon name="gear" size={14} /> Edit agent
                   </button>
-                ) : null}
-                <button className="btn" onClick={() => setEditing(agent.id)}>
-                  <Icon name="gear" size={14} /> Edit agent
+                  {repoId && projectId ? (
+                    <button
+                      className="btn"
+                      onClick={async () => {
+                        await gql(
+                          `mutation ($agentId: UUID!, $repoId: UUID!) { runPreflight(agentId: $agentId, repoId: $repoId) }`,
+                          { agentId: agent.id, repoId },
+                        );
+                        setTimeout(() => void loadPreflight(), 6000);
+                      }}
+                    >
+                      <Icon name="refresh" size={14} /> Check harness
+                    </button>
+                  ) : null}
+                  {check ? (
+                    <span className={check.ok ? "chip ok" : "chip bad"} title={check.detail}>
+                      {check.ok ? "Harness answers" : "Check failed"}
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+
+              <div className="tabs" role="tablist">
+                <button role="tab" aria-selected={tab === "diff"} onClick={() => setTab("diff")}>
+                  Live diff
                 </button>
-                {repoId && projectId ? (
-                  <button
-                    className="btn"
-                    onClick={async () => {
-                      await gql(
-                        `mutation ($agentId: UUID!, $repoId: UUID!) { runPreflight(agentId: $agentId, repoId: $repoId) }`,
-                        { agentId: agent.id, repoId },
-                      );
-                      setTimeout(() => void loadPreflight(), 6000);
-                    }}
-                  >
-                    <Icon name="refresh" size={14} /> Check harness
-                  </button>
+                <button role="tab" aria-selected={tab === "tx"} onClick={() => setTab("tx")}>
+                  Transcript
+                </button>
+                <button role="tab" aria-selected={tab === "log"} onClick={() => setTab("log")}>
+                  Activity log
+                </button>
+              </div>
+
+              <div className="tab-body">
+                {tab === "diff" ? <DiffTab run={run} blocked={state === "blocked"} agentName={agent.name} /> : null}
+                {tab === "tx" ? (
+                  <TranscriptTab run={transcriptRun} issueKey={transcriptRun?.issueKey ?? ""} agentName={agent.name} />
                 ) : null}
-                {check ? (
-                  <span className={check.ok ? "chip ok" : "chip bad"} title={check.detail}>
-                    {check.ok ? "Harness answers" : "Check failed"}
-                  </span>
+                {tab === "log" ? (
+                  <AgentLog
+                    workspaceId={workspaceId}
+                    agentId={agent.id}
+                    onOpen={(line) => {
+                      setPickedRun({ id: line.runId, status: line.runStatus, issueKey: line.issueKey });
+                      setTab("tx");
+                    }}
+                  />
                 ) : null}
               </div>
             </div>
-
-            <div className="tabs" role="tablist">
-              <button role="tab" aria-selected={tab === "diff"} onClick={() => setTab("diff")}>
-                Live diff
-              </button>
-              <button role="tab" aria-selected={tab === "tx"} onClick={() => setTab("tx")}>
-                Transcript
-              </button>
-              <button role="tab" aria-selected={tab === "log"} onClick={() => setTab("log")}>
-                Activity log
-              </button>
+          ) : (
+            <div className="empty">
+              <strong>No agent selected</strong>
+              <span className="dim small">Pick one on the left, or create one.</span>
             </div>
-
-            <div className="tab-body">
-              {tab === "diff" ? <DiffTab run={run} blocked={state === "blocked"} agentName={agent.name} /> : null}
-              {tab === "tx" ? (
-                <TranscriptTab run={transcriptRun} issueKey={transcriptRun?.issueKey ?? ""} agentName={agent.name} />
-              ) : null}
-              {tab === "log" ? (
-                <AgentLog
-                  workspaceId={workspaceId}
-                  agentId={agent.id}
-                  onOpen={(line) => {
-                    setPickedRun({ id: line.runId, status: line.runStatus, issueKey: line.issueKey });
-                    setTab("tx");
-                  }}
-                />
-              ) : null}
-            </div>
-          </div>
-        ) : (
-          <div className="empty">
-            <strong>No agent selected</strong>
-            <span className="dim small">Pick one on the left, or create one.</span>
-          </div>
-        )}
+          )}
+          </DetailPane>
+        ) : null}
       </div>
 
       {editing ? (
@@ -389,6 +406,7 @@ export default function Agents({
           onSaved={async (id, message) => {
             await onChanged();
             if (id) select(id);
+            show();
             setEditing(null);
             showToast(message);
           }}
