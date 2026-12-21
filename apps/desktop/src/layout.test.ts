@@ -345,11 +345,13 @@ describe("the tablet stylesheet", () => {
     expect(tabletCss.trim().length).toBeGreaterThan(0);
   });
 
-  it("scopes every selector to the tablet, with no width media query", () => {
+  it("scopes every selector to the tablet, with one width media query: the list's width from 1000px", () => {
     const all = rules(tabletCss);
     expect(all.length).toBeGreaterThan(0);
     for (const rule of all) for (const selector of rule.selectors) expect(selector.startsWith(TABLET), selector).toBe(true);
-    expect(tabletCss).not.toMatch(/@media[^{]*width/);
+    expect(tabletCss).not.toMatch(/@media[^{]*max-width/);
+    const queries = [...tabletCss.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/@media([^{]*width[^{]*)\{/g)].map((match) => match[1].trim());
+    expect(queries).toEqual(["(min-width: 1000px)"]);
   });
 
   it("re-values the tokens for touch: 16px body text and 44px tap targets, without the tab bar's", () => {
@@ -387,6 +389,48 @@ describe("the tablet stylesheet", () => {
     const folded = bodiesFor(tabletCss, `${TABLET} .shell.tablet.rail-folded`).join(";");
     expect(open).toMatch(/grid-template-columns:[^;]*\b224px\b/);
     expect(folded).toMatch(/grid-template-columns:[^;]*\b76px\b/);
+  });
+
+  it("gives the five list-and-detail containers a --pane-list-w list beside the detail", () => {
+    const containers = [".split-pane", ".prsplit", ".split", ".msplit", ".skills-body"].map((name) => `${TABLET} ${name}`);
+    const grid = rules(tabletCss).filter((rule) => rule.selectors.includes(containers[0]) && rule.body.includes("grid-template-columns"));
+    expect(grid).toHaveLength(1);
+    expect([...grid[0].selectors].sort()).toEqual([...containers].sort());
+    expect(declares(grid[0].body, "grid-template-columns", "var(--pane-list-w) minmax(0, 1fr)")).toBe(true);
+  });
+
+  it("makes each container one column with .nodetail", () => {
+    for (const name of [".split-pane", ".prsplit", ".split", ".msplit", ".skills-body"]) {
+      const selector = `${TABLET} ${name}.nodetail`;
+      expect(
+        bodiesFor(tabletCss, selector).some((body) => declares(body, "grid-template-columns", "minmax(0, 1fr)")),
+        selector,
+      ).toBe(true);
+    }
+  });
+
+  it("makes --pane-list-w 340px, and 360px inside the one (min-width: 1000px) query, which holds nothing else", () => {
+    const plain = tabletCss.replace(/\/\*[\s\S]*?\*\//g, "");
+    const wide = /@media\s*\(min-width:\s*1000px\)\s*\{((?:[^{}]*\{[^{}]*\})*)[^{}]*\}/.exec(plain);
+    expect(wide, "a (min-width: 1000px) block").not.toBeNull();
+    const inside = rules(wide?.[1] ?? "");
+    expect(inside).toHaveLength(1);
+    expect(inside[0].selectors).toEqual([TABLET]);
+    expect(inside[0].body.trim().replace(/;$/, "")).toMatch(/^--pane-list-w:\s*360px$/);
+    const outside = plain.replace(wide?.[0] ?? "", "");
+    const tokens = bodiesFor(outside, TABLET).join(";");
+    expect(declares(tokens.split(";").find((part) => part.includes("--pane-list-w")) ?? "", "--pane-list-w", "340px")).toBe(true);
+  });
+
+  it("shows a pull request's list and detail together, whatever the window's width", () => {
+    expect(bodiesFor(tabletCss, `${TABLET} .prsplit .prlist`).some((body) => declares(body, "display", "flex"))).toBe(true);
+    expect(bodiesFor(tabletCss, `${TABLET} .prsplit .prdetail`).some((body) => declares(body, "display", "flex"))).toBe(true);
+  });
+
+  it("lays an open task beside the board, the board --pane-list-w wide", () => {
+    const work = `${TABLET} .tasks-screen > .tasks-work:has(> .side-panel.docked)`;
+    expect(bodiesFor(tabletCss, work).some((body) => declares(body, "flex-direction", "row"))).toBe(true);
+    expect(bodiesFor(tabletCss, `${work} > :not(.side-panel)`).some((body) => declares(body, "width", "var(--pane-list-w)"))).toBe(true);
   });
 
   it("is imported after the phone sheets", () => {
