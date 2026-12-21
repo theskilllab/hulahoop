@@ -33,6 +33,8 @@ pub enum Relation {
     Memories,
     #[sea_orm(has_many = "super::personal_tokens::Entity")]
     PersonalTokens,
+    #[sea_orm(has_many = "super::push_devices::Entity")]
+    PushDevices,
     #[sea_orm(has_many = "super::repo_recordings::Entity")]
     RepoRecordings,
     #[sea_orm(has_many = "super::repo_tool_folders::Entity")]
@@ -84,6 +86,12 @@ impl Related<super::memories::Entity> for Entity {
 impl Related<super::personal_tokens::Entity> for Entity {
     fn to() -> RelationDef {
         Relation::PersonalTokens.def()
+    }
+}
+
+impl Related<super::push_devices::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::PushDevices.def()
     }
 }
 

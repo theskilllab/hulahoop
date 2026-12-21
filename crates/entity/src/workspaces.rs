@@ -45,6 +45,8 @@ pub enum Relation {
     Milestones,
     #[sea_orm(has_many = "super::projects::Entity")]
     Projects,
+    #[sea_orm(has_many = "super::push_devices::Entity")]
+    PushDevices,
     #[sea_orm(has_many = "super::routines::Entity")]
     Routines,
     #[sea_orm(has_many = "super::skills::Entity")]
@@ -116,6 +118,12 @@ impl Related<super::milestones::Entity> for Entity {
 impl Related<super::projects::Entity> for Entity {
     fn to() -> RelationDef {
         Relation::Projects.def()
+    }
+}
+
+impl Related<super::push_devices::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::PushDevices.def()
     }
 }
 

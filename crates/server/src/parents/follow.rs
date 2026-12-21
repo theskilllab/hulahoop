@@ -17,9 +17,27 @@ use uuid::Uuid;
 /// sub-tasks is written with no status to return to, which tells the two
 /// apart even when an old pin is still on the task.
 pub(crate) fn blocked_on_its_own(issue: &Issue) -> bool {
-    issue.status_enum() == IssueStatus::Blocked
-        && issue.status_before_blocked.is_some()
-        && issue.pinned_comment_id.is_some()
+    on_its_own(
+        issue.status_enum(),
+        issue.status_before_blocked.is_some(),
+        issue.pinned_comment_id.is_some(),
+    )
+}
+
+fn on_its_own(status: IssueStatus, left_a_status: bool, pinned: bool) -> bool {
+    status == IssueStatus::Blocked && left_a_status && pinned
+}
+
+/// Whether a task with these facts is Blocked only because its sub-tasks
+/// are: blocked, not on its own account, and a parent. The push rule decides
+/// from facts it read in one query, so the rule is on facts, not an `Issue`.
+pub(crate) fn waits_on_sub_tasks(
+    status: IssueStatus,
+    left_a_status: bool,
+    pinned: bool,
+    is_parent: bool,
+) -> bool {
+    status == IssueStatus::Blocked && !on_its_own(status, left_a_status, pinned) && is_parent
 }
 
 impl Engine {
@@ -27,7 +45,11 @@ impl Engine {
     /// sub-tasks and is not blocked on its own account. Nothing on such a task
     /// can be answered or resumed; its status follows from the sub-tasks.
     pub async fn blocked_by_sub_tasks(&self, issue: &Issue) -> Result<bool> {
-        if issue.status_enum() != IssueStatus::Blocked || blocked_on_its_own(issue) {
+        let (left, pinned) = (
+            issue.status_before_blocked.is_some(),
+            issue.pinned_comment_id.is_some(),
+        );
+        if !waits_on_sub_tasks(issue.status_enum(), left, pinned, true) {
             return Ok(false);
         }
         self.is_parent(issue.id).await

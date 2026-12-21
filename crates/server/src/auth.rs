@@ -21,7 +21,7 @@ use crate::services::{
 use axum::extract::{Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use rand::RngCore;
 use sea_orm::{DatabaseTransaction, TransactionTrait};
@@ -30,6 +30,8 @@ use serde_json::json;
 use std::sync::{Arc, LazyLock};
 use tokio::task;
 use uuid::Uuid;
+
+mod device;
 
 const SETUP_TTL_SECONDS: i64 = 30 * 60;
 const INVITE_TTL_SECONDS: i64 = 7 * 24 * 60 * 60;
@@ -576,6 +578,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/auth/login", post(login_route))
         .route("/auth/signup", post(signup_route))
         .route("/auth/logout", post(logout_route))
+        .route("/auth/device", put(device::register_route))
         .route("/auth/invites", post(invite_route))
         .with_state(state)
 }

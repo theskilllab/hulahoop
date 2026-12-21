@@ -261,6 +261,7 @@ mod sub_tasks;
 
 pub(crate) use holds::underway_of;
 pub use standing::SubStanding;
+pub(crate) use sub_tasks::sub_task_link;
 
 #[cfg(test)]
 mod tests;
