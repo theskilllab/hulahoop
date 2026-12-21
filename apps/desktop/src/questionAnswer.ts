@@ -53,6 +53,17 @@ export function commentRoles(issue: Pick<Issue, "status" | "pinnedCommentId" | "
 }
 
 /**
+ * The comment the task's open card shows, which the activity list leaves out
+ * so it is on screen once. The pin alone is not enough: the server keeps it on
+ * an answered question until the next run reads it, and a parent waiting on its
+ * sub-tasks shows their card instead.
+ */
+export function openCardComment(issue: Pick<Issue, "status" | "pinnedCommentId" | "comments" | "waitsOnSubTasks">): Comment | null {
+  if (issue.status !== "blocked" || issue.waitsOnSubTasks) return null;
+  return issue.comments.find((comment) => comment.id === issue.pinnedCommentId) ?? null;
+}
+
+/**
  * `entries`, newest first, with each reply moved to directly after the comment
  * it answers, so it reads as part of that comment. Several replies to one
  * comment keep their order; a reply whose comment is not in the list, and
