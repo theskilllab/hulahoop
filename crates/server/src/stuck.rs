@@ -12,9 +12,6 @@ mod questions;
 mod read;
 mod secrets;
 
-use crate::decision;
-use crate::services::run_readings::RunReading;
-
 /// One kind of cause: how the model is told about it and what a person reads.
 struct Cause {
     key: &'static str,
@@ -152,32 +149,25 @@ pub fn action_sentence(action: &str) -> Option<&'static str> {
         .map(|known| known.sentence)
 }
 
+/// A cause's sentence as it sits inside the failure note's opening
+/// sentence: its first letter lowercased and its full stop dropped. Every
+/// sentence starts with an ASCII capital, so nothing else changes.
+pub(crate) fn cause_clause(cause: &str) -> String {
+    let sentence = cause_sentence(cause);
+    let sentence = sentence.strip_suffix('.').unwrap_or(sentence);
+    let mut chars = sentence.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_lowercase().chain(chars).collect()
+    })
+}
+
 /// Where a quoted line was, as a sentence says it.
-fn place(quote_from: &str) -> &'static str {
+pub(crate) fn place(quote_from: &str) -> &'static str {
     match quote_from {
         "error" => "the error",
         "setup_log" => "the setup log",
         _ => "the run's output",
     }
-}
-
-/// The Markdown put on top of a failure note: who read it and how surely,
-/// the cause, the quoted line and the action, then a rule before the note.
-pub fn head(reading: &RunReading) -> String {
-    let mut head = format!(
-        "**Why, as {} reads it ({:.2}):** {} It points at this line of {}:\n\n> {}\n\n",
-        decision::short_name(&reading.model),
-        reading.probability,
-        cause_sentence(&reading.cause),
-        place(&reading.quote_from),
-        reading.quote,
-    );
-    if let Some(action) = reading.action.as_deref().and_then(action_sentence) {
-        head.push_str(action);
-        head.push_str("\n\n");
-    }
-    head.push_str("---\n\n");
-    head
 }
 
 #[cfg(test)]

@@ -6,7 +6,9 @@
 //! runs the same agent again, as "run again" does.
 
 use super::*;
+use crate::decision;
 use crate::failures::FailureReading;
+use crate::services::run_readings::RunReading;
 use crate::services::{IssueService, RunService};
 use crate::stuck;
 use hulahoop_core::StopKind;
@@ -65,13 +67,45 @@ fn advice(category: Option<&str>, login: Option<&str>, ended: Ended) -> Option<S
     }
 }
 
+/// The opening of a failure note and its quoted lines. With a reading, the
+/// opening names the cause and its reader, and the reading's line follows the
+/// error's only when it is another line.
+fn opening(agent: &str, again: &str, reason: &str, stuck: Option<&RunReading>) -> String {
+    let Some(stuck) = stuck else {
+        return format!("{agent}'s run failed{again}:\n\n> {reason}\n\n");
+    };
+    let mut opening = format!(
+        "**{agent}'s run failed{again}:** {} (as {} reads it, {:.2}).\n\n> {reason}\n\n",
+        stuck::cause_clause(&stuck.cause),
+        decision::short_name(&stuck.model),
+        stuck.probability,
+    );
+    if !quotes_first_line(stuck, reason) {
+        opening.push_str(&format!(
+            "It points at this line of {}:\n\n> {}\n\n",
+            stuck::place(&stuck.quote_from),
+            stuck.quote,
+        ));
+    }
+    opening
+}
+
+/// Whether the reading quotes the error's first line, `reason`. A prefix
+/// counts: a reading stores at most 300 characters of a line.
+fn quotes_first_line(stuck: &RunReading, reason: &str) -> bool {
+    let quote = stuck.quote.trim();
+    stuck.quote_from == "error" && !quote.is_empty() && reason.starts_with(quote)
+}
+
 /// The note pinned on a task whose turn failed, with the decision model's
-/// reading when it was the one acted on.
+/// reading when it was the one acted on, and the stored reading of why the
+/// task is stuck when there is one.
 pub(super) fn failure_note(
     agent: &str,
     run: &Run,
     ended: Ended,
     reading: Option<&FailureReading>,
+    stuck: Option<&RunReading>,
 ) -> String {
     let reason = match run.error.as_deref().and_then(|error| error.lines().next()) {
         Some(line) if !line.trim().is_empty() => line.trim().to_string(),
@@ -83,7 +117,7 @@ pub(super) fn failure_note(
     } else {
         ""
     };
-    let mut note = format!("{agent}'s run failed{again}:\n\n> {reason}\n\n");
+    let mut note = opening(agent, again, &reason, stuck);
     if let Some(output) = setup_output(run) {
         note.push_str(&format!(
             "```\n{output}\n```\n\nFix the repository's setup command in its settings, or what it needs, then resume. "
@@ -94,6 +128,13 @@ pub(super) fn failure_note(
         ended,
     ) {
         note.push_str(&advice);
+        note.push(' ');
+    }
+    if let Some(action) = stuck
+        .and_then(|stuck| stuck.action.as_deref())
+        .and_then(stuck::action_sentence)
+    {
+        note.push_str(action);
         note.push(' ');
     }
     if let Some(line) = reading.and_then(FailureReading::read_as) {
@@ -162,11 +203,9 @@ impl Engine {
         let agent = self
             .author_name("agent", Some(&run.agent_id.to_string()))
             .await?;
-        let mut note = failure_note(&agent, &run, ended, reading);
         // Read before the note is written, so the note is written once.
-        if let Some(stuck) = self.read_stuck(&run).await {
-            note.insert_str(0, &stuck::head(&stuck));
-        }
+        let stuck = self.read_stuck(&run).await;
+        let note = failure_note(&agent, &run, ended, reading, stuck.as_ref());
         self.comment_on_run(
             run.issue_id,
             hulahoop_core::AuthorType::Server,

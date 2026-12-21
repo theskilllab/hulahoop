@@ -1,11 +1,11 @@
 //! A stuck task says why in plain words: the decision model's reading of a
-//! failed run, put on top of the pinned failure note.
+//! failed run, woven into the pinned failure note.
 //!
 //! What these tests fix (the task's plan, D1–D8 and D12–D13):
 //! - The model is asked three closed questions (`stuck_cause`, `stuck_line`,
 //!   `stuck_action`) about the error, the setup log and the run's output.
-//! - When cause and line are both sure, the note begins with Hulahoop's
-//!   sentence and the chosen line quoted, and ends with today's note.
+//! - When cause and line are both sure, the note's opening holds Hulahoop's
+//!   sentence and the chosen line is quoted under the error's first line.
 //! - Unsure, absent, failing or slow: the note is today's, byte for byte.
 //! - Every secret the server stores is redacted from what is sent.
 //! - The reading is kept and never acted on.
@@ -257,7 +257,7 @@ impl Stage {
             .get(self.run.id)
             .await
             .unwrap();
-        failure_note("Developer", &run, Ended::default(), None)
+        failure_note("Developer", &run, Ended::default(), None, None)
     }
 
     async fn decisions(&self) -> Vec<Decision> {
@@ -317,39 +317,39 @@ fn setup_error() -> String {
     )
 }
 
-fn assert_head_and_today(note: &str, today: &str) {
+/// The one note: the reading's cause in the opening, the conflict line under
+/// the error's first line, the action, and no rule.
+fn assert_one_note(note: &str) {
     assert!(
-        note.starts_with("**Why, as "),
-        "the note begins with the reading:\n{note}"
+        note.starts_with(
+            "**Developer's run failed:** a file was left in a version-control conflict \
+             (as Jev reads it, 0.91).\n\n> "
+        ),
+        "the note opens with the reading, lower of cause and line:\n{note}"
     );
-    assert!(
-        note.contains("reads it (0.91):**"),
-        "lower of cause and line:\n{note}"
-    );
-    assert!(
-        note.contains("A file was left in a version-control conflict."),
-        "{note}"
-    );
-    assert!(
-        note.contains("It points at this line of the setup log:"),
-        "{note}"
-    );
-    assert!(note.contains(&format!("\n> {CONFLICT_LINE}\n")), "{note}");
+    let pointer = note
+        .find("\n\nIt points at this line of the setup log:\n\n")
+        .unwrap_or_else(|| panic!("no pointer to the setup log:\n{note}"));
+    let line = note
+        .find(&format!("\n> {CONFLICT_LINE}\n"))
+        .unwrap_or_else(|| panic!("the conflict line is not quoted:\n{note}"));
+    assert!(pointer < line, "{note}");
     assert!(
         note.contains("Resume the task to run the turn again."),
         "{note}"
     );
+    assert!(!note.contains("---"), "no rule:\n{note}");
     assert!(
-        note.ends_with(&format!("\n\n---\n\n{today}")),
-        "today's note follows, unchanged:\n{note}\n--- today ---\n{today}"
+        note.ends_with("Resume runs Developer again; the run's output is in its log."),
+        "{note}"
     );
 }
 
 // --- Done when 1: the reason and the quoted line ----------------------------
 
 /// A failed setup whose log holds a conflicted `Cargo.lock`: the pinned note
-/// begins with the reading, quotes the conflict line, and ends with today's
-/// note. The line was offered to the model as one of its options.
+/// opens with the reading and quotes the conflict line. The line was offered
+/// to the model as one of its options.
 #[tokio::test]
 async fn a_failed_setup_note_begins_with_the_reason_and_the_conflict_line() {
     let stage = stage("setup").await;
@@ -361,7 +361,7 @@ async fn a_failed_setup_note_begins_with_the_reason_and_the_conflict_line() {
 
     let (note, tied) = stage.pinned().await;
     assert_eq!(tied, Some(stage.run.id));
-    assert_head_and_today(&note, &stage.todays_note().await);
+    assert_one_note(&note);
     let asked = stage.stuck_requests();
     assert_eq!(asked.len(), 1, "one request carries the three questions");
     let questions = &asked[0]["questions"];
@@ -382,7 +382,7 @@ async fn a_failed_setup_note_begins_with_the_reason_and_the_conflict_line() {
 
 /// HUL-150's case: the runner stopped heartbeating, so the run was declared
 /// dead with nothing but that sentence as its error, while the cause sat in
-/// its setup log. Handed to a person, it gets the same head.
+/// its setup log. Handed to a person, it gets the same note.
 #[tokio::test]
 async fn a_run_declared_dead_gets_the_reason_from_its_setup_log() {
     let stage = stage("dead").await;
@@ -409,7 +409,7 @@ async fn a_run_declared_dead_gets_the_reason_from_its_setup_log() {
         note.contains("the runner stopped heartbeating"),
         "today's reason is still there:\n{note}"
     );
-    assert_head_and_today(&note, &stage.todays_note().await);
+    assert_one_note(&note);
 }
 
 // --- Done when 5: nothing acts on it ----------------------------------------
@@ -561,7 +561,10 @@ async fn an_unsure_action_is_left_out_of_the_reading() {
     stage.fail_setup().await;
 
     let (note, _) = stage.pinned().await;
-    assert!(note.starts_with("**Why, as "), "{note}");
+    assert!(
+        note.starts_with("**Developer's run failed:** a file was left"),
+        "{note}"
+    );
     assert!(note.contains(&format!("> {CONFLICT_LINE}")), "{note}");
     assert!(
         !note.contains("Resume the task to run the turn again."),

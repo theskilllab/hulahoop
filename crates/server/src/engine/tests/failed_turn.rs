@@ -134,14 +134,14 @@ async fn the_note_says_what_to_do_about_a_refused_login() {
     run.credential_source = Some("Claude subscription".to_string());
 
     run.failure_category = Some("auth".to_string());
-    let note = failure_note("Developer", &run, Ended::default(), None);
+    let note = failure_note("Developer", &run, Ended::default(), None, None);
     assert!(
         note.contains("The Claude subscription login was refused. Check it in Connectors"),
         "{note}"
     );
 
     run.failure_category = Some("test_failure".to_string());
-    let plain = failure_note("Developer", &run, Ended::default(), None);
+    let plain = failure_note("Developer", &run, Ended::default(), None, None);
     assert!(!plain.contains("Connectors"), "{plain}");
     assert!(plain.starts_with("Developer's run failed:"), "{plain}");
 
