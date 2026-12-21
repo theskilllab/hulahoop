@@ -53,7 +53,8 @@ pub(crate) fn waiting(task: &Waits) -> Vec<(Item, Kind)> {
 fn kind_of(task: &Waits) -> Option<Kind> {
     let status = IssueStatus::parse(&task.status)?;
     match status {
-        IssueStatus::InReview => Some(Kind::Review),
+        // A parent has no pull request of its own; its sub-tasks in review are pushed themselves.
+        IssueStatus::InReview if !task.is_parent => Some(Kind::Review),
         IssueStatus::Blocked
             if !waits_on_sub_tasks(status, task.left_a_status, task.pinned, task.is_parent) =>
         {
