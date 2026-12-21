@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { loadPullRequests, type IssueSummary, type Project, type PullRequest, type WorkflowDoc } from "../api";
 import Icon from "../Icon";
 import PageHeader from "../PageHeader";
+import DetailPane from "../components/DetailPane";
 import InboxFilter from "../components/InboxFilter";
 import InboxList from "../components/InboxList";
 import InboxTaskPane from "../components/InboxTaskPane";
@@ -13,6 +14,7 @@ import PullRequestPane from "../components/PullRequestPane";
 import SplitPane from "../components/SplitPane";
 import { plural } from "../components/TaskBits";
 import { useToast } from "../components/Toast";
+import { useDetailPane } from "../detailPane";
 import { entryId, inboxEntries, inboxItems, pullRequestOf, selectionAfter, type InboxEntry, type InboxItem } from "../inbox";
 import { useProposalTriage } from "../inboxProposals";
 import type { TaskProposal } from "../proposals";
@@ -57,10 +59,12 @@ export default function Inbox({
   const entries = useMemo(() => inboxEntries(issues, proposals, triage.filter), [issues, proposals, triage.filter]);
   const selected = useSelection(entries);
   const phone = useDevice() === "phone";
+  const pane = useDetailPane("inbox");
   // A phone selects nothing until a row is tapped, and an opened item that
   // leaves the list closes its detail rather than showing the next one.
   const [openedId, setOpenedId] = useState<string | null>(null);
-  const shownId = phone ? (entries.some((entry) => entryId(entry) === openedId) ? openedId : null) : selected.id;
+  // A closed tablet pane marks no row; the selection stays for when it opens.
+  const shownId = phone ? (entries.some((entry) => entryId(entry) === openedId) ? openedId : null) : pane.open ? selected.id : null;
   const hasReview = items.some((item) => item.kind === "review");
   const { prs, seen, reload, remember } = useOpenPullRequests(hasReview, showToast);
   const count = (kind: InboxItem["kind"]) => items.filter((item) => item.kind === kind).length;
@@ -134,6 +138,10 @@ export default function Inbox({
     );
   }
 
+  const pick = (id: string) => {
+    selected.select(id);
+    pane.show();
+  };
   const current = entries.find((entry) => entryId(entry) === shownId);
   const filed = triage.filed.length > 0 ? <ProposalFiled tasks={triage.filed} onOpenTask={onOpenTask} /> : null;
   const proposed = proposals.length > 0 ? ` · ${proposals.length} proposed` : "";
@@ -153,10 +161,11 @@ export default function Inbox({
       ) : (
         <SplitPane
           label="Waiting for you"
+          nodetail={!pane.open}
           pushed={{ open: phone && shownId !== null, onBack: () => setOpenedId(null), back: "Inbox" }}
           list={
             <>
-              {phone ? filed : null}
+              {phone || pane.closable ? filed : null}
               {proposals.length > 0 ? (
                 <InboxFilter
                   filter={triage.filter}
@@ -179,17 +188,17 @@ export default function Inbox({
               <InboxList
                 entries={entries}
                 selectedId={shownId}
-                onSelect={phone ? setOpenedId : selected.select}
+                onSelect={phone ? setOpenedId : pick}
                 checked={triage.checked}
                 onCheck={triage.check}
               />
             </>
           }
           detail={
-            <>
-              {phone ? null : filed}
+            <DetailPane closable={pane.closable} title="Inbox" label="Close Inbox detail" onClose={pane.close}>
+              {phone || pane.closable ? null : filed}
               {current ? detail(current) : null}
-            </>
+            </DetailPane>
           }
         />
       )}

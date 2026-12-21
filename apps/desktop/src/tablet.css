@@ -1,6 +1,7 @@
 /* The iPad layout: what it changes in the global sheet. App sets
-   `data-device` on <html>, so every rule here is scoped to it, never to a
-   width media query. The touch base restates phone.css's without the tab
+   `data-device` on <html>, so every rule here is scoped to it and none is
+   chosen by the window's width; only the list's width grows from 1000px.
+   The touch base restates phone.css's without the tab
    bar; the sidebar's own look is in components/TabletRail.css. */
 
 /* Touch sizes, re-valued as a theme re-values colours. */
@@ -22,6 +23,8 @@
   --h-opt: 52px;
   --switch-w: 51px;
   --switch-h: 31px;
+  /* The list beside a detail on Inbox, Pull requests, Tasks and the rest. */
+  --pane-list-w: 340px;
   /* Set by keyboardInset.ts while the keyboard is up. */
   --keyboard-h: 0px;
   /* The sizes are set on purpose; iOS must not enlarge text in wide blocks. */
@@ -107,4 +110,41 @@
   width: 100%;
   max-width: 720px;
   margin-inline: auto;
+}
+
+@media (min-width: 1000px) {
+  [data-device="tablet"] { --pane-list-w: 360px; }
+}
+
+/* List and detail side by side at every tablet width, like Mail. */
+[data-device="tablet"] .split-pane,
+[data-device="tablet"] .prsplit,
+[data-device="tablet"] .split,
+[data-device="tablet"] .msplit,
+[data-device="tablet"] .skills-body { grid-template-columns: var(--pane-list-w) minmax(0, 1fr); }
+
+/* A closed detail leaves the list the whole width. */
+[data-device="tablet"] .split-pane.nodetail,
+[data-device="tablet"] .prsplit.nodetail,
+[data-device="tablet"] .split.nodetail,
+[data-device="tablet"] .msplit.nodetail,
+[data-device="tablet"] .skills-body.nodetail { grid-template-columns: minmax(0, 1fr); }
+
+/* Undo what the 900px rules do to a narrow window: stack, cap the list, show one pane. */
+[data-device="tablet"] .split-pane { grid-template-rows: minmax(0, 1fr); }
+[data-device="tablet"] .split-pane-list { max-height: none; border-right: 1px solid var(--line); border-bottom: 0; }
+[data-device="tablet"] .prsplit .prlist { display: flex; border-right: 1px solid var(--line); }
+[data-device="tablet"] .prsplit .prdetail { display: flex; }
+[data-device="tablet"] .screen:has(.msplit) { overflow-y: hidden; }
+[data-device="tablet"] .msplit { flex: 1 1 0; }
+[data-device="tablet"] .mslist { max-height: none; border-right: 1px solid var(--line); border-bottom: 0; }
+[data-device="tablet"] .split-pane.nodetail .split-pane-list,
+[data-device="tablet"] .prsplit.nodetail .prlist { border-right: 0; }
+
+/* An open task docked beside the board or list, from the narrowest tablet up. */
+[data-device="tablet"] .tasks-screen > .tasks-work:has(> .side-panel.docked) { flex-direction: row; }
+[data-device="tablet"] .tasks-screen > .tasks-work:has(> .side-panel.docked) > :not(.side-panel) {
+  flex: none;
+  width: var(--pane-list-w);
+  min-width: 0;
 }

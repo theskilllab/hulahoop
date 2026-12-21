@@ -1,0 +1,13 @@
+.detail-pane { display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; min-height: 0; }
+.detail-pane-bar {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--h-tap);
+  border-bottom: 1px solid var(--line);
+}
+/* Where the phone's Back sits, so the title stays centred in the bar. */
+.detail-pane-close { position: absolute; inset-inline-start: var(--s2); }
+.detail-pane-title { font-size: var(--fs-md); font-weight: 600; }

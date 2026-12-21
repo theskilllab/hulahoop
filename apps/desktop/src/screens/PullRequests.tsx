@@ -11,9 +11,11 @@ import {
   type PullRequestSyncStatus,
 } from "../api";
 import { useBackControl } from "../backControl";
+import { useDetailPane } from "../detailPane";
 import Icon from "../Icon";
 import { useOnePane } from "../onePane";
 import PageHeader from "../PageHeader";
+import DetailPane from "../components/DetailPane";
 import { CiChip, ConflictChip, ReviewChip, age, checkingConflicts, stateClass } from "../components/PullRequestChips";
 import PullRequestFilters from "../components/PullRequestFilters";
 import PullRequestPane from "../components/PullRequestPane";
@@ -74,6 +76,11 @@ function NoAccess({ onOpenSettings, onOpenConnectors }: { onOpenSettings?: () =>
   );
 }
 
+/** The list's container: `showdetail` when a narrow window shows the one being read, `nodetail` when a tablet closed it. */
+function splitClass(showDetail: boolean, nodetail: boolean) {
+  return ["prsplit", showDetail ? "showdetail" : null, nodetail ? "nodetail" : null].filter(Boolean).join(" ");
+}
+
 const reason = (cause: unknown) => String(cause instanceof Error ? cause.message : cause);
 
 /**
@@ -107,6 +114,7 @@ export default function PullRequests({
   // Narrow windows show the list or the one being read, never both.
   const [showDetail, setShowDetail] = useState(false);
   const [toast, showToast] = useToast();
+  const pane = useDetailPane("prs");
   const ticket = useRef(0);
 
   /** Resolves false when the list could not be reloaded (the error is shown above the list). */
@@ -159,8 +167,10 @@ export default function PullRequests({
     }
   }
 
+  // A tablet shows the first one until the person picks another; the Mac waits for a pick.
+  const picked = selected ?? (pane.closable ? (prs?.[0] ?? null) : null);
   // The selected one, as fresh as the list has it; kept when a filter or a merge drops it from the list.
-  const current = (selected && prs?.find((pr) => pr.id === selected.id)) ?? selected;
+  const current = (picked && prs?.find((pr) => pr.id === picked.id)) ?? picked;
   const selectedId = useRef<string | null>(null);
   selectedId.current = current?.id ?? null;
 
@@ -229,7 +239,7 @@ export default function PullRequests({
       {noAccess ? (
         <NoAccess onOpenSettings={onOpenSettings} onOpenConnectors={onOpenConnectors} />
       ) : (
-        <div className={showDetail && current ? "prsplit showdetail" : "prsplit"}>
+        <div className={splitClass(showDetail && Boolean(current), !pane.open)}>
           <div className="prlist">
             <PullRequestFilters
               options={FILTERS}
@@ -253,11 +263,12 @@ export default function PullRequests({
                     key={pr.id}
                     type="button"
                     className="prrow"
-                    aria-current={pr.id === current?.id}
+                    aria-current={pane.open && pr.id === current?.id}
                     data-pr={pr.id}
                     onClick={() => {
                       setSelected(pr);
                       setShowDetail(true);
+                      pane.show();
                     }}
                   >
                     <span className={`pr-icon ${stateClass(pr)}`} aria-hidden="true">
@@ -286,24 +297,28 @@ export default function PullRequests({
             </div>
           </div>
 
-          <div className="prdetail">
-            {current ? (
-              <PullRequestPane
-                key={current.id}
-                pr={current}
-                onOpenTask={onOpenTask}
-                onOpenSettings={onOpenSettings}
-                onChanged={changed}
-                showToast={showToast}
-                onBack={back}
-              />
-            ) : (
-              <div className="empty pr-nodetail">
-                <strong>Select a pull request</strong>
-                Its diff and review actions appear here.
-              </div>
-            )}
-          </div>
+          {pane.open ? (
+            <div className="prdetail">
+              <DetailPane closable={pane.closable} title="Pull request" label="Close Pull requests detail" onClose={pane.close}>
+                {current ? (
+                  <PullRequestPane
+                    key={current.id}
+                    pr={current}
+                    onOpenTask={onOpenTask}
+                    onOpenSettings={onOpenSettings}
+                    onChanged={changed}
+                    showToast={showToast}
+                    onBack={pane.closable ? undefined : back}
+                  />
+                ) : (
+                  <div className="empty pr-nodetail">
+                    <strong>Select a pull request</strong>
+                    Its diff and review actions appear here.
+                  </div>
+                )}
+              </DetailPane>
+            </div>
+          ) : null}
         </div>
       )}
       {toast}

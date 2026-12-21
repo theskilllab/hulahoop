@@ -40,6 +40,8 @@ function onScrollbar(event: MouseEvent): boolean {
  *
  * On a phone the panel covers the whole screen, is never docked or maximized,
  * and its header starts with a Back button in place of the window buttons.
+ * On a tablet it is always docked, whatever `docked` says, with no dock or
+ * maximize button.
  */
 export default function SidePanel({
   label,
@@ -70,12 +72,14 @@ export default function SidePanel({
   children: ReactNode;
 }) {
   const ref = useRef<HTMLElement>(null);
-  const phone = useDevice() === "phone";
+  const device = useDevice();
+  const phone = device === "phone";
+  const tablet = device === "tablet";
   useBackControl(onClose, phone);
   const [wantsMax, setMaximized] = useState(false);
-  const maximized = wantsMax && !phone;
+  const maximized = wantsMax && !phone && !tablet;
   const opener = useRef<Element | null>(null);
-  const isDocked = Boolean(docked && onDockChange) && !phone;
+  const isDocked = tablet || (Boolean(docked && onDockChange) && !phone);
   const escape = useRef({ onEscape, onClose, maximized, docked: isDocked });
   escape.current = { onEscape, onClose, maximized, docked: isDocked };
   const restore = useRef(returnFocus);
@@ -174,7 +178,7 @@ export default function SidePanel({
           actions={actions}
           docked={isDocked}
           maximized={maximized}
-          onDockChange={onDockChange}
+          onDockChange={tablet ? undefined : onDockChange}
           onMaximize={setMaximized}
           onClose={onClose}
         />
