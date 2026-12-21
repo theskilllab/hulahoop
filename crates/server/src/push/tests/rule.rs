@@ -16,7 +16,8 @@ fn cases() -> Vec<Value> {
 }
 
 /// The facts a case names, as `waiting_in` reads them: a parent blocked
-/// through its sub-tasks left no status and has no pin.
+/// through its sub-tasks left no status and has no pin, and a task is a
+/// parent when the case says it has sub-tasks.
 fn waits(id: Uuid, task: &Value) -> Waits {
     let through_sub_tasks = task["waits_on_sub_tasks"].as_bool().unwrap();
     let pinned_author = task["pinned_author"].as_str().map(str::to_string);
@@ -26,7 +27,7 @@ fn waits(id: Uuid, task: &Value) -> Waits {
         left_a_status: !through_sub_tasks,
         pinned: pinned_author.is_some(),
         pinned_author,
-        is_parent: through_sub_tasks,
+        is_parent: task["has_sub_tasks"].as_bool().unwrap(),
         lumi_asks: task["lumi_question"].as_bool().unwrap(),
     }
 }
@@ -48,7 +49,7 @@ fn expected(id: Uuid, items: &Value) -> HashSet<(String, String)> {
 #[test]
 fn the_rule_gives_what_the_fixture_lists_for_every_case() {
     let cases = cases();
-    assert!(cases.len() >= 13, "the fixture lost cases");
+    assert!(cases.len() >= 16, "the fixture lost cases");
     for case in cases {
         let id = Uuid::now_v7();
         let got: HashSet<(String, String)> = waiting(&waits(id, &case["task"]))

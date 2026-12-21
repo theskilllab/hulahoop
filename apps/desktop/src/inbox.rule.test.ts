@@ -9,7 +9,7 @@ import { inboxItems } from "./inbox";
 
 interface RuleCase {
   name: string;
-  task: { status: string; pinned_author: string | null; waits_on_sub_tasks: boolean; lumi_question: boolean };
+  task: { status: string; pinned_author: string | null; waits_on_sub_tasks: boolean; has_sub_tasks: boolean; lumi_question: boolean };
   items: { id: "task" | "ask"; kind: string }[];
 }
 
@@ -31,6 +31,7 @@ function issueOf(rule: RuleCase["task"]): IssueSummary {
     pinnedComment: pin ? { id: "c1", author: pin, authorType: pin, body: "Why?", pinned: true, createdAt: at } : null,
     lumiQuestion: rule.lumi_question ? { id: "c2", body: "Which one?", createdAt: at } : null,
     waitsOnSubTasks: rule.waits_on_sub_tasks,
+    subTasks: rule.has_sub_tasks ? [{ id: "t2", key: "HUL-2", title: "Task 2", status: rule.status, assignee: null, currentRun: null }] : [],
     updatedAt: at,
     moves: [],
   } as unknown as IssueSummary;
@@ -38,7 +39,7 @@ function issueOf(rule: RuleCase["task"]): IssueSummary {
 
 describe("inboxItems against the shared rule", () => {
   it("reads every case of the fixture", () => {
-    expect(cases.length).toBeGreaterThanOrEqual(13);
+    expect(cases.length).toBeGreaterThanOrEqual(16);
   });
 
   it.each(cases.map((rule) => [rule.name, rule] as const))("%s", (_name, rule) => {
