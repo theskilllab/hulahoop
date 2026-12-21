@@ -39,3 +39,14 @@
 }
 .bs-done { position: relative; font-weight: 600; }
 .bs-body { display: flex; flex-direction: column; gap: var(--s4); padding: var(--s4); }
+
+/* On an iPad a small sheet is a card in the upper middle, clear of the keyboard. */
+[data-device="tablet"] .bottom-sheet {
+  inset: 8% 0 auto 0;
+  width: min(560px, 92vw);
+  max-height: calc(84% - var(--keyboard-h));
+  margin: 0 auto;
+  padding: 0;
+  border-radius: var(--r-lg);
+}
+[data-device="tablet"] .bottom-sheet[open] { animation: none; }

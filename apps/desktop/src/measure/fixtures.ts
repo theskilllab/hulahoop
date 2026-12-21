@@ -12,6 +12,8 @@ import { FIXTURES } from "./data";
 export const MEASURE_SCREEN = { width: 390, height: 844 };
 /** The prototype's iPhone safe areas; WebKitGTK reports none. */
 export const MEASURE_SAFE_AREA = { top: 47, bottom: 34 };
+/** The prototype's iPad safe areas: a status bar on top and no home indicator. */
+export const MEASURE_TABLET_SAFE_AREA = { top: 24, bottom: 0 };
 
 /** One top-level field: the key its answer goes under, and the field asked. */
 interface RootField {
@@ -58,17 +60,26 @@ export interface Answer {
   missing: string[];
 }
 
-/** Answers `query` from the fixtures. */
+/** Answers read over the fixtures, set before the app starts; empty unless a run needs its own. */
+let overlay: Record<string, Fixture> = {};
+
+/** Answers `extra`'s fields from `extra` instead of the fixtures, for the rest of the page's life. */
+export function overlayFixtures(extra: Record<string, Fixture>): void {
+  overlay = { ...overlay, ...extra };
+}
+
+/** Answers `query` from the overlay, then the fixtures. */
 export function answer(query: string, variables: Record<string, unknown>): Answer {
   const fields = rootFields(query);
   const data: Record<string, unknown> = {};
   const missing: string[] = [];
   for (const field of fields) {
-    if (!(field.name in FIXTURES)) {
+    const table = field.name in overlay ? overlay : FIXTURES;
+    if (!(field.name in table)) {
       missing.push(field.name);
       continue;
     }
-    const fixture: Fixture = FIXTURES[field.name];
+    const fixture: Fixture = table[field.name];
     data[field.key] = typeof fixture === "function" ? (fixture as (v: Record<string, unknown>) => unknown)(variables) : fixture;
   }
   return { data, fields: fields.map((field) => field.name), missing };

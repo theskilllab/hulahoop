@@ -1,18 +1,30 @@
 /**
- * Starts the app for the measuring check: an iPhone's safe areas, and a server
- * that is the fixtures. Loaded by `measure-frame.html` only.
+ * Starts the app for the measuring check: the device's safe areas, and a server
+ * that is the fixtures. Under `?shell=mobile` the app also gets the mobile
+ * shell's bridge and the tablet's fixtures, both before it loads, since
+ * `main.tsx` asks the shell before its first render. Loaded by
+ * `measure-frame.html` only.
  */
 import { publishConnection } from "../connection";
+import { PHONE_BELOW } from "../devices";
 import { clearOutdated, reportOutdated } from "../serverAge";
-import { answer, MEASURE_SAFE_AREA } from "./fixtures";
+import { answer, MEASURE_SAFE_AREA, MEASURE_TABLET_SAFE_AREA, overlayFixtures } from "./fixtures";
 import { read } from "./inPage";
+import { installMeasureShell } from "./shell";
 import { FakeSocket } from "./socket";
+import { TABLET_FIXTURES } from "./tabletData";
+
+if (new URLSearchParams(location.search).get("shell") === "mobile") {
+  installMeasureShell();
+  overlayFixtures(TABLET_FIXTURES);
+}
 
 // WebKitGTK's `env(safe-area-inset-*)` is 0. `html:root` outranks styles.css's
 // `:root`, and still loses to a phone rule that sets these on purpose (the
 // keyboard's `--safe-bottom: 0px`).
+const safe = window.innerWidth >= PHONE_BELOW ? MEASURE_TABLET_SAFE_AREA : MEASURE_SAFE_AREA;
 const style = document.createElement("style");
-style.textContent = `html:root { --safe-top: ${MEASURE_SAFE_AREA.top}px; --safe-bottom: ${MEASURE_SAFE_AREA.bottom}px; }`;
+style.textContent = `html:root { --safe-top: ${safe.top}px; --safe-bottom: ${safe.bottom}px; }`;
 document.head.append(style);
 
 /** States the check raises through the app's own stores, as the server's answers would. */

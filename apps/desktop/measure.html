@@ -1,8 +1,10 @@
 <!doctype html>
 <!--
   The measuring check's outer page. MiniBrowser's window is at least 447px wide,
-  so the app runs in an iPhone-sized iframe; the outer page gives it a saved
-  server, which the fixtures in src/measure answer.
+  so the app runs in an iframe of the device's size; the outer page gives it a
+  saved server, which the fixtures in src/measure answer. `?w=` and `?h=` size
+  the frame (an iPhone by default); `?shell=mobile` starts the app under the
+  mobile shell, which needs a saved remote server or it shows Connect.
 -->
 <html lang="en">
   <head>
@@ -12,18 +14,24 @@
       html, body { margin: 0; padding: 0; }
       iframe { display: block; border: 0; }
     </style>
+  </head>
+  <body>
+    <iframe width="390" height="844"></iframe>
     <script>
+      const params = new URLSearchParams(location.search);
+      // Only the literal `mobile` names a shell; anything else is a plain browser.
+      const mobile = params.get("shell") === "mobile";
       localStorage.clear();
       localStorage.setItem("hulahoop.url", location.origin);
       localStorage.setItem("hulahoop.token", "measure");
-    </script>
-  </head>
-  <body>
-    <iframe width="390" height="844" src="/measure-frame.html"></iframe>
-    <script>
-      // `?w=420` lays the app out on a wider iPhone; the frame loads after this runs.
-      const width = Number(new URLSearchParams(location.search).get("w"));
-      if (width > 0) document.querySelector("iframe").width = String(width);
+      if (mobile) localStorage.setItem("hulahoop.remote", JSON.stringify({ url: location.origin, token: "measure" }));
+      const frame = document.querySelector("iframe");
+      const width = Number(params.get("w"));
+      const height = Number(params.get("h"));
+      if (width > 0) frame.width = String(width);
+      if (height > 0) frame.height = String(height);
+      // The frame loads once its size and the saved server are in place.
+      frame.src = mobile ? "/measure-frame.html?shell=mobile" : "/measure-frame.html";
     </script>
   </body>
 </html>

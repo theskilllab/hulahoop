@@ -67,7 +67,8 @@ describe.skipIf(!canMeasure).each(SIZES)("the iPad at $w x $h, laid out in WebKi
       await showRail(page(), label);
       expect(await read<string[]>(page(), "outside", w)).toEqual([]);
       const scroll = await read<{ scrollWidth: number; scrollX: number }>(page(), "page");
-      expect(scroll.scrollWidth, `${label} page scrollWidth`).toBeLessThanOrEqual(w);
+      // The harness's 1.042 pixel ratio makes the frame 1180.4 wide at 1180, so a page that fits reports 1181.
+      expect(scroll.scrollWidth, `${label} page scrollWidth`).toBeLessThanOrEqual(w + 1);
       expect(scroll.scrollX, `${label} page scrollX`).toBe(0);
       const stage = await box(".stage");
       expectNear(stage?.left, rail, `${label} .stage left`);
