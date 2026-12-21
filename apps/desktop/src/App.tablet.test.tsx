@@ -354,6 +354,18 @@ describe("Workspace settings cannot be reached on an iPad", () => {
   });
 });
 
+describe("widening a phone to an iPad", () => {
+  it("with Settings open shows the Settings screen, never the dialog", async () => {
+    await boot(PHONE_WIDTH);
+    await userEvent.click(within(tabBar()!).getByRole("button", { name: "Settings" }));
+    expect(settingsScreen()!.dataset.tablet).toBe("no");
+    act(() => atWidth(TABLET_WIDTH));
+    await waitFor(() => expect(settingsScreen()?.dataset.tablet).toBe("yes"));
+    expect(settingsDialog()).toBeNull();
+    expect(current()).toEqual(["Settings"]);
+  });
+});
+
 describe("narrowing an iPad to a phone", () => {
   it.each([
     ["Lumi", /^Lumi/],

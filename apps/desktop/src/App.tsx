@@ -206,6 +206,12 @@ export default function App() {
   useEffect(() => {
     if (!stageShows(device, view.name)) setView({ name: "tasks" });
   }, [device, view.name]);
+  // Settings opened at a phone width stays open as the tablet's screen, so the dialog never mounts there.
+  useEffect(() => {
+    if (!tablet || !settingsTab) return;
+    setSettingsTab(null);
+    setView({ name: "settings" });
+  }, [tablet, settingsTab]);
   const openPersonalSettings = useCallback(() => openSettings("personal"), [openSettings]);
   const closeSettings = () => {
     setSettingsTab(null);
