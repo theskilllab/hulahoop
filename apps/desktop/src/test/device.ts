@@ -21,3 +21,11 @@ export function resetWidth() {
   atWidth(MAC_WIDTH);
   delete document.documentElement.dataset.device;
 }
+
+/** An iPad in portrait, under the fold-open width: the sidebar starts folded. */
+export const TABLET_WIDTH = 820;
+/** An iPad in landscape, over the fold-open width: the sidebar starts open. */
+export const TABLET_WIDE = 1180;
+
+/** A tablet-wide window (the mobile shell must be installed for the page to be a tablet). */
+export const atTabletWidth = () => atWidth(TABLET_WIDTH);

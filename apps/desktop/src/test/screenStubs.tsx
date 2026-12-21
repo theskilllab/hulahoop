@@ -85,3 +85,101 @@ export function LumiSettingsStub({
     </div>
   );
 }
+
+/** A stand-in screen with a link that asks for Settings, as Inbox's and Pull requests' do. */
+export function linkingSettings(name: string) {
+  return function Screen({ onOpenSettings }: { onOpenSettings?: () => void }) {
+    return (
+      <div data-testid={`screen-${name}`}>
+        <button type="button" onClick={() => onOpenSettings?.()}>Settings link on {name}</button>
+      </div>
+    );
+  };
+}
+
+/** A stand-in Routines screen whose button opens a report in Lumi, as a run's Open report does. */
+export function RoutinesReportStub({ onOpenReport }: { onOpenReport?: (messageId: string) => void }) {
+  return (
+    <div data-testid="screen-routines">
+      <button type="button" onClick={() => onOpenReport?.("m7")}>Open report m7</button>
+    </div>
+  );
+}
+
+/** A stand-in workspace menu with its Settings item. */
+export function WorkspaceMenuStub({ onSettings }: { onSettings?: () => void }) {
+  return (
+    <div data-testid="workspace-menu">
+      <button type="button" onClick={() => onSettings?.()}>Workspace menu Settings</button>
+    </div>
+  );
+}
+
+/** A stand-in for the Settings dialog, which holds the Workspace tab. */
+export function SettingsDialogProbe({ initialTab }: { initialTab: string }) {
+  return <div data-testid="settings-dialog" data-initial-tab={initialTab} />;
+}
+
+/** A stand-in for PhoneSettings that shows whether it was drawn as the tablet's screen. */
+export function TabletSettingsProbe({ tablet, onSignOut }: { tablet?: boolean; onSignOut: () => void }) {
+  return (
+    <div data-testid="screen-settings" data-tablet={tablet ? "yes" : "no"}>
+      <button type="button" onClick={onSignOut}>Sign out</button>
+    </div>
+  );
+}
+
+/**
+ * A stand-in Lumi for the tablet: as the real one, closed it is the pill
+ * unless it is a screen, and then it draws nothing. Open, it shows whether it
+ * is a screen, whether it was given a settings link, the message it is asked
+ * to show and what it is told the person looks at; its buttons ask for
+ * settings and open a task. It reports four unread reports through
+ * `onUnread`.
+ */
+export function LumiScreenStub({
+  open,
+  screen,
+  back,
+  context,
+  focusMessage,
+  onToggle,
+  onOpenSettings,
+  onOpenIssue,
+  onUnread,
+}: {
+  open?: boolean;
+  screen?: boolean;
+  back?: string;
+  context?: string;
+  focusMessage?: string | null;
+  onToggle?: (open: boolean) => void;
+  onOpenSettings?: () => void;
+  onOpenIssue?: (id: string) => void;
+  onUnread?: (count: number) => void;
+}) {
+  useEffect(() => {
+    onUnread?.(4);
+  }, [onUnread]);
+  if (!open && screen) return null;
+  if (!open) {
+    return (
+      <button type="button" className="as-pill" onClick={() => onToggle?.(true)}>
+        Lumi pill
+      </button>
+    );
+  }
+  return (
+    <div
+      data-testid="lumi"
+      data-screen={screen ? "yes" : "no"}
+      data-back={back ?? ""}
+      data-settings-link={onOpenSettings ? "yes" : "no"}
+      data-focus={focusMessage ?? ""}
+      data-context={context ?? ""}
+    >
+      <button type="button" onClick={() => onOpenSettings?.()}>Lumi settings</button>
+      <button type="button" onClick={() => onOpenIssue?.("t1")}>Lumi opens task t1</button>
+    </div>
+  );
+}
