@@ -12,7 +12,8 @@ import { useLumiUnread } from "../useLumiUnread";
 const NONE: LumiMessage[] = [];
 
 /**
- * Lumi, the workspace's assistant: a pill in the corner, a panel over the page.
+ * Lumi, the workspace's assistant: a pill in the corner, a panel over the page,
+ * or, on a tablet, a screen of its own in the stage.
  *
  * The conversation lives on the server, so the panel only reads and asks. A
  * question lands at once; the answer is a turn of the workspace's own harness,
@@ -34,6 +35,8 @@ export default function Lumi({
   focusMessage = null,
   onFocused,
   back,
+  screen = false,
+  onUnread,
 }: {
   workspace: Workspace;
   /** What the person is looking at: "Task HUL-3", "the board", a screen name. */
@@ -42,7 +45,8 @@ export default function Lumi({
   onToggle: (open: boolean) => void;
   /** Lumi changed something: the board behind the panel reloads. */
   onActed: () => void;
-  onOpenSettings: () => void;
+  /** Opens the settings where a harness is picked; without it Lumi sends the person to their Mac. */
+  onOpenSettings?: () => void;
   /** Opens a task Lumi names as a source. */
   onOpenIssue: (id: string) => void;
   /** Opens an artifact Lumi names as a source. */
@@ -55,12 +59,21 @@ export default function Lumi({
   onFocused?: () => void;
   /** The screen Back returns to, on a phone, where Lumi is a full screen; without it Lumi is a panel that grows and collapses. */
   back?: string;
+  /** Drawn as a screen in the stage: nothing at all when closed, and no Back, Larger, Collapse or Escape. */
+  screen?: boolean;
+  /** Told how many reports are unread, for a sidebar that shows the count instead of the pill. */
+  onUnread?: (count: number) => void;
 }) {
   // Kept with the workspace it was loaded for, so a switch never shows or marks seen the other's.
   const [loaded, setLoaded] = useState<{ workspaceId: string; messages: LumiMessage[] } | null>(null);
   const mine = loaded?.workspaceId === workspace.id ? loaded.messages : null;
   const messages = mine ?? NONE;
   const unread = useLumiUnread(workspace.id, mine, open);
+  useEffect(() => {
+    onUnread?.(unread.length);
+  }, [onUnread, unread.length]);
+  const backTo = screen ? undefined : back;
+  const panelControls = back === undefined && !screen;
   const [wide, setWide] = useState(false);
   const [text, setText] = useState("");
   const [failure, setFailure] = useState<string | null>(null);
@@ -149,23 +162,23 @@ export default function Lumi({
     onActed();
   }
 
-  useBackControl(() => onToggle(false), open && back !== undefined);
+  useBackControl(() => onToggle(false), open && backTo !== undefined);
 
-  if (!open) return <LumiPill unread={unread} onOpen={() => onToggle(true)} />;
+  if (!open) return screen ? null : <LumiPill unread={unread} onOpen={() => onToggle(true)} />;
 
   return (
     <aside
-      className={wide ? "as-panel wide" : "as-panel"}
+      className={screen ? "as-panel as-screen" : wide ? "as-panel wide" : "as-panel"}
       aria-label="Lumi"
       onKeyDown={(event) => {
-        if (event.key === "Escape") onToggle(false);
+        if (event.key === "Escape" && !screen) onToggle(false);
       }}
     >
       <div className="as-h">
-        {back !== undefined ? (
-          <button type="button" className="as-back" aria-label={`Back to ${back}`} onClick={() => onToggle(false)}>
+        {backTo !== undefined ? (
+          <button type="button" className="as-back" aria-label={`Back to ${backTo}`} onClick={() => onToggle(false)}>
             <Icon name="back" size={16} />
-            {back}
+            {backTo}
           </button>
         ) : null}
         <span className="av bot">
@@ -181,7 +194,7 @@ export default function Lumi({
             Looking at: {context}
           </div>
         </div>
-        {back === undefined ? (
+        {panelControls ? (
           <>
             <button
               className="icon-btn"
@@ -213,10 +226,16 @@ export default function Lumi({
         ) : (
           <Bubble>
             Lumi has no harness yet, so there is nothing to answer with.{" "}
-            <button className="linkbtn" onClick={onOpenSettings}>
-              Pick one in Settings
-            </button>
-            .
+            {onOpenSettings ? (
+              <>
+                <button className="linkbtn" onClick={onOpenSettings}>
+                  Pick one in Settings
+                </button>
+                .
+              </>
+            ) : (
+              "Pick one in Workspace settings on your Mac."
+            )}
           </Bubble>
         )}
         {messages.map((message) =>

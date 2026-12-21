@@ -4,10 +4,13 @@ import { Group, GroupNote, GroupRow } from "../components/GroupList";
 import Icon from "../Icon";
 import LumiNotes from "../components/LumiNotes";
 import Switch from "../components/Switch";
+import PageHeader from "../PageHeader";
 import { hasDesktopShell } from "../shell";
 import { playSound, setSoundsOn, soundsOn } from "../sounds";
 import { applyTheme, resolvedTheme, savedPalette, THEME_GROUPS, THEMES, type ThemeChoice } from "../theme";
 import { closeModal } from "../useModal";
+import ApiTokens from "./ApiTokens";
+import { GithubAccountBlock } from "./Settings";
 import WorkspaceSheet from "./WorkspaceSheet";
 
 const THEME_SUB: Record<ThemeChoice["kind"], string> = { auto: "Follows your device", dark: "Dark", light: "Light" };
@@ -105,16 +108,46 @@ function Account({ url, onSignOut }: { url: string; onSignOut: () => void }) {
   );
 }
 
-/**
- * Settings on the phone: a tab screen of grouped lists, outside the top layer
- * so the tab bar stays over it. Everything on it applies at once; the only
- * form, Workspace settings, has its own Save in a sheet.
- */
-export default function PhoneSettings({ workspace, onChanged, onSignOut }: {
+type Props = {
   workspace: Workspace;
   onChanged: () => Promise<void>;
   onSignOut: () => void;
-}) {
+};
+
+/**
+ * Settings on a tablet: a screen in the stage under the sidebar, with the
+ * person's own settings only. Workspace settings are the Mac's.
+ */
+function TabletSettings({ workspace, onSignOut }: Omit<Props, "onChanged">) {
+  const remote = savedRemote();
+  return (
+    <section className="screen">
+      <PageHeader title="Settings" />
+      <div className="settings-content">
+        <GithubAccountBlock />
+        <ApiTokens />
+        <LumiNotes workspaceId={workspace.id} grouped />
+        <ThemeGroups />
+        <Sounds />
+        {remote ? <Account url={remote.url} onSignOut={onSignOut} /> : null}
+      </div>
+    </section>
+  );
+}
+
+/**
+ * Settings on a phone or a tablet. On the phone it is a tab screen of grouped
+ * lists, outside the top layer so the tab bar stays over it; everything on it
+ * applies at once, and the only form, Workspace settings, has its own Save in
+ * a sheet. With `tablet` it is a screen in the stage with the personal
+ * settings only, the GitHub account and API tokens first, and no Workspace.
+ */
+export default function PhoneSettings({ tablet = false, ...props }: Props & { tablet?: boolean }) {
+  return tablet ? <TabletSettings workspace={props.workspace} onSignOut={props.onSignOut} /> : <PhoneSettingsDialog {...props} />;
+}
+
+/** The phone's Settings tab: a dialog shown in place, with the Workspace row and its sheet. */
+function PhoneSettingsDialog({ workspace, onChanged, onSignOut }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [sheet, setSheet] = useState(false);
   const remote = savedRemote();

@@ -1,0 +1,110 @@
+/* The iPad layout: what it changes in the global sheet. App sets
+   `data-device` on <html>, so every rule here is scoped to it, never to a
+   width media query. The touch base restates phone.css's without the tab
+   bar; the sidebar's own look is in components/TabletRail.css. */
+
+/* Touch sizes, re-valued as a theme re-values colours. */
+[data-device="tablet"] {
+  --fs-2xs: 11px;
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-md: 15px;
+  --fs-body: 16px;
+  --fs-lg: 17px;
+  --fs-xl: 20px;
+  --fs-title: 22px;
+  --fs-large: 30px;
+  --h-compact: 36px;
+  --h-control: 36px;
+  --h-pill: 32px;
+  --h-row: 44px;
+  --h-tap: 44px;
+  --h-opt: 52px;
+  --switch-w: 51px;
+  --switch-h: 31px;
+  /* Set by keyboardInset.ts while the keyboard is up. */
+  --keyboard-h: 0px;
+  /* The sizes are set on purpose; iOS must not enlarge text in wide blocks. */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+/* Every control a finger presses is at least a tap tall, with phone.css's
+   exceptions: a text link, a pill, a segment, a switch and the sub-task
+   marker are drawn small with a tap area beyond their box. */
+[data-device="tablet"] :is(button):not(.linkbtn):not(.conn-banner-line):not(.fpill):not(.submark):not(.switch):not(.group-row):not(.seg *):not(.pr-cluster > .chip):not(.pr-actions .btn):not(.diff-show):not(.diff-fold):not(.diff-cbtn),
+[data-device="tablet"] [role="tab"]:not(.seg *),
+[data-device="tablet"] [role="option"],
+[data-device="tablet"] .sel-btn,
+[data-device="tablet"] input:not([type="checkbox"]):not([type="radio"]),
+[data-device="tablet"] select {
+  min-height: var(--h-tap);
+}
+[data-device="tablet"] .icon-btn { min-width: var(--h-tap); }
+[data-device="tablet"] .fpill,
+[data-device="tablet"] .seg button,
+[data-device="tablet"] .submark,
+[data-device="tablet"] .pr-cluster > button.chip,
+[data-device="tablet"] .pr-actions .btn,
+[data-device="tablet"] .diff-show { position: relative; }
+[data-device="tablet"] .fpill::before,
+[data-device="tablet"] .seg button::before,
+[data-device="tablet"] .switch::before,
+[data-device="tablet"] .submark::before,
+[data-device="tablet"] .pr-cluster > button.chip::before,
+[data-device="tablet"] .pr-actions .btn::before,
+[data-device="tablet"] .diff-show::before {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  inset-block: calc((100% - var(--h-tap)) / 2);
+}
+
+/* iOS zooms into a field whose text is under 16pt and does not zoom back. */
+[data-device="tablet"] input:not([type="checkbox"]):not([type="radio"]),
+[data-device="tablet"] textarea,
+[data-device="tablet"] select,
+[data-device="tablet"] .richtext .tiptap,
+[data-device="tablet"] [contenteditable="true"] {
+  font-size: var(--fs-body);
+}
+
+/* The mobile shell has no menu, so the shortcuts a hint names do nothing. */
+[data-device="tablet"] kbd { display: none; }
+
+/* The page never scrolls: only a screen's own list does. */
+[data-device="tablet"] body {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+  font-size: var(--fs-body);
+}
+[data-device="tablet"] #root { height: calc(100% - var(--keyboard-h)); }
+[data-device="tablet"] .shell > main,
+[data-device="tablet"] .stage { overflow: hidden; }
+[data-device="tablet"] .screen { flex: 1 1 0; min-height: 0; min-width: 0; }
+[data-device="tablet"] .settings-content { overflow-y: auto; }
+
+/* The sidebar's column: open with labels, folded to icons. */
+[data-device="tablet"] .shell.tablet { grid-template-columns: 224px minmax(0, 1fr); }
+[data-device="tablet"] .shell.tablet.rail-folded { grid-template-columns: 76px minmax(0, 1fr); }
+
+/* Lumi is a screen: it fills the stage, its talk and field a readable column. */
+[data-device="tablet"] .as-panel.as-screen {
+  position: static;
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+  height: auto;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  animation: none;
+}
+[data-device="tablet"] .as-screen .as-body > *,
+[data-device="tablet"] .as-screen .as-in {
+  width: 100%;
+  max-width: 720px;
+  margin-inline: auto;
+}
