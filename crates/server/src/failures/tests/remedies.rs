@@ -1,7 +1,9 @@
 //! Each reading's remedy, its bound, and what the task says about it.
 
+use super::times::assert_worded_by_the_app;
 use super::*;
 use crate::services::IssueLinkService;
+use chrono::SecondsFormat;
 
 const GIB: i64 = 1 << 30;
 
@@ -139,25 +141,29 @@ async fn a_passing_fault_runs_again_after_a_wait_at_most_twice() {
     let first = the_remedy_run(&stage).await;
     let wait = seconds_from_now(first.not_before.as_deref());
     assert!((90..=150).contains(&wait), "about 2 minutes, got {wait}s");
-    // The stored sentence names the time in UTC; the app words it locally.
+    // The stored sentence holds the moment as a token; the app words it in
+    // the device's clock.
     let at = DateTime::parse_from_rfc3339(first.not_before.as_deref().unwrap()).unwrap();
+    let token = format!(
+        "{{at:{}}}",
+        at.with_timezone(&Utc)
+            .to_rfc3339_opts(SecondsFormat::Secs, true)
+    );
     let held = RunService::new(&stage.engine.db)
         .get(first.id)
         .await
         .unwrap();
-    assert_eq!(
-        held.wait_reason,
-        Some(format!("Tries again at {} UTC", at.format("%H:%M")))
-    );
+    assert_eq!(held.wait_reason, Some(format!("Tries again at {token}")));
+    assert_worded_by_the_app(held.wait_reason.as_deref().unwrap(), &token);
     assert_eq!(held.wait_detail, None);
     assert_eq!(stage.status().await, "in_progress");
     let comments = server_comments(&stage).await;
-    assert!(
-        comments.iter().any(|c| c
-            .starts_with("Ran again by itself: the provider asked to slow down; it starts at")
-            && c.contains("(Jev, 95%)")),
-        "{comments:?}"
-    );
+    let line = comments
+        .iter()
+        .find(|c| c.starts_with("Ran again by itself: the provider asked to slow down"))
+        .unwrap_or_else(|| panic!("{comments:?}"));
+    assert!(line.contains("(Jev, 95%)"), "{line}");
+    assert_worded_by_the_app(line, &token);
 
     stage.answers(json!({ "failure": choice("network", 0.95) }));
     claim_and_finish(

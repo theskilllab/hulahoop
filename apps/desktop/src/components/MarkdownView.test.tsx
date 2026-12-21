@@ -72,3 +72,23 @@ describe("MarkdownView plain, for text from outside the app", () => {
     expect(container.querySelector("img")).not.toBeNull();
   });
 });
+
+describe("MarkdownView moments", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("words a moment in a comment in the device's clock", () => {
+    vi.stubEnv("TZ", "Asia/Jakarta");
+    const at = new Date();
+    at.setMilliseconds(0);
+    const token = `{at:${at.toISOString().replace(".000Z", "Z")}}`;
+    const local = at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+    const { container } = render(
+      <MarkdownView value={`Ran again by itself: the provider asked to slow down; it starts at ${token} (Jev, 95%).`} />,
+    );
+    expect(container.textContent).toContain(`it starts at ${local}`);
+    expect(container.textContent).not.toContain("{at:");
+    expect(container.textContent).not.toContain("UTC");
+  });
+});

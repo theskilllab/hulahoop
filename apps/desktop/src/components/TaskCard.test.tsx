@@ -66,7 +66,7 @@ describe("RunDot", () => {
 describe("waitingFor a retry", () => {
   const retry = {
     status: "queued",
-    waitReason: "Tries again at 02:32 UTC",
+    waitReason: "Tries again at {at:2026-12-15T02:32:00Z}",
     waitDetail: null,
     waitUntil: "2026-12-15T02:32:00Z",
   };
@@ -77,18 +77,28 @@ describe("waitingFor a retry", () => {
     vi.unstubAllEnvs();
   });
 
+  function inLocalTime(said: string | null) {
+    expect(said).toMatch(/^Tries again at 09:32/);
+    expect(said).not.toContain("UTC");
+    expect(said).not.toContain("{at:");
+    expect(said).not.toContain("02:32");
+  }
+
   it("says the retry time in the person's local time", () => {
     vi.stubEnv("TZ", "Asia/Jakarta");
-    const said = waitingFor(retry, true, before);
-    expect(said).toMatch(/^Tries again at /);
-    expect(said).toContain("09:32");
-    expect(said).not.toContain("UTC");
-    expect(said).not.toContain("02:32");
+    inLocalTime(waitingFor(retry, true, before));
   });
 
-  it("falls back to the stored reason once the time has passed", () => {
+  it("still says it in local time once the time has passed", () => {
     vi.stubEnv("TZ", "Asia/Jakarta");
-    expect(waitingFor(retry, true, after)).toBe("Tries again at 02:32 UTC");
+    inLocalTime(waitingFor(retry, true, after));
+  });
+
+  it("says it in local time on a row that does not ask for the time, as a sub-task's", () => {
+    vi.stubEnv("TZ", "Asia/Jakarta");
+    const row = { ...retry, waitUntil: undefined };
+    inLocalTime(waitingFor(row, true, before));
+    inLocalTime(waitingFor(row, true, after));
   });
 
   it("shows no breakdown while the retry sentence shows", () => {
