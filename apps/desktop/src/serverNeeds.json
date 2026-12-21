@@ -685,6 +685,8 @@
               "fields": {
                 "id": {},
                 "key": {},
+                "prNumber": {},
+                "status": {},
                 "title": {}
               }
             },
@@ -1266,6 +1268,8 @@
               "fields": {
                 "id": {},
                 "key": {},
+                "prNumber": {},
+                "status": {},
                 "title": {}
               }
             },
@@ -2373,6 +2377,8 @@
               "fields": {
                 "id": {},
                 "key": {},
+                "prNumber": {},
+                "status": {},
                 "title": {}
               }
             },
@@ -3758,6 +3764,8 @@
               "fields": {
                 "id": {},
                 "key": {},
+                "prNumber": {},
+                "status": {},
                 "title": {}
               }
             },
@@ -3852,6 +3860,8 @@
                   "fields": {
                     "id": {},
                     "key": {},
+                    "prNumber": {},
+                    "status": {},
                     "title": {}
                   }
                 }

@@ -1,3 +1,9 @@
 .rel-sheet { width: min(640px, calc(100vw - 2 * var(--s4))); }
+/* One column no wider than the sheet: a long title or note line cannot widen the rows. */
+.rel-sheet .settings-content { grid-template-columns: minmax(0, 1fr); }
+.rel-sheet-ident { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: var(--s3); }
+.rel-sheet-place { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--s3); }
+.rel-sheet-repo { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-sm); line-height: var(--h-control); }
 .rel-sheet-fixed { font-size: var(--fs-xs); }
 .rel-sheet-check { display: flex; align-items: center; gap: var(--s2); font-size: var(--fs-sm); }
+.rel-sheet-check input { accent-color: var(--accent); }

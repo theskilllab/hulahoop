@@ -98,13 +98,14 @@ export default function ReleaseSheet({ milestoneId, repos, releaseId, onClose, o
           )}
         </div>
         <div className="settings-content">
-          <div className="new-milestone-pair">
+          <div className="rel-sheet-ident">
             <div className="field">
               <label className="field-label" htmlFor={ids.version}>
                 Version
               </label>
               <input
                 id={ids.version}
+                type="text"
                 className="mono"
                 required
                 value={state.version}
@@ -118,6 +119,7 @@ export default function ReleaseSheet({ milestoneId, repos, releaseId, onClose, o
               </label>
               <input
                 id={ids.name}
+                type="text"
                 value={state.name}
                 placeholder={state.version}
                 disabled={locked}
@@ -144,7 +146,7 @@ export default function ReleaseSheet({ milestoneId, repos, releaseId, onClose, o
           {published ? null : (
             <ReleaseNotesLine writing={state.writing} touched={state.notes !== null} onAgain={actions.writeAgain} onReplace={actions.replaceNotes} />
           )}
-          <div className="new-milestone-pair">
+          <div className="rel-sheet-place">
             {repos.length > 1 ? (
               <div className="field">
                 <span className="field-label">Repository</span>
@@ -156,13 +158,19 @@ export default function ReleaseSheet({ milestoneId, repos, releaseId, onClose, o
                   onChange={actions.repository}
                 />
               </div>
-            ) : null}
+            ) : (
+              <div className="field">
+                <span className="field-label">Repository</span>
+                <span className="mono rel-sheet-repo">{saved?.repoName ?? repos[0]?.name ?? ""}</span>
+              </div>
+            )}
             <div className="field">
               <label className="field-label" htmlFor={ids.target}>
                 Target branch or commit
               </label>
               <input
                 id={ids.target}
+                type="text"
                 className="mono"
                 value={state.target}
                 disabled={locked}

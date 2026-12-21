@@ -41,6 +41,10 @@ export interface ReleaseTask {
   issueId: string;
   key: string;
   title: string;
+  /** The task's status, as its icon shows it. */
+  status: string;
+  /** The task's pull request, when it has one. */
+  prNumber: number | null;
 }
 
 /**
@@ -221,13 +225,23 @@ interface PreviewData {
   suggestedVersion: string | null;
   notes: string;
   notesWriting: WritingData;
-  tasks: { issue: { id: string; key: string; title: string } }[];
+  tasks: { issue: TaskData }[];
 }
 
-const toTask = (issue: { id: string; key: string; title: string }): ReleaseTask => ({
+interface TaskData {
+  id: string;
+  key: string;
+  title: string;
+  status: string;
+  prNumber: number | null;
+}
+
+const toTask = (issue: TaskData): ReleaseTask => ({
   issueId: issue.id,
   key: issue.key,
   title: issue.title,
+  status: issue.status,
+  prNumber: issue.prNumber,
 });
 
 /**
@@ -238,7 +252,7 @@ export async function previewRelease(repoId: string, target: string | null, left
   const data = await gql<{ repo: { baseBookmark: string; releasePreview: PreviewData } | null }>(
     `query ($id: UUID!, $commit: String, $leftOut: [ID!]) { repo(id: $id) {
        baseBookmark releasePreview(commit: $commit, leftOut: $leftOut) {
-         suggestedVersion notes notesWriting { ${WRITING_FIELDS} } tasks { issue { id key title } }
+         suggestedVersion notes notesWriting { ${WRITING_FIELDS} } tasks { issue { id key title status prNumber } }
        }
      } }`,
     { id: repoId, commit: target, leftOut },
@@ -262,11 +276,11 @@ interface ReleaseData extends Omit<ReleaseRowData, "tasks"> {
   notesWriting: WritingData;
   githubUrl: string | null;
   publishError: string | null;
-  tasks: { leftOut: boolean; issue: { id: string; key: string; title: string } }[];
+  tasks: { leftOut: boolean; issue: TaskData }[];
 }
 
 const RELEASE_FIELDS =
-  "id milestoneId repo { id name } version name status prerelease publishedAt updatedAt target targetCommit notes notesEdited notesWriting { state written reason taskCount } githubUrl publishError tasks { leftOut issue { id key title } }";
+  "id milestoneId repo { id name } version name status prerelease publishedAt updatedAt target targetCommit notes notesEdited notesWriting { state written reason taskCount } githubUrl publishError tasks { leftOut issue { id key title status prNumber } }";
 
 function toRelease(data: ReleaseData): Release {
   return {
