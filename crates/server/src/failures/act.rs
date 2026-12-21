@@ -6,6 +6,7 @@ use super::{
 };
 use crate::engine::{Ended, Engine};
 use crate::model::Run;
+use crate::moments::moment;
 use crate::services::remedies::NewRemedy;
 use crate::services::runs::Hold;
 use crate::services::{IssueService, RemedyService, RunService};
@@ -141,7 +142,7 @@ impl Engine {
                 let at = Utc::now() + wait;
                 Hold {
                     not_before: Some(at),
-                    wait_reason: Some(format!("Tries again at {} UTC", at.format("%H:%M"))),
+                    wait_reason: Some(format!("Tries again at {}", moment(at))),
                     ..Hold::default()
                 }
             }

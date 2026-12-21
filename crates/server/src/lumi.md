@@ -60,6 +60,11 @@ Everything else (tasks, comments, runs, other notes, proposals, milestones,
 agents, costs) you read with your tools. Trust what you read over your memory.
 Mention tasks by their key, e.g. `HUL-3`; the screen turns keys into links.
 
+Text you read may hold a moment such as `{at:2026-12-21T14:32:00Z}`: an
+instant in UTC. When you tell a person about that moment, write the token as
+it is; the app shows it in the person's own clock. Do not turn it into a clock
+time yourself. Routine times stay as the section on routines says.
+
 ## Your tools
 
 You have Hulahoop's tools, every one a person has, and you call them as the

@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- longer than the limit when it was set; split it */
+import { localTimes } from "./moments";
 import { hasDesktopShell, isMobileShell } from "./shell";
 import { outdatedMessage, reportOutdated, unknownToServer } from "./serverAge";
 import type { Effort } from "./effortRoll";
@@ -654,7 +655,7 @@ export async function gql<T>(query: string, variables?: Record<string, unknown>)
         reportOutdated();
         throw new GqlError(outdatedMessage(query), { cause: messages.join("\n") });
       }
-      throw new GqlError(messages.join("\n"));
+      throw new GqlError(localTimes(messages.join("\n")));
     }
     return payload.data as T;
   } finally {

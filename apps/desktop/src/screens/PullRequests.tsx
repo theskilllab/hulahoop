@@ -13,6 +13,7 @@ import {
 import { useBackControl } from "../backControl";
 import { useDetailPane } from "../detailPane";
 import Icon from "../Icon";
+import { localTimes } from "../moments";
 import { useOnePane } from "../onePane";
 import PageHeader from "../PageHeader";
 import DetailPane from "../components/DetailPane";
@@ -228,7 +229,7 @@ export default function PullRequests({
           <ul>
             {error ? <li>{error}</li> : null}
             {sync.problems.map((problem) => (
-              <li key={problem}>{problem}</li>
+              <li key={problem}>{localTimes(problem)}</li>
             ))}
           </ul>
         </div>

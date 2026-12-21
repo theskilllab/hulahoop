@@ -35,6 +35,7 @@ use crate::engine::Engine;
 use crate::github::{split_remote, Github};
 use crate::github::{GithubError, TokenScope};
 use crate::model::{Issue, Run};
+use crate::moments::moment;
 use crate::services::personal_tokens::{NewPersonalToken, PersonalToken};
 use crate::services::pull_requests::{CachedPull, PendingComment, PullRecord};
 use crate::services::{
@@ -516,8 +517,8 @@ impl GithubCache {
 /// The sentence a person reads for a rate limit.
 fn rate_limit_reason(until: DateTime<Utc>) -> String {
     format!(
-        "GitHub's rate limit was reached; syncing again after {} UTC",
-        until.format("%H:%M")
+        "GitHub's rate limit was reached; syncing again after {}",
+        moment(until)
     )
 }
 
