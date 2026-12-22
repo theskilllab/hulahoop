@@ -1,0 +1,13 @@
+# Checks the two rules clippy cannot: a Rust file stays at 500 lines of code
+# or fewer, and its tests sit in a tests/ folder. A binary of the workspace
+# rather than a script or an installed tool, so it builds with and without
+# nix, runs the same on Linux and macOS, and has tests of its own.
+[package]
+name = "hulahoop-source-check"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true

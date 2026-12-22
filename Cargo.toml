@@ -8,6 +8,7 @@ members = [
     "crates/entity",
     "crates/entity-gen",
     "crates/migration",
+    "crates/source-check",
 ]
 
 # The Tauri shell is its own build because it links the platform webview; keeping it
