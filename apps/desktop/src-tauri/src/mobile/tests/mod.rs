@@ -7,8 +7,8 @@ use tauri::webview::InvokeRequest;
 use tauri::{WebviewWindow, WebviewWindowBuilder};
 
 use super::builder;
-use crate::links::web_address;
 use super::push::environment;
+use crate::links::web_address;
 
 /// Every command only the desktop shell registers. None of them may answer on a phone.
 const DESKTOP_COMMANDS: [&str; 10] = [

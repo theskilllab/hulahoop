@@ -6,6 +6,7 @@
 mod desktop;
 mod dock;
 mod info;
+mod links;
 #[cfg(desktop)]
 mod menu;
 pub mod mobile;
