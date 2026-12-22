@@ -35,11 +35,14 @@ const VIEWS: { id: string; label: string; hint: string }[] = [
 export default function Palette({
   issues,
   agents,
+  loadFailed,
   onPick,
   onClose,
 }: {
   issues: Issue[];
   agents: Agent[];
+  /** The finished tasks could not be loaded, so search covers only `issues`. */
+  loadFailed: boolean;
   onPick: (target: PaletteTarget) => void;
   onClose: () => void;
 }) {
@@ -125,6 +128,11 @@ export default function Palette({
           <kbd>esc</kbd>
         </div>
         <div className="palette-list" role="listbox">
+          {loadFailed ? (
+            <p className="palette-note" role="status">
+              Could not load finished tasks. Search covers open tasks only.
+            </p>
+          ) : null}
           {results.length === 0 ? <p className="dim small">Nothing matches that.</p> : null}
           {results.map((entry, position) => (
             <button

@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 
 import {
-  loadRecentRuns,
   type Agent,
   type Artifact,
   type IssueSummary as Issue,
@@ -261,11 +260,6 @@ function ActivityHead() {
       <span>Status</span>
     </div>
   );
-}
-
-/** One loader for the two screens that read runs, so fine-grained polling stays in App. */
-export async function recentRuns(workspaceId: string): Promise<RecentRun[]> {
-  return loadRecentRuns(workspaceId, 150);
 }
 
 export type { Artifact, Milestone };

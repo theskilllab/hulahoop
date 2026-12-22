@@ -154,6 +154,10 @@ export default function App() {
   const [openDetail, setOpenDetail] = useState<{ id: string; key: string; title: string } | null>(null);
   /** Every task, done ones too, fetched when the palette opens so it can find them. */
   const [paletteIssues, setPaletteIssues] = useState<IssueSummary[] | null>(null);
+  /** The palette's own load failed, so it searches only `issues`. */
+  const [paletteFailed, setPaletteFailed] = useState(false);
+  /** `issues` as last landed holds done tasks too, so the palette need not load them. */
+  const [listHasDone, setListHasDone] = useState(false);
   const [collapsed, setCollapsed] = useState(localStorage.getItem(RAIL_KEY) === "collapsed");
   const toggleRail = useCallback(() => {
     setCollapsed((was) => {
@@ -238,10 +242,14 @@ export default function App() {
   // Only the newest refresh may land, so a slow one started before the Active/All
   // toggle or the project filter changed cannot paint the old list back.
   const refreshTicket = useRef(0);
+  // Bumped when the Skills screen hands its list back: a refresh started before
+  // that would otherwise put older skills into App's copy.
+  const skillsEpoch = useRef(0);
 
   const refresh = useCallback(async () => {
     if (!workspace) return;
     const ticket = ++refreshTicket.current;
+    const epoch = skillsEpoch.current;
     try {
       const [nextIssues, nextDone, nextMilestones, nextArtifacts, nextWorkflow, nextSkills, nextRuns, nextPrs] =
         await Promise.all([
@@ -258,11 +266,12 @@ export default function App() {
       if (ticket !== refreshTicket.current) return;
       setIssues(nextIssues);
       setListFor(workspace.id);
+      setListHasDone(includeDone);
       setDoneCount(nextDone);
       setMilestones(nextMilestones);
       setArtifacts(nextArtifacts);
       setWorkflow(nextWorkflow);
-      setSkills(nextSkills);
+      if (epoch === skillsEpoch.current) setSkills(nextSkills);
       setRunners(nextRuns);
       if (nextPrs !== null) setOpenPrs(nextPrs);
       setError(null);
@@ -272,6 +281,17 @@ export default function App() {
   }, [workspace, includeDone, projectFilter]);
   // Stable, so the pull request screen does not reload its list every time the app re-renders.
   const refreshQuietly = useCallback(() => void refresh(), [refresh]);
+  const keepSkills = useCallback((list: Skill[]) => {
+    skillsEpoch.current += 1;
+    setSkills(list);
+  }, []);
+  const keepWorkflow = useCallback(
+    (saved: WorkflowDoc) => {
+      setWorkflow(saved);
+      void refresh();
+    },
+    [refresh],
+  );
   // The open artifact is a one-shot: leaving the page must not reopen it on return.
   useEffect(() => {
     if (view.name !== "artifacts") setOpenArtifactId(null);
@@ -466,18 +486,22 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!palette || !workspace) {
+    if (!palette || !workspace || (listFor === workspace.id && listHasDone)) {
       setPaletteIssues(null);
+      setPaletteFailed(false);
       return;
     }
     let live = true;
+    setPaletteFailed(false);
     loadWorkspaceIssues(workspace.id, true)
       .then((all) => live && setPaletteIssues(all))
-      .catch(() => undefined);
+      .catch(() => {
+        if (live) setPaletteFailed(true);
+      });
     return () => {
       live = false;
     };
-  }, [palette, workspace]);
+  }, [palette, workspace, listFor, listHasDone]);
 
   const openIssue =
     view.name !== "issue"
@@ -697,6 +721,7 @@ export default function App() {
       {palette ? (
         <Palette
           issues={paletteIssues ?? issues}
+          loadFailed={paletteFailed}
           agents={agents}
           onClose={() => setPalette(false)}
           onPick={(target: PaletteTarget) => {
@@ -772,7 +797,14 @@ export default function App() {
           />
         )}
 
-        {view.name === "skills" && <Skills workspaceId={workspace.id} />}
+        {view.name === "skills" && (
+          <Skills
+            key={workspace.id}
+            workspaceId={workspace.id}
+            appSkills={listFor === workspace.id ? skills : null}
+            onList={keepSkills}
+          />
+        )}
 
         {view.name === "routines" && (
           <Routines
@@ -807,7 +839,15 @@ export default function App() {
           />
         )}
 
-        {view.name === "workflow" && <WorkflowScreen workspaceId={workspace.id} agents={agents} />}
+        {view.name === "workflow" && (
+          <WorkflowScreen
+            key={workspace.id}
+            workspaceId={workspace.id}
+            agents={agents}
+            appWorkflow={listFor === workspace.id ? workflow : null}
+            onSaved={keepWorkflow}
+          />
+        )}
 
         {(view.name === "tasks" || view.name === "issue") && (
           <Tasks

@@ -3702,9 +3702,7 @@
         "tokensIn": {},
         "tokensOut": {}
       },
-      "screens": [
-        "Misc"
-      ],
+      "screens": [],
       "types": [
         "Int",
         "UUID"
@@ -4122,9 +4120,7 @@
         "source": {},
         "updatedAt": {}
       },
-      "screens": [
-        "Workflow"
-      ],
+      "screens": [],
       "types": [
         "UUID"
       ]
