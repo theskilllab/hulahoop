@@ -50,7 +50,10 @@ Find out which test failed, and with what message, before changing anything.
 - **Keep files small.** Aim for a source file under 300 lines and never take
   one past 500, tests not counted. If your change would do that, or the file
   is already past 500, put the new code in a new module. Split by subject,
-  never only to meet the number.
+  never only to meet the number. `just lint` fails on a Rust file past 500
+  lines of code; blank lines and comment lines are not counted. Files already
+  past it are listed in `crates/source-check/known.txt`, where a number may
+  only go down.
 - **Keep functions short.** A function stays under 100 lines; `just lint`
   fails on a longer one.
 
@@ -86,7 +89,9 @@ Find out which test failed, and with what message, before changing anything.
   about, not by kind. Nested modules are fine.
 - **Tests sit in a `tests/` folder inside the module they test**, not at the
   bottom of the source file. Tests that go through a crate's public interface
-  stay in the crate's own `tests/` directory.
+  stay in the crate's own `tests/` directory. `just lint` fails on a
+  `#[cfg(test)] mod … { … }` in a source file; `#[cfg(test)] mod tests;` is the
+  form.
 - **A test's database comes from `Db::open` or `TestDb`.** Both start from
   one migrated copy, so opening is quick. Do not run the migrations by hand
   in a test; a test that is about migrating is the exception, and says so.
