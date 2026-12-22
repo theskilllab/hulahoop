@@ -84,3 +84,23 @@ fn the_check_reads_the_list_from_the_tree() {
         vec!["crates/core/src/gone.rs: listed in crates/source-check/known.txt and not found. Remove its line."]
     );
 }
+
+#[test]
+fn no_file_of_crates_core_holds_an_inline_test_module_or_a_line_in_the_list() {
+    let root = repository();
+    let inline: Vec<String> = source_files(&root)
+        .unwrap()
+        .into_iter()
+        .filter(|path| path.starts_with("crates/core/"))
+        .filter(|path| {
+            let text = fs::read_to_string(root.join(path)).unwrap();
+            !measure(&text).inline.is_empty()
+        })
+        .collect();
+    let known = fs::read_to_string(root.join("crates/source-check/known.txt")).unwrap();
+    let listed: Vec<&str> = known
+        .lines()
+        .filter(|line| line.contains("crates/core/"))
+        .collect();
+    assert_eq!((inline, listed), (Vec::<String>::new(), Vec::<&str>::new()));
+}
