@@ -129,6 +129,4 @@ export const TABLET_FIXTURES: Record<string, Fixture> = {
   decisionSetup: DECISION_SETUP,
   apiTokens: API_TOKENS,
   releases: [],
-  // Showing a skill saves it once: RichText's `setEditable` emits an update on mount.
-  updateSkill: SKILL,
 };

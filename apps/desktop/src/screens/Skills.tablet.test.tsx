@@ -3,9 +3,10 @@
  * beside the list in a pane titled Skill; its close button removes the detail,
  * sets `nodetail` and marks no row; picking a row brings it back; a closed
  * Skills stays closed after leaving the screen; an edit typed just before the
- * close is written at once, not left to the save timer.
+ * close is written at once, not left to the save timer; showing a skill and
+ * letting the save timer run saves nothing.
  */
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Skill } from "../api";
@@ -40,6 +41,7 @@ const rowFor = (name: string) => rows().find((row) => row.textContent?.includes(
 const marked = () => rows().filter((row) => row.getAttribute("aria-selected") === "true");
 const body = () => document.querySelector(".skills-body") as HTMLElement;
 const pane = () => document.querySelector<HTMLElement>(".skills-pane");
+const pause = (ms: number) => act(() => new Promise((done) => setTimeout(done, ms)));
 const closeButton = () => screen.queryByRole("button", { name: "Close Skills detail" });
 
 beforeEach(async () => {
@@ -110,5 +112,17 @@ describe("Skills on a tablet", () => {
     fireEvent.click(closeButton()!);
     expect(api.updateSkill).toHaveBeenCalledWith("s1", expect.objectContaining({ description: "Write the failing test first." }));
     expect(pane()).toBeNull();
+  });
+
+  it("saves nothing when a skill is only shown and the save timer runs", async () => {
+    const { unmount } = render(<Skills workspaceId="w1" />);
+    await waitFor(() => expect(pane()).toBeTruthy());
+    const detail = document.querySelector(".detail-pane") as HTMLElement;
+    expect(within(detail).getByRole("heading", { level: 2, name: "tests-first" })).toBeTruthy();
+    await waitFor(() => expect(detail.querySelector(".richtext-prose")).toBeTruthy());
+    await pause(900);
+    expect(api.updateSkill).not.toHaveBeenCalled();
+    unmount();
+    expect(api.updateSkill).not.toHaveBeenCalled();
   });
 });
