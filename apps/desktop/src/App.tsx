@@ -281,12 +281,18 @@ export default function App() {
   }, [workspace, includeDone, projectFilter]);
   // Stable, so the pull request screen does not reload its list every time the app re-renders.
   const refreshQuietly = useCallback(() => void refresh(), [refresh]);
-  const keepSkills = useCallback((list: Skill[]) => {
+  // A screen's write can land after a workspace switch; its copy then belongs
+  // to a workspace no longer on screen and must not become App's.
+  const shownWorkspace = useRef<string | null>(null);
+  shownWorkspace.current = workspace?.id ?? null;
+  const keepSkills = useCallback((from: string, list: Skill[]) => {
+    if (from !== shownWorkspace.current) return;
     skillsEpoch.current += 1;
     setSkills(list);
   }, []);
   const keepWorkflow = useCallback(
-    (saved: WorkflowDoc) => {
+    (from: string, saved: WorkflowDoc) => {
+      if (from !== shownWorkspace.current) return;
       setWorkflow(saved);
       void refresh();
     },
@@ -802,7 +808,7 @@ export default function App() {
             key={workspace.id}
             workspaceId={workspace.id}
             appSkills={listFor === workspace.id ? skills : null}
-            onList={keepSkills}
+            onList={(list) => keepSkills(workspace.id, list)}
           />
         )}
 
@@ -845,7 +851,7 @@ export default function App() {
             workspaceId={workspace.id}
             agents={agents}
             appWorkflow={listFor === workspace.id ? workflow : null}
-            onSaved={keepWorkflow}
+            onSaved={(saved) => keepWorkflow(workspace.id, saved)}
           />
         )}
 
