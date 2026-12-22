@@ -1,6 +1,6 @@
 /**
- * The page's own handlers under the mobile shell: links, dragging the window
- * and the local-run gate each used to look at the bridge themselves, and the
+ * The page's own handlers under the mobile shell: dragging the window and the
+ * local-run gate each used to look at the bridge themselves, and the
  * mobile shell has a bridge but none of their commands.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -34,23 +34,6 @@ afterEach(() => {
 });
 
 describe("under the mobile shell", () => {
-  it("a link to another site does not ask for open_url", async () => {
-    await mobileShell();
-    const { installExternalLinks } = await import("./links");
-    installExternalLinks();
-    const link = document.createElement("a");
-    link.href = "https://elsewhere.example/page";
-    link.target = "_blank";
-    document.body.appendChild(link);
-    // jsdom cannot navigate; stop it after the page's own handler has seen the click.
-    const stop = (event: Event) => event.preventDefault();
-    window.addEventListener("click", stop);
-    link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
-    window.removeEventListener("click", stop);
-    await tick();
-    expect(asked).not.toContain("open_url");
-  });
-
   it("a press on a drag row does not ask for start_drag", async () => {
     await mobileShell();
     const { installDrag } = await import("./drag");

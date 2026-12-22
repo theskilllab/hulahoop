@@ -7,14 +7,14 @@ use tauri::webview::InvokeRequest;
 use tauri::{WebviewWindow, WebviewWindowBuilder};
 
 use super::builder;
+use crate::links::web_address;
 use super::push::environment;
 
 /// Every command only the desktop shell registers. None of them may answer on a phone.
-const DESKTOP_COMMANDS: [&str; 11] = [
+const DESKTOP_COMMANDS: [&str; 10] = [
     "connection",
     "start_drag",
     "set_traffic_lights",
-    "open_url",
     "play_sound",
     "set_theme_menu",
     "set_status",
@@ -96,5 +96,45 @@ fn set_dock_badge_is_answered_on_a_phone() {
     assert_eq!(
         call_with(&window, "set_dock_badge", json!({ "count": 3 })),
         Ok(Value::Null)
+    );
+}
+
+/// Addresses a page must never hand to the system: a local file, a script, another app.
+const NOT_WEB_ADDRESSES: [&str; 5] = [
+    "file:///etc/passwd",
+    "javascript:alert(1)",
+    "mailto:a@example.com",
+    "HTTPS://example.com",
+    "",
+];
+
+#[test]
+fn open_url_refuses_what_is_not_a_web_address_as_the_desktop_does() {
+    let window = mobile_window();
+    for url in NOT_WEB_ADDRESSES {
+        let message = format!("{url} is not a web address");
+        assert_eq!(
+            call_with(&window, "open_url", json!({ "url": url })),
+            Err(json!(message)),
+            "{url:?}"
+        );
+        assert_eq!(web_address(url), Err(message), "{url:?}");
+    }
+}
+
+// No test can open a browser; this proves the command is there and lets a web address past the rule.
+#[test]
+fn open_url_answers_a_web_address() {
+    let window = mobile_window();
+    let refusal = call_with(
+        &window,
+        "open_url",
+        json!({ "url": "https://github.com/acme/hulahoop/pull/1" }),
+    )
+    .expect_err("the test host has no browser");
+    let message = refusal.as_str().unwrap_or_default();
+    assert!(
+        message.starts_with("cannot open https://") && !message.contains("not found"),
+        "open_url was not answered by the mobile shell: {refusal}"
     );
 }
