@@ -10,10 +10,12 @@ mod reclaim;
 mod resources;
 mod sandbox;
 #[cfg(test)]
+#[path = "sandbox/tests/mod.rs"]
 mod sandbox_tests;
 mod shares;
 pub mod tools;
 #[cfg(test)]
+#[path = "tools/tests/mod.rs"]
 mod tools_tests;
 mod vcs;
 
