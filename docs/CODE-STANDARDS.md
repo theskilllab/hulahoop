@@ -50,7 +50,10 @@ Aim for a source file under 300 lines, and never take one past 500, tests not
 counted. The numbers are a signal, not a goal: a file past them is usually
 doing several jobs. New code that would push a file past 500 goes in a new
 module. Files already past it are exceptions until they are split, and they
-should not grow.
+should not grow. `just lint` checks this for Rust, counting every line that is
+neither blank nor a comment, outside test modules; the files already past 500
+are listed in `crates/source-check/known.txt` with a number that may only go
+down.
 
 The range is deliberate. Rust is tall: a struct with its doc comments, an
 `impl`, an error type and a query with its bindings use lines quickly, and a
@@ -192,7 +195,8 @@ crates/server/src/services/tasks/
 ```
 
 They are still part of the module, so they can reach private functions. The
-source file then holds only the code. Tests that use a crate's public interface
+source file then holds only the code. `just lint` fails on a
+`#[cfg(test)] mod … { … }` written in a source file. Tests that use a crate's public interface
 alone stay in the crate's top-level `tests/` directory.
 
 ### A test's database

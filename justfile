@@ -45,8 +45,10 @@ fmt:
 shell-check:
     bash scripts/shell-check.sh
 
-# Lint with warnings as errors.
+# Lint with warnings as errors, then the two rules clippy cannot check:
+# file length and inline tests (crates/source-check).
 lint:
+    cargo run -q -p hulahoop-source-check
     cargo clippy --workspace --all-targets -- -D warnings
 
 # The desktop sends GraphQL as strings, so nothing compiles them: this posts every
