@@ -100,6 +100,9 @@ Find out which test failed, and with what message, before changing anything.
   rename one in its import (`use a::Error as AError`).
 - **Model lists are never written into the code.** They come from the harness
   or its provider when they are needed.
+- **A sentence a person reads holds no clock time.** Write the moment with
+  `moments::moment`; the app words it in the device's clock with `localTimes`.
+  Routines (the workspace's zone) and cost (UTC days) are the exceptions.
 
 ## Person tools
 

@@ -1,4 +1,5 @@
 import Icon from "../Icon";
+import { localTimes } from "../moments";
 import type { SelectOption } from "./Select";
 
 /** Small, shared pieces for anything that draws a task or a run. */
@@ -157,14 +158,11 @@ export function isWaiting(run: Waiting | null | undefined): boolean {
 
 /** Why a waiting run has not started yet, when the server said; nothing for a
  *  run that is going or over, nor while no runner reports (`runnerOnline`
- *  false), since only a polling runner keeps the reason fresh. A run held
- *  until a retry says when, in the person's own time: the server cannot know
- *  their time zone. */
+ *  false), since only a polling runner keeps the reason fresh. A moment in the
+ *  reason, such as a retry's, is worded in the person's own clock. */
 export function waitingFor(run: Waiting | null | undefined, runnerOnline: boolean, now = Date.now()): string | null {
   if (!runnerOnline || !run || !isWaiting(run)) return null;
-  const retry = retryAt(run, now);
-  if (retry) return `Tries again at ${retry.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}`;
-  return run.waitReason || null;
+  return run.waitReason ? localTimes(run.waitReason, now) : null;
 }
 
 /** The figures behind `waitingFor`'s sentence, for its tooltip; nothing when

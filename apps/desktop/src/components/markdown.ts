@@ -6,6 +6,7 @@ import Placeholder from "@tiptap/extension-placeholder";
 import { TableKit } from "@tiptap/extension-table";
 import StarterKit from "@tiptap/starter-kit";
 import { Markdown } from "tiptap-markdown";
+import { localTimes } from "../moments";
 
 /**
  * The one TipTap setup every prose field in the app shares: markdown in and out,
@@ -117,9 +118,11 @@ const rendered = new Map<string, string>();
  * editor does the parsing and the result is cached, so a long comment thread or
  * transcript costs one string per entry instead of one editor each. The HTML
  * comes out of the schema's own serializer with raw HTML disabled, so it only
- * ever holds the nodes and marks defined above.
+ * ever holds the nodes and marks defined above. Moments are worded in the
+ * device's clock first, and only here: an editor keeps the stored token.
  */
-export function renderMarkdown(markdown: string): string {
+export function renderMarkdown(stored: string): string {
+  const markdown = localTimes(stored);
   const hit = rendered.get(markdown);
   if (hit !== undefined) return hit;
   renderer ??= new Editor({ extensions: markdownExtensions(), editable: false });

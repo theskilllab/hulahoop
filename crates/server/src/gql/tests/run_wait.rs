@@ -5,7 +5,7 @@
 use crate::db::Db;
 use crate::engine::Engine;
 use crate::gql::testing::schema_as_owner;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde_json::Value;
 use sqlx::AssertSqlSafe;
 use std::path::PathBuf;
@@ -89,7 +89,10 @@ async fn a_held_queued_run_tells_the_app_when_it_tries_again() {
     task.set("not_before", Some(at.to_rfc3339())).await;
     task.set(
         "wait_reason",
-        Some(format!("Tries again at {} UTC", at.format("%H:%M"))),
+        Some(format!(
+            "Tries again at {{at:{}}}",
+            at.to_rfc3339_opts(SecondsFormat::Secs, true)
+        )),
     )
     .await;
 

@@ -121,6 +121,12 @@ probability. When a bound is used up, the note that blocks the task says how
 many times Hulahoop ran the turn again. A person stops a remedy by cancelling
 the queued run; nothing further starts.
 
+A line that says when the run starts again (a rate limit, a passing fault)
+and the queued run's wait reason ("Tries again at …") carry that moment as a
+token, `{at:2026-12-21T14:32:00Z}`, never as a clock time: the app words it
+in the clock of the device that shows it, so the stored line reads right in
+any zone (code: `crates/server/src/moments.rs`).
+
 ## How a turn ended (`turn_ending`, `needs_person`)
 
 Asked about every turn that succeeded with a closing message, in one request

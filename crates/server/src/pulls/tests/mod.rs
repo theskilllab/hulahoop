@@ -25,6 +25,7 @@ use tokio::time;
 mod ci_state;
 mod conflict_check;
 pub(crate) mod fake_upkeep;
+mod rate_limit_text;
 mod rerun_wait;
 mod upkeep;
 

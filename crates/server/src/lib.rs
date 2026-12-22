@@ -24,6 +24,7 @@ pub mod mcp;
 pub mod mentions;
 pub mod model;
 pub mod models;
+mod moments;
 pub mod parents;
 pub mod proposals;
 pub mod pulls;

@@ -9,6 +9,7 @@
 use crate::decision;
 use crate::engine::Ended;
 use crate::model::Run;
+use crate::moments::moment;
 use chrono::{DateTime, Utc};
 use hulahoop_core::{RunStatus, StopKind};
 use std::time::Duration;
@@ -176,17 +177,15 @@ fn ran_again_line(
     memory_floor: Option<i64>,
     at: Option<DateTime<Utc>>,
 ) -> String {
-    let at = at
-        .map(|at| at.format("%H:%M").to_string())
-        .unwrap_or_default();
+    let at = at.map(moment).unwrap_or_default();
     let phrase = match reading.category.as_str() {
         "auth" => "the sign-in had expired".to_string(),
         "out_of_memory" => format!(
             "it ran out of memory; it starts when about {} GB is free",
             gigabytes(memory_floor.unwrap_or_default())
         ),
-        "rate_limit" => format!("the provider asked to slow down; it starts at {at} UTC"),
-        _ => format!("a passing fault outside the task; it starts at {at} UTC"),
+        "rate_limit" => format!("the provider asked to slow down; it starts at {at}"),
+        _ => format!("a passing fault outside the task; it starts at {at}"),
     };
     format!(
         "Ran again by itself: {phrase} ({}). Cancel the run to stop it.",

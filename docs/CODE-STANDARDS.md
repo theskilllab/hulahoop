@@ -273,6 +273,26 @@ The models a harness offers change without notice. A list written into the
 code is wrong within weeks. Ask the harness or its provider when the list is
 needed.
 
+### Times in sentences
+
+A sentence a person reads never holds a clock time. The server knows no
+person's zone, and stored text (a comment, a run's wait reason, a sync
+problem) is read later on another device, in another zone. Write the moment
+with `moments::moment`, which gives a token such as
+`{at:2026-12-21T14:32:00Z}`; the app words it in the device's clock with
+`localTimes` (`apps/desktop/src/moments.ts`) wherever it shows such text.
+Agents and Lumi read the token as it is, an exact UTC instant.
+
+```rust
+format!("Tries again at {}", moment(at)) // not at.format("%H:%M") and " UTC"
+```
+
+Two parts of the app keep their own zone and are the named exceptions:
+routines, in the workspace's zone, and cost, whose days are UTC.
+`crates/server/tests/person_text_times.rs` fails on `%H`, `%I` or `UTC` in a
+string in server, runner or core code outside its allow-list. It cannot see a
+`DateTime` printed with `{}`; a reviewer has to catch that one.
+
 ## Comments
 
 A comment costs the reader time, so it has to tell them something the code
