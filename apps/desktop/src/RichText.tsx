@@ -82,7 +82,7 @@ export default function RichText({
   // `useEditor` reads `editable` once, so a card that opens for editing has to
   // flip it here.
   useEffect(() => {
-    editor?.setEditable(editable);
+    editor?.setEditable(editable, false);
   }, [editor, editable]);
 
   useEffect(() => {
