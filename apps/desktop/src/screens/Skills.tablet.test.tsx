@@ -56,7 +56,7 @@ afterEach(() => leaveTablet());
 
 describe("Skills on a tablet", () => {
   it("shows the first skill beside the list, in a pane titled Skill with a close button", async () => {
-    render(<Skills workspaceId="w1" />);
+    render(<Skills workspaceId="w1" appSkills={[tests, review]} />);
     await waitFor(() => expect(pane()).toBeTruthy());
     const detail = document.querySelector(".detail-pane") as HTMLElement;
     expect(detail).toBeTruthy();
@@ -69,7 +69,7 @@ describe("Skills on a tablet", () => {
   });
 
   it("removes the detail on close, sets nodetail and marks no row", async () => {
-    render(<Skills workspaceId="w1" />);
+    render(<Skills workspaceId="w1" appSkills={[tests, review]} />);
     await waitFor(() => expect(closeButton()).toBeTruthy());
     await userEvent.click(closeButton()!);
     expect(pane()).toBeNull();
@@ -80,7 +80,7 @@ describe("Skills on a tablet", () => {
   });
 
   it("brings the detail back with the picked row", async () => {
-    render(<Skills workspaceId="w1" />);
+    render(<Skills workspaceId="w1" appSkills={[tests, review]} />);
     await waitFor(() => expect(closeButton()).toBeTruthy());
     await userEvent.click(closeButton()!);
     await userEvent.click(rowFor("careful-review"));
@@ -91,11 +91,11 @@ describe("Skills on a tablet", () => {
   });
 
   it("is still closed after leaving the screen and coming back", async () => {
-    const first = render(<Skills workspaceId="w1" />);
+    const first = render(<Skills workspaceId="w1" appSkills={[tests, review]} />);
     await waitFor(() => expect(closeButton()).toBeTruthy());
     await userEvent.click(closeButton()!);
     first.unmount();
-    render(<Skills workspaceId="w1" />);
+    render(<Skills workspaceId="w1" appSkills={[tests, review]} />);
     await waitFor(() => expect(rows()).toHaveLength(2));
     expect(pane()).toBeNull();
     expect(body().classList.contains("nodetail")).toBe(true);
@@ -103,7 +103,7 @@ describe("Skills on a tablet", () => {
   });
 
   it("writes an edit typed just before the close at once, without waiting for the timer", async () => {
-    render(<Skills workspaceId="w1" />);
+    render(<Skills workspaceId="w1" appSkills={[tests, review]} />);
     await waitFor(() => expect(closeButton()).toBeTruthy());
     fireEvent.change(screen.getByPlaceholderText("one line: the task it fits"), {
       target: { value: "Write the failing test first." },
@@ -115,7 +115,7 @@ describe("Skills on a tablet", () => {
   });
 
   it("saves nothing when a skill is only shown and the save timer runs", async () => {
-    const { unmount } = render(<Skills workspaceId="w1" />);
+    const { unmount } = render(<Skills workspaceId="w1" appSkills={[tests, review]} />);
     await waitFor(() => expect(pane()).toBeTruthy());
     const detail = document.querySelector(".detail-pane") as HTMLElement;
     expect(within(detail).getByRole("heading", { level: 2, name: "tests-first" })).toBeTruthy();

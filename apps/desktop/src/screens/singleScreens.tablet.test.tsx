@@ -145,8 +145,8 @@ describe("screens with no detail stay single on a tablet", () => {
   });
 
   it("Workflow", async () => {
-    const view = render(<Workflow workspaceId="w1" agents={[]} />);
-    await waitFor(() => expect(api.loadWorkflow).toHaveBeenCalled());
+    const view = render(<Workflow workspaceId="w1" agents={[]} appWorkflow={workflow} />);
+    await screen.findByText("WORKFLOWS.md");
     expect(view.container.firstChild).toBeTruthy();
     expectNoPane();
   });
