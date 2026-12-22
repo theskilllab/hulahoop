@@ -10,7 +10,7 @@ use crate::info::{self, ShellKind};
 use crate::update::{self, Pending};
 #[cfg(target_os = "macos")]
 use crate::window;
-use crate::{dock, menu, server, sound, tray};
+use crate::{dock, links, menu, server, sound, tray};
 
 struct Shell {
     server: Mutex<Option<Child>>,
@@ -67,9 +67,7 @@ fn set_traffic_lights(window: tauri::Window, visible: bool) {
 /// to launch a local file or program.
 #[tauri::command]
 fn open_url(url: String) -> Result<(), String> {
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return Err(format!("{url} is not a web address"));
-    }
+    links::web_address(&url)?;
     #[cfg(target_os = "macos")]
     let program = "open";
     #[cfg(not(target_os = "macos"))]

@@ -131,7 +131,10 @@ lines of text. The app holds no notification text.
   (the icon's badge, from the same `dock` module as the Mac's) and
   `push_environment`, which answers `sandbox` in a debug build and
   `production` otherwise: a device token works only on the APNs host it was
-  issued for.
+  issued for. Its fourth command is `open_url`: it opens a web address, and
+  nothing else, in the system browser through `tauri-plugin-opener`, an
+  iOS-only dependency loaded in `mobile::run()`. Called from Rust, it needs no
+  capability.
 - **When the app asks.** With permission already granted it registers at
   every start and sign-in. Never asked (`hulahoop.push.asked` in
   `localStorage`), it asks the first time the workspace has a task in
@@ -177,11 +180,10 @@ regenerating. `just test` fails without it
 
 ## What the iOS app does not have
 
-The mobile shell (`src-tauri/src/mobile`) registers only the three commands
+The mobile shell (`src-tauri/src/mobile`) registers only the four commands
 above. The page asks `shell_info` once at start and turns off everything that
 needs the desktop shell. So on iOS there is no local server ("This Mac"),
-updater, menu, tray, in-app sounds or traffic lights, and links do not open in
-the browser yet.
+updater, menu, tray, in-app sounds or traffic lights.
 An address typed without a scheme means `https`, because iOS refuses plain
 `http`.
 
