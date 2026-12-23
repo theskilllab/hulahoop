@@ -15,6 +15,6 @@ long 675 crates/server/src/engine/connectors.rs
 long 575 crates/server/src/engine/issues.rs
 long 825 crates/server/src/engine/runner_api.rs
 long 1035 crates/server/src/github.rs
-long 2553 crates/server/src/gql.rs
+long 2078 crates/server/src/gql.rs
 long 2143 crates/server/src/pulls.rs
 long 593 crates/server/src/signin.rs

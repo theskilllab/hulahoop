@@ -1,11 +1,7 @@
 //! GraphQL surface. Resolvers stay thin: every rule lives in [`crate::engine`],
 //! so a mutation and a runner callback cannot disagree about the gate.
 
-use async_graphql::{
-    ComplexObject, Context, MaybeUndefined, Object, Schema, SchemaBuilder, Subscription, ID,
-};
-use chrono::{DateTime, Utc};
-use hulahoop_core::IssueStatus;
+use async_graphql::{Context, MaybeUndefined, Object, Schema, SchemaBuilder, Subscription, ID};
 use sea_orm::TransactionTrait;
 use uuid::Uuid;
 
@@ -13,13 +9,10 @@ use crate::auth::{self, AuthError, CurrentUser};
 use crate::capacity::RunnerCapacity;
 use crate::changes::heartbeat;
 use crate::changes::WorkspaceChange;
-use crate::decisions::{Decision, DecisionSetup};
-use crate::effort::Effort;
+use crate::decisions::DecisionSetup;
 use crate::engine::Engine;
 use crate::engine::{priority as checked_priority, CLEANUP_MOVED};
-use crate::engine::{SendOnOffer, StoppedTurn};
 use crate::github::{GithubInstallation, GithubRepo};
-use crate::mentions::Mention;
 use crate::model::SkillUsage;
 use crate::model::*;
 use crate::models;
@@ -29,11 +22,8 @@ use crate::pulls::{
     PullRequestFilter, ReviewEvent, RunDiff,
 };
 use crate::release_drafts::{ReleaseAccess, ReleaseRead};
-use crate::repo_choice::RepoChoice;
 use crate::routines::routine::{Routine, RoutineEdit, RoutineFiring};
-use crate::run_log;
 use crate::services::agents::{AgentChanges, NewAgent};
-use crate::services::artifacts::TaskFile;
 use crate::services::issues::TextField;
 use crate::services::projects::{check_color, NewProject};
 use crate::services::releases::ReleaseHistoryService;
@@ -42,41 +32,27 @@ use crate::services::repos::NewRepo;
 use crate::services::runs::RunEvent;
 use crate::services::users::UserName;
 use crate::services::{
-    ActivityPage, AgentService, ApiTokenService, ArtifactService, CommentService, DecisionService,
-    IssueLinkService, IssueService, LumiMessageService, McpCallService, MemberService,
-    MemoryService, MilestoneService, ProjectService, PullRequestService, RepoService,
-    ReviewService, RunService, RunnerJobService, SkillService, UserService, WorkspaceService,
+    ActivityPage, AgentService, ApiTokenService, ArtifactService, CommentService, IssueLinkService,
+    IssueService, LumiMessageService, McpCallService, MemberService, MemoryService,
+    MilestoneService, ProjectService, PullRequestService, RepoService, ReviewService, RunService,
+    RunnerJobService, SkillService, UserService, WorkspaceService,
 };
 use crate::signin;
 use crate::signin::SignIn;
-use crate::splits::Sibling;
-use crate::tasks::{Assignee, IssueStats, NewIssue};
-use crate::transcript::Transcript;
+use crate::tasks::NewIssue;
 use crate::workflows::WorkflowDoc;
-use crate::{changes, cost, db};
+use crate::{changes, cost};
 use async_graphql::dataloader::DataLoader;
-use async_graphql::http::{WebSocket, WebSocketProtocols, WsMessage, ALL_WEBSOCKET_PROTOCOLS};
-use axum::extract::WebSocketUpgrade;
-use axum::http::header::SEC_WEBSOCKET_PROTOCOL;
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::Response;
 use base64::engine::general_purpose::STANDARD;
-use futures::{future, stream};
 use link_loader::LinkLoader;
 use links::SubTaskLinked;
 use lumi::LumiAction;
-use proposals::{ProposalOrigin, ProposalOutcome, TaskProposal};
+use proposals::{ProposalOutcome, TaskProposal};
 use release_drafts::{NewReleaseInput, ReleaseChangeInput};
 use release_notes::{ReleaseNotesWriting, WriteArgs};
 use repository::EnvironmentChoice;
-use splits::SplitCard;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
-use stuck::StuckReason;
-use tokio::fs;
-use tokio::time;
-use tokio::time::Instant;
 
 pub type HulahoopSchema = Schema<Query, Mutation, SubscriptionRoot>;
 
@@ -94,144 +70,6 @@ fn schema_builder(engine: Arc<Engine>) -> SchemaBuilder<Query, Mutation, Subscri
         .data(links)
         .limit_depth(12)
         .limit_complexity(2000)
-}
-
-/// What a WebSocket whose `connection_init` carried the wrong token is told.
-pub const BAD_TOKEN: &str = "bad token";
-/// `graphql-transport-ws`'s "Forbidden": the token did not match, and trying
-/// again with the same one will not change that.
-pub const CLOSE_FORBIDDEN: u16 = 4403;
-/// `graphql-transport-ws`'s "Connection initialisation timeout".
-pub const CLOSE_INIT_TIMEOUT: u16 = 4408;
-/// How long a socket may stay open without a successful `connection_init`.
-pub const WS_INIT_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// The GraphQL WebSocket, which carries subscriptions. Speaks both
-/// `graphql-transport-ws` and the older `graphql-ws`. The client proves it holds
-/// a server, session or API token in `connection_init` (`{ "token": "…" }`); without it the
-/// connection closes before any subscription starts: 4403 for a wrong token,
-/// 4408 when no `connection_init` was accepted within [`WS_INIT_TIMEOUT`], and
-/// 1011 for a subscription sent before it.
-pub async fn serve_websocket(
-    schema: HulahoopSchema,
-    auth: Arc<auth::Authenticator>,
-    headers: HeaderMap,
-    upgrade: WebSocketUpgrade,
-) -> Response {
-    use axum::response::IntoResponse;
-    use futures::{SinkExt, StreamExt};
-    let protocol = headers
-        .get(SEC_WEBSOCKET_PROTOCOL)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|protocols| {
-            protocols
-                .split(',')
-                .find_map(|p| p.trim().parse::<WebSocketProtocols>().ok())
-        });
-    let Some(protocol) = protocol else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
-    upgrade
-        .protocols(ALL_WEBSOCKET_PROTOCOLS)
-        .on_upgrade(move |socket| async move {
-            use axum::extract::ws::{CloseFrame, Message};
-            let (mut sink, stream) = socket.split();
-            let input = stream
-                .take_while(|message| future::ready(message.is_ok()))
-                .filter_map(|message| {
-                    future::ready(match message {
-                        Ok(message @ (Message::Text(_) | Message::Binary(_))) => {
-                            Some(message.into_data())
-                        }
-                        _ => None,
-                    })
-                });
-            let output = socket_messages(schema, auth, input, protocol, WS_INIT_TIMEOUT);
-            futures::pin_mut!(output);
-            while let Some(message) = output.next().await {
-                let message = match message {
-                    WsMessage::Text(text) => Message::Text(text.into()),
-                    WsMessage::Close(code, reason) => Message::Close(Some(CloseFrame {
-                        code,
-                        reason: reason.into(),
-                    })),
-                };
-                if sink.send(message).await.is_err() {
-                    break;
-                }
-            }
-        })
-}
-
-/// The protocol side of [`serve_websocket`], over any stream of client frames,
-/// so it can be driven without a socket. `init_timeout` is how long the client
-/// has to get a `connection_init` accepted.
-pub fn socket_messages<S>(
-    schema: HulahoopSchema,
-    auth: Arc<auth::Authenticator>,
-    input: S,
-    protocol: WebSocketProtocols,
-    init_timeout: Duration,
-) -> impl futures::Stream<Item = WsMessage> + Send + 'static
-where
-    S: futures::Stream + Send + Unpin + 'static,
-    S::Item: AsRef<[u8]>,
-{
-    use async_graphql::http::WsMessage;
-    use futures::StreamExt;
-    let inner = WebSocket::new(schema, input, protocol)
-        .on_connection_init(move |payload: serde_json::Value| async move {
-            let provided = payload["token"].as_str().unwrap_or_default().to_string();
-            match auth.resolve(&provided).await {
-                Ok(Some(user)) => {
-                    let mut data = async_graphql::Data::default();
-                    data.insert(user);
-                    Ok(data)
-                }
-                _ => Err(async_graphql::Error::new(BAD_TOKEN)),
-            }
-        })
-        .boxed();
-    let deadline = Some(Instant::now() + init_timeout);
-    stream::unfold(
-        (inner, deadline, false),
-        |(mut inner, mut deadline, done)| async move {
-            if done {
-                return None;
-            }
-            let message = match deadline {
-                Some(at) => tokio::select! {
-                    message = inner.next() => message?,
-                    _ = time::sleep_until(at) => {
-                        let close = WsMessage::Close(
-                            CLOSE_INIT_TIMEOUT,
-                            "Connection initialisation timeout".to_string(),
-                        );
-                        return Some((close, (inner, None, true)));
-                    }
-                },
-                None => inner.next().await?,
-            };
-            let message = match message {
-                WsMessage::Text(text) => {
-                    let acked = serde_json::from_str::<serde_json::Value>(&text)
-                        .is_ok_and(|value| value["type"] == "connection_ack");
-                    if acked {
-                        deadline = None;
-                    }
-                    WsMessage::Text(text)
-                }
-                // async-graphql closes a refused init with 1002; the client is
-                // told the protocol's own "forbidden" instead.
-                WsMessage::Close(1002, reason) if reason == BAD_TOKEN => {
-                    WsMessage::Close(CLOSE_FORBIDDEN, reason)
-                }
-                other => other,
-            };
-            let closing = matches!(message, WsMessage::Close(..));
-            Some((message, (inner, deadline, closing)))
-        },
-    )
 }
 
 pub fn engine<'a>(ctx: &'a Context<'a>) -> &'a Engine {
@@ -2551,499 +2389,6 @@ struct NewRepoInput {
     base_bookmark: Option<String>,
 }
 
-/// Nested reads stay on one screen's worth of data: the board asks for issues,
-/// the detail screen asks for the rest.
-#[ComplexObject]
-impl Artifact {
-    async fn files(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<ArtifactFile>> {
-        Ok(ArtifactService::new(&engine(ctx).db).files(self.id).await?)
-    }
-}
-
-#[ComplexObject]
-impl Project {
-    /// `BAL` in `BAL-15`: the prefix this project's task keys carry, derived
-    /// from its name when none is stored.
-    async fn prefix(&self) -> String {
-        self.key_prefix()
-    }
-
-    /// The repositories of this project. A project holds one in v0, but the
-    /// screen asks for the list and the spec models a list.
-    async fn repos(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Repo>> {
-        Ok(RepoService::new(&engine(ctx).db)
-            .of_project(self.id)
-            .await?)
-    }
-}
-
-#[ComplexObject]
-impl Agent {
-    /// The skills this agent carries, most relevant knowledge first by name.
-    async fn skills(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Skill>> {
-        Ok(SkillService::new(&engine(ctx).db).of_agent(self.id).await?)
-    }
-}
-
-#[ComplexObject]
-impl Issue {
-    /// The name of the repository the task works in; none while it has none.
-    async fn repo_name(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<String>> {
-        let Some(repo_id) = self.repo_id else {
-            return Ok(None);
-        };
-        Ok(RepoService::new(&engine(ctx).db)
-            .find(repo_id)
-            .await?
-            .map(|repo| repo.name))
-    }
-
-    /// The task's pull request as last synced; none when it has none.
-    async fn pull_request(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<PullRequest>> {
-        pull_upkeep::of_task(ctx, self).await
-    }
-
-    /// Who chose the repository and why, when an agent chose it.
-    async fn repo_choice(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<RepoChoice>> {
-        Ok(engine(ctx).repository_choice(self.id).await?)
-    }
-
-    /// The task's place in the merge order of its split, from 1; none
-    /// outside a split.
-    async fn merge_order(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<i64>> {
-        Ok(engine(ctx).split_of(self.id).await?.0)
-    }
-
-    /// The other tasks of its split, in merge order.
-    async fn siblings(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Sibling>> {
-        Ok(engine(ctx).split_of(self.id).await?.1)
-    }
-
-    /// The proposal the task was filed from; none for a task no proposal
-    /// became.
-    async fn proposed_from(
-        &self,
-        ctx: &Context<'_>,
-    ) -> async_graphql::Result<Option<ProposalOrigin>> {
-        proposals::origin(ctx, self.id).await
-    }
-
-    /// The split the task waits on, while it is blocked on its question.
-    async fn split_proposal(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<SplitCard>> {
-        splits::proposal(ctx, self).await
-    }
-
-    /// Why the task is stuck, as the decision model read its failed run;
-    /// none unless it is blocked on that run's note.
-    async fn stuck_reason(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<StuckReason>> {
-        stuck::reason(ctx, self).await
-    }
-
-    /// The changes Lumi made on the task, oldest first, leaving out its comments.
-    async fn lumi_actions(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<LumiAction>> {
-        lumi::on_task(ctx, self.id).await
-    }
-
-    /// The question Lumi left open on the task for a person; none when no
-    /// question waits or the task is finished.
-    async fn lumi_question(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<Comment>> {
-        lumi_questions::open(ctx, self).await
-    }
-
-    /// The turn a decision model's reading stopped, while the task waits on it.
-    async fn stopped_turn(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<StoppedTurn>> {
-        turn_readings::stopped(ctx, self).await
-    }
-
-    /// What the answer box offers besides resuming: answering without a turn
-    /// for the agent that asked. None when the task cannot be sent on.
-    async fn send_on(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<SendOnOffer>> {
-        send_on::offer(ctx, self).await
-    }
-
-    /// Whether the comment box offers "Comment and resume": where the plain
-    /// Resume is offered.
-    async fn resume_offered(&self, ctx: &Context<'_>) -> async_graphql::Result<bool> {
-        comment_resume::offered(ctx, self).await
-    }
-
-    /// Blocked only because every unfinished sub-task is; nothing on this
-    /// task can be answered or resumed.
-    async fn waits_on_sub_tasks(&self, ctx: &Context<'_>) -> async_graphql::Result<bool> {
-        Ok(engine(ctx).blocked_by_sub_tasks(self).await?)
-    }
-
-    /// The task this one is a sub-task of.
-    async fn parent(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<Issue>> {
-        links::parent(ctx, self.id).await
-    }
-
-    /// Its sub-tasks, in their order.
-    async fn sub_tasks(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Issue>> {
-        links::sub_tasks(ctx, self.id).await
-    }
-
-    /// The tasks this one has an `after` link to, oldest link first.
-    async fn comes_after(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Issue>> {
-        links::direct(ctx, self.id, true).await
-    }
-
-    /// The tasks with an `after` link to this one, oldest link first.
-    async fn followed_by(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Issue>> {
-        links::direct(ctx, self.id, false).await
-    }
-
-    /// Keys of the unsettled tasks that merge before this one.
-    async fn merge_after(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<String>> {
-        Ok(IssueLinkService::new(&engine(ctx).db)
-            .unsettled_keys(self.id, true)
-            .await?)
-    }
-
-    /// Keys of the unsettled tasks that merge after this one.
-    async fn merge_before(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<String>> {
-        Ok(IssueLinkService::new(&engine(ctx).db)
-            .unsettled_keys(self.id, false)
-            .await?)
-    }
-
-    /// Whether the task's next turn chooses its repository: it has none and
-    /// its project has several.
-    async fn repo_open(&self, ctx: &Context<'_>) -> async_graphql::Result<bool> {
-        Ok(!engine(ctx).open_repository_choice(self).await?.is_empty())
-    }
-
-    /// Status moves, oldest first, with the name of whoever made each.
-    async fn events(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<IssueEventEntry>> {
-        Ok(IssueService::new(&engine(ctx).db).history(self.id).await?)
-    }
-
-    /// The places this task may go, as the workflow document declares them for the
-    /// status it sits in, and Done when its pull request merged. A blocked task
-    /// shows exactly these exits, so a person moves it where the server allows.
-    /// A parent that has not finished goes where moving its sub-tasks can take
-    /// it, which may be the status it shows.
-    async fn moves(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<String>> {
-        let engine = engine(ctx);
-        let moves = if engine.moves_as_parent(self).await? {
-            engine.parent_moves(self).await?
-        } else {
-            engine.moves_for(self).await?
-        };
-        Ok(moves
-            .into_iter()
-            .map(|status| status.as_str().to_string())
-            .collect())
-    }
-
-    /// Who still owes a turn in this status. Empty means the status is done with
-    /// its team, and the next move (or a person) takes over.
-    async fn turn_remaining(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<String>> {
-        let queue: Vec<String> = serde_json::from_str(&self.turn_queue).unwrap_or_default();
-        let served: Vec<String> = serde_json::from_str(&self.turn_served).unwrap_or_default();
-        // A blocked task keeps the turns of the status it left, but while a
-        // person holds it nobody is owed one.
-        if queue.is_empty() || self.status_enum() == IssueStatus::Blocked {
-            return Ok(Vec::new());
-        }
-        let mut left = Vec::new();
-        for name in queue {
-            let found = AgentService::new(&engine(ctx).db)
-                .find_by_name(self.workspace_id, name.trim_start_matches('@'))
-                .await?;
-            match found {
-                Some(id) if served.iter().any(|done| *done == id.to_string()) => {}
-                Some(_) => left.push(name),
-                None => {}
-            }
-        }
-        Ok(left)
-    }
-
-    /// The turn the task's status is on: the live run's turn, or the next
-    /// one's. Null when no turn line applies (a person holds the task, or
-    /// nobody is owed a turn and no run is going).
-    async fn turn_number(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<i64>> {
-        Ok(engine(ctx).turn_number(self).await?)
-    }
-
-    /// How many turns the task's status may take (`Turns:` in the workflow).
-    async fn turn_limit(&self, ctx: &Context<'_>) -> async_graphql::Result<i64> {
-        Ok(engine(ctx)
-            .turn_cap(self.workspace_id, self.status_enum())
-            .await?)
-    }
-
-    /// The agent a start without `agentId` would run now: the next in the
-    /// status's turn queue, or the least recently run agent when the workflow
-    /// says `any`. Null when the workflow names nobody who can take a turn.
-    async fn next_agent(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<Agent>> {
-        Ok(engine(ctx).next_agent(self).await?)
-    }
-
-    /// The milestone this issue was filed under, if any.
-    async fn milestone(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<Milestone>> {
-        let Some(id) = self.milestone_id else {
-            return Ok(None);
-        };
-        Ok(MilestoneService::new(&engine(ctx).db).find(id).await?)
-    }
-
-    /// What the task waits for, read from the agent's question. Shown where a
-    /// person can act on it, so the drawer never just says "blocked".
-    async fn blocked_by(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<String>> {
-        if self.status != "blocked" {
-            return Ok(None);
-        }
-        let Some(comment_id) = self.pinned_comment_id else {
-            return Ok(None);
-        };
-        Ok(CommentService::new(&engine(ctx).db)
-            .find(comment_id)
-            .await?
-            .map(|comment| comment.body))
-    }
-
-    /// The comment pinned to the task: an agent's question, or the server's
-    /// reason for stopping it. Kept after the task moves on, so the caller
-    /// decides from the status whether the pin still matters.
-    async fn pinned_comment(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<Comment>> {
-        let Some(id) = self.pinned_comment_id else {
-            return Ok(None);
-        };
-        Ok(CommentService::new(&engine(ctx).db).find(id).await?)
-    }
-
-    /// The project's name, so a drawer can show where the task lives in one query.
-    async fn project_name(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<String>> {
-        let Some(id) = self.project_id else {
-            return Ok(None);
-        };
-        Ok(ProjectService::new(&engine(ctx).db)
-            .find(id)
-            .await?
-            .map(|project| project.name))
-    }
-
-    /// The project's prefix, so a screen can show `BAL` without a second query.
-    async fn project_prefix(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<String>> {
-        let Some(id) = self.project_id else {
-            return Ok(None);
-        };
-        Ok(ProjectService::new(&engine(ctx).db)
-            .find(id)
-            .await?
-            .map(|project| project.key_prefix()))
-    }
-
-    /// Who is on the task, for people to read. The workflow decides who
-    /// works it; an agent becomes the assignee when it starts a turn.
-    async fn assignee(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<Assignee>> {
-        Ok(engine(ctx).assignee(self).await?)
-    }
-
-    /// Runs used since a person last allowed more; at `runLimit` no agent starts
-    /// until somebody calls `clearRunCap`.
-    async fn runs_since_cap(&self, ctx: &Context<'_>) -> async_graphql::Result<i64> {
-        Ok(engine(ctx).runs_since_cap(self).await?)
-    }
-
-    /// Runs the cap leaves out: cancelled by a person, or lost to the runner or
-    /// the server.
-    async fn runs_excluded_from_cap(&self, ctx: &Context<'_>) -> async_graphql::Result<i64> {
-        let (cancelled, runner) = engine(ctx).runs_excluded_from_cap(self).await?;
-        Ok(cancelled + runner)
-    }
-
-    async fn run_limit(&self) -> i64 {
-        hulahoop_core::RUNS_PER_ISSUE
-    }
-
-    /// The effort the task has cost so far, in one aggregate over its runs.
-    async fn stats(&self, ctx: &Context<'_>) -> async_graphql::Result<IssueStats> {
-        Ok(engine(ctx).issue_stats(self.id).await?)
-    }
-
-    /// The effort of the task and its sub-tasks: its own row first, then one
-    /// per sub-task in order, and their total.
-    async fn effort(&self, ctx: &Context<'_>) -> async_graphql::Result<Effort> {
-        Ok(engine(ctx).effort_of(self).await?)
-    }
-
-    /// Every run of the task's sub-tasks, newest first; `runs` stays its own.
-    async fn sub_task_runs(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Run>> {
-        Ok(RunService::new(&engine(ctx).db)
-            .of_sub_tasks(self.id)
-            .await?)
-    }
-
-    /// The files attached to the task; its runs read them.
-    async fn files(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<TaskFile>> {
-        Ok(ArtifactService::new(&engine(ctx).db)
-            .files_of_issue(self.id)
-            .await?)
-    }
-
-    async fn file_count(&self, ctx: &Context<'_>) -> async_graphql::Result<i64> {
-        Ok(ArtifactService::new(&engine(ctx).db)
-            .count_files_of_issue(self.id)
-            .await?)
-    }
-
-    async fn runs(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Run>> {
-        Ok(RunService::new(&engine(ctx).db).of_issue(self.id).await?)
-    }
-
-    /// The run the task is on. A task carries the newest attempt even when no run
-    /// is live, so a screen never has to guess which attempt it is reading.
-    /// A live run comes first: it is what a person can watch or cancel.
-    async fn current_run(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<Run>> {
-        let runs = RunService::new(&engine(ctx).db);
-        let live = runs.live_on(self.id).await?;
-        if live.is_some() {
-            return Ok(live);
-        }
-        if let Some(id) = self.current_run_id {
-            let run = runs.find(id).await?;
-            if run.is_some() {
-                return Ok(run);
-            }
-        }
-        Ok(runs.newest_of_issue(self.id).await?)
-    }
-
-    async fn reviews(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Review>> {
-        Ok(ReviewService::new(&engine(ctx).db)
-            .of_issue(self.id)
-            .await?)
-    }
-
-    /// The thread, newest first unless asked otherwise. Comments written in
-    /// the same instant keep the order they were stored in.
-    async fn comments(
-        &self,
-        ctx: &Context<'_>,
-        #[graphql(default = true)] newest_first: bool,
-    ) -> async_graphql::Result<Vec<Comment>> {
-        Ok(CommentService::new(&engine(ctx).db)
-            .thread(self.id, newest_first)
-            .await?)
-    }
-
-    async fn approval(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<Approval>> {
-        Ok(IssueService::new(&engine(ctx).db).approval(self.id).await?)
-    }
-}
-
-#[ComplexObject]
-impl Run {
-    /// What a decision model read about this run, oldest first: how the turn
-    /// ended, whether it needs a person, why it failed. Empty when no decision
-    /// model was connected.
-    async fn decisions(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Decision>> {
-        Ok(DecisionService::new(&engine(ctx).db)
-            .of_run(self.id)
-            .await?)
-    }
-
-    /// When a run held in the queue tries again, for the app to word in the
-    /// person's own time; null once the run is no longer queued.
-    async fn wait_until(&self) -> Option<DateTime<Utc>> {
-        if self.status != "queued" {
-            return None;
-        }
-        let at = DateTime::parse_from_rfc3339(self.not_before.as_deref()?).ok()?;
-        Some(at.with_timezone(&Utc))
-    }
-
-    /// Whether the run is running and waits for the build room it asked for.
-    async fn waiting_for_room(&self) -> bool {
-        self.waits_for_room()
-    }
-
-    async fn flags(&self) -> Vec<String> {
-        self.flags_enum()
-            .iter()
-            .map(|f| f.as_str().to_string())
-            .collect()
-    }
-
-    /// The diff the review screen renders, read from the artifact the server
-    /// wrote. Bounded: a diff is capped at the line limit, so this stays small.
-    async fn diff(&self) -> async_graphql::Result<String> {
-        let path = Path::new(&self.artifact_dir).join("diff.patch");
-        match fs::read_to_string(&path).await {
-            Ok(text) => Ok(text),
-            Err(_) => Ok(String::new()),
-        }
-    }
-
-    async fn log(&self, lines: Option<i64>) -> async_graphql::Result<String> {
-        let text = run_log::read(Path::new(&self.artifact_dir)).await;
-        let limit = lines.unwrap_or(400).clamp(1, 2000) as usize;
-        let all: Vec<&str> = text.lines().collect();
-        let start = all.len().saturating_sub(limit);
-        Ok(all[start..].join("\n"))
-    }
-
-    /// The run's transcript after `afterSeq`, normalized across harnesses.
-    /// Poll with the returned `lastSeq` while `live` is true.
-    async fn transcript(
-        &self,
-        ctx: &Context<'_>,
-        #[graphql(default = 0)] after_seq: i64,
-    ) -> async_graphql::Result<Transcript> {
-        Ok(engine(ctx).run_transcript(self, after_seq).await?)
-    }
-
-    async fn reviews(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Review>> {
-        Ok(ReviewService::new(&engine(ctx).db).of_run(self.id).await?)
-    }
-
-    /// Which adapter ran the turn, so a run list can say `pi` or `claude_code`
-    /// without a second round trip to the agent.
-    async fn adapter(&self, ctx: &Context<'_>) -> async_graphql::Result<String> {
-        if let Some(adapter) = &self.adapter_snapshot {
-            return Ok(adapter.clone());
-        }
-        let adapter = AgentService::new(&engine(ctx).db)
-            .find(self.agent_id)
-            .await?
-            .map(|agent| agent.adapter);
-        Ok(adapter.unwrap_or_else(|| "unknown".to_string()))
-    }
-}
-#[ComplexObject]
-impl Comment {
-    /// Who wrote it: the agent's name, `Lumi`, or `you` for a person.
-    async fn author(&self, ctx: &Context<'_>) -> async_graphql::Result<String> {
-        Ok(engine(ctx)
-            .author_name(&self.author_type, self.author_id.as_deref())
-            .await?)
-    }
-
-    /// The run that wrote it, for an agent's summary, question or verdict.
-    async fn run(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<Run>> {
-        let Some(run_id) = self.run_id else {
-            return Ok(None);
-        };
-        Ok(RunService::new(&engine(ctx).db).find(run_id).await?)
-    }
-
-    /// The agents and Lumi the comment named.
-    async fn mentions(&self) -> Vec<Mention> {
-        serde_json::from_str(&self.mentions).unwrap_or_default()
-    }
-}
-
-#[ComplexObject]
-impl Approval {
-    /// The gate flags the human acknowledged when approving this diff.
-    async fn flags(&self) -> Vec<String> {
-        db::json_list(&self.acknowledged_flags)
-    }
-}
-
 /// The url a repository is cloned from, checked before it reaches
 /// `jj git clone`: a web, ssh, git or file url, an absolute path, or the
 /// scp-like `user@host:path` form. Anything starting with `-` would be read as
@@ -3129,6 +2474,7 @@ async fn set_issue_project(
 mod access;
 mod agent_activity;
 mod comment_resume;
+mod fields;
 mod link_loader;
 mod links;
 mod lumi;
@@ -3143,12 +2489,18 @@ mod releases;
 mod repository;
 mod routines;
 mod send_on;
+mod socket;
 mod splits;
 mod stuck;
 #[cfg(test)]
 pub(crate) mod testing;
 mod tool_folders;
 mod turn_readings;
+
+pub use socket::{
+    serve_websocket, socket_messages, BAD_TOKEN, CLOSE_FORBIDDEN, CLOSE_INIT_TIMEOUT,
+    WS_INIT_TIMEOUT,
+};
 
 #[cfg(test)]
 mod tests;
