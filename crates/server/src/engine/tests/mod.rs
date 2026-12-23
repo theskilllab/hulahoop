@@ -14,6 +14,7 @@ mod diff_size;
 mod empty_repo;
 mod failed_turn;
 mod failure_note;
+mod failure_note_action;
 mod first_words;
 mod gated_files;
 mod lumi_claim;

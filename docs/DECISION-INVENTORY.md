@@ -123,6 +123,8 @@ and `needs_person` are recorded since every succeeded turn is read
   no model, the category is the own reading or the keyword one, so only an
   expired sign-in gets advice. What each category leads to is in
   [DECISIONS.md](DECISIONS.md#the-answers-and-their-remedies).
+  A reading's suggested action is left out where this advice, the setup
+  sentence or the closing Resume sentence already says it (`says_already`).
 - **Wrong how often:** not recorded: nothing stores this reading.
 - **A wrong answer costs:** a person reads a failure note with no hint of what
   to do.

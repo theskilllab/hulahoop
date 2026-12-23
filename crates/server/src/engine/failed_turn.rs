@@ -38,32 +38,73 @@ impl RunCompletion {
     }
 }
 
+/// Hulahoop's own advice on a failure note, as a value, so the reading's
+/// action can be left out where the advice already says it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Advice {
+    Setup,
+    SignInExpired,
+    LoginRefused,
+    Quota,
+    RateLimit,
+    WrongModel,
+}
+
+impl Advice {
+    /// The sentence a person reads, naming the `login` the run used.
+    fn sentence(self, login: Option<&str>) -> String {
+        let login = login.unwrap_or("agent's");
+        match self {
+            Self::Setup => "Fix the repository's setup command in its settings, or what it needs, then resume."
+                .to_string(),
+            Self::SignInExpired => format!(
+                "The {login} sign-in expired and could not be renewed. Sign in again in Connectors, then resume."
+            ),
+            Self::LoginRefused => {
+                format!("The {login} login was refused. Check it in Connectors before resuming.")
+            }
+            Self::Quota => format!(
+                "The {login} plan's usage limit or credit is used up. Wait for it to reset, or give the agent another model."
+            ),
+            Self::RateLimit => {
+                "The model's provider asked to slow down. Give it a few minutes.".to_string()
+            }
+            Self::WrongModel => {
+                "The agent's model does not exist or is not available to this account. Change it in Agents."
+                    .to_string()
+            }
+        }
+    }
+}
+
 /// What a person is told to do about a failure, by its category. Nothing for
 /// a category whose reason already says it.
-fn advice(category: Option<&str>, login: Option<&str>, ended: Ended) -> Option<String> {
-    let login = login.unwrap_or("agent's");
+fn advice(category: Option<&str>, ended: Ended) -> Option<Advice> {
     // A sign-in read as expired that failed again on the current one needs
     // the person as much as the harness's own expired-session ending does.
     if ended.session_expired || (category == Some("auth") && ended.ran_again > 0) {
-        return Some(format!(
-            "The {login} sign-in expired and could not be renewed. Sign in again in Connectors, then resume."
-        ));
+        return Some(Advice::SignInExpired);
     }
     match category? {
-        "auth" => Some(format!(
-            "The {login} login was refused. Check it in Connectors before resuming."
-        )),
-        "quota" => Some(format!(
-            "The {login} plan's usage limit or credit is used up. Wait for it to reset, or give the agent another model."
-        )),
-        "rate_limit" => {
-            Some("The model's provider asked to slow down. Give it a few minutes.".to_string())
-        }
-        "wrong_model" => Some(
-            "The agent's model does not exist or is not available to this account. Change it in Agents."
-                .to_string(),
-        ),
+        "auth" => Some(Advice::LoginRefused),
+        "quota" => Some(Advice::Quota),
+        "rate_limit" => Some(Advice::RateLimit),
+        "wrong_model" => Some(Advice::WrongModel),
         _ => None,
+    }
+}
+
+/// Whether the note already says what the reading's `action` says: in
+/// Hulahoop's own `advice`, or, for `resume`, in the closing Resume sentence.
+/// Decided by key, never by comparing text, so a new action or category is
+/// one row.
+fn says_already(action: &str, advice: Option<Advice>) -> bool {
+    match action {
+        "resume" => true,
+        "fix_setup" => advice == Some(Advice::Setup),
+        "sign_in_again" => matches!(advice, Some(Advice::SignInExpired | Advice::LoginRefused)),
+        "wait" => matches!(advice, Some(Advice::Quota | Advice::RateLimit)),
+        _ => false,
     }
 }
 
@@ -118,20 +159,22 @@ pub(super) fn failure_note(
         ""
     };
     let mut note = opening(agent, again, &reason, stuck);
-    if let Some(output) = setup_output(run) {
-        note.push_str(&format!(
-            "```\n{output}\n```\n\nFix the repository's setup command in its settings, or what it needs, then resume. "
-        ));
-    } else if let Some(advice) = advice(
-        run.failure_category.as_deref(),
-        run.credential_source.as_deref(),
-        ended,
-    ) {
-        note.push_str(&advice);
+    let output = setup_output(run);
+    let advice = if output.is_some() {
+        Some(Advice::Setup)
+    } else {
+        advice(run.failure_category.as_deref(), ended)
+    };
+    if let Some(output) = output {
+        note.push_str(&format!("```\n{output}\n```\n\n"));
+    }
+    if let Some(advice) = advice {
+        note.push_str(&advice.sentence(run.credential_source.as_deref()));
         note.push(' ');
     }
     if let Some(action) = stuck
         .and_then(|stuck| stuck.action.as_deref())
+        .filter(|action| !says_already(action, advice))
         .and_then(stuck::action_sentence)
     {
         note.push_str(action);

@@ -318,7 +318,8 @@ fn setup_error() -> String {
 }
 
 /// The one note: the reading's cause in the opening, the conflict line under
-/// the error's first line, the action, and no rule.
+/// the error's first line, no rule, and the `resume` action left to the
+/// closing Resume sentence, which already says it.
 fn assert_one_note(note: &str) {
     assert!(
         note.starts_with(
@@ -335,7 +336,7 @@ fn assert_one_note(note: &str) {
         .unwrap_or_else(|| panic!("the conflict line is not quoted:\n{note}"));
     assert!(pointer < line, "{note}");
     assert!(
-        note.contains("Resume the task to run the turn again."),
+        !note.contains("Resume the task to run the turn again."),
         "{note}"
     );
     assert!(!note.contains("---"), "no rule:\n{note}");
