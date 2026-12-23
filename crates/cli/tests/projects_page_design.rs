@@ -205,8 +205,8 @@ fn inline_manager_and_old_card_footer_are_gone() {
 
 #[test]
 fn api_exposes_colour_and_unlink() {
-    let api = desktop("api.ts");
-    has(&api, &["color", "unlinkRepo"], "api.ts");
+    let api = desktop("api/workspace.ts");
+    has(&api, &["color", "unlinkRepo"], "api/workspace.ts");
 }
 
 #[test]
