@@ -74,6 +74,57 @@ const SUBJECTS: Record<string, Subject> = {
     values: ["loadCostReport", "saveCostSettings", "saveCostPlan"],
     types: ["CostTotals", "CostCohort", "CostReport"],
   },
+  connectors: {
+    values: ["CONNECTION_FIELDS", "loadConnections", "setConnectorPlan", "loadDecisionSetup", "setDecisionSource", "SIGN_IN_FIELDS", "startSignIn", "loadSignIn", "submitSignInCode", "cancelSignIn"],
+    types: ["ConnectorRow", "ConnectorPlan", "DecisionSource", "DecisionSetup", "SignInState", "SignIn"],
+    private: ["DECISION_SETUP_FIELDS"],
+  },
+  pullRequests: {
+    values: [
+      "GITHUB_ACCOUNT_FIELDS",
+      "PULL_REQUEST_FIELDS",
+      "PULL_REQUEST_COMMENT_FIELDS",
+      "PULL_REQUEST_DETAIL_FIELDS",
+      "loadGithubAccount",
+      "setGithubToken",
+      "clearGithubToken",
+      "loadPullRequests",
+      "loadOpenPullRequestCount",
+      "loadPullRequestSyncStatus",
+      "loadPullRequest",
+      "syncPullRequests",
+      "addPullRequestComment",
+      "deletePullRequestComment",
+      "reviewPullRequest",
+      "mergePullRequest",
+      "deletePullRequestBranch",
+    ],
+    types: [
+      "GithubAccount",
+      "PullRequestFilter",
+      "ReviewState",
+      "CiState",
+      "MergeableState",
+      "MergeMethod",
+      "ReviewEvent",
+      "DiffSide",
+      "PullRequest",
+      "IssuePullRequest",
+      "PullRequestFile",
+      "PullRequestComment",
+      "PullRequestReview",
+      "CheckRun",
+      "PullRequestDetail",
+      "RunDiff",
+      "PullRequestSyncStatus",
+      "PullRequestCommentInput",
+    ],
+  },
+  people: {
+    values: ["signIn", "signUp", "signOut", "loadMe", "loadRegistration", "setRegistration", "loadMembers", "setMemberRole", "removeMember", "createInvite", "loadApiTokens", "createApiToken", "revokeApiToken"],
+    types: ["Role", "RegistrationMode", "Me", "Member", "ApiToken"],
+    private: ["authRequest"],
+  },
 };
 
 /** A source file by its path from `src/`; a file that does not exist fails the test that reads it. */
@@ -168,6 +219,22 @@ describe("the door", () => {
 
   it("does not re-export a module's private helper", () => {
     const handed = door as Record<string, unknown>;
-    for (const name of ["WORKFLOW_FIELDS", "LUMI_FIELDS", "toBase64"]) expect(handed[name], name).toBeUndefined();
+    for (const name of ["WORKFLOW_FIELDS", "LUMI_FIELDS", "toBase64", "DECISION_SETUP_FIELDS", "authRequest"]) expect(handed[name], name).toBeUndefined();
+  });
+
+  it("has no max-lines switch-off any more", () => {
+    expect(doorSource).not.toMatch(/eslint-disable[^\n]*max-lines/);
+  });
+
+  it("declares nothing of its own", () => {
+    const declaration = /^(export )?(declare )?(async )?(function\*?|const|let|var|class|interface|type|enum) \w+/m;
+    expect(doorSource.match(declaration)?.[0]).toBeUndefined();
+  });
+
+  it("is imported by no module in src/api/", () => {
+    const importers = Object.entries(sources)
+      .filter(([path, source]) => path !== "../api.ts" && /from "\.\.\/api";/.test(source))
+      .map(([path]) => path);
+    expect(importers).toEqual([]);
   });
 });
