@@ -2,8 +2,8 @@ import type { Effort } from "../effortRoll";
 import type { LumiAction } from "../lumiApi";
 import type { ProposalTask } from "../proposals";
 import type { SendOnOffer } from "../sendOnApi";
-import type { IssuePullRequest } from "../api";
 import { gql } from "./core";
+import type { IssuePullRequest } from "./pullRequests";
 import { RUN_DETAIL_FIELDS, RUN_FIELDS } from "./runs";
 import type { Review, Run } from "./runs";
 
