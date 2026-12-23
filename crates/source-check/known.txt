@@ -18,13 +18,3 @@ long 1035 crates/server/src/github.rs
 long 2553 crates/server/src/gql.rs
 long 2143 crates/server/src/pulls.rs
 long 593 crates/server/src/signin.rs
-inline 1 apps/desktop/src-tauri/src/menu.rs
-inline 1 crates/cli/src/main.rs
-inline 1 crates/server/src/db.rs
-inline 1 crates/server/src/lumi.rs
-inline 1 crates/server/src/mentions.rs
-inline 1 crates/server/src/repo_choice.rs
-inline 1 crates/server/src/resume.rs
-inline 1 crates/server/src/splits.rs
-inline 1 crates/server/src/tasks.rs
-inline 1 crates/server/src/transcript.rs
