@@ -1,27 +1,24 @@
 //! GraphQL surface. Resolvers stay thin: every rule lives in [`crate::engine`],
 //! so a mutation and a runner callback cannot disagree about the gate.
 
-use async_graphql::{Context, MaybeUndefined, Object, Schema, SchemaBuilder, Subscription, ID};
+use async_graphql::{
+    Context, MaybeUndefined, MergedObject, Object, Schema, SchemaBuilder, Subscription, ID,
+};
 use sea_orm::TransactionTrait;
 use uuid::Uuid;
 
 use crate::auth::{self, AuthError, CurrentUser};
-use crate::capacity::RunnerCapacity;
 use crate::changes::heartbeat;
 use crate::changes::WorkspaceChange;
 use crate::decisions::DecisionSetup;
 use crate::engine::Engine;
 use crate::engine::{priority as checked_priority, CLEANUP_MOVED};
-use crate::github::{GithubInstallation, GithubRepo};
-use crate::model::SkillUsage;
 use crate::model::*;
-use crate::models;
-use crate::models::ModelOption;
 use crate::pulls::{
     DiffSide, GithubAccount, MergeMethod, PullRequest, PullRequestComment, PullRequestDetail,
-    PullRequestFilter, ReviewEvent, RunDiff,
+    ReviewEvent, RunDiff,
 };
-use crate::release_drafts::{ReleaseAccess, ReleaseRead};
+use crate::release_drafts::ReleaseRead;
 use crate::routines::routine::{Routine, RoutineEdit, RoutineFiring};
 use crate::services::agents::{AgentChanges, NewAgent};
 use crate::services::issues::TextField;
@@ -29,13 +26,10 @@ use crate::services::projects::{check_color, NewProject};
 use crate::services::releases::ReleaseHistoryService;
 use crate::services::repos::settings::Edit;
 use crate::services::repos::NewRepo;
-use crate::services::runs::RunEvent;
-use crate::services::users::UserName;
 use crate::services::{
-    ActivityPage, AgentService, ApiTokenService, ArtifactService, CommentService, IssueLinkService,
-    IssueService, LumiMessageService, McpCallService, MemberService, MemoryService,
-    MilestoneService, ProjectService, PullRequestService, RepoService, ReviewService, RunService,
-    RunnerJobService, SkillService, UserService, WorkspaceService,
+    AgentService, ArtifactService, CommentService, IssueLinkService, IssueService, MemberService,
+    MemoryService, MilestoneService, ProjectService, RepoService, RunService, RunnerJobService,
+    SkillService,
 };
 use crate::signin;
 use crate::signin::SignIn;
@@ -47,10 +41,12 @@ use base64::engine::general_purpose::STANDARD;
 use link_loader::LinkLoader;
 use links::SubTaskLinked;
 use lumi::LumiAction;
-use proposals::{ProposalOutcome, TaskProposal};
+use proposals::ProposalOutcome;
+use query::{
+    PeopleQueries, PullRequestQueries, ReleaseQueries, RunQueries, SetupQueries, TaskQueries,
+};
 use release_drafts::{NewReleaseInput, ReleaseChangeInput};
 use release_notes::{ReleaseNotesWriting, WriteArgs};
-use repository::EnvironmentChoice;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -65,7 +61,7 @@ pub fn build_schema(engine: Arc<Engine>) -> HulahoopSchema {
 /// The schema's data, loader and limits, before it is finished.
 fn schema_builder(engine: Arc<Engine>) -> SchemaBuilder<Query, Mutation, SubscriptionRoot> {
     let links = DataLoader::new(LinkLoader::new(engine.clone()), tokio::spawn);
-    Schema::build(Query, Mutation, SubscriptionRoot)
+    Schema::build(Query::default(), Mutation, SubscriptionRoot)
         .data(engine)
         .data(links)
         .limit_depth(12)
@@ -108,566 +104,17 @@ fn auth_error(error: AuthError) -> async_graphql::Error {
     }
 }
 
-pub struct Query;
-
-#[Object]
-impl Query {
-    /// What the GitHub app can reach. Empty until an app is stored and installed.
-    async fn github_repos(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<GithubRepo>> {
-        engine(ctx)
-            .github_repositories()
-            .await
-            .map_err(|e| async_graphql::Error::new(e.to_string()))
-    }
-
-    /// Whether the GitHub repository `owner/name` has no commits yet, so the
-    /// link dialog can say its base branch will be created.
-    async fn github_repo_empty(
-        &self,
-        ctx: &Context<'_>,
-        full_name: String,
-    ) -> async_graphql::Result<bool> {
-        owner_only(ctx).await?;
-        Ok(repository::github_repo_empty(engine(ctx), &full_name).await?)
-    }
-
-    /// Where the GitHub app is installed, and which needed permissions each
-    /// installation grants. Empty until an app is stored.
-    async fn github_installations(
-        &self,
-        ctx: &Context<'_>,
-    ) -> async_graphql::Result<Vec<GithubInstallation>> {
-        engine(ctx)
-            .github_installations()
-            .await
-            .map_err(|e| async_graphql::Error::new(e.to_string()))
-    }
-
-    /// A workspace's open proposed tasks, newest first. A person who is not
-    /// a member of it gets an error and none.
-    async fn task_proposals(
-        &self,
-        ctx: &Context<'_>,
-        workspace_id: Uuid,
-    ) -> async_graphql::Result<Vec<TaskProposal>> {
-        proposals::open(ctx, workspace_id).await
-    }
-
-    /// The signed-in user and their role in the server's workspace.
-    async fn me(&self, ctx: &Context<'_>) -> async_graphql::Result<Me> {
-        let id = signed_in(ctx)?;
-        let db = &engine(ctx).db;
-        let UserName { name, email } = UserService::new(db)
-            .find(id)
-            .await?
-            .ok_or_else(|| async_graphql::Error::new("the signed-in user no longer exists"))?;
-        let workspace = auth::primary_workspace(db).await?;
-        let role = MemberService::new(db)
-            .role(workspace, id)
-            .await?
-            .unwrap_or_else(|| "member".into());
-        Ok(Me {
-            id,
-            name,
-            email,
-            role,
-        })
-    }
-
-    /// Who may sign up: `closed`, `invite` or `open`.
-    async fn registration(&self, ctx: &Context<'_>) -> async_graphql::Result<String> {
-        Ok(auth::registration(&engine(ctx).db).await?)
-    }
-
-    /// The caller's own personal API tokens, newest first.
-    async fn api_tokens(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<ApiToken>> {
-        let user = signed_in(ctx)?;
-        Ok(ApiTokenService::new(&engine(ctx).db).list(user).await?)
-    }
-
-    async fn workspace_members(
-        &self,
-        ctx: &Context<'_>,
-        workspace_id: Uuid,
-    ) -> async_graphql::Result<Vec<WorkspaceMember>> {
-        access::member(ctx, workspace_id).await?;
-        MemberService::new(&engine(ctx).db)
-            .list(workspace_id)
-            .await
-            .map_err(|e| async_graphql::Error::new(e.to_string()))
-    }
-
-    async fn workspaces(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Workspace>> {
-        let user = signed_in(ctx)?;
-        Ok(WorkspaceService::new(&engine(ctx).db)
-            .of_member(user)
-            .await?)
-    }
-
-    /// The Lumi conversation of one workspace, oldest first.
-    async fn lumi_messages(
-        &self,
-        ctx: &Context<'_>,
-        workspace_id: Uuid,
-    ) -> async_graphql::Result<Vec<LumiMessage>> {
-        access::member(ctx, workspace_id).await?;
-        Ok(LumiMessageService::new(&engine(ctx).db)
-            .list(workspace_id)
-            .await?)
-    }
-
-    /// Every provider the loop can act as, with whether the stored credential
-    /// still works. This is the connections screen's one read.
-    async fn connections(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Connection>> {
-        Ok(engine(ctx).connections().await?)
-    }
-
-    /// Who serves the decision model, which model, and what each source offers.
-    async fn decision_setup(&self, ctx: &Context<'_>) -> async_graphql::Result<DecisionSetup> {
-        Ok(engine(ctx).decision_setup().await?)
-    }
-
-    /// One OAuth sign-in as it stands; the Connectors screen polls this while
-    /// the person signs in. `null` once it is forgotten.
-    async fn sign_in(
-        &self,
-        ctx: &Context<'_>,
-        sign_in_id: ID,
-    ) -> async_graphql::Result<Option<SignIn>> {
-        Ok(signin::status(engine(ctx), &sign_in_id)?)
-    }
-
-    async fn projects(
-        &self,
-        ctx: &Context<'_>,
-        workspace_id: Uuid,
-    ) -> async_graphql::Result<Vec<Project>> {
-        access::member(ctx, workspace_id).await?;
-        Ok(ProjectService::new(&engine(ctx).db)
-            .list(workspace_id)
-            .await?)
-    }
-
-    async fn repos(&self, ctx: &Context<'_>, project_id: Uuid) -> async_graphql::Result<Vec<Repo>> {
-        access::project(ctx, project_id).await?;
-        Ok(RepoService::new(&engine(ctx).db)
-            .of_project(project_id)
-            .await?)
-    }
-
-    /// One repository; null for an unknown id or one of another workspace.
-    async fn repo(&self, ctx: &Context<'_>, id: Uuid) -> async_graphql::Result<Option<Repo>> {
-        reads::repo(ctx, id).await
-    }
-
-    async fn agents(
-        &self,
-        ctx: &Context<'_>,
-        workspace_id: Uuid,
-    ) -> async_graphql::Result<Vec<Agent>> {
-        access::member(ctx, workspace_id).await?;
-        Ok(AgentService::new(&engine(ctx).db)
-            .list(workspace_id)
-            .await?)
-    }
-
-    /// The environments a repository can use, to choose one from.
-    async fn environments(&self) -> Vec<EnvironmentChoice> {
-        repository::environments()
-    }
-
-    /// What a harness can run, read from the harness's own catalogue: pi reports the
-    /// providers this machine is signed in to, Claude Code is asked for its list.
-    /// Pi also lists the models of every connected connector.
-    async fn models(
-        &self,
-        ctx: &Context<'_>,
-        harness: String,
-    ) -> async_graphql::Result<Vec<ModelOption>> {
-        let engine = engine(ctx);
-        if harness == "claude_code" {
-            // The login a run would get, when it is one the environment carries.
-            let credential = engine
-                .agent_credential(hulahoop_core::Adapter::ClaudeCode, None, None)
-                .await?;
-            return Ok(models::claude_catalogue(&engine.claude_bin, &credential.env).await);
-        }
-        if harness != "pi" {
-            return Ok(models::catalogue(&harness));
-        }
-        let connected = engine.connected_pi_providers().await?;
-        Ok(models::pi_catalogue(&engine.pi_bin, &connected).await)
-    }
-
-    /// Whether any task of the workspace has been marked Ready, in any status.
-    async fn ready_marker_used(
-        &self,
-        ctx: &Context<'_>,
-        workspace_id: Uuid,
-    ) -> async_graphql::Result<bool> {
-        ready::marker_used(ctx, workspace_id).await
-    }
-
-    /// The workspace's routines, oldest first; members only.
-    async fn routines(
-        &self,
-        ctx: &Context<'_>,
-        workspace_id: Uuid,
-    ) -> async_graphql::Result<Vec<Routine>> {
-        routines::list(ctx, workspace_id).await
-    }
-
-    /// The releases made from a milestone, newest first; members only.
-    async fn releases(
-        &self,
-        ctx: &Context<'_>,
-        milestone_id: ID,
-    ) -> async_graphql::Result<Vec<ReleaseRead>> {
-        release_drafts::list(ctx, milestone_id).await
-    }
-
-    /// One release; null for an unknown id.
-    async fn release(
-        &self,
-        ctx: &Context<'_>,
-        id: ID,
-    ) -> async_graphql::Result<Option<ReleaseRead>> {
-        release_drafts::one(ctx, id).await
-    }
-
-    /// Whether the GitHub App may publish a release to the repository.
-    async fn release_access(
-        &self,
-        ctx: &Context<'_>,
-        repo_id: ID,
-    ) -> async_graphql::Result<ReleaseAccess> {
-        release_drafts::access(ctx, repo_id).await
-    }
-
-    async fn issues(
-        &self,
-        ctx: &Context<'_>,
-        workspace_id: Uuid,
-        project_id: Option<Uuid>,
-        status: Option<String>,
-        // Finished tasks (done or cancelled) are hidden unless asked for; a
-        // status filter that names one of them shows it either way.
-        #[graphql(default = false)] include_done: bool,
-        // Leaves out every sub-task, so a list of parents reads them nested.
-        #[graphql(default = false)] top_level: bool,
-    ) -> async_graphql::Result<Vec<Issue>> {
-        access::member(ctx, workspace_id).await?;
-        let include_done = include_done || status.is_some();
-        Ok(IssueService::new(&engine(ctx).db)
-            .list(
-                workspace_id,
-                project_id,
-                status.as_deref(),
-                include_done,
-                top_level,
-                None,
-            )
-            .await?)
-    }
-
-    /// How many finished tasks the Active view hides, for its "+N" toggle.
-    async fn done_issue_count(
-        &self,
-        ctx: &Context<'_>,
-        workspace_id: Uuid,
-        #[graphql(default)] project_ids: Vec<Uuid>,
-        #[graphql(default = false)] no_project: bool,
-    ) -> async_graphql::Result<i64> {
-        access::member(ctx, workspace_id).await?;
-        Ok(IssueService::new(&engine(ctx).db)
-            .finished_count(workspace_id, &project_ids, no_project)
-            .await?)
-    }
-
-    async fn issue(&self, ctx: &Context<'_>, id: Uuid) -> async_graphql::Result<Option<Issue>> {
-        reads::issue(ctx, id).await
-    }
-
-    async fn runs(&self, ctx: &Context<'_>, issue_id: Uuid) -> async_graphql::Result<Vec<Run>> {
-        access::task(ctx, issue_id).await?;
-        Ok(RunService::new(&engine(ctx).db).of_issue(issue_id).await?)
-    }
-
-    async fn run(&self, ctx: &Context<'_>, id: Uuid) -> async_graphql::Result<Option<Run>> {
-        reads::run(ctx, id).await
-    }
-
-    async fn reviews(
-        &self,
-        ctx: &Context<'_>,
-        issue_id: Uuid,
-    ) -> async_graphql::Result<Vec<Review>> {
-        access::task(ctx, issue_id).await?;
-        Ok(ReviewService::new(&engine(ctx).db)
-            .of_issue(issue_id)
-            .await?)
-    }
-
-    async fn comments(
-        &self,
-        ctx: &Context<'_>,
-        issue_id: Uuid,
-    ) -> async_graphql::Result<Vec<Comment>> {
-        access::task(ctx, issue_id).await?;
-        Ok(CommentService::new(&engine(ctx).db)
-            .thread(issue_id, false)
-            .await?)
-    }
-
-    async fn milestones(
-        &self,
-        ctx: &Context<'_>,
-        workspace_id: Uuid,
-    ) -> async_graphql::Result<Vec<Milestone>> {
-        access::member(ctx, workspace_id).await?;
-        Ok(MilestoneService::new(&engine(ctx).db)
-            .list(workspace_id)
-            .await?)
-    }
-
-    async fn milestone(
-        &self,
-        ctx: &Context<'_>,
-        id: Uuid,
-    ) -> async_graphql::Result<Option<Milestone>> {
-        reads::milestone(ctx, id).await
-    }
-
-    /// The workspace's reusable knowledge.
-    /// Where each of the workspace's skills is loaded.
-    async fn skill_usage(
-        &self,
-        ctx: &Context<'_>,
-        workspace_id: Uuid,
-    ) -> async_graphql::Result<Vec<SkillUsage>> {
-        access::member(ctx, workspace_id).await?;
-        Ok(SkillService::new(&engine(ctx).db)
-            .usage(workspace_id)
-            .await?)
-    }
-
-    async fn skills(
-        &self,
-        ctx: &Context<'_>,
-        workspace_id: Uuid,
-    ) -> async_graphql::Result<Vec<Skill>> {
-        access::member(ctx, workspace_id).await?;
-        Ok(SkillService::new(&engine(ctx).db)
-            .list(workspace_id)
-            .await?)
-    }
-
-    /// What agents and people did through MCP tools on a task or a run,
-    /// newest first. At least one of the two ids is required.
-    async fn mcp_calls(
-        &self,
-        ctx: &Context<'_>,
-        issue_id: Option<Uuid>,
-        run_id: Option<Uuid>,
-        #[graphql(default = 100)] limit: i64,
-    ) -> async_graphql::Result<Vec<McpCall>> {
-        if issue_id.is_none() && run_id.is_none() {
-            return Err(async_graphql::Error::new("pass issueId or runId"));
-        }
-        if let Some(issue_id) = issue_id {
-            access::task(ctx, issue_id).await?;
-        }
-        if let Some(run_id) = run_id {
-            access::run(ctx, run_id).await?;
-        }
-        Ok(McpCallService::new(&engine(ctx).db)
-            .list(issue_id, run_id, limit.clamp(1, 1000))
-            .await?)
-    }
-
-    /// What the workspace's agents remember, newest change first. `scope` and
-    /// `query` narrow the list; archived notes show only on request.
-    async fn memories(
-        &self,
-        ctx: &Context<'_>,
-        workspace_id: Uuid,
-        scope: Option<String>,
-        query: Option<String>,
-        include_archived: Option<bool>,
-    ) -> async_graphql::Result<Vec<Memory>> {
-        let user = access::member(ctx, workspace_id).await?;
-        Ok(MemoryService::new(&engine(ctx).db)
-            .list_for(
-                workspace_id,
-                user,
-                scope.as_deref(),
-                query.as_deref(),
-                include_archived.unwrap_or(false),
-            )
-            .await?)
-    }
-
-    /// The document that drives the board.
-    async fn workflow(
-        &self,
-        ctx: &Context<'_>,
-        workspace_id: Uuid,
-    ) -> async_graphql::Result<WorkflowDoc> {
-        access::member(ctx, workspace_id).await?;
-        Ok(engine(ctx).workflow(workspace_id).await?)
-    }
-
-    async fn artifacts(
-        &self,
-        ctx: &Context<'_>,
-        workspace_id: Uuid,
-        milestone_id: Option<Uuid>,
-    ) -> async_graphql::Result<Vec<Artifact>> {
-        access::member(ctx, workspace_id).await?;
-        Ok(ArtifactService::new(&engine(ctx).db)
-            .list(workspace_id, milestone_id)
-            .await?)
-    }
-
-    async fn artifact(
-        &self,
-        ctx: &Context<'_>,
-        id: Uuid,
-    ) -> async_graphql::Result<Option<Artifact>> {
-        reads::artifact(ctx, id).await
-    }
-
-    async fn preflight(
-        &self,
-        ctx: &Context<'_>,
-        project_id: Uuid,
-    ) -> async_graphql::Result<Vec<AgentPreflight>> {
-        access::project(ctx, project_id).await?;
-        Ok(AgentService::new(&engine(ctx).db)
-            .preflights_in_project(project_id)
-            .await?)
-    }
-
-    /// The newest runs across a workspace, so Activity and Cost control read one
-    /// query instead of walking every issue.
-    async fn recent_runs(
-        &self,
-        ctx: &Context<'_>,
-        workspace_id: Uuid,
-        limit: Option<i32>,
-    ) -> async_graphql::Result<Vec<Run>> {
-        access::member(ctx, workspace_id).await?;
-        let limit = limit.unwrap_or(60).clamp(1, 500);
-        Ok(RunService::new(&engine(ctx).db)
-            .recent_in_workspace(workspace_id, limit)
-            .await?)
-    }
-
-    /// One page of an agent's activity log, newest first: a time and a
-    /// sentence per step of its turns. Another workspace's agent gives nothing.
-    async fn agent_activity(
-        &self,
-        ctx: &Context<'_>,
-        workspace_id: Uuid,
-        agent_id: Uuid,
-        limit: Option<i32>,
-        before: Option<chrono::DateTime<chrono::Utc>>,
-    ) -> async_graphql::Result<ActivityPage> {
-        agent_activity::page(ctx, workspace_id, agent_id, limit, before).await
-    }
-
-    /// How many runs share the host and the room the runner last reported;
-    /// null when no runner has reported in the last thirty seconds.
-    async fn runner_capacity(
-        &self,
-        ctx: &Context<'_>,
-    ) -> async_graphql::Result<Option<RunnerCapacity>> {
-        Ok(engine(ctx).runner_capacity().await?)
-    }
-
-    /// Full workspace period aggregates and completed-task cohorts; never capped
-    /// to the Activity feed's most recent 500 runs.
-    async fn cost_report(
-        &self,
-        ctx: &Context<'_>,
-        workspace_id: Uuid,
-        period: String,
-        agent_id: Option<Uuid>,
-        model: Option<String>,
-    ) -> async_graphql::Result<async_graphql::Json<serde_json::Value>> {
-        access::member(ctx, workspace_id).await?;
-        cost::report(
-            &engine(ctx).db,
-            workspace_id,
-            &period,
-            agent_id,
-            model.as_deref(),
-        )
-        .await
-    }
-
-    /// Live tail of the newest run on an issue, so the desktop can poll without
-    /// re-reading the log file.
-    async fn run_events(
-        &self,
-        ctx: &Context<'_>,
-        run_id: Uuid,
-        after_seq: Option<i64>,
-    ) -> async_graphql::Result<Vec<RunEvent>> {
-        access::run(ctx, run_id).await?;
-        Ok(RunService::new(&engine(ctx).db)
-            .events_after(run_id, after_seq.unwrap_or(0))
-            .await?)
-    }
-
-    /// The person's GitHub account, when they gave a token.
-    async fn github_account(
-        &self,
-        ctx: &Context<'_>,
-    ) -> async_graphql::Result<Option<GithubAccount>> {
-        Ok(engine(ctx).github_account().await?)
-    }
-
-    /// Pull requests in the linked repositories, from the server's cache.
-    async fn pull_requests(
-        &self,
-        ctx: &Context<'_>,
-        #[graphql(default_with = "PullRequestFilter::Open")] filter: PullRequestFilter,
-    ) -> async_graphql::Result<Vec<PullRequest>> {
-        Ok(engine(ctx).pull_requests(filter).await?)
-    }
-
-    async fn open_pull_request_count(&self, ctx: &Context<'_>) -> async_graphql::Result<i64> {
-        Ok(PullRequestService::new(&engine(ctx).db)
-            .open_count()
-            .await?)
-    }
-
-    async fn pull_requests_synced_at(
-        &self,
-        ctx: &Context<'_>,
-    ) -> async_graphql::Result<Option<chrono::DateTime<chrono::Utc>>> {
-        Ok(engine(ctx).pull_requests_synced_at().await?)
-    }
-
-    async fn pull_request_sync_problems(
-        &self,
-        ctx: &Context<'_>,
-    ) -> async_graphql::Result<Vec<String>> {
-        Ok(engine(ctx).pull_request_sync_problems().await?)
-    }
-
-    /// One pull request, read live from GitHub.
-    async fn pull_request(
-        &self,
-        ctx: &Context<'_>,
-        repo_id: Uuid,
-        number: i64,
-    ) -> async_graphql::Result<Option<PullRequestDetail>> {
-        access::repo(ctx, repo_id).await?;
-        Ok(engine(ctx).pull_request_detail(repo_id, number).await?)
-    }
-}
+// No doc comment here: the derive would make it the description of `Query`
+// in the schema, which has none.
+#[derive(MergedObject, Default)]
+pub struct Query(
+    PeopleQueries,
+    SetupQueries,
+    TaskQueries,
+    RunQueries,
+    PullRequestQueries,
+    ReleaseQueries,
+);
 
 /// Named `Subscription` in the schema, like the contract; the Rust name only
 /// avoids clashing with the derive.
@@ -2481,6 +1928,7 @@ mod lumi;
 mod lumi_questions;
 mod proposals;
 mod pull_upkeep;
+mod query;
 mod reads;
 mod ready;
 mod release_drafts;
