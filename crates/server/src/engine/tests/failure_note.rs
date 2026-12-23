@@ -15,10 +15,10 @@ const TIMEOUT_LINE: &str = "the agent did not finish within 120 minutes and was 
 const CONFLICT_LINE: &str = "CONFLICT (content): Merge conflict in Cargo.lock";
 const TIMEOUT_OPENING: &str =
     "**Developer's run failed:** the run took longer than it was allowed (as Jev reads it, 0.99).";
-const RESUME: &str = "Resume runs Developer again; the run's output is in its log.";
+pub(super) const RESUME: &str = "Resume runs Developer again; the run's output is in its log.";
 
 /// A started run of the Developer, failed with `error`.
-async fn failed_run(tag: &str, error: &str) -> Run {
+pub(super) async fn failed_run(tag: &str, error: &str) -> Run {
     let (directory, engine, workspace, developer) = fixture(tag).await;
     let issue = task(&engine, workspace, 1).await;
     let mut run = engine
@@ -31,7 +31,12 @@ async fn failed_run(tag: &str, error: &str) -> Run {
 }
 
 /// A stored reading as the stuck questions leave it.
-fn stuck(cause: &str, quote: &str, quote_from: &str, action: Option<&str>) -> RunReading {
+pub(super) fn stuck(
+    cause: &str,
+    quote: &str,
+    quote_from: &str,
+    action: Option<&str>,
+) -> RunReading {
     RunReading {
         run_id: Uuid::now_v7(),
         cause: cause.to_string(),
@@ -198,10 +203,22 @@ async fn with_no_reading_the_note_is_todays_word_for_word() {
          in the same session:\n\n> the agent exited with status 1.\n\n\
          Resume runs Developer again; the run's output is in its log."
     );
+    let mut quota = run.clone();
+    quota.failure_category = Some("quota".to_string());
+    assert_eq!(
+        failure_note("Developer", &quota, Ended::default(), None, None),
+        "Developer's run failed:\n\n> the agent exited with status 1.\n\n\
+         The agent's plan's usage limit or credit is used up. Wait for it to reset, \
+         or give the agent another model. \
+         Resume runs Developer again; the run's output is in its log."
+    );
 }
 
 // --- Done when 4: every kept part, in order ---------------------------------
 
+/// The reading's `fix_setup` action is left out: Hulahoop's own setup
+/// sentence after the quoted output already says it, so the note holds one
+/// "then resume" instruction about the setup command.
 #[tokio::test]
 async fn a_setup_stop_keeps_every_part_in_order() {
     let error = format!(
@@ -233,7 +250,6 @@ async fn a_setup_stop_keeps_every_part_in_order() {
             "It points at this line of the setup log:",
             "```\nAuto-merging Cargo.lock",
             "Fix the repository's setup command in its settings, or what it needs, then resume.",
-            "Fix the setup command, or what it needs, in the repository's settings, then resume.",
             "Read as: the checkout could not be set up (Jev, 90%).",
             "Hulahoop ran this turn again by itself 2 times and it failed the same way.",
             RESUME,
@@ -241,13 +257,20 @@ async fn a_setup_stop_keeps_every_part_in_order() {
     );
     assert!(note.ends_with(RESUME), "{note}");
     assert!(!note.contains("---"), "{note}");
+    assert_eq!(note.matches("then resume.").count(), 1, "{note}");
+    assert!(
+        !note.contains(
+            "Fix the setup command, or what it needs, in the repository's settings, then resume."
+        ),
+        "{note}"
+    );
 }
 
 #[tokio::test]
 async fn category_advice_comes_before_the_action_and_resume() {
     let mut run = failed_run("note-order-auth", "the agent exited with status 1.").await;
     run.failure_category = Some("auth".to_string());
-    let reading = stuck("auth", "401 Unauthorized", "output", Some("sign_in_again"));
+    let reading = stuck("auth", "401 Unauthorized", "output", Some("edit_task"));
 
     let note = failure_note("Developer", &run, Ended::default(), None, Some(&reading));
 
@@ -257,7 +280,7 @@ async fn category_advice_comes_before_the_action_and_resume() {
             "> the agent exited with status 1.",
             "> 401 Unauthorized",
             "The agent's login was refused. Check it in Connectors before resuming.",
-            "Sign in again in Connectors, then resume.",
+            "Edit the task so the next turn is told about this, then resume.",
             RESUME,
         ],
     );
