@@ -1924,6 +1924,14 @@ label > select {
   gap: 1px;
 }
 
+.palette-note {
+  min-width: 0;
+  padding: var(--s2);
+  font-size: var(--fs-sm);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
 .pitem {
   display: flex;
   align-items: center;

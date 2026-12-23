@@ -15,6 +15,7 @@ import PageHeader from "../PageHeader";
 import DetailPane from "../components/DetailPane";
 import { useDetailPane } from "../detailPane";
 import { RichText } from "../components/prose";
+import { useSkillCarriers, useSkillsCopy } from "./skillsData";
 
 /** The file a new skill starts from, so the front matter is right without being
  *  remembered. The server reads the same two lines back out. */
@@ -64,30 +65,29 @@ function readSkillFile(text: string) {
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
 /// Skills are what an agent knows: written once, attached wherever it helps.
-export default function Skills({ workspaceId }: { workspaceId: string }) {
-  const [skills, setSkills] = useState<Skill[]>([]);
-  // Who already carries what. A skill is worth writing once and attaching many
-  // times, so the page has to show the attachments it already has.
-  const [usage, setUsage] = useState<Record<string, string[]>>({});
-  const [roster, setRoster] = useState<{ id: string; name: string; skills: Skill[] }[]>([]);
-  const [selected, setSelected] = useState<string | null>(null);
+export default function Skills({
+  workspaceId,
+  appSkills,
+  onList,
+}: {
+  workspaceId: string;
+  /** App's copy: the starting list. Null until App has loaded it for this workspace. */
+  appSkills: Skill[] | null;
+  /** The screen's list is newer than App's. */
+  onList?: (list: Skill[]) => void;
+}) {
+  const { skills, setSkills, selected, setSelected, latest, adopt, report } = useSkillsCopy(appSkills, onList);
   const [creating, setCreating] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const { usage, setUsage, roster, setRoster } = useSkillCarriers(workspaceId, setError);
   const [busy, setBusy] = useState(false);
   const pane = useDetailPane("skills");
   // "Saves as you type" is a promise the pane keeps: a pause in typing writes,
   // and so does leaving the skill for another one.
   const [status, setStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
-  // The write reads what is on screen rather than what the last render closed
-  // over, so `latest` mirrors the list.
-  const latest = useRef<Skill[]>([]);
   const timer = useRef<number | null>(null);
   const unsaved = useRef<string | null>(null);
-
-  useEffect(() => {
-    latest.current = skills;
-  }, [skills]);
 
   const skill = skills.find((entry) => entry.id === selected) ?? null;
   const carried = (id: string) => usage[id] ?? [];
@@ -100,7 +100,7 @@ export default function Skills({ workspaceId }: { workspaceId: string }) {
         loadSkillUsage(workspaceId),
         loadAgentSkills(workspaceId),
       ]);
-      setSkills(loaded);
+      adopt(loaded);
       setUsage(who);
       setRoster(carriers);
       if (select) setSelected(select);
@@ -110,11 +110,6 @@ export default function Skills({ workspaceId }: { workspaceId: string }) {
       setError(problem instanceof Error ? problem.message : String(problem));
     }
   }
-
-  useEffect(() => {
-    void reload();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [workspaceId]);
 
   /// Attach or detach a skill from one agent. The whole set is sent because that
   /// is what the server replaces. The chips answer before the request does: a
@@ -171,12 +166,14 @@ export default function Skills({ workspaceId }: { workspaceId: string }) {
       return;
     }
     setStatus("saving");
+    report();
     try {
       await updateSkill(id, {
         name,
         description: entry.description,
         source: entry.source,
       });
+      report();
       setStatus("saved");
       setError(null);
     } catch (problem) {
@@ -211,6 +208,8 @@ export default function Skills({ workspaceId }: { workspaceId: string }) {
       const pending = unsaved.current;
       if (pending) void persist(pending);
     };
+    // `persist` reads only refs and the stable callbacks of `useSkillsCopy`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   async function remove(skill: Skill) {

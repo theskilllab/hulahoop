@@ -18,6 +18,7 @@ function sheet(name: string): string {
   expect(text.trim().length, `components/${name}.css read as text (see css.include in vitest.config.ts)`).toBeGreaterThan(0);
   return text;
 }
+const tabletCss = Object.values(import.meta.glob<string>("./tablet.css", { query: "?raw", import: "default", eager: true })).join("\n");
 const onePane = import.meta.glob<{ PR_ONE_PANE: number }>("./onePane.ts", { eager: true })["./onePane.ts"];
 
 const PHONE = '[data-device="phone"]';
@@ -337,5 +338,21 @@ describe("iOS does not enlarge text on a phone", () => {
       .filter((rule) => rule.selectors.length !== 1 || rule.selectors[0] !== PHONE)
       .map((rule) => rule.selectors.join(", "));
     expect(elsewhere).toEqual([]);
+  });
+});
+
+describe("the palette's failure line fits a phone", () => {
+  it("wraps anywhere, may shrink, and sets no white-space", () => {
+    const bodies = bodiesFor(css, ".palette-note");
+    expect(bodies.length, ".palette-note rule in styles.css").toBeGreaterThan(0);
+    expect(anyDeclares(bodies, "overflow-wrap", "anywhere")).toBe(true);
+    expect(anyDeclares(bodies, "min-width", "0")).toBe(true);
+    expect(anyMatches(bodies, /white-space\s*:/)).toBe(false);
+    expect(anyMatches(bodies, /(^|[;\s])width\s*:/)).toBe(false);
+  });
+
+  it("has no phone or tablet rule of its own", () => {
+    expect(phoneCss).not.toMatch(/\.palette-note/);
+    expect(tabletCss).not.toMatch(/\.palette-note/);
   });
 });

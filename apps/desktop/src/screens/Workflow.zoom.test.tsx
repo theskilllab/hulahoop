@@ -76,7 +76,7 @@ afterEach(() => {
 });
 
 async function renderScreen() {
-  render(<Workflow workspaceId="w1" agents={[]} />);
+  render(<Workflow workspaceId="w1" agents={[]} appWorkflow={DOC} />);
   await screen.findByRole("img", { name: /Workflow diagram with 2 statuses/ });
   return screen.getByRole("group", { name: "Diagram zoom" });
 }

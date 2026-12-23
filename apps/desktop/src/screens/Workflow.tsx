@@ -1,7 +1,7 @@
 /* eslint-disable max-lines -- longer than the limit when it was set; split it */
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { loadWorkflow, saveWorkflow, type Agent, type WorkflowDoc, type WorkflowSection } from "../api";
+import { saveWorkflow, type Agent, type WorkflowDoc, type WorkflowSection } from "../api";
 import Icon from "../Icon";
 import DiagramPane from "../components/DiagramPane";
 import { RichText, WorkflowText } from "../components/prose";
@@ -369,14 +369,18 @@ const cut = (text: string, limit: number) =>
 export default function Workflow({
   workspaceId,
   agents,
+  appWorkflow,
   onSaved,
 }: {
   workspaceId: string;
   agents: Agent[];
-  onSaved?: () => void;
+  /** App's copy: the starting document. Null until App has loaded it for this workspace. */
+  appWorkflow: WorkflowDoc | null;
+  /** Hands App the document the server saved, so its copy is not older than this screen's. */
+  onSaved?: (saved: WorkflowDoc) => void;
 }) {
-  const [doc, setDoc] = useState<WorkflowDoc | null>(null);
-  const [source, setSource] = useState("");
+  const [doc, setDoc] = useState<WorkflowDoc | null>(appWorkflow);
+  const [source, setSource] = useState(appWorkflow?.source ?? "");
   const [view, setView] = useState<View>("both");
   // The file opens as formatted text and keeps a source view, because `Users:`
   // and `Next:` are lines the parser reads and sometimes want typing by hand.
@@ -388,14 +392,16 @@ export default function Workflow({
   const undo = useRef<string[]>([]);
   const area = useRef<HTMLTextAreaElement | null>(null);
 
+  const seeded = useRef(appWorkflow !== null);
+
+  // App's copy is taken once, while the screen has none: a later refresh must never
+  // replace text a person is typing. Text typed before it arrived stays, as Unsaved.
   useEffect(() => {
-    void loadWorkflow(workspaceId).then((next) => {
-      setDoc(next);
-      setSource(next?.source ?? "");
-      undo.current = [];
-      setSelected(null);
-    });
-  }, [workspaceId]);
+    if (seeded.current || appWorkflow === null) return;
+    seeded.current = true;
+    setDoc(appWorkflow);
+    setSource((typed) => (typed === "" ? appWorkflow.source : typed));
+  }, [appWorkflow]);
 
   const sections = useMemo(() => doc?.sections ?? [], [doc]);
   const dirty = doc !== null && source !== doc.source;
@@ -466,7 +472,7 @@ export default function Workflow({
       setSource(saved.source);
       undo.current = [];
       setNote("Saved WORKFLOWS.md");
-      onSaved?.();
+      onSaved?.(saved);
     } catch (failure) {
       setNote(failure instanceof Error ? failure.message : String(failure));
     } finally {

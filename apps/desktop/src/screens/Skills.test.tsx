@@ -42,7 +42,7 @@ beforeEach(() => {
 
 describe("Skills at the desktop width", () => {
   it("saves nothing when a skill is only shown and the save timer runs", async () => {
-    const { unmount } = render(<Skills workspaceId="w1" />);
+    const { unmount } = render(<Skills workspaceId="w1" appSkills={[tests, review]} />);
     await waitFor(() => expect(screen.getByRole("heading", { level: 2, name: "tests-first" })).toBeTruthy());
     await waitFor(() => expect(document.querySelector(".richtext-prose")).toBeTruthy());
     await pause(900);
