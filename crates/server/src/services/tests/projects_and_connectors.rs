@@ -12,7 +12,7 @@ const SERVICES: [(&str, &str); 4] = [
 
 const COSTS: &str = include_str!("../costs.rs");
 const ENGINE_CONNECTORS: &str = include_str!("../../engine/connectors.rs");
-const GQL: &str = include_str!("../../gql.rs");
+const GQL: &str = include_str!("../../gql/mutation/projects.rs");
 
 fn is_comment(line: &str) -> bool {
     line.trim_start().starts_with("//")
@@ -102,5 +102,5 @@ fn choosing_a_connector_plan_opens_a_sea_orm_transaction() {
 
 #[test]
 fn creating_a_project_opens_a_sea_orm_transaction() {
-    opens_on_sea_orm("gql.rs", GQL, "create_project");
+    opens_on_sea_orm("gql/mutation/projects.rs", GQL, "create_project");
 }
