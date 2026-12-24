@@ -4,50 +4,41 @@
 use async_graphql::{
     Context, MaybeUndefined, MergedObject, Object, Schema, SchemaBuilder, Subscription, ID,
 };
-use sea_orm::TransactionTrait;
 use uuid::Uuid;
 
 use crate::auth::{self, AuthError, CurrentUser};
+use crate::changes;
 use crate::changes::heartbeat;
 use crate::changes::WorkspaceChange;
 use crate::decisions::DecisionSetup;
 use crate::engine::Engine;
 use crate::engine::{priority as checked_priority, CLEANUP_MOVED};
 use crate::model::*;
-use crate::pulls::{
-    DiffSide, GithubAccount, MergeMethod, PullRequest, PullRequestComment, PullRequestDetail,
-    ReviewEvent, RunDiff,
-};
+use crate::pulls::RunDiff;
 use crate::release_drafts::ReleaseRead;
 use crate::routines::routine::{Routine, RoutineEdit, RoutineFiring};
 use crate::services::agents::{AgentChanges, NewAgent};
 use crate::services::issues::TextField;
-use crate::services::projects::{check_color, NewProject};
-use crate::services::releases::ReleaseHistoryService;
-use crate::services::repos::settings::Edit;
-use crate::services::repos::NewRepo;
 use crate::services::{
     AgentService, ArtifactService, CommentService, IssueLinkService, IssueService, MemberService,
-    MemoryService, MilestoneService, ProjectService, RepoService, RunService, RunnerJobService,
-    SkillService,
+    MemoryService, ProjectService, RepoService, RunService, RunnerJobService, SkillService,
 };
 use crate::signin;
 use crate::signin::SignIn;
 use crate::tasks::NewIssue;
 use crate::workflows::WorkflowDoc;
-use crate::{changes, cost};
 use async_graphql::dataloader::DataLoader;
 use base64::engine::general_purpose::STANDARD;
 use link_loader::LinkLoader;
 use links::SubTaskLinked;
 use lumi::LumiAction;
+use mutation::{CostMutations, ProjectMutations, PullRequestMutations, RepositoryMutations};
 use proposals::ProposalOutcome;
 use query::{
     PeopleQueries, PullRequestQueries, ReleaseQueries, RunQueries, SetupQueries, TaskQueries,
 };
 use release_drafts::{NewReleaseInput, ReleaseChangeInput};
 use release_notes::{ReleaseNotesWriting, WriteArgs};
-use std::path::Path;
 use std::sync::Arc;
 
 pub type HulahoopSchema = Schema<Query, Mutation, SubscriptionRoot>;
@@ -61,7 +52,7 @@ pub fn build_schema(engine: Arc<Engine>) -> HulahoopSchema {
 /// The schema's data, loader and limits, before it is finished.
 fn schema_builder(engine: Arc<Engine>) -> SchemaBuilder<Query, Mutation, SubscriptionRoot> {
     let links = DataLoader::new(LinkLoader::new(engine.clone()), tokio::spawn);
-    Schema::build(Query::default(), Mutation, SubscriptionRoot)
+    Schema::build(Query::default(), Mutation::default(), SubscriptionRoot)
         .data(engine)
         .data(links)
         .limit_depth(12)
@@ -161,166 +152,26 @@ impl SubscriptionRoot {
     }
 }
 
-pub struct Mutation;
+// No doc comment here: the derive would make it the description of
+// `Mutation` in the schema, which has none.
+#[derive(MergedObject, Default)]
+pub struct Mutation(
+    PullRequestMutations,
+    CostMutations,
+    ProjectMutations,
+    RepositoryMutations,
+    LaterMutations,
+);
+
+/// The mutations that have not moved to `gql/mutation/` yet.
+#[derive(Default)]
+struct LaterMutations;
 
 // The largest resolvers box their future: the generated dispatch over every
 // mutation keeps a stack slot per arm in an unoptimised build, so unboxed
 // futures add up past a 2 MiB thread stack on macOS.
 #[Object]
-impl Mutation {
-    /// Checks a GitHub token and keeps it sealed. Fails when GitHub does not
-    /// say whose it is.
-    async fn set_github_token(
-        &self,
-        ctx: &Context<'_>,
-        token: String,
-    ) -> async_graphql::Result<GithubAccount> {
-        owner_only(ctx).await?;
-        Ok(engine(ctx).set_github_token(&token).await?)
-    }
-
-    async fn clear_github_token(&self, ctx: &Context<'_>) -> async_graphql::Result<bool> {
-        owner_only(ctx).await?;
-        Ok(engine(ctx).clear_github_token().await?)
-    }
-
-    /// Syncs every linked repository now and answers when it finished.
-    async fn sync_pull_requests(
-        &self,
-        ctx: &Context<'_>,
-    ) -> async_graphql::Result<chrono::DateTime<chrono::Utc>> {
-        Ok(engine(ctx).sync_pull_requests(None).await?)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn add_pull_request_comment(
-        &self,
-        ctx: &Context<'_>,
-        repo_id: Uuid,
-        number: i64,
-        path: String,
-        line: i64,
-        side: DiffSide,
-        body: String,
-    ) -> async_graphql::Result<PullRequestComment> {
-        access::repo(ctx, repo_id).await?;
-        Ok(engine(ctx)
-            .add_pull_request_comment(repo_id, number, &path, line, side, &body)
-            .await?)
-    }
-
-    async fn delete_pull_request_comment(
-        &self,
-        ctx: &Context<'_>,
-        id: async_graphql::ID,
-    ) -> async_graphql::Result<bool> {
-        Ok(engine(ctx).delete_pull_request_comment(&id).await?)
-    }
-
-    async fn review_pull_request(
-        &self,
-        ctx: &Context<'_>,
-        repo_id: Uuid,
-        number: i64,
-        event: ReviewEvent,
-        body: Option<String>,
-    ) -> async_graphql::Result<PullRequestDetail> {
-        access::repo(ctx, repo_id).await?;
-        Ok(
-            Box::pin(engine(ctx).review_pull_request(repo_id, number, event, body.as_deref()))
-                .await?,
-        )
-    }
-
-    /// Merges on GitHub, pinned to `head_sha`: the head the person reviewed.
-    /// Left out, the cached head is used.
-    async fn merge_pull_request(
-        &self,
-        ctx: &Context<'_>,
-        repo_id: Uuid,
-        number: i64,
-        method: MergeMethod,
-        head_sha: Option<String>,
-    ) -> async_graphql::Result<PullRequest> {
-        access::repo(ctx, repo_id).await?;
-        Ok(
-            Box::pin(engine(ctx).merge_pull_request(repo_id, number, method, head_sha.as_deref()))
-                .await?,
-        )
-    }
-
-    /// Re-runs the failed checks of a pull request's newest commit on GitHub
-    /// Actions, with the person's token.
-    async fn rerun_failed_checks(
-        &self,
-        ctx: &Context<'_>,
-        repo_id: Uuid,
-        number: i64,
-    ) -> async_graphql::Result<PullRequest> {
-        Box::pin(pull_upkeep::rerun(ctx, repo_id, number)).await
-    }
-
-    /// Merges the base branch into a pull request's branch on GitHub, with
-    /// the person's token.
-    async fn update_pull_request_branch(
-        &self,
-        ctx: &Context<'_>,
-        repo_id: Uuid,
-        number: i64,
-    ) -> async_graphql::Result<PullRequest> {
-        Box::pin(pull_upkeep::update(ctx, repo_id, number)).await
-    }
-
-    /// Deletes the branch a merged pull request left behind, on GitHub, with
-    /// the person's token.
-    async fn delete_pull_request_branch(
-        &self,
-        ctx: &Context<'_>,
-        repo_id: Uuid,
-        number: i64,
-    ) -> async_graphql::Result<PullRequestDetail> {
-        access::repo(ctx, repo_id).await?;
-        Ok(Box::pin(engine(ctx).delete_pull_request_branch(repo_id, number)).await?)
-    }
-
-    async fn save_cost_settings(
-        &self,
-        ctx: &Context<'_>,
-        workspace_id: Uuid,
-        api_budget_usd: Option<f64>,
-        success_target_percent: Option<f64>,
-    ) -> async_graphql::Result<bool> {
-        owner_only(ctx).await?;
-        cost::save_settings(
-            &engine(ctx).db,
-            workspace_id,
-            api_budget_usd,
-            success_target_percent,
-        )
-        .await
-    }
-
-    async fn save_cost_plan(
-        &self,
-        ctx: &Context<'_>,
-        workspace_id: Uuid,
-        connector_id: String,
-        label: String,
-        monthly_fee_usd: f64,
-        allowance_tokens: Option<i64>,
-    ) -> async_graphql::Result<bool> {
-        owner_only(ctx).await?;
-        cost::save_plan(
-            &engine(ctx).db,
-            workspace_id,
-            &connector_id,
-            &label,
-            monthly_fee_usd,
-            allowance_tokens,
-        )
-        .await
-    }
-
+impl LaterMutations {
     async fn create_workspace(
         &self,
         ctx: &Context<'_>,
@@ -384,179 +235,6 @@ impl Mutation {
         call_id: Uuid,
     ) -> async_graphql::Result<LumiAction> {
         lumi::undo(ctx, call_id).await
-    }
-
-    async fn rename_project(
-        &self,
-        ctx: &Context<'_>,
-        id: Uuid,
-        name: String,
-    ) -> async_graphql::Result<Project> {
-        owner_only(ctx).await?;
-        ProjectService::new(&engine(ctx).db)
-            .rename(id, &name)
-            .await
-            .map_err(|e| async_graphql::Error::new(e.to_string()))
-    }
-
-    async fn create_project(
-        &self,
-        ctx: &Context<'_>,
-        workspace_id: Uuid,
-        name: String,
-        prefix: Option<String>,
-        color: Option<String>,
-        repos: Option<Vec<NewRepoInput>>,
-    ) -> async_graphql::Result<Project> {
-        // A repository is a clone target on the host, so only an owner may attach one.
-        if repos.as_ref().is_some_and(|repos| !repos.is_empty()) {
-            owner_only(ctx).await?;
-        }
-        let engine = engine(ctx);
-        let id = Uuid::now_v7();
-        // The prefix is what an issue is called by, so it is a decision made when
-        // the project is made — with the project's own name as the first guess.
-        let prefix = match prefix {
-            Some(raw) => Engine::normalise_prefix(&raw)
-                .map_err(|e| async_graphql::Error::new(e.to_string()))?,
-            None => Engine::derive_prefix(&name),
-        };
-        let color = match color {
-            Some(color) => {
-                check_color(&color)?;
-                color
-            }
-            None => ProjectService::new(&engine.db)
-                .next_color(workspace_id)
-                .await?
-                .to_string(),
-        };
-        let repos = repos
-            .unwrap_or_default()
-            .into_iter()
-            .map(|repo| {
-                Ok((
-                    repo.name,
-                    remote_url_to_clone(&repo.remote_url)?,
-                    repo.base_bookmark,
-                ))
-            })
-            .collect::<async_graphql::Result<Vec<_>>>()?;
-        let taken = ProjectService::new(&engine.db)
-            .find_by_prefix(workspace_id, &prefix)
-            .await?;
-        if taken.is_some() {
-            return Err(async_graphql::Error::new(format!(
-                "the prefix {prefix} is already used by another project in this workspace"
-            )));
-        }
-        // The project and its repositories save together or not at all.
-        let tx = engine.db.orm.begin().await?;
-        ProjectService::create_in(
-            &tx,
-            NewProject {
-                id,
-                workspace_id,
-                name: &name,
-                prefix: &prefix,
-                color: &color,
-            },
-        )
-        .await?;
-        let mut repo_ids = Vec::new();
-        for (repo_name, remote_url, base_bookmark) in &repos {
-            let repo_id = RepoService::create_in(
-                &tx,
-                NewRepo {
-                    project_id: id,
-                    name: repo_name,
-                    remote_url,
-                    vcs: "jj",
-                    base_bookmark: base_bookmark.as_deref().unwrap_or("main"),
-                },
-            )
-            .await?;
-            repo_ids.push(repo_id);
-        }
-        tx.commit().await?;
-        for repo_id in repo_ids {
-            RunnerJobService::new(&engine.db)
-                .queue(repo_id, None, "fetch", serde_json::json!({}))
-                .await?;
-        }
-        Ok(ProjectService::new(&engine.db).get(id).await?)
-    }
-
-    async fn update_project(
-        &self,
-        ctx: &Context<'_>,
-        id: Uuid,
-        name: Option<String>,
-        color: Option<String>,
-    ) -> async_graphql::Result<Project> {
-        owner_only(ctx).await?;
-        ProjectService::new(&engine(ctx).db)
-            .update(id, name.as_deref(), color.as_deref())
-            .await
-            .map_err(|e| async_graphql::Error::new(e.to_string()))
-    }
-
-    /// Take a repository off its project. Refused while open tasks use it.
-    async fn unlink_repo(&self, ctx: &Context<'_>, id: Uuid) -> async_graphql::Result<Project> {
-        owner_only(ctx).await?;
-        engine(ctx)
-            .unlink_repo(id)
-            .await
-            .map_err(|e| async_graphql::Error::new(e.to_string()))
-    }
-
-    async fn set_project_prefix(
-        &self,
-        ctx: &Context<'_>,
-        project_id: Uuid,
-        prefix: String,
-    ) -> async_graphql::Result<Project> {
-        owner_only(ctx).await?;
-        Ok(engine(ctx).set_project_prefix(project_id, &prefix).await?)
-    }
-
-    async fn create_milestone(
-        &self,
-        ctx: &Context<'_>,
-        workspace_id: Uuid,
-        project_id: Option<Uuid>,
-        title: String,
-        body: Option<String>,
-        target_date: Option<String>,
-    ) -> async_graphql::Result<Milestone> {
-        access::member(ctx, workspace_id).await?;
-        if let Some(project_id) = project_id {
-            access::project(ctx, project_id).await?;
-        }
-        Ok(MilestoneService::new(&engine(ctx).db)
-            .create(
-                workspace_id,
-                project_id,
-                title,
-                body.unwrap_or_default(),
-                target_date,
-            )
-            .await?)
-    }
-
-    async fn update_milestone(
-        &self,
-        ctx: &Context<'_>,
-        id: Uuid,
-        title: Option<String>,
-        body: Option<String>,
-        status: Option<String>,
-        target_date: Option<String>,
-    ) -> async_graphql::Result<Milestone> {
-        access::milestone(ctx, id).await?;
-        Ok(MilestoneService::new(&engine(ctx).db)
-            .update(id, title, body, status, target_date)
-            .await?)
     }
 
     async fn create_skill(
@@ -697,21 +375,6 @@ impl Mutation {
     ) -> async_graphql::Result<WorkflowDoc> {
         owner_only(ctx).await?;
         Ok(engine(ctx).set_workflow(workspace_id, &source).await?)
-    }
-
-    async fn set_issue_milestone(
-        &self,
-        ctx: &Context<'_>,
-        issue_id: Uuid,
-        milestone_id: Option<Uuid>,
-    ) -> async_graphql::Result<Issue> {
-        access::task(ctx, issue_id).await?;
-        if let Some(milestone_id) = milestone_id {
-            access::milestone(ctx, milestone_id).await?;
-        }
-        Ok(engine(ctx)
-            .set_issue_milestone(issue_id, milestone_id)
-            .await?)
     }
 
     /// Files arrive base64-encoded so the mutation stays one JSON body; the server
@@ -993,144 +656,6 @@ impl Mutation {
     ) -> async_graphql::Result<Connection> {
         owner_only(ctx).await?;
         Ok(engine(ctx).clear_connection(&id).await?)
-    }
-
-    /// Attach a repository by its url. Hulahoop clones it into a mirror under
-    /// its data directory and every task works in a checkout of that mirror, so
-    /// a checkout on this machine is never borrowed. Any url `jj git clone`
-    /// accepts works, a local path included; pull requests need a GitHub one.
-    /// `baseBookmark` (default `main`) is set before the first fetch is
-    /// queued, because that fetch creates it in an empty repository.
-    async fn add_repo(
-        &self,
-        ctx: &Context<'_>,
-        project_id: Uuid,
-        name: String,
-        remote_url: String,
-        vcs: Option<String>,
-        base_bookmark: Option<String>,
-    ) -> async_graphql::Result<Repo> {
-        owner_only(ctx).await?;
-        let engine = engine(ctx);
-        let remote_url = remote_url_to_clone(&remote_url)?;
-        let base_bookmark = base_bookmark
-            .map(|base| base.trim().to_string())
-            .filter(|base| !base.is_empty())
-            .unwrap_or_else(|| "main".to_string());
-
-        // A mirror is always cloned with jj (`jj git clone --colocate`), so a
-        // repository is jj before it exists on disk.
-        let vcs = vcs.unwrap_or_else(|| "jj".to_string());
-        let repos = RepoService::new(&engine.db);
-        let id = repos
-            .create(NewRepo {
-                project_id,
-                name: &name,
-                remote_url: &remote_url,
-                vcs: &vcs,
-                base_bookmark: &base_bookmark,
-            })
-            .await?;
-
-        RunnerJobService::new(&engine.db)
-            .queue(id, None, "fetch", serde_json::json!({}))
-            .await?;
-
-        Ok(repos.get(id).await?)
-    }
-
-    /// Rename a repository, change its base bookmark, or point it at another
-    /// url. A new url forgets the mirror of the old one, so the next job clones
-    /// the new url, and forgets the base learned from the old one.
-    async fn update_repo(
-        &self,
-        ctx: &Context<'_>,
-        id: Uuid,
-        name: Option<String>,
-        base_bookmark: Option<String>,
-        remote_url: Option<String>,
-        description: Option<String>,
-    ) -> async_graphql::Result<Repo> {
-        owner_only(ctx).await?;
-        let engine = engine(ctx);
-        let repos = RepoService::new(&engine.db);
-        if let Some(remote_url) = remote_url {
-            let remote_url = remote_url_to_clone(&remote_url)?;
-            let current = repos.get(id).await?.remote_url;
-            if current.as_deref() != Some(remote_url.as_str()) {
-                repos.set_remote(id, &remote_url).await?;
-                ReleaseHistoryService::new(&engine.db).clear(id).await?;
-                RunnerJobService::new(&engine.db)
-                    .queue(id, None, "forget_mirror", serde_json::json!({}))
-                    .await?;
-                RunnerJobService::new(&engine.db)
-                    .queue(id, None, "fetch", serde_json::json!({}))
-                    .await?;
-            }
-        }
-        if let Some(name) = name {
-            repos.rename(id, &name).await?;
-        }
-        if let Some(bookmark) = base_bookmark {
-            repos.set_base_bookmark(id, &bookmark).await?;
-        }
-        if let Some(description) = description {
-            repos.set_description(id, &description).await?;
-        }
-        Ok(repos.get(id).await?)
-    }
-
-    /// An owner corrects a repository's environment or commands. An omitted
-    /// argument leaves its field alone; an empty command means there is none.
-    async fn set_repo_settings(
-        &self,
-        ctx: &Context<'_>,
-        id: Uuid,
-        environment: Option<String>,
-        setup_command: Option<String>,
-        format_command: Option<String>,
-        cache_variables: Option<String>,
-    ) -> async_graphql::Result<Repo> {
-        let edit = Edit {
-            environment,
-            setup: setup_command,
-            format: format_command,
-            cache_variables,
-        };
-        repository::set_settings(ctx, id, edit).await
-    }
-
-    async fn add_tool_folder(
-        &self,
-        ctx: &Context<'_>,
-        repo_id: Uuid,
-        path: String,
-        on_path: Vec<String>,
-        why: Option<String>,
-    ) -> async_graphql::Result<Repo> {
-        tool_folders::add(ctx, repo_id, path, on_path, why).await
-    }
-
-    async fn decide_tool_folder(
-        &self,
-        ctx: &Context<'_>,
-        id: Uuid,
-        approve: bool,
-    ) -> async_graphql::Result<Repo> {
-        Box::pin(tool_folders::decide(ctx, id, approve)).await
-    }
-
-    async fn remove_tool_folder(&self, ctx: &Context<'_>, id: Uuid) -> async_graphql::Result<Repo> {
-        tool_folders::remove(ctx, id).await
-    }
-
-    async fn fetch_repo(&self, ctx: &Context<'_>, id: Uuid) -> async_graphql::Result<Repo> {
-        access::repo(ctx, id).await?;
-        let engine = engine(ctx);
-        RunnerJobService::new(&engine.db)
-            .queue(id, None, "fetch", serde_json::json!({}))
-            .await?;
-        Ok(RepoService::new(&engine.db).get(id).await?)
     }
 
     async fn create_agent(
@@ -1783,41 +1308,6 @@ impl Mutation {
         Ok(Box::pin(engine(ctx).request_changes_as(issue_id, &body, actor(ctx))).await?)
     }
 
-    /// Asks the runner to read the pull request's checks again at the current
-    /// head. Costs one GitHub call and no model call.
-    async fn recheck_pull_request(
-        &self,
-        ctx: &Context<'_>,
-        issue_id: Uuid,
-    ) -> async_graphql::Result<Issue> {
-        let issue = access::task(ctx, issue_id).await?;
-        let engine = engine(ctx);
-        let number = issue
-            .pr_number
-            .ok_or_else(|| async_graphql::Error::new("this issue has no pull request yet"))?;
-        let repo_id = issue.repo_id.ok_or_else(|| {
-            async_graphql::Error::new("this issue has no repository, so it has no pull request")
-        })?;
-        // The revision GitHub has to look at is the head the pull request points
-        // at, which is the current run's head.
-        let sha: Option<String> = match issue.current_run_id {
-            Some(run_id) => RunService::new(&engine.db)
-                .find(run_id)
-                .await?
-                .and_then(|run| run.head_revision),
-            None => None,
-        };
-        RunnerJobService::new(&engine.db)
-            .queue(
-                repo_id,
-                Some(issue_id),
-                "watch_checks",
-                serde_json::json!({ "number": number, "sha": sha }),
-            )
-            .await?;
-        Ok(IssueService::new(&engine.db).get(issue_id).await?)
-    }
-
     async fn clear_run_cap(
         &self,
         ctx: &Context<'_>,
@@ -1825,45 +1315,6 @@ impl Mutation {
     ) -> async_graphql::Result<Issue> {
         access::task(ctx, issue_id).await?;
         Ok(engine(ctx).clear_run_cap(issue_id).await?)
-    }
-}
-
-/// A repository to link in the same save as `createProject`.
-#[derive(async_graphql::InputObject)]
-struct NewRepoInput {
-    name: String,
-    remote_url: String,
-    base_bookmark: Option<String>,
-}
-
-/// The url a repository is cloned from, checked before it reaches
-/// `jj git clone`: a web, ssh, git or file url, an absolute path, or the
-/// scp-like `user@host:path` form. Anything starting with `-` would be read as
-/// an option, so it is refused even where the clone separates it with `--`.
-fn remote_url_to_clone(raw: &str) -> async_graphql::Result<String> {
-    let url = raw.trim();
-    if url.is_empty() {
-        return Err(async_graphql::Error::new(
-            "attach a repository by its url; Hulahoop clones it from there",
-        ));
-    }
-    let schemes = ["http://", "https://", "ssh://", "git://", "file://"];
-    let with_scheme = schemes
-        .iter()
-        .any(|scheme| url.len() > scheme.len() && url.to_ascii_lowercase().starts_with(scheme));
-    let scp_like = url.split_once(':').is_some_and(|(login, path)| {
-        login
-            .split_once('@')
-            .is_some_and(|(user, host)| !user.is_empty() && !host.is_empty() && !host.contains('/'))
-            && !path.is_empty()
-    });
-    let plain = !url.starts_with('-') && !url.chars().any(char::is_control);
-    if plain && (with_scheme || Path::new(url).is_absolute() || scp_like) {
-        Ok(url.to_string())
-    } else {
-        Err(async_graphql::Error::new(format!(
-            "`{url}` is not a repository url Hulahoop can clone: use https://, ssh://, git:// or file://, an absolute path, or user@host:path"
-        )))
     }
 }
 
@@ -1926,6 +1377,7 @@ mod link_loader;
 mod links;
 mod lumi;
 mod lumi_questions;
+mod mutation;
 mod proposals;
 mod pull_upkeep;
 mod query;
