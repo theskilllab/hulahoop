@@ -6,9 +6,10 @@
 //! GitHub computes `mergeable` in the background and says `null` meanwhile;
 //! nothing tells us when it is done, so the only way to learn sooner is to ask.
 
-use super::{CachedPull, LinkedRepo, MergeableState};
+use super::{LinkedRepo, MergeableState};
 use crate::engine::Engine;
 use crate::github::GithubError;
+use crate::services::pull_requests::CachedPull;
 use crate::services::PullRequestService;
 use anyhow::Result;
 use chrono::{DateTime, Duration as Span, Utc};
