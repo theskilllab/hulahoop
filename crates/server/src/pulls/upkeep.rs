@@ -4,7 +4,8 @@
 //! linked task, starts a run or writes a comment; both write the cached row at
 //! once so the list shows what happened.
 
-use super::{CiState, Fresh, LinkedRepo, MergeableState, PullRequest, NO_TOKEN_REASON};
+use super::detail::Fresh;
+use super::{CiState, LinkedRepo, MergeableState, PullRequest, NO_TOKEN_REASON};
 use crate::engine::Engine;
 use crate::github::{Github, GithubError};
 use crate::model::Issue;
