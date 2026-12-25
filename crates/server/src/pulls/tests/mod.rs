@@ -1,6 +1,7 @@
 //! A fake GitHub on localhost stands in for the real one: each test gets its
 //! own, and its own engine pointed at it, so tests never share a base URL.
 
+use super::reading::reviewers_to_ask_again;
 use super::*;
 use crate::db;
 use crate::db::Db;
