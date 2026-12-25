@@ -17,11 +17,10 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context as _, Result};
-use async_graphql::{ComplexObject, Context, Enum, SimpleObject, ID};
+use async_graphql::ID;
 use chrono::{DateTime, Utc};
 use hulahoop_core::checks::is_failing_conclusion;
 use hulahoop_core::runspec::{CheckAnnotation, FailingCheck, PullRequestInput, ReviewCommentInput};
@@ -32,30 +31,34 @@ use uuid::Uuid;
 use crate::connectors::KIND_GITHUB_APP;
 use crate::db;
 use crate::engine::Engine;
+use crate::github;
 use crate::github::{split_remote, Github};
 use crate::github::{GithubError, TokenScope};
-use crate::model::{Issue, Run};
-use crate::moments::moment;
 use crate::services::personal_tokens::{NewPersonalToken, PersonalToken};
 use crate::services::pull_requests::{CachedPull, PendingComment, PullRecord};
 use crate::services::{
     IssueService, PersonalTokenService, PullRequestService, RepoService, RunService, SettingService,
 };
-use crate::{github, gql};
-use conflict_check::{checking_reason, shown};
+use conflict_check::shown;
 use futures::{future, stream};
 use std::future::Future;
-use std::mem;
-use std::sync::{Arc, MutexGuard};
-use std::time::Instant as StdInstant;
+use std::sync::Arc;
 use tokio::fs;
-use tokio::sync;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::broadcast::Receiver;
-use tokio::sync::Notify;
 use tokio::time;
 use tokio::time::Instant;
 use upkeep::{offered, AskedNow};
+
+use cache::rate_limit_reason;
+pub use cache::{GithubCache, SyncSignal};
+use gate::same_repository;
+pub use gate::{gate, Gate};
+pub use types::{
+    CheckRun, CiState, DiffSide, GithubAccount, MergeMethod, MergeableState, PullRequest,
+    PullRequestComment, PullRequestDetail, PullRequestFile, PullRequestFilter, PullRequestReview,
+    ReviewEvent, ReviewState, RunDiff,
+};
 
 /// How often the background sync runs.
 pub const SYNC_INTERVAL: Duration = Duration::from_secs(120);
@@ -75,554 +78,6 @@ const SYNCED_AT_KEY: &str = "pull_requests_synced_at";
 pub const NO_TOKEN_REASON: &str = "Add your GitHub token in Settings → Personal";
 /// GitHub refuses a review from the pull request's own author.
 pub const OWN_PULL_REASON: &str = "GitHub does not let you review your own pull request";
-
-// ------------------------------------------------------------------- types
-
-/// The person's GitHub account, as their token showed it when it was checked.
-#[derive(Debug, Clone, PartialEq, SimpleObject)]
-pub struct GithubAccount {
-    pub login: String,
-    pub name: Option<String>,
-    pub avatar_url: Option<String>,
-    /// Enough of the token to recognise it, never enough to use it.
-    pub token_hint: String,
-    pub validated_at: DateTime<Utc>,
-    /// What the token cannot do in the linked repositories; empty when it can
-    /// do everything the screen needs.
-    pub problems: Vec<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
-pub enum PullRequestFilter {
-    Open,
-    NeedsMyReview,
-    Mine,
-    ByAgents,
-    FailingCi,
-    Merged,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
-pub enum ReviewState {
-    Draft,
-    ReviewRequested,
-    Approved,
-    ChangesRequested,
-    Merged,
-    Closed,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
-pub enum CiState {
-    Passing,
-    Failing,
-    Running,
-    None,
-}
-
-/// Whether an open pull request merges cleanly into its base branch, as
-/// GitHub's conflict check last said. `Unknown` until GitHub has been asked,
-/// and while it is still computing the answer.
-///
-/// `Checking` and `Unconfirmed` are never stored: they are read off an open
-/// conflict check, which a merge opens on the other pull requests (see
-/// `conflict_check`). `Checking` hides a stale answer until GitHub gives a new
-/// one; `Unconfirmed` says it never did within the bound.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
-pub enum MergeableState {
-    Clean,
-    Conflicting,
-    Unknown,
-    Checking,
-    Unconfirmed,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
-pub enum MergeMethod {
-    Merge,
-    Squash,
-    Rebase,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
-pub enum ReviewEvent {
-    Approve,
-    RequestChanges,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
-pub enum DiffSide {
-    Left,
-    Right,
-}
-
-impl ReviewState {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Draft => "DRAFT",
-            Self::ReviewRequested => "REVIEW_REQUESTED",
-            Self::Approved => "APPROVED",
-            Self::ChangesRequested => "CHANGES_REQUESTED",
-            Self::Merged => "MERGED",
-            Self::Closed => "CLOSED",
-        }
-    }
-
-    fn parse(text: &str) -> Self {
-        match text {
-            "DRAFT" => Self::Draft,
-            "APPROVED" => Self::Approved,
-            "CHANGES_REQUESTED" => Self::ChangesRequested,
-            "MERGED" => Self::Merged,
-            "CLOSED" => Self::Closed,
-            _ => Self::ReviewRequested,
-        }
-    }
-}
-
-impl CiState {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Passing => "PASSING",
-            Self::Failing => "FAILING",
-            Self::Running => "RUNNING",
-            Self::None => "NONE",
-        }
-    }
-
-    fn parse(text: &str) -> Self {
-        match text {
-            "PASSING" => Self::Passing,
-            "FAILING" => Self::Failing,
-            "RUNNING" => Self::Running,
-            _ => Self::None,
-        }
-    }
-}
-
-impl MergeableState {
-    /// GitHub's `mergeable`: a boolean, or null while it computes.
-    fn from_github(mergeable: &Value) -> Self {
-        match mergeable.as_bool() {
-            Some(true) => Self::Clean,
-            Some(false) => Self::Conflicting,
-            None => Self::Unknown,
-        }
-    }
-
-    /// The stored word; unknown is stored as null.
-    fn as_db(self) -> Option<&'static str> {
-        match self {
-            Self::Clean => Some("clean"),
-            Self::Conflicting => Some("conflicting"),
-            Self::Unknown | Self::Checking | Self::Unconfirmed => None,
-        }
-    }
-
-    fn parse(text: Option<&str>) -> Self {
-        match text {
-            Some("clean") => Self::Clean,
-            Some("conflicting") => Self::Conflicting,
-            _ => Self::Unknown,
-        }
-    }
-}
-
-impl MergeMethod {
-    /// The word GitHub's merge endpoint takes.
-    fn as_github(self) -> &'static str {
-        match self {
-            Self::Merge => "merge",
-            Self::Squash => "squash",
-            Self::Rebase => "rebase",
-        }
-    }
-
-    fn parse(text: &str) -> Option<Self> {
-        match text {
-            "merge" => Some(Self::Merge),
-            "squash" => Some(Self::Squash),
-            "rebase" => Some(Self::Rebase),
-            _ => None,
-        }
-    }
-}
-
-impl ReviewEvent {
-    fn as_github(self) -> &'static str {
-        match self {
-            Self::Approve => "APPROVE",
-            Self::RequestChanges => "REQUEST_CHANGES",
-        }
-    }
-}
-
-impl DiffSide {
-    fn as_github(self) -> &'static str {
-        match self {
-            Self::Left => "LEFT",
-            Self::Right => "RIGHT",
-        }
-    }
-
-    fn parse(text: &str) -> Self {
-        if text.eq_ignore_ascii_case("LEFT") {
-            Self::Left
-        } else {
-            Self::Right
-        }
-    }
-}
-
-/// One pull request in the list, read from the cache.
-#[derive(Debug, Clone, SimpleObject)]
-#[graphql(complex)]
-pub struct PullRequest {
-    /// `<repoId>#<number>`.
-    pub id: ID,
-    pub repo_id: Uuid,
-    /// `owner/repo`.
-    pub repo_name: String,
-    pub number: i64,
-    pub title: String,
-    pub url: String,
-    /// `open` or `closed`.
-    pub state: String,
-    pub draft: bool,
-    pub merged: bool,
-    pub author_login: String,
-    pub author_avatar_url: Option<String>,
-    /// Authored by the GitHub App, or linked to a task an agent works.
-    pub by_agent: bool,
-    pub head_ref: String,
-    pub head_sha: String,
-    pub base_ref: String,
-    pub additions: i64,
-    pub deletions: i64,
-    pub changed_files: i64,
-    pub review_state: ReviewState,
-    /// How many times a reviewer sent it back for changes; withdrawn
-    /// (dismissed) requests are not counted. Its review round is one more.
-    pub changes_requested: i64,
-    pub review_requested_from_me: bool,
-    pub ci_state: CiState,
-    /// Whether it merges cleanly into `base_ref`; only open pull requests are
-    /// asked, so a closed or merged one is `UNKNOWN`.
-    pub mergeable: MergeableState,
-    /// Commits the base branch has that this branch lacks; `None` when not
-    /// known, closed or merged.
-    pub behind_by: Option<i64>,
-    /// Whether "Re-run failed checks" is offered: open, and CI failing.
-    pub can_rerun_checks: bool,
-    /// Whether "Update from the base branch" is offered: open, and behind.
-    pub can_update_branch: bool,
-    /// Why neither action can be pressed, when nothing about the pull
-    /// request itself is the reason: the person has no token.
-    pub upkeep_blocked_reason: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    pub merged_at: Option<DateTime<Utc>>,
-    #[graphql(skip)]
-    pub issue_id: Option<Uuid>,
-}
-
-#[ComplexObject]
-impl PullRequest {
-    /// The task this pull request was opened for, if any.
-    async fn issue(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<Issue>> {
-        match self.issue_id {
-            Some(id) => Ok(Some(IssueService::new(&gql::engine(ctx).db).get(id).await?)),
-            None => Ok(None),
-        }
-    }
-
-    /// The linked task's run that is queued or running now, if any: the one
-    /// "Watch live" follows.
-    async fn live_run(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<Run>> {
-        let Some(issue_id) = self.issue_id else {
-            return Ok(None);
-        };
-        Ok(RunService::new(&gql::engine(ctx).db)
-            .live_on(issue_id)
-            .await?)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, SimpleObject)]
-pub struct PullRequestFile {
-    pub path: String,
-    pub previous_path: Option<String>,
-    /// `added`, `removed`, `modified` or `renamed`.
-    pub status: String,
-    pub additions: i64,
-    pub deletions: i64,
-    /// Unified hunks; GitHub sends none for binary or very large files.
-    pub patch: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, SimpleObject)]
-pub struct PullRequestComment {
-    pub id: ID,
-    pub path: String,
-    pub line: i64,
-    pub side: DiffSide,
-    pub body: String,
-    /// `you` for a comment kept in Hulahoop while there is no token.
-    pub author_login: String,
-    pub created_at: DateTime<Utc>,
-    /// Saved in Hulahoop and not on GitHub yet.
-    pub pending: bool,
-    /// Pending, with no token to send it with.
-    pub only_in_hulahoop: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, SimpleObject)]
-pub struct PullRequestReview {
-    pub author_login: String,
-    pub state: String,
-    pub body: Option<String>,
-    pub submitted_at: Option<DateTime<Utc>>,
-}
-
-#[derive(Debug, Clone, PartialEq, SimpleObject)]
-pub struct CheckRun {
-    pub name: String,
-    pub status: String,
-    pub conclusion: Option<String>,
-    pub url: Option<String>,
-}
-
-/// One pull request opened for review, fetched live from GitHub.
-#[derive(Debug, Clone, SimpleObject)]
-pub struct PullRequestDetail {
-    pub pull_request: PullRequest,
-    pub body: Option<String>,
-    pub files: Vec<PullRequestFile>,
-    pub comments: Vec<PullRequestComment>,
-    pub reviews: Vec<PullRequestReview>,
-    pub checks: Vec<CheckRun>,
-    /// The methods the repository accepts.
-    pub merge_methods: Vec<MergeMethod>,
-    /// The method used last in this repository, to preselect.
-    pub last_merge_method: Option<MergeMethod>,
-    pub can_review: bool,
-    pub review_blocked_reason: Option<String>,
-    /// Whether an approval may be sent; a change request follows `can_review`.
-    pub can_approve: bool,
-    pub approve_blocked_reason: Option<String>,
-    pub can_merge: bool,
-    pub merge_blocked_reason: Option<String>,
-    /// The pull request is merged and its branch, in this same repository,
-    /// is still on GitHub: the person can delete it from here.
-    pub can_delete_branch: bool,
-}
-
-/// A run's working diff, as one message of the `runDiff` subscription.
-#[derive(Debug, Clone, PartialEq, SimpleObject)]
-pub struct RunDiff {
-    pub run_id: Uuid,
-    pub patch: String,
-    /// `sha256` of the patch, so a watcher can tell a change from a repeat.
-    pub sha: String,
-    /// False once the run has finished: this is its final diff and nothing
-    /// more follows.
-    pub live: bool,
-    pub updated_at: DateTime<Utc>,
-}
-
-/// What wakes the background sync before its interval is up, and which
-/// repositories it should look at when it does.
-#[derive(Default)]
-pub struct SyncSignal {
-    wake: Notify,
-    pending: Mutex<Pending>,
-    /// One sync at a time: the button and the timer would otherwise write the
-    /// same rows twice.
-    running: sync::Mutex<()>,
-    /// Wakes the conflict check loop: a merge or a sync may have opened one.
-    checks: Notify,
-}
-
-#[derive(Default)]
-struct Pending {
-    all: bool,
-    repos: Vec<Uuid>,
-}
-
-impl SyncSignal {
-    /// The repositories asked for since the last sync; `None` means all.
-    fn take(&self) -> Option<Vec<Uuid>> {
-        let mut pending = match self.pending.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let taken = mem::take(&mut *pending);
-        if taken.all || taken.repos.is_empty() {
-            None
-        } else {
-            Some(taken.repos)
-        }
-    }
-}
-
-/// What the server remembers about GitHub between calls: installation tokens
-/// (GitHub mints them for an hour; minting one per call burns rate limit) and
-/// when a rate limit lifts, so the sync stops asking until then.
-#[derive(Default)]
-pub struct GithubCache {
-    app_tokens: Mutex<HashMap<(String, String), (String, StdInstant)>>,
-    rate_limited_until: Mutex<Option<DateTime<Utc>>>,
-}
-
-/// An installation token is good for an hour; ten minutes are left as margin.
-const APP_TOKEN_TTL: Duration = Duration::from_secs(50 * 60);
-
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    match mutex.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    }
-}
-
-impl GithubCache {
-    fn app_token(&self, owner: &str, name: &str) -> Option<String> {
-        let tokens = locked(&self.app_tokens);
-        tokens
-            .get(&(owner.to_string(), name.to_string()))
-            .filter(|(_, minted)| minted.elapsed() < APP_TOKEN_TTL)
-            .map(|(token, _)| token.clone())
-    }
-
-    fn keep_app_token(&self, owner: &str, name: &str, token: &str) {
-        locked(&self.app_tokens).insert(
-            (owner.to_string(), name.to_string()),
-            (token.to_string(), StdInstant::now()),
-        );
-    }
-
-    /// When the current rate limit lifts, if one is in force.
-    fn rate_limited(&self) -> Option<DateTime<Utc>> {
-        let mut until = locked(&self.rate_limited_until);
-        if until.is_some_and(|at| at <= Utc::now()) {
-            *until = None;
-        }
-        *until
-    }
-
-    fn limit_until(&self, at: DateTime<Utc>) {
-        *locked(&self.rate_limited_until) = Some(at);
-    }
-}
-
-/// The sentence a person reads for a rate limit.
-fn rate_limit_reason(until: DateTime<Utc>) -> String {
-    format!(
-        "GitHub's rate limit was reached; syncing again after {}",
-        moment(until)
-    )
-}
-
-/// The review gate of one pull request, with the reason when a button is off.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Gate {
-    pub can_review: bool,
-    pub review_blocked_reason: Option<String>,
-    /// An approval is also held while the conflict check is open, so nobody
-    /// approves what may turn out to conflict; a change request is not.
-    pub can_approve: bool,
-    pub approve_blocked_reason: Option<String>,
-    pub can_merge: bool,
-    pub merge_blocked_reason: Option<String>,
-}
-
-/// Which buttons a person gets on a pull request. Pure, so the rules read as a
-/// list: no token, then the pull request's own state, then conflicts, then
-/// reviews, then CI.
-///
-/// A conflict with the base branch comes before reviews and CI: no approval or
-/// green build lets it merge, and it is the one thing the person has to go and
-/// fix themselves. `pull.mergeable` is GitHub's own conflict check; unknown
-/// (still computing) and unconfirmed do not block, and GitHub refuses the
-/// merge if it must. A check opened by a merge and not answered yet blocks.
-/// `task` is why the linked task is not ready to merge, if it is not.
-pub fn gate(
-    login: Option<&str>,
-    pull: &PullRequest,
-    methods: &[MergeMethod],
-    task: Option<&str>,
-) -> Gate {
-    let closed_reason = if pull.merged {
-        Some("This pull request is already merged")
-    } else if pull.state != "open" {
-        Some("This pull request is closed")
-    } else {
-        None
-    };
-
-    let review_blocked = match login {
-        None => Some(NO_TOKEN_REASON),
-        Some(_) if closed_reason.is_some() => closed_reason,
-        Some(me) if me.eq_ignore_ascii_case(&pull.author_login) => Some(OWN_PULL_REASON),
-        Some(_) => None,
-    };
-    // GitHub never lets an author approve their own pull request, so waiting
-    // for that approval would lock them out of merging it for good. Their own
-    // pull request merges on CI alone; a branch rule that wants a reviewer is
-    // still enforced by GitHub when the merge is sent.
-    let own = login.is_some_and(|me| me.eq_ignore_ascii_case(&pull.author_login));
-
-    let merge_blocked = if login.is_none() {
-        Some(NO_TOKEN_REASON.to_string())
-    } else if let Some(reason) = closed_reason {
-        Some(reason.to_string())
-    } else if let Some(reason) = task {
-        Some(reason.to_string())
-    } else if pull.draft {
-        Some("This pull request is still a draft".to_string())
-    } else if pull.mergeable == MergeableState::Conflicting {
-        Some(format!(
-            "This branch has conflicts with {}; resolve them before merging",
-            pull.base_ref
-        ))
-    } else if pull.mergeable == MergeableState::Checking {
-        Some(checking_reason(&pull.base_ref))
-    } else if pull.review_state == ReviewState::ChangesRequested {
-        Some("Changes were requested; it needs an approving review first".to_string())
-    } else if pull.review_state != ReviewState::Approved && !own {
-        Some("Waiting for an approving review".to_string())
-    } else if pull.ci_state == CiState::Failing {
-        Some("CI is failing".to_string())
-    } else if pull.ci_state == CiState::Running {
-        Some("CI is still running".to_string())
-    } else if methods.is_empty() {
-        Some("The repository allows no merge method".to_string())
-    } else {
-        None
-    };
-
-    let approve_blocked = match review_blocked {
-        Some(reason) => Some(reason.to_string()),
-        None if pull.mergeable == MergeableState::Checking => Some(checking_reason(&pull.base_ref)),
-        None => None,
-    };
-
-    Gate {
-        can_review: review_blocked.is_none(),
-        review_blocked_reason: review_blocked.map(str::to_string),
-        can_approve: approve_blocked.is_none(),
-        approve_blocked_reason: approve_blocked,
-        can_merge: merge_blocked.is_none(),
-        merge_blocked_reason: merge_blocked,
-    }
-}
-
-/// Whether a pull request's branch lives in the linked repository itself.
-/// A fork's branch, or one whose fork is gone (`head.repo` is null), does not.
-fn same_repository(repo: &LinkedRepo, pull: &Value) -> bool {
-    pull["head"]["repo"]["full_name"]
-        .as_str()
-        .is_some_and(|name| name.eq_ignore_ascii_case(&repo.full_name()))
-}
 
 /// The review state GitHub shows: each reviewer counts with their latest
 /// review that said something (a plain comment changes nothing), and one
@@ -2589,11 +2044,14 @@ fn comment_out(row: PendingComment, login: Option<&str>) -> PullRequestComment {
 }
 
 mod branch_choice;
+mod cache;
 mod conflict_check;
 mod description;
+mod gate;
 mod given_text;
 mod merge_state;
 mod rerun_wait;
 #[cfg(test)]
 pub(crate) mod tests;
+mod types;
 pub(crate) mod upkeep;
