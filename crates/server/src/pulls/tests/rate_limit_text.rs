@@ -2,7 +2,7 @@
 //! error, names when syncing resumes as a token the app words in the
 //! device's clock.
 
-use super::super::rate_limit_reason;
+use super::super::cache::rate_limit_reason;
 use chrono::{DateTime, Utc};
 
 #[test]
