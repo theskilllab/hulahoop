@@ -7,7 +7,7 @@ long 1113 crates/runner/src/exec/turn.rs
 long 706 crates/runner/src/resources.rs
 long 538 crates/runner/src/sandbox.rs
 long 622 crates/runner/src/vcs.rs
-long 1131 crates/server/src/api.rs
+long 528 crates/server/src/api.rs
 long 585 crates/server/src/auth.rs
 long 635 crates/server/src/capacity.rs
 long 560 crates/server/src/engine.rs
